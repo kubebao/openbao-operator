@@ -7562,6 +7562,12 @@ spec:
                   When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
                   the pod-by-pod rolling update with leader step-down.
                 properties:
+                  completedAt:
+                    description: |-
+                      CompletedAt records when the target workload passed the final rollout checks.
+                      AdminOps retains this checkpoint until the status controller publishes the target version.
+                    format: date-time
+                    type: string
                   completedPods:
                     description: CompletedPods lists ordinals of pods that have been
                       successfully upgraded.
