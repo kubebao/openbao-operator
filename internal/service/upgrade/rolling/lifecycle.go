@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -18,12 +19,41 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
+func (m *Manager) recordUpgradeCompletion(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
+
+	progress := cluster.Status.Upgrade.DeepCopy()
+	completedAt := metav1.Now()
+	progress.CompletedAt = &completedAt
+	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		current := obj.Status.Upgrade
+		if current == nil || current.ExecutionID != progress.ExecutionID || current.TargetVersion != progress.TargetVersion ||
+			current.CompletedAt != nil || obj.Generation != cluster.Generation {
+			return rollingAttemptChanged()
+		}
+		obj.Status.Upgrade = progress
+		return nil
+	}, adminops.ForceOwnershipOnConflict); err != nil {
+		return fmt.Errorf("failed to record rolling upgrade completion: %w", err)
+	}
+	if cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CompletedAt == nil {
+		return fmt.Errorf("rolling upgrade completion checkpoint was not persisted; install the matching OpenBaoCluster CRD")
+	}
+	return nil
+}
+
 func (m *Manager) patchFinalizedUpgradeStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
+	expected := cluster.Status.Upgrade.DeepCopy()
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if !equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) || obj.Status.CurrentVersion != expected.TargetVersion {
+			return rollingAttemptChanged()
+		}
 		obj.Status.Upgrade = nil
 		return nil
 	}, adminops.ForceOwnership); err != nil {
