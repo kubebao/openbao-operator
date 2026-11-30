@@ -17,6 +17,14 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 		return
 	}
 
+	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
+		if cluster.Status.CurrentVersion != progress.TargetVersion {
+			cluster.Status.CurrentVersion = progress.TargetVersion
+			logger.Info("Published completed rolling upgrade version", "version", progress.TargetVersion)
+		}
+		return
+	}
+
 	if cluster.Status.CurrentVersion == "" && observedVersion != "" {
 		cluster.Status.CurrentVersion = observedVersion
 		logger.Info("Set initial CurrentVersion from running pod labels", "version", observedVersion)

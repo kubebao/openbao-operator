@@ -241,7 +241,13 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
 	require.Equal(t, first, cluster.Status.Upgrade.ExecutionID)
+	require.NoError(t, newManager().recordUpgradeCompletion(t.Context(), cluster))
+	original := cluster.DeepCopy()
+	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
+	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))
 	require.NoError(t, newManager().patchFinalizedUpgradeStatus(t.Context(), cluster))
+	cluster.Spec.Version = "2.6.3"
+	require.NoError(t, c.Update(t.Context(), cluster))
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
 	require.NotEqual(t, first, cluster.Status.Upgrade.ExecutionID)
 }
