@@ -1,10 +1,10 @@
 {
   "channel": "nightly",
   "checksums": {
-    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:0a430637c9f2c2dc8b832574aeb31067950ae592417205c3cf33ffdcbf53d7bb",
-    "digest": "sha256:0a430637c9f2c2dc8b832574aeb31067950ae592417205c3cf33ffdcbf53d7bb",
+    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:bdcd0912a06e4202aa2bc521d4318b62b30499d06b38ca60a87d47c5e74b7a01",
+    "digest": "sha256:bdcd0912a06e4202aa2bc521d4318b62b30499d06b38ca60a87d47c5e74b7a01",
     "path": "../dist/checksums.txt",
-    "signature_bundle_digest": "sha256:4349a8dc0411228bf8cfc8f9a1b9b877ec3d1ee5eae14361b24d4991f382c84f",
+    "signature_bundle_digest": "sha256:1dc4484d03267a65f46b1723fe09a3bc585cdb3a96b6c56304c769a3ce24600b",
     "signature_bundle_path": "../dist/checksums.txt.bundle"
   },
   "commit": "3fba3271d69575f664853f617999e2e71c491f51",
@@ -59,7 +59,7 @@
       "path": "../dist/crds.yaml"
     },
     "install_yaml": {
-      "digest": "sha256:27933dd0feaeb1b1f338d0e4645a0bb028918c178feb3f9be4bed47b3c75706c",
+      "digest": "sha256:2d1101fc017ac14602bbed00db22bc9706269bc5fd5fdb75f6abc32d50b385cd",
       "path": "../dist/install.yaml"
     }
   },
@@ -67,9 +67,9 @@
   "repository": "kubebao/openbao-operator",
   "run": {
     "attempt": "1",
-    "id": "46139848183"
+    "id": "46421111297"
   },
   "schema_version": "v1alpha1",
   "source_ref": "refs/heads/main",
-  "version": "nightly-20261128-3fba3271d695"
+  "version": "nightly-20261130-3fba3271d695"
 }
