@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -70,6 +71,10 @@ func (m *Manager) updateStatefulSetPartition(ctx context.Context, cluster *openb
 		return fmt.Errorf("failed to update StatefulSet partition: %w", err)
 	}
 
+	if previous := sts.Spec.UpdateStrategy.RollingUpdate; previous != nil && previous.Partition != nil && partition < *previous.Partition {
+		logr.FromContextOrDiscard(ctx).Info("Released rolling upgrade Pod",
+			"pod", fmt.Sprintf("%s-%d", sts.Name, partition), "releasedAt", time.Now().UTC().Format(time.RFC3339Nano))
+	}
 	return nil
 }
 

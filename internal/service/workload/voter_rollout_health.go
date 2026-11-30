@@ -134,6 +134,8 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 			return fmt.Errorf("%w: voter %s has not reached observed leader index %d", portworkload.ErrVoterRolloutWaiting, pod, previous.LeaderIndex)
 		}
 	}
+	logger.Info("Raft voter rollout confirmed", "target", target, "replacing", replacing,
+		"observationStartedAt", previous.ObservedAt.Format(time.RFC3339Nano), "confirmedAt", now.Format(time.RFC3339Nano))
 	return nil
 }
 

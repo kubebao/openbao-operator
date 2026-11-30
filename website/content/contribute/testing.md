@@ -164,6 +164,18 @@ or proxy response data. Failed probes also capture Pod readiness,
 deletion state, and public Service EndpointSlices. Errors while collecting this state remain separate from the probe result.
 The zero-failure availability gate remains in effect.
 
+The rolling-upgrade report includes four diagnostic timings:
+
+| Measurement | Interval |
+| --- | --- |
+| `upgrade_pod_replacement_seconds` | Sum of the time from each StatefulSet partition advance to the replacement Pod becoming Ready. |
+| `upgrade_raft_confirmation_seconds` | Time covered by successful Raft confirmation windows, from the first healthy observation to its first confirmation. Overlapping windows count once. |
+| `upgrade_status_publication_seconds` | Time from submitting the completion checkpoint to persisting the target version in `status.currentVersion`. |
+| `upgrade_progress_clear_seconds` | Time from persisting the target version to clearing the completed execution from `status.upgrade`. |
+
+The harness omits a timing when it lacks the corresponding observations. The intervals can overlap and do not
+account for every part of the upgrade. Use `upgrade_total_seconds` for the end-to-end duration.
+
 OpenBao Services select server Pods with `openbao.org/component=openbaocluster`.
 Helper Job Pods use other component values and do not serve OpenBao endpoints.
 

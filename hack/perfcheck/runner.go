@@ -304,6 +304,7 @@ func executeScenarioSample(
 	if err := collectKubernetesArtifacts(opts, scenarioDir, cluster, sample, execResult.Namespace); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: collecting Kubernetes artifacts failed: %v\n", err)
 	}
+	collectRollingUpgradeTimings(scenarioDir, &sample, execResult)
 	if sample.Status != sampleStatusPass && cleanupPolicy == cleanupOnSuccess {
 		shouldCleanup = false
 	}

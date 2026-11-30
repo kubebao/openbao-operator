@@ -180,6 +180,10 @@ scenarios:
       - scenario_run_seconds
       - sample_total_seconds
       - upgrade_kubernetes_writes
+      - upgrade_pod_replacement_seconds
+      - upgrade_raft_confirmation_seconds
+      - upgrade_status_publication_seconds
+      - upgrade_progress_clear_seconds
       - observed_kubernetes_writes
       - upgrade_duration_bucket_p95
       - upgrade_pod_duration_bucket_p95
@@ -207,5 +211,8 @@ scenarios:
       - name: sample_started
       - name: upgrade_requested
       - name: upgrade_session_started
+      - name: upgrade_completion_checkpoint_requested
+      - name: upgrade_target_version_published
+      - name: upgrade_progress_cleared
       - name: upgrade_completed
       - name: scenario_completed

@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -106,6 +107,11 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 	// 4. Persist status (single API call via SSA).
 	if err := r.patchStatusSSA(ctx, cluster); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	}
+	if progress := original.Status.Upgrade; progress != nil && progress.CompletedAt != nil &&
+		original.Status.CurrentVersion != progress.TargetVersion && cluster.Status.CurrentVersion == progress.TargetVersion {
+		logger.Info("Published completed rolling upgrade version",
+			"version", progress.TargetVersion, "publishedAt", time.Now().UTC().Format(time.RFC3339Nano))
 	}
 
 	logger.V(1).Info("Updated status for OpenBaoCluster",

@@ -86,6 +86,10 @@ const (
 	metricUpgradeTotalSeconds                  = "upgrade_total_seconds"
 	metricUpgradeSessionStartSeconds           = "upgrade_session_start_seconds"
 	metricUpgradePodReadySeconds               = "upgrade_pod_ready_seconds"
+	metricUpgradePodReplacementSeconds         = "upgrade_pod_replacement_seconds"
+	metricUpgradeRaftConfirmationSeconds       = "upgrade_raft_confirmation_seconds"
+	metricUpgradeStatusPublicationSeconds      = "upgrade_status_publication_seconds"
+	metricUpgradeProgressClearSeconds          = "upgrade_progress_clear_seconds"
 	metricUpgradeAvailabilityFailures          = "upgrade_availability_probe_failures"
 	metricUpgradeKubernetesWrites              = "upgrade_kubernetes_writes"
 	metricTenantChurnCompleteSeconds           = "tenant_churn_complete_seconds"
@@ -335,9 +339,10 @@ type yamlDuration struct {
 }
 
 type scenarioExecutionResult struct {
-	Phases       []phaseEvent
-	Measurements map[string]float64
-	Namespace    string
-	Artifacts    map[string]string
-	Cleanup      func(context.Context)
+	Phases             []phaseEvent
+	Measurements       map[string]float64
+	Namespace          string
+	OpenBaoClusterName string
+	Artifacts          map[string]string
+	Cleanup            func(context.Context)
 }

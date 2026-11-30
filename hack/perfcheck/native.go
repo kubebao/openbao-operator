@@ -14,11 +14,12 @@ func runNativeScenario(
 ) (scenarioExecutionResult, error) {
 	result, err := testperf.RunNativeScenario(ctx, nativePerfConfig(opts), cluster, testperf.Scenario{Name: scenario.Name})
 	return scenarioExecutionResult{
-		Phases:       nativePerfPhases(result.Phases),
-		Measurements: result.Measurements,
-		Namespace:    result.Namespace,
-		Artifacts:    result.Artifacts,
-		Cleanup:      result.Cleanup,
+		Phases:             nativePerfPhases(result.Phases),
+		Measurements:       result.Measurements,
+		Namespace:          result.Namespace,
+		OpenBaoClusterName: result.OpenBaoClusterName,
+		Artifacts:          result.Artifacts,
+		Cleanup:            result.Cleanup,
 	}, err
 }
 

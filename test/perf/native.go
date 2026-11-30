@@ -97,11 +97,12 @@ type Phase struct {
 
 // Result is the native scenario execution result consumed by the perfcheck harness.
 type Result struct {
-	Phases       []Phase
-	Measurements map[string]float64
-	Namespace    string
-	Artifacts    map[string]string
-	Cleanup      func(context.Context)
+	Phases             []Phase
+	Measurements       map[string]float64
+	Namespace          string
+	OpenBaoClusterName string
+	Artifacts          map[string]string
+	Cleanup            func(context.Context)
 }
 
 type nativeScenarioContext struct {
@@ -512,19 +513,10 @@ func (n *nativeScenarioContext) runRollingUpgrade(ctx context.Context) (Result, 
 		recordPhaseOnce(&phases, phaseTimes, "upgrade_completed", time.Now().UTC(), "openbaocluster_status")
 		return true, nil
 	})
-	if err != nil {
-		measurements := rollingUpgradeMeasurements(
-			phaseTimes,
-			requestedAt,
-			podReadyTimes,
-			availabilityFailures,
-			tracker.count,
-		)
-		return n.result(phases, measurements), err
-	}
-
 	measurements := rollingUpgradeMeasurements(phaseTimes, requestedAt, podReadyTimes, availabilityFailures, tracker.count)
-	return n.result(phases, measurements), nil
+	result := n.result(phases, measurements)
+	result.OpenBaoClusterName = cluster.Name
+	return result, err
 }
 
 type tenantChurnTarget struct {

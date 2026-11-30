@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -49,9 +50,12 @@ func (m *Manager) finalizeConvergedUpgrade(
 	if !converged {
 		return m.requeueAfterProgressPatch(ctx, cluster, "failed to persist upgrade progress while waiting for convergence")
 	}
+	checkpointRequestedAt := time.Now().UTC()
 	if err := m.recordUpgradeCompletion(ctx, cluster); err != nil {
 		return recon.Result{}, err
 	}
+	logger.Info("Recorded rolling upgrade completion checkpoint",
+		"checkpointRequestedAt", checkpointRequestedAt.Format(time.RFC3339Nano))
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
@@ -75,6 +79,7 @@ func (m *Manager) finishPublishedUpgrade(
 	if err := m.patchFinalizedUpgradeStatus(ctx, cluster); err != nil {
 		return recon.Result{}, fmt.Errorf("failed to update status after completing upgrade: %w", err)
 	}
+	clearedAt := time.Now().UTC()
 
 	if metrics != nil {
 		if duration > 0 {
@@ -85,7 +90,8 @@ func (m *Manager) finishPublishedUpgrade(
 	}
 	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, strategy, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeComplete, upgrade.MessageUpgradeComplete, fromVersion, toVersion)
-	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration)
+	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration,
+		"clearedAt", clearedAt.Format(time.RFC3339Nano))
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
