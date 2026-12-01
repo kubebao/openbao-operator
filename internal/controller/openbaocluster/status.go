@@ -81,10 +81,6 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		AdmissionState: admissionStatus,
 		Now:            now,
 	})
-	// Rolling manager finalization only clears status.upgrade. The status
-	// controller is the sole writer of CurrentVersion and advances it after
-	// rollout convergence is observed from workload state.
-
 	// 3. Update per-cluster metrics.
 	clusterMetrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
 	clusterMetrics.SetReadyReplicas(state.ReadyReplicas)

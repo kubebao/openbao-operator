@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -14,6 +15,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
@@ -165,7 +167,7 @@ func TestWaitForFinalizationConverged_RepairsStalePartitionWhenStatusIsAlreadyCo
 	}
 }
 
-func TestPatchFinalizedUpgradeStatus_ClearsUpgradeWithoutTouchingCurrentVersion(t *testing.T) {
+func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = openbaov1alpha1.AddToScheme(scheme)
 
@@ -183,6 +185,7 @@ func TestPatchFinalizedUpgradeStatus_ClearsUpgradeWithoutTouchingCurrentVersion(
 				FromVersion:      "2.4.3",
 				TargetVersion:    "2.4.4",
 				CurrentPartition: 0,
+				ExecutionID:      "execution",
 			},
 		},
 	}
@@ -197,14 +200,18 @@ func TestPatchFinalizedUpgradeStatus_ClearsUpgradeWithoutTouchingCurrentVersion(
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 
-	if err := mgr.patchFinalizedUpgradeStatus(context.Background(), cluster); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster))
+	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
+	require.ErrorIs(t, mgr.patchFinalizedUpgradeStatus(t.Context(), cluster), operatorerrors.ErrTransientKubernetesAPI)
 
-	if cluster.Status.Upgrade != nil {
-		t.Fatalf("expected upgrade status to be cleared after finalization")
-	}
-	if cluster.Status.CurrentVersion != "2.4.3" {
-		t.Fatalf("expected CurrentVersion to remain unchanged, got %q", cluster.Status.CurrentVersion)
-	}
+	original := cluster.DeepCopy()
+	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
+	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))
+
+	stale := cluster.DeepCopy()
+	stale.Status.Upgrade.ExecutionID = "stale"
+	require.ErrorIs(t, mgr.patchFinalizedUpgradeStatus(t.Context(), stale), operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, mgr.patchFinalizedUpgradeStatus(t.Context(), cluster))
+	require.Nil(t, cluster.Status.Upgrade)
+	require.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }

@@ -45,6 +45,11 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 			t.Run(operation+"/"+failure, func(t *testing.T) {
 				t.Parallel()
 				cluster, objects := rollingLifecycleObjects(completing)
+				if completing {
+					completedAt := metav1.Now()
+					cluster.Status.Upgrade.CompletedAt = &completedAt
+					cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
+				}
 				cluster.Namespace = operation + "-" + failure
 				for _, obj := range objects {
 					obj.SetNamespace(cluster.Namespace)
@@ -108,7 +113,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 				metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 				var err error
 				if completing {
-					_, err = manager.finalizeConvergedUpgrade(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+					_, err = manager.finishPublishedUpgrade(t.Context(), logr.Discard(), cluster, metrics, "rolling")
 				} else {
 					err = manager.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, metrics, "rolling")
 				}
@@ -148,7 +153,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 					require.Equal(t, "2.6.1", stored.Status.Upgrade.FromVersion)
 					require.Equal(t, "2.6.2", stored.Status.Upgrade.TargetVersion)
 				}
-				require.Equal(t, "2.6.1", stored.Status.CurrentVersion, "the status controller owns the observed version")
+				require.Equal(t, cluster.Status.CurrentVersion, stored.Status.CurrentVersion, "the status controller owns the observed version")
 			})
 		}
 	}

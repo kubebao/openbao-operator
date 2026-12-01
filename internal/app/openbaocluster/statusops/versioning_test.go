@@ -153,6 +153,24 @@ func TestReconcileCurrentVersion_AdvancesAfterRollingUpgradeFinalization(t *test
 	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }
 
+func TestReconcileCurrentVersion_PublishesCompletedRollingUpgrade(t *testing.T) {
+	completedAt := metav1.Now()
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.3"},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			Initialized:    true,
+			CurrentVersion: "2.6.1",
+			Upgrade: &openbaov1alpha1.UpgradeProgress{
+				FromVersion: "2.6.1", TargetVersion: "2.6.2", CompletedAt: &completedAt,
+			},
+		},
+	}
+	progress := cluster.Status.Upgrade.DeepCopy()
+	ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{RollingUpgradeInProgress: true}, "")
+	assert.Equal(t, "2.6.2", cluster.Status.CurrentVersion)
+	assert.Equal(t, progress, cluster.Status.Upgrade)
+}
+
 func TestReconcileCurrentVersion_FallsBackToSpecVersionAfterInitialization(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
