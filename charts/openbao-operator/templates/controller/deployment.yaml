@@ -55,7 +55,6 @@ spec:
             {{- else }}
             - --metrics-bind-address=0
             {{- end }}
-            - --platform={{ .Values.platform }}
             {{- if .Values.controller.apiMigrationHold }}
             - --api-migration-hold=true
             {{- end }}
@@ -96,6 +95,16 @@ spec:
               value: {{ .Values.tenancy.namespacePodSecurityLabels.mode | quote }}
             - name: OPERATOR_VERSION
               value: {{ include "openbao-operator.operatorVersion" . | quote }}
+            {{- $platformFromExtraEnv := false }}
+            {{- range .Values.controller.extraEnv }}
+            {{- if eq .name "OPERATOR_PLATFORM" }}
+            {{- $platformFromExtraEnv = true }}
+            {{- end }}
+            {{- end }}
+            {{- if not $platformFromExtraEnv }}
+            - name: OPERATOR_PLATFORM
+              value: {{ .Values.platform | quote }}
+            {{- end }}
             {{- if and .Values.helperImages .Values.helperImages.init }}
             - name: OPERATOR_INIT_IMAGE
               value: {{ .Values.helperImages.init | quote }}
