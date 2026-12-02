@@ -1,0 +1,66 @@
+# E2E suite notes
+
+The contributor guide explains how to run E2E tests and register scenarios:
+<https://docs.kubebao.org/contribute/testing/>. This file records suite-specific details that matter when you change
+or debug a particular suite. Network qualification is described in [networking.md](networking.md), and cross-cluster
+restore in [restore-cross-cluster.md](restore-cross-cluster.md).
+
+## Upgrade version sequences
+
+The consecutive rolling and idle strategy-switch scenarios perform two upgrades. `E2E_UPGRADE_SEQUENCE` selects their
+initial, intermediate, and final OpenBao versions, for example `2.6.4,2.7.0,2.7.2`. It must contain exactly three
+increasing versions without build metadata, which the tests use as image tags. The default is
+`DefaultSequence` in `test/e2e/upgradeversions/versions.go`; the release gate adds rows ending at the current 2.7 target
+(see `suites.yaml`).
+
+The first strategy-switch step uses BlueGreen and the second RollingUpdate. Both strategies reject a pre-2.6 to 2.6 or
+newer crossing, and the planner rejects such sequences before execution. The `upgrade-protocol-boundary` scenario
+verifies that rejection separately. The sequence is independent of `E2E_UPGRADE_FROM_VERSION`,
+`E2E_UPGRADE_TO_VERSION`, and the blue-green overrides.
+
+The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
+namespace and, where it takes snapshots, its own RustFS namespace. Operation-lock scenarios stay `Serial, Ordered`
+because they pause the shared controller. Gateway API scenarios use a separate serial suite because they install
+shared CRDs and GatewayClasses.
+
+## Controller JWT
+
+`make test-controller-jwt-openbao` runs an EnvTest API server and two disposable OpenBao containers. It checks
+Pod-bound token issuance, the controller ServiceAccount boundary, mode migration, and rejected cross-target and shared
+JWT replay with inline and standard authentication. Set `OPENBAO_JWT_TEST_IMAGE` to test another OpenBao image.
+
+The `controller-jwt` E2E scenario runs the deployed controller against self-initialized OpenBao. It waits past the
+ten-minute token lifetime, requires OpenBao to reject the expired credential within 90 seconds, and checks that
+Autopilot and policy repair continue with fresh tokens from the same controller process. Allow about 35 minutes:
+
+```sh
+make test-e2e-ci E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true
+```
+
+The operator-upgrade harness (`make test-e2e-operator-upgrade`) covers migrating an existing Shared cluster to Target
+with a fixture administrator role, while preserving cluster and PVC UIDs.
+
+## Restore suites
+
+The `backup-restore` lane covers storage-provider backup and restore. The `restore-tests` lane covers managed targets,
+scheduled restore tests, and cleanup after the full confirmation timeout. They run in separate clusters.
+
+`restore-minimal` has two independently owned fixture groups, so it can run with `E2E_PARALLEL_NODES=2`. Each group
+owns its source and destination namespaces, Transit service, storage emulator, and credentials. The emulator runs as
+root in its own namespace so the source and destination keep restricted Pod Security. Run `make test-e2e-support` to
+check fixture ownership without a cluster.
+
+`E2E_RESTORE_OPENBAO_VERSION` selects the OpenBao version for fresh-restore source and target fixtures. The Transit
+seal service keeps its own pinned version. The daily Restore Compatibility workflow runs these scenarios against the
+2.7.0 minimum and the latest stable upstream release.
+
+With `make test-e2e-existing` on an isolated cluster, set `E2E_OPENBAO_VERSION` and `E2E_OPENBAO_IMAGE`, and set the
+API-server egress addresses through `E2E_API_SERVER_CIDR` and `E2E_API_SERVER_ENDPOINT_IPS`.
+
+## Performance scenarios
+
+Inspect the scenario artifacts before changing a performance baseline. Warmup errors still fail the summary, and a
+scenario without measured samples cannot pass. The rolling-upgrade scenario writes an `availabilityProbes` JSONL
+artifact with each probe's status and, for failures, Pod readiness and EndpointSlice state; the zero-failure
+availability gate stays in effect. The restore scenario's `restore_total_seconds` runs from the request to recovery
+release and does not confirm that the snapshot was applied.

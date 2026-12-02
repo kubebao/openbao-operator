@@ -36,3 +36,14 @@ operator-owned namespaced API-server entity policy. Test fixtures opt in through
 Network qualification gives the provisioner a 500m CPU limit and 256 MiB memory limit for cache warmup. Production
 resource configuration remains independent of this test fixture. These tests do not qualify cloud load balancers,
 other CNI implementations, ACME issuance over IPv6, or every storage driver.
+
+## Cilium lab configuration
+
+`hack/ci/create-network-kind.sh` creates an isolated Docker network and a three-node Kind cluster. The `ipv4`, `ipv6`,
+`dual-ipv4`, and `dual-ipv6` profiles use VXLAN from the initial Cilium installation, with BPF masquerading and
+remote-node masquerading so Pods can reach the node-hosted Kubernetes API. Setup waits for node readiness and the
+CoreDNS rollout before tests start.
+
+These labs do not qualify native routing, which needs the underlying network to forward Pod-CIDR traffic. Docker
+bridge and host firewall settings can block that forwarding even when nodes are Ready. Do not change shared host
+networking to make a lab pass. Cilium 1.20.3 classifies IPv6 BPF masquerading as beta.
