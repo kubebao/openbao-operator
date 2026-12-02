@@ -13,8 +13,8 @@ OpenBao Operator starts with one responsibility: operate OpenBao safely on Kuber
 that lifecycle contract instead of bypassing it.
 
 {{< callout type="note" title="Direction, not a release commitment" >}}
-The roadmap does not commit to dates, final scope, or delivery order. The 0.5.x API contains only the core
-`openbao.org` resources; planned modules are not part of the current operator contract.
+The roadmap does not commit to dates, final scope, or delivery order. The current API contains only the core
+`kubebao.org` resources; planned modules are not part of the current operator contract.
 {{< /callout >}}
 
 ## Capability map

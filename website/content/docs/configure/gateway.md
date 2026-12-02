@@ -15,7 +15,7 @@ verifiedBy:
 ---
 
 Use this page after choosing Gateway API as the [external entry path](../expose/). The cluster must serve Gateway API
-`v1` resources used by the operator. OpenBao Operator 0.5.x is built against Gateway API v1.6.1.
+`v1` resources used by the operator. The operator is built against Gateway API v1.7.0.
 
 ## Choose the route mode
 

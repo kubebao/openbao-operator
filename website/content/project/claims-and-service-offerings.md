@@ -11,7 +11,7 @@ verifiedBy:
 Claims and Service Offerings are a proposed optional module for requesting an OpenBao service without exposing the
 entire `OpenBaoCluster` workload specification to every tenant.
 
-{{< callout type="warning" title="Not available in 0.5.x" >}}
+{{< callout type="warning" title="Not available in the current release" >}}
 The current repository API and CRDs do not contain `OpenBaoClusterClaim`, `OpenBaoServiceOffering`, or the proposed
 `claims.kubebao.org` API group. This page is a design boundary, not usage documentation.
 {{< /callout >}}

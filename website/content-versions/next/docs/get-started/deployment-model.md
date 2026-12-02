@@ -46,7 +46,7 @@ non-static unseal, enabled self-init, and at least three replicas. Self-init als
 | Kustomize overlay | Namespace, identity, or single-tenant wiring must be customized together | Rendered ServiceAccounts, RoleBindings, admission variables, and environment |
 | Source deployment | Local development or contribution only | Built image, generated resources, and development namespace |
 
-Use Helm multi-tenant mode for the core guide. The 0.5.x chart also supports the dedicated single-tenant path: it
+Use Helm multi-tenant mode for the core guide. The chart also supports the dedicated single-tenant path: it
 sets `WATCH_NAMESPACE` from `tenancy.targetNamespace` and renders the matching target RoleBinding without a
 Provisioner.
 

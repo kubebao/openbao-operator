@@ -23,23 +23,7 @@ Review these limits before you design an upgrade, recovery, storage, or lifecycl
 | etcd encryption | The operator cannot prove that the Kubernetes API server encrypts Secret data at rest | Verify etcd encryption with the cluster platform owner |
 | Helm CRD lifecycle | Helm does not upgrade or delete installed CRDs automatically | Apply the target release's `crds.yaml` before the chart upgrade |
 | Audit file storage | The audit PVC is a collector handoff and replay buffer, not an archive or collector | Ship records to retention-controlled storage and manage rotation there |
-| OpenBao 2.6 BlueGreen transition | Pre-2.6 and 2.6-or-newer peers cannot use the mixed-version Autopilot path | Switch an idle, healthy cluster to `RollingUpdate`, wait for acceptance, then upgrade |
-
-## Switch the 2.6 upgrade strategy
-
-Use this exception only while the cluster is healthy and no upgrade, backup, or restore owns the operation lock.
-
-```bash
-kubectl -n <namespace> patch openbaocluster <name> \
-  --type merge \
-  -p '{"spec":{"upgrade":{"strategy":"RollingUpdate"}}}'
-
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
-```
-
-Continue only after the command prints `RollingUpdate`. Fresh OpenBao 2.6 clusters and the validated rolling path do
-not require this transition.
+| OpenBao 2.6 crossing | Pre-2.6 voters cannot forward requests to a 2.6 or newer leader, so the operator rejects `RollingUpdate` and `BlueGreen` upgrades across this boundary | Keep the current server version until a compatible upgrade path is qualified; see [Upgrade a cluster](../../operate/upgrades/#choose-the-strategy) |
 
 {{< callout type="warning" title="DeleteAll is not an object-storage eraser" >}}
 Inventory the backup prefix before deleting a cluster. Snapshot objects can outlive the Kubernetes resource and its
