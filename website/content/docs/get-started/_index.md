@@ -1,7 +1,6 @@
 ---
 title: Get started
 description: Choose a deployment model, install OpenBao Operator, onboard a namespace, and create the first cluster.
-eyebrow: Get started
 weight: 1
 hideChildren: true
 verifiedBy:
@@ -31,9 +30,9 @@ runtime images and configure registry credentials before installing the operator
 
 | Outcome | Use this route | Exit condition |
 | --- | --- | --- |
-| Evaluate the operator | [Install the pinned 0.7.0 release](install/) in multi-tenant mode and create a disposable `Development` cluster | The tenant handoff exists and the cluster reports `Available=True` |
+| Evaluate the operator | [Install the validated edge build](install/) in multi-tenant mode and create a disposable `Development` cluster | The tenant handoff exists and the cluster reports `Available=True` |
 | Prepare production | [Choose the deployment model](deployment-model/), then use stable documentation and a pinned release | Human access, external trust, storage, backup, restore, monitoring, and upgrade ownership are tested |
-| Operate one dedicated namespace | [Render the single-tenant contract](single-tenant/) with the pinned chart or maintained Kustomize overlay | Watched namespace, target RoleBinding, controller identity, and namespace all match |
+| Operate one dedicated namespace | [Install the operator](install/) with `tenancy.mode=single` | Watched namespace, target RoleBinding, controller identity, and namespace all match |
 
 {{< callout type="warning" title="The executable quickstart is for evaluation" >}}
 The quickstart uses the `Development` profile, operator-managed TLS, and static auto-unseal. These choices store
@@ -47,25 +46,25 @@ installation ownership.
 
 For multi-tenant evaluation:
 
-1. [Install the pinned 0.7.0 release](install/) and verify the controller, Provisioner, CRDs, policies, and identities.
+1. [Install the validated edge build](install/) and verify the controller, Provisioner, CRDs, policies, and identities.
 2. [Onboard a namespace](onboard-namespace/) through `OpenBaoTenant` and verify the tenant RoleBinding.
 3. [Create the first cluster](create-cluster/).
 4. [Prepare for production operations](prepare-day-2/).
 
 For one dedicated namespace:
 
-1. [Render the single-tenant contract](single-tenant/) and verify the watched namespace and controller identity.
+1. [Install the operator](install/) with `tenancy.mode=single` and verify the watched namespace.
 2. Skip `OpenBaoTenant`; the Provisioner is not part of this model.
 3. [Create the first cluster](create-cluster/) in the watched namespace.
 4. [Prepare for production operations](prepare-day-2/).
 
 ## Review supporting decisions
 
-- [Single-tenant mode](single-tenant/) explains the controller-only Helm and Kustomize paths and their namespace
-  contract.
-- [Operator authentication](operator-authentication/) maps ServiceAccounts, projected JWTs, OpenBao roles, and human
+- [Customize the installation](../configure/installation/) covers single-tenant mode, custom names and namespaces,
+  Pod Security label ownership, and the platform.
+- [Operator authentication](../configure/operator-authentication/) maps ServiceAccounts, projected JWTs, OpenBao roles, and human
   bootstrap access.
-- [Operator authorization](operator-authorization/) records the distinct controller, backup, restore, and upgrade
+- [Operator authorization](../configure/operator-authorization/) records the distinct controller, backup, restore, and upgrade
   policies.
 - [Compatibility](../reference/compatibility/) separates chart constraints from the versions exercised by current CI.
 

@@ -1,7 +1,6 @@
 ---
 title: Migrate a kubectl or Kustomize installation
 description: Move a directly applied 0.6.3 operator through manual manifest checkpoints.
-eyebrow: Operate · API group migration
 weight: 20
 verifiedBy:
   - cmd/api-migration/config.go

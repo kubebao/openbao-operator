@@ -1,7 +1,6 @@
 ---
 title: Security
 description: Review OpenBao Operator trust boundaries, security profiles, admission controls, workload posture, and tenant isolation.
-eyebrow: Security
 weight: 4
 hideChildren: true
 verifiedBy:
@@ -35,7 +34,7 @@ for the enforced contract.
 
 Creating a cluster does not automatically authorize every high-impact field. Delegated Kubernetes permissions protect
 publication, custom images, trust roots, cloud identity references, restore controls, and other dangerous choices. See
-[operator authorization](../get-started/operator-authorization/) for the grant procedure.
+[operator authorization](../configure/operator-authorization/) for the grant procedure.
 
 ## Workload and tenant boundaries
 

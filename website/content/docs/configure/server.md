@@ -1,8 +1,7 @@
 ---
 title: Configure the server runtime
 description: Tune OpenBao server settings, audit devices, plugins, and Raft Autopilot after the baseline works.
-eyebrow: Configure · Advanced
-weight: 5
+weight: 8
 verifiedBy:
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml

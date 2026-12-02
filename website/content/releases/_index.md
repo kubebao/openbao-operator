@@ -1,7 +1,6 @@
 ---
 title: Releases
 description: Stable release highlights and the historical record for OpenBao Operator.
-eyebrow: Release archive
 weight: 8
 hideChildren: true
 ---

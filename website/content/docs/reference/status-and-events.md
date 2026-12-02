@@ -1,7 +1,6 @@
 ---
 title: Status and events
 description: Condition types, phases, Kubernetes Events, and audit-log signals exposed by the operator.
-eyebrow: Reference
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
@@ -116,7 +115,7 @@ the security profile. Policy failures also contribute to `Degraded`.
 | `policyReconciliation.lastError` | Policy failure, independent of `status.workload.lastError` |
 | `policyRevision` | Last completely verified runtime bundle; informational and not an operation gate |
 
-Failed policy reads preserve previous observations. See [operation gating](../../architecture/operations/#check-policy-readiness-per-operation)
+Failed policy reads preserve previous observations. See [operation gating](/contribute/architecture/operations/#check-policy-readiness-per-operation)
 for how backup and upgrade use them, and [policy enrollment](../../operate/operator-policies/) for administrator actions.
 
 ## OpenBaoRestore status

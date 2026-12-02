@@ -1,12 +1,13 @@
 ---
 title: Follow project standards
-description: Apply the repository rules for Go, controllers, errors, security, documentation, commits, and generated artifacts.
-eyebrow: Contribute
+description: Apply the repository rules for Go, controllers, errors, security, generated artifacts, and pull requests.
 weight: 2
 verifiedBy:
   - .ast-grep/policy/architecture-boundaries.yml
   - Makefile
   - mk/development.mk
+  - .github/workflows/pr-standards.yml
+  - .github/pull_request_template.md
 ---
 
 Keep changes typed, level-triggered, reviewable, and aligned with the repository's enforced package boundaries. Prefer a direct implementation over a speculative abstraction.
@@ -58,17 +59,24 @@ Never edit generated output by hand.
 | Architecture boundary policy | `make generate-ast-rules` |
 | Configuration renderer behavior | `make test-update-golden` |
 
-Review every regenerated diff and commit source and output together.
+Review every regenerated diff and commit source and output together. `make verify-generated` fails when generated
+output is out of date.
 
-## Write task-oriented documentation
+## Update the documentation
 
-Lead with the operator's decision or action. Use sentence-case headings, imperative steps, consistent product names, concise explanations, and concrete verification. Choose a page contract—landing, task, concept, runbook, or reference—and keep structural components to those that improve scanning.
+Follow [`website/EDITORIAL.md`](https://github.com/kubebao/openbao-operator/blob/main/website/EDITORIAL.md) for
+structure, style, and version lines. Run `make docs-serve` to preview the site and `make docs-build` to validate it.
 
-The repository-owned Hugo build is canonical. Use the existing shortcodes only when their semantics improve the task;
-do not introduce a package-manager-backed documentation component layer.
+## Open a pull request
 
-## Use conventional commits
+Pull requests are squash-merged, so the pull-request title becomes the commit on the target branch and the
+release-please changelog entry. CI checks that:
 
-Use `<type>(<scope>): <description>` for commit subjects and pull-request titles. Common types include `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`, and `revert`. Mark breaking changes with `!` or a `BREAKING CHANGE:` footer.
+- the title uses `<type>(<scope>): <description>`, with one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`,
+  `test`, `build`, `ci`, `chore`, or `revert`, and `!` for a breaking change;
+- the description keeps every section of the pull-request template and checks at least one box.
+
+Individual commit subjects are not checked. Report security issues privately as described in
+[`SECURITY.md`](https://github.com/kubebao/openbao-operator/blob/main/SECURITY.md), not in a pull request.
 
 Continue with [testing]({{< relref "/contribute/testing.md" >}}) and [CI]({{< relref "/contribute/ci.md" >}}).

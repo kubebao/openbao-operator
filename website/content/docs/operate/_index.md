@@ -1,7 +1,6 @@
 ---
 title: Operate OpenBao
 description: Back up, upgrade, maintain, troubleshoot, recover, and restore an OpenBao cluster.
-eyebrow: Day 2 operations
 weight: 3
 hideChildren: true
 verifiedBy:
@@ -19,20 +18,37 @@ restore path, an upgrade policy, monitored conditions, and named owners for main
 
 ## Choose a task
 
+Start with [Review production readiness](production-readiness/) before a cluster serves production traffic.
+
+### Routine operations
+
 | Goal | Start here |
 | --- | --- |
-| Establish the production operating baseline | [Review production readiness](production-readiness/) |
 | Create and retain Raft snapshots | [Back up a cluster](backups/) |
-| Change the OpenBao version | [Upgrade a cluster](upgrades/) |
-| Move a 0.6 installation to the kubebao.org API group | [Migrate to the kubebao.org API group](api-group-migration/) |
-| Repair approved built-in policies | [Reconcile operator policies](operator-policies/) |
-| Drain, scale, restart, or pause a cluster | [Run planned maintenance](maintenance/) |
-| Find the cause of a degraded service | [Troubleshoot a cluster](troubleshoot/) |
-| Delete a cluster intentionally | [Decommission a cluster](decommission/) |
-| Repair a sealed cluster | [Recover a sealed cluster](recover-sealed/) |
-| Repair leadership or quorum | [Recover from no leader](recover-no-leader/) |
-| Continue after a failed blue-green rollback | [Recover a failed rollback](recover-failed-rollback/) |
 | Reintroduce state from a snapshot | [Restore a snapshot](restore/) |
+| Change the OpenBao version | [Upgrade a cluster](upgrades/) |
+| Change the operator version | [Upgrade the operator](upgrade-operator/) |
+| Drain, scale, restart, or pause a cluster | [Run planned maintenance](maintenance/) |
+| Repair approved built-in policies | [Reconcile operator policies](operator-policies/) |
+| Delete a cluster intentionally | [Decommission a cluster](decommission/) |
+
+### Migrations
+
+| Goal | Start here |
+| --- | --- |
+| Move a 0.6 installation to the kubebao.org API group | [Migrate to the kubebao.org API group](api-group-migration/) |
+| Replace the shared controller credential on an existing cluster | [Migrate controller JWT authentication](controller-jwt-migration/) |
+| Prepare seal and application plugins for OpenBao 2.7 | [Upgrade OpenBao to 2.7](openbao-270/) |
+
+### Incidents and recovery
+
+| Goal | Start here |
+| --- | --- |
+| Find the cause of a degraded service | [Troubleshoot a cluster](troubleshoot/) |
+| Repair leadership or quorum | [Recover from no leader](recover-no-leader/) |
+| Repair a sealed cluster | [Recover a sealed cluster](recover-sealed/) |
+| Continue after a failed blue-green rollback | [Recover a failed rollback](recover-failed-rollback/) |
+| Finish a restore that ended `Unknown` | [Recover an uncertain restore](restore/recover-uncertain/) |
 
 ## Start every incident with status
 

@@ -17,19 +17,16 @@ weight = 1
 [versions."0.6.x"]
 weight = 2
 
-[versions."0.5.x"]
+[versions.next]
 weight = 3
 
-[versions."0.4.x"]
-weight = 4
-
-[versions.next]
-weight = 5
-
+# The checked-out content tree is `next`. A stable line is either a frozen snapshot
+# under snapshots/, or extracted from its pinned ref into release-lines/ by
+# scripts/fetch-release-lines.sh. Project, release, and contributor pages track
+# main and render once, unprefixed.
 [[module.mounts]]
-source = "content"
+source = "snapshots/0.7.x"
 target = "content"
-files = ["_index.md", "docs/**"]
 [module.mounts.sites.matrix]
 versions = ["0.7.x"]
 
@@ -41,28 +38,25 @@ files = ["project/**", "releases/**", "contribute/**"]
 versions = ["0.7.x"]
 
 [[module.mounts]]
-source = "content-versions/0.6.x"
+source = "snapshots/0.6.x"
 target = "content"
 [module.mounts.sites.matrix]
 versions = ["0.6.x"]
 
 [[module.mounts]]
-source = "content-versions/0.5.x"
+source = "content"
 target = "content"
-[module.mounts.sites.matrix]
-versions = ["0.5.x"]
-
-[[module.mounts]]
-source = "content-versions/0.4.x"
-target = "content"
-[module.mounts.sites.matrix]
-versions = ["0.4.x"]
-
-[[module.mounts]]
-source = "content-versions/next"
-target = "content"
+files = ["_index.md", "docs/**"]
 [module.mounts.sites.matrix]
 versions = ["next"]
+
+[[module.mounts]]
+source = "data"
+target = "data"
+
+[[module.mounts]]
+source = "release-lines/data"
+target = "data"
 
 [outputs]
 home = ["HTML", "JSON"]

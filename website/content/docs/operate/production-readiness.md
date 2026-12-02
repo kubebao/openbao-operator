@@ -1,7 +1,6 @@
 ---
 title: Review production readiness
 description: Establish the security, durability, observability, and recovery controls required before serving production traffic.
-eyebrow: Operate · Readiness
 weight: 1
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go

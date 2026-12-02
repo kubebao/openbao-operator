@@ -1,3 +1,4 @@
+{{- $primary := partial "line-navigation.html" . -}}
 <aside class="sidebar" id="site-sidebar" data-sidebar>
   {{- $defaultSite := hugo.Sites.Default -}}
   <div class="sidebar-head">
@@ -11,7 +12,7 @@
     </div>
   </div>
   <nav aria-label="Documentation">
-    {{ range hugo.Data.navigation.primary }}
+    {{ range $primary }}
       {{- $group := . -}}
       {{- with $.Site.GetPage (printf "/%s" .url) -}}
       {{- $targetURL := .RelPermalink -}}

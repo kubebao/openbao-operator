@@ -1,0 +1,117 @@
+---
+title: Compatibility
+description: Validated Kubernetes and OpenBao versions, focused qualification, and the production upgrade stance.
+weight: 1
+verifiedBy:
+  - test/e2e/suites.yaml
+  - test/e2e/e2e_versions.go
+  - test/e2e/Upgrade_Strategies_test.go
+  - test/e2e/backup_restore_test.go
+  - internal/service/upgrade/bluegreen/version_compatibility.go
+---
+
+The operator and Helm chart require Kubernetes 1.34 or newer. The tables describe configured validation targets
+and focused checks. Inspect the matching release's `provenance-index.json` for its source tag, artifact digests,
+and publisher identities. The release PR checks record candidate qualification. The
+[release lifecycle](../release-lifecycle/#stable-release-gates) defines the gates required before publication.
+
+Release qualification and focused checks retain their stated scope. They do not qualify every cloud authentication
+method, distribution, seal, storage driver, or topology.
+
+## Kubernetes versions
+
+| Version | Validation | Support posture |
+| --- | --- | --- |
+| 1.36.x | Configured pull request, nightly, release, Helm, and upgrade coverage | Primary validation target |
+| 1.35.x | Configured daily smoke, alternating weekly full coverage, and release coverage | Compatibility target |
+| 1.34.x | Configured daily smoke, alternating weekly full coverage, and release coverage | Compatibility target |
+| OpenShift | Manifest, Helm, admission, and focused platform coverage | Validate on the target cluster |
+
+## OpenBao versions
+
+| Version | Validation | Production note |
+| --- | --- | --- |
+| 2.7.3 | Focused standalone policy, hybrid TLS, snapshot restore, and follower-restart checks | Kubernetes rollout and migration qualification remains separate |
+| 2.7.2 | Configuration-compatibility target; CI container checks and focused local lifecycle, rolling-upgrade, and fresh-target restore qualification | Validate the exact production combination in staging |
+| Earlier 2.7.x | Qualified for earlier operator releases | Use the latest qualified security patch |
+| 2.6.6 | Focused standalone policy-reconciliation checks | Kubernetes rollout and migration qualification remains separate |
+| 2.6.5 | Default CI, nightly, and release target; focused local lifecycle, rolling-upgrade, backup, and recovery qualification | Validate the exact production combination in staging |
+| Earlier 2.6.x | Qualified for earlier operator releases or not individually release-gated | Use the latest qualified security patch |
+| 2.5.x | Historical source coverage; outside the default config gate | Do not cross to 2.6 or newer until a compatible upgrade path is qualified |
+| 2.4.x | Outside the default config gate | Do not cross to 2.6 or newer until a compatible upgrade path is qualified |
+| 2.3.x | Not validated | Out of support scope |
+
+The configuration compatibility gate checks OpenBao 2.6.5 as a migration target and 2.7.2 as the current release.
+Before you upgrade a cluster from 2.6 to 2.7, prepare external plugins with the
+[OpenBao 2.7 migration](../../operate/openbao-270/). From 2.6.5 and 2.7.2, SSH identity-template substitutions reject
+wildcard characters by default; review the upstream release notes for
+[2.6.5](https://github.com/openbao/openbao/releases/tag/v2.6.5) and
+[2.7.2](https://github.com/openbao/openbao/releases/tag/v2.7.2) before upgrading.
+
+These labels describe operator validation. The [upstream support policy](https://openbao.org/community/policies/support/)
+provides best-effort support centered on the latest release and does not promise a two-minor maintenance window.
+
+{{< callout type="warning" title="OpenBao 2.6 mixed-version limitation" >}}
+OpenBao 2.6 changed its internal request-forwarding gRPC service name. Reproduction with 2.5.5 and 2.6.5 shows that
+older voters cannot forward requests to an upgraded leader. The newer client's fallback does not provide the legacy
+server endpoint that older clients need. Neither RollingUpdate nor BlueGreen provides a qualified crossing from
+pre-2.6 servers to 2.6 or newer. Keep the current server version until a compatible upgrade path is qualified.
+See the [upgrade limitation](../../operate/upgrades/#choose-the-strategy). This does not establish datastore downgrade
+compatibility or qualify a cross-version snapshot restore.
+{{< /callout >}}
+
+## Restore version support
+
+Fresh-target restore templates and scheduled restore-test templates accept stable OpenBao releases from 2.7.0
+onward, including later minor and major releases. Admission does not require each release to appear in a version allowlist. Prereleases and
+versions below 2.7.0 are rejected. Each target must run the exact source version recorded with its snapshot.
+Versions with build metadata require an explicit matching image because `+` is not valid in an image tag.
+
+The validation table records tested combinations; accepting a version does not establish that every provider,
+plugin, or future release works with the current operator. The daily Restore Compatibility workflow is configured
+to test 2.7.0 and the latest stable upstream release with scheduled restores, retained recovery, authentication,
+fixture data reads, and target restart. Its results apply to the versions and operator commit recorded in each run.
+Known incompatibilities require a documented exclusion and a regression test before adding a version-specific block.
+
+Runtime checks verify bootstrap, unseal, cluster identity, version, and healthy leadership. The snapshot digest is
+compared with a known value only when `source.expectedDigest` is supplied; scheduled tests supply it from backup
+metadata. Scheduled restore tests do not authenticate as application users or read their secrets. The additional
+authentication and data checks belong to the CI fixture. A successful restore test establishes only its
+[documented checks](../../operate/restore/tests/).
+
+## Focused qualification
+
+These results retain their original scope. Cilium native routing remains unqualified; VXLAN coverage does not
+qualify native routing. Cloud identity, storage-driver, and network-topology changes require separate staging
+evidence. Qualification for earlier OpenBao patches is recorded in the
+[0.6.x compatibility reference](/0.6.x/docs/reference/compatibility/#earlier-focused-qualification).
+
+### OpenBao 2.6.6 and 2.7.3
+
+Focused checks at operator source [3338a9061](https://github.com/kubebao/openbao-operator/commit/3338a9061c46fd4a00f6b6becaf43327602bb372)
+pass policy authorization and repair against both versions. The 2.7.3 three-voter container fixture also passes
+hybrid TLS, Raft membership, snapshot save and restore, and follower restart. These checks use digest-pinned server
+images and do not qualify Kubernetes rolling upgrades, API-group migration, or external provider combinations on
+those patches. The default validation targets remain 2.6.5 and 2.7.2.
+
+### OpenBao 2.6.5 and 2.7.2
+
+Kind qualification uses Kubernetes 1.36.1 on Linux ARM64 in a single-node cluster with the CSI hostpath storage
+fixture. Both versions pass fresh initialization.
+Rolling upgrades pass from 2.6.4 to 2.6.5 and from 2.7.1 to 2.7.2 with three voters, one read replica, and retained data.
+Separate container and Envtest checks pass policy reconciliation and controller JWT isolation on both versions.
+The 2.7.2 hybrid PQ TLS container check also covers Raft membership, snapshot restore, and follower restart.
+
+On 2.6.5, S3 backup and existing-target recovery pass with RustFS. Recovery checks administrator acknowledgement,
+managed voter and read-replica replacement, and KV access. The existing-target restore keeps an unconfirmed
+application outcome after recovery.
+
+On 2.7.2, fresh-target restore tests pass with static and Transit seals. They cover scheduled disposable restores,
+reader account reuse, cleanup, and retained-target handoff. Each fresh target has one voter.
+
+The SoftHSM fixture builds on 2.6.5. PKCS#11 and KMIP lifecycle qualification remains listed under 2.6.4.
+These local checks cover the stated Kubernetes version, architecture, storage fixture, and upgrade pairs.
+
+## Production upgrade rule
+
+Validate the exact Kubernetes distribution, OpenBao version, unseal mechanism, storage, networking, and upgrade strategy in staging before changing production—even when both versions appear in the validated matrix.

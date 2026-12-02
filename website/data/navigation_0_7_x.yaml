@@ -1,0 +1,203 @@
+primary:
+  - title: Get started
+    description: Choose a model, install the operator, and create the first cluster.
+    url: docs/get-started/
+    items:
+      - title: Overview
+        url: docs/get-started/
+      - title: Choose a deployment model
+        url: docs/get-started/deployment-model/
+      - title: Install the operator
+        url: docs/get-started/install/
+      - title: Onboard a namespace
+        url: docs/get-started/onboard-namespace/
+      - title: Create an evaluation cluster
+        url: docs/get-started/create-cluster/
+      - title: Prepare for production operations
+        url: docs/get-started/prepare-day-2/
+  - title: Configure
+    description: Set the security, identity, storage, network, and trust baseline.
+    url: docs/configure/
+    items:
+      - title: Overview
+        url: docs/configure/
+      - title: Choose a security profile
+        url: docs/configure/security-profile/
+      - title: Initialize the cluster
+        url: docs/configure/initialize/
+      - title: Customize the installation
+        url: docs/configure/installation/
+      - title: Operator authentication
+        url: docs/configure/operator-authentication/
+      - title: Operator authorization
+        url: docs/configure/operator-authorization/
+      - title: Configure unseal
+        url: docs/configure/unseal/
+      - title: Configure storage
+        url: docs/configure/storage/
+      - title: Configure the server runtime
+        url: docs/configure/server/
+      - title: Expose OpenBao
+        url: docs/configure/expose/
+        items:
+          - title: Use Gateway API
+            url: docs/configure/gateway/
+      - title: Configure network policy
+        url: docs/configure/network/
+      - title: Monitor OpenBao
+        url: docs/configure/monitor/
+      - title: Configure read replicas
+        url: docs/configure/read-replicas/
+      - title: Use private registries
+        url: docs/configure/air-gapped/
+  - title: Operate
+    description: Run routine changes, migrate between releases, and recover from incidents.
+    url: docs/operate/
+    items:
+      - title: Operations overview
+        url: docs/operate/
+      - title: Review production readiness
+        url: docs/operate/production-readiness/
+      - title: Routine operations
+        items:
+          - title: Back up a cluster
+            url: docs/operate/backups/
+          - title: Restore a snapshot
+            url: docs/operate/restore/
+            items:
+              - title: Restore into a new cluster
+                url: docs/operate/restore/new-cluster/
+              - title: Restore a snapshot manually
+                url: docs/operate/restore/manual/
+              - title: Prepare a recovery namespace
+                url: docs/operate/restore/prepare-namespace/
+              - title: Schedule restore tests
+                url: docs/operate/restore/tests/
+              - title: Restore authentication
+                url: docs/operate/restore/authentication/
+          - title: Upgrade a cluster
+            url: docs/operate/upgrades/
+          - title: Upgrade the operator
+            url: docs/operate/upgrade-operator/
+          - title: Run planned maintenance
+            url: docs/operate/maintenance/
+          - title: Reconcile approved operator policies
+            url: docs/operate/operator-policies/
+          - title: Decommission a cluster
+            url: docs/operate/decommission/
+      - title: Migrations
+        items:
+          - title: Migrate to the kubebao.org API group
+            url: docs/operate/api-group-migration/
+            items:
+              - title: Helm CLI
+                url: docs/operate/api-group-migration/helm/
+              - title: kubectl or Kustomize
+                url: docs/operate/api-group-migration/kubectl/
+              - title: Flux HelmRelease
+                url: docs/operate/api-group-migration/flux-helmrelease/
+              - title: Flux Kustomization
+                url: docs/operate/api-group-migration/flux-kustomization/
+              - title: Argo CD
+                url: docs/operate/api-group-migration/argocd/
+          - title: Migrate controller JWT authentication
+            url: docs/operate/controller-jwt-migration/
+          - title: Upgrade OpenBao to 2.7
+            url: docs/operate/openbao-270/
+      - title: Incidents and recovery
+        items:
+          - title: Troubleshoot a cluster
+            url: docs/operate/troubleshoot/
+          - title: Recover from no leader
+            url: docs/operate/recover-no-leader/
+          - title: Recover a sealed cluster
+            url: docs/operate/recover-sealed/
+          - title: Recover a failed rollback
+            url: docs/operate/recover-failed-rollback/
+          - title: Recover an uncertain restore
+            url: docs/operate/restore/recover-uncertain/
+  - title: Security
+    description: Review trust boundaries and production controls.
+    url: docs/security/
+    items:
+      - title: Security overview
+        url: docs/security/
+      - title: Threat model
+        url: docs/security/threat-model/
+      - title: Tenant boundaries
+        url: docs/security/tenant-boundaries/
+      - title: Secrets and credentials
+        url: docs/security/secrets/
+      - title: Cryptography policy
+        url: docs/security/cryptography/
+      - title: Admission guardrails
+        url: docs/security/admission/
+      - title: Workload security
+        url: docs/security/workload/
+      - title: Supply-chain verification
+        url: docs/security/supply-chain/
+  - title: Reference
+    description: Check compatibility, API, support, and observable contracts.
+    url: docs/reference/
+    items:
+      - title: Reference overview
+        url: docs/reference/
+      - title: Compatibility
+        url: docs/reference/compatibility/
+      - title: API reference
+        url: docs/reference/api/
+        items:
+          - title: OpenBaoCluster
+            url: docs/reference/api/openbaocluster/
+          - title: OpenBaoRestore
+            url: docs/reference/api/openbaorestore/
+          - title: OpenBaoTenant
+            url: docs/reference/api/openbaotenant/
+      - title: Status and events
+        url: docs/reference/status-and-events/
+      - title: Release and support lifecycle
+        url: docs/reference/release-lifecycle/
+      - title: Known limitations
+        url: docs/reference/known-limitations/
+secondary:
+  - title: Releases
+    url: releases/
+  - title: Project
+    url: project/
+    items:
+      - title: Project overview
+        url: project/
+      - title: Roadmap
+        url: project/roadmap/
+      - title: Claims and Service Offerings
+        url: project/claims-and-service-offerings/
+  - title: Contribute
+    url: contribute/
+    items:
+      - title: Contributor overview
+        url: contribute/
+      - title: Set up a workstation
+        url: contribute/setup/
+      - title: Project standards
+        url: contribute/standards/
+      - title: Architecture
+        url: contribute/architecture/
+        items:
+          - title: Invariants and boundaries
+            url: contribute/architecture/invariants-and-boundaries/
+          - title: Workload lifecycle
+            url: contribute/architecture/workload-lifecycle/
+          - title: Operations
+            url: contribute/architecture/operations/
+          - title: Tenant provisioning
+            url: contribute/architecture/provisioning/
+      - title: Testing
+        url: contribute/testing/
+      - title: CI
+        url: contribute/ci/
+      - title: Supply chain
+        url: contribute/supply-chain/
+      - title: Release management
+        url: contribute/release/
+      - title: Incident response
+        url: contribute/incident-response/

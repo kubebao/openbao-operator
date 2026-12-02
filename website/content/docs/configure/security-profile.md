@@ -1,7 +1,6 @@
 ---
 title: Choose a security profile
 description: Select Development for disposable evaluation or meet the enforced Hardened contract for production.
-eyebrow: Configure · Security
 weight: 1
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go

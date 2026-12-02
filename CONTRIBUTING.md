@@ -1,32 +1,13 @@
 # Contributing
 
-Thank you for your interest in contributing to the OpenBao Operator!
+Thank you for your interest in contributing to OpenBao Operator.
 
-## Getting Started
+The contributor guide is published at <https://docs.kubebao.org/contribute/> and lives in
+[`website/content/contribute/`](website/content/contribute/). Start with
+[setting up a workstation](website/content/contribute/setup.md), then read the
+[project standards](website/content/contribute/standards.md).
 
-Full documentation lives under `website/content/contribute/`. Start here:
+AI-assisted contributions are welcome. You remain responsible for the correctness, security, and testing of what you
+submit, and for understanding it. Project rules for AI tools are in [`.agents/rules/`](.agents/rules/).
 
-- [Contributing Overview](website/content/contribute/_index.md) — Submitting changes and contributor routes
-- [Getting Started](website/content/contribute/setup.md) — First-time and development setup
-- [Coding Standards](website/content/contribute/standards.md) — Code style and patterns
-- [Testing](website/content/contribute/testing.md) — Unit, integration, and E2E tests
-- [CI/CD](website/content/contribute/ci.md) — Pipeline overview
-
-## AI-Assisted Contributions
-
-We welcome AI-assisted contributions. However, all code must meet our quality standards:
-
-- **Understand what you submit** — You are responsible for your code
-- **Follow standards** — See [Coding Standards](website/content/contribute/standards.md)
-- **Test your changes** — PRs must pass CI
-
-> **Tip**: Configure your AI tool to use `.agents/rules/` for project-specific rules.
-
-## Local Checks (PR-equivalent)
-
-```sh
-devenv test
-devenv tasks run operator:bootstrap
-devenv tasks run operator:doctor
-devenv tasks run operator:ci-core
-```
+Report security issues privately as described in [SECURITY.md](SECURITY.md).

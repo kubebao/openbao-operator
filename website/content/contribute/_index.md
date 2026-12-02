@@ -1,7 +1,6 @@
 ---
 title: Contribute
 description: Local setup, standards, testing, CI, supply-chain controls, and release guidance for OpenBao Operator contributors.
-eyebrow: Contributor handbook
 weight: 7
 hideChildren: true
 verifiedBy:
@@ -16,26 +15,21 @@ Contributions may use AI assistance, but the submitter remains responsible for c
 
 ## Start a change
 
-<ol class="steps">
-  <li>Read the repository rules and the guide for the code or documentation surface you will change.</li>
-  <li>Bootstrap repo-managed tools and verify the workstation before editing.</li>
-  <li>Choose the smallest test depth that proves the behavior, then expand with the risk.</li>
-  <li>Keep generated artifacts synchronized and review every generated diff.</li>
-  <li>Use a scoped conventional commit and hand CI evidence to the reviewer.</li>
-</ol>
+1. [Set up the workstation]({{< relref "/contribute/setup.md" >}}) and run the local baseline once.
+2. Read the [project standards]({{< relref "/contribute/standards.md" >}}) for the code or documentation you will change.
+3. Choose the smallest [test layer]({{< relref "/contribute/testing.md" >}}) that proves the behavior.
+4. Regenerate owned artifacts and review every generated diff.
+5. Open a pull request with a conventional title and the completed template.
 
-{{< command label="verify" title="PR-equivalent local gate" >}}
-devenv test
-devenv tasks run operator:bootstrap
-devenv tasks run operator:doctor
-devenv tasks run operator:ci-core
-{{< /command >}}
+Report security issues privately as described in
+[`SECURITY.md`](https://github.com/kubebao/openbao-operator/blob/main/SECURITY.md).
 
 ## Contributor routes
 
 <div class="link-grid">
   <a href="{{< relref \"/contribute/setup.md\" >}}"><strong>Set up a workstation</strong><p>Bootstrap tools and choose a local development loop.</p></a>
   <a href="{{< relref \"/contribute/standards.md\" >}}"><strong>Follow project standards</strong><p>Apply the Go, controller, security, documentation, and generated-file rules.</p></a>
+  <a href="{{< relref \"/contribute/architecture/_index.md\" >}}"><strong>Understand the architecture</strong><p>Invariants, package layers, controller split, status ownership, and lifecycle coordination.</p></a>
   <a href="{{< relref \"/contribute/testing.md\" >}}"><strong>Test a change</strong><p>Choose unit, integration, E2E, fuzz, performance, or platform validation.</p></a>
   <a href="{{< relref \"/contribute/ci.md\" >}}"><strong>Run CI-equivalent checks</strong><p>Map local evidence to pull-request and scheduled workflows.</p></a>
   <a href="{{< relref \"/contribute/supply-chain.md\" >}}"><strong>Protect the supply chain</strong><p>Review dependency, provenance, distribution, and governance controls.</p></a>

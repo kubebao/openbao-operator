@@ -3,10 +3,11 @@
 <aside class="page-toc">
   <p>On this page</p>
   {{ .TableOfContents }}
-  {{ if and $line.editable .File }}
-    <a class="edit-link" href="{{ site.Params.repository }}/edit/{{ $line.editRef }}/{{ $line.contentRoot }}/{{ .File.Path }}">Edit this page <span>↗</span></a>
-  {{ else }}
-    <p class="archive-label">Archived {{ $line.label }} contract</p>
+  {{ with .File }}
+    {{- $own := or $.IsHome (eq $.Section "docs") -}}
+    {{- $branch := cond $own $line.branch "main" -}}
+    {{- $root := cond $own $line.contentRoot "website/content" -}}
+    <a class="edit-link" href="{{ site.Params.repository }}/edit/{{ $branch }}/{{ $root }}/{{ .Path }}">Edit this page <span>↗</span></a>
   {{ end }}
 </aside>
 {{ end }}

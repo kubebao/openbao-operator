@@ -1,10 +1,11 @@
 ---
 title: Respond to a publishing incident
 description: Maintainer runbook for containing and recovering from CI, release, GitHub App, signing-key, or GHCR compromise.
-eyebrow: Maintainer runbook
-weight: 7
+weight: 8
 verifiedBy:
   - .github/workflows/release-please.yml
+  - .github/workflows/release-candidate.yml
+  - .github/workflows/release-pr-gate.yml
   - .github/workflows/prepare-release-as-pr.yml
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
@@ -24,12 +25,15 @@ workflow, GitHub App, or signing key active while collecting it.
 
 ## Contain the incident
 
-Perform these actions from a known-clean administrator session:
+Perform these actions from a known-clean administrator session. The inspection commands below also need `gh`, `git`,
+`jq`, and `crane`; devenv does not provide `crane`.
 
 1. Disable GitHub Actions or restrict execution to a reviewed allowlist while the cause is unknown.
 2. Suspend the `openbao-operator-release-tag` GitHub App. Suspend `openbao-operator-release-pr` as well when release PR or
    marker activity is in scope.
-3. Block SemVer tag creation through the repository ruleset and stop approvals for the `release-publish` environment.
+3. Block SemVer tag creation through the repository ruleset. Stop approvals for both the `release-candidate` and
+   `release-publish` environments, and remove the `release:candidate` label from open release PRs. An approved
+   candidate run can push images to GHCR.
 4. Pause GHCR housekeeping so evidence and reachability metadata are not deleted during the investigation.
 5. Revoke active sessions or tokens that may belong to a compromised maintainer or automation identity.
 6. Rotate affected App private keys, release-tag GPG material, repository or organization secrets, PATs, SSH keys, and
@@ -56,6 +60,8 @@ for workflow in \
   nightly.yml \
   release-please.yml \
   prepare-release-as-pr.yml \
+  release-candidate.yml \
+  release-pr-gate.yml \
   release-tag.yml \
   release.yml \
   post-release-verification.yml \
@@ -63,7 +69,8 @@ for workflow in \
   publish-nightly.yml \
   ghcr-housekeeping.yml \
   pages.yml \
-  trusted-root-refresh.yml
+  trusted-root-refresh.yml \
+  scorecard.yml
 do
   gh run list --repo "${REPO}" --workflow "${workflow}" --limit 20
 done
@@ -90,7 +97,8 @@ Store collected evidence outside the potentially compromised repository and reco
 
 ## Compare public state with expected state
 
-Inspect tags, draft and published releases, images, executors, and the chart repository.
+Inspect tags, draft and published releases, images, executors, and both chart repositories. Review the complete tag
+lists: candidate runs add technical tags, such as `build-<sha>` and `repro-<sha>`, to the image repositories.
 
 {{< command label="inspect" title="Inventory release and registry state" >}}
 gh release list --repo kubebao/openbao-operator --limit 30
@@ -101,9 +109,10 @@ for repository in \
   openbao-init \
   openbao-backup \
   openbao-upgrade \
-  charts/openbao-operator
+  charts/openbao-operator \
+  charts-edge/openbao-operator
 do
-  crane ls "ghcr.io/kubebao/${repository}" | sort -V | tail -n 30
+  crane ls "ghcr.io/kubebao/${repository}" | sort -V
 done
 {{< /command >}}
 
@@ -155,11 +164,15 @@ then downstream provider credentials.
 2. Land reviewed workflow or policy repairs through the normal protected branch from a clean administrator session.
 3. Complete credential rotation and verify App permissions, tag rules, and environment reviewers.
 4. Re-enable only the minimum Actions surface needed to validate the repair.
-5. Unsuspend the PR App first. Keep the tag App suspended while release PR behavior is verified.
+5. Unsuspend the PR App first. Verify release PR and marker PR behavior while the tag App stays suspended.
 6. Run normal CI, then an edge or nightly publication if that channel is part of the repaired boundary.
-7. Create a controlled prerelease or release candidate through the marker and release-please path.
-8. Verify the tag, published digests, signatures, attestations, assets, and post-release evidence.
-9. Restore stable-release permissions and unsuspend the tag App only after the controlled release succeeds.
+7. Prepare a controlled release candidate through the marker and release-please path. Re-enable `release-candidate`
+   approvals and qualify the release PR as described in [Prepare a release]({{< relref "/contribute/release.md" >}}).
+8. Unsuspend the tag App and restore SemVer tag creation for this release only, then merge the release PR. The tag
+   App creates the tag and draft release.
+9. Verify the tag, published digests, signatures, attestations, assets, and post-release evidence.
+10. Restore stable-release permissions only after the controlled release succeeds. If it fails, suspend the tag App
+    again and return to step 1.
 
 Record every recovery action and its reviewer in the incident notes. Report externally according to
 [`SECURITY.md`](https://github.com/kubebao/openbao-operator/blob/main/SECURITY.md) when users or published artifacts may be

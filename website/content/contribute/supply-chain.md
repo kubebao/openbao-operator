@@ -1,8 +1,7 @@
 ---
 title: Protect the software supply chain
-description: Apply dependency, provenance, reproducibility, distribution, and governance controls from design through publication.
-eyebrow: Contribute
-weight: 5
+description: Apply dependency, provenance, reproducibility, distribution, and repository controls from design through publication.
+weight: 6
 verifiedBy:
   - .github/workflows/ci.yml
   - .github/workflows/release.yml
@@ -21,8 +20,8 @@ Build immutable artifacts, verify their provenance and reproducibility, then pro
 | Channel | Trust posture | Published surface |
 | --- | --- | --- |
 | Pull-request CI | Validation only; no publication | Test and policy evidence |
-| Edge | Provenance, reproducibility, and packaged-chart installation gates | Images, OCI chart, manifests, checksums, and provenance metadata |
-| Nightly | Provenance and byte-reproducibility gates | Images, channel manifests, checksums, and provenance metadata |
+| Edge | Provenance, reproducibility, signing, and packaged-chart installation gates | Images, signed OCI chart, manifests, checksums, and provenance metadata |
+| Nightly | Provenance, byte-reproducibility, and signing gates | Images, channel manifests, checksums, and provenance metadata |
 | Prerelease and stable | Provenance, reproducibility, signing, and release evidence | Images, chart, manifests, CRDs, checksums, SBOMs, notes, and attestations |
 
 Use vendored Go dependencies, pinned workflow actions and build inputs, deterministic artifact generation, identity-constrained signing, and retained release evidence. A reproducibility failure indicates changed or nondeterministic inputs; diagnose it before publication.
@@ -43,20 +42,32 @@ The blocking license gate covers the shipped controller, backup, upgrade, and pr
 
 For a new MPL-2.0 dependency, preserve notices, avoid casual vendored patches, retain source for redistributed modified files when required, and call it out in the pull request. Treat allowlist changes as maintainer policy changes and update the machine-enforced configuration with the prose.
 
-{{< command label="verify" title="Verify the shipped dependency graph" >}}
-make verify-vendor
-make license-check
-make license-report
-{{< /command >}}
+`make ci-core` runs `make verify-vendor` and `make license-check`. Run `make license-report` to list the licenses of
+the shipped dependency graph.
 
 GitHub dependency review catches newly introduced package vulnerabilities. The vendored full-tree gate and maintainer review remain authoritative for the license policy of shipped binaries.
 
 ## Keep distribution claims narrow
 
 Releases use the OCI Helm chart in GHCR, indexed by Artifact Hub, plus GitHub Release assets. Edge charts use a separate
-`charts-edge/openbao-operator` OCI repository that remains unregistered in Artifact Hub. OLM bundle assets remain repository-tested preparation material; public OperatorHub publication is not a current support contract.
+`charts-edge/openbao-operator` OCI repository that remains unregistered in Artifact Hub. OperatorHub and OLM bundles are not published.
 
-Installer manifests under `dist/` are generated channel artifacts, not hand-maintained source. Artifact Hub metadata for release charts must describe the chart, changes, images, CRDs, maintainers, links, prerelease state, and security-update state. Repository ownership metadata is published separately for the OCI chart location.
+Installer manifests under `dist/` are generated channel artifacts, not hand-maintained source. Edge charts are
+published from successful `main` CI with version `0.0.0-edge.<run-id>.<attempt>.g<commit>`; `make verify-edge-chart`
+checks their packaging, rendering, reproducibility, and publication retry guards. Artifact Hub metadata for release charts must describe the chart, changes, images, CRDs, maintainers, links, prerelease state, and security-update state. Repository ownership metadata is published separately for the OCI chart location.
+
+## Maintain repository controls
+
+These controls live in GitHub settings, not in the checkout:
+
+- The review-approvals ruleset requires CODEOWNER approval for workflow, CI tooling, and test changes, because a pull
+  request can change the checks that judge it. Required CI checks have no bypass actors.
+- External contributors' workflow runs require approval. Keep fork secret and write-token forwarding disabled.
+- KubeBao's organization Actions policy allows the Scorecard, SARIF upload, and CodeQL actions only at specific
+  revisions. Add a reviewed revision to the allowlist before you merge an update to one of those action pins;
+  otherwise the workflow fails at startup.
+- CodeQL uses the advanced setup in `codeql.yml`, not GitHub's default setup, so that fork pull requests are scanned.
+  Keep `CodeQL Required` in the required status checks for `main` and the release branches.
 
 ## Escalate trust failures
 

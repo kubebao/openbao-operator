@@ -1,8 +1,7 @@
 ---
 title: Use Gateway API
 description: Attach OpenBao to a compatible Gateway with TLS passthrough or verified backend TLS.
-eyebrow: Configure · Service boundary
-weight: 7
+weight: 10
 verifiedBy:
   - go.mod
   - api/v1alpha1/openbaocluster_networking_types.go
@@ -15,7 +14,7 @@ verifiedBy:
 ---
 
 Use this page after choosing Gateway API as the [external entry path](../expose/). The cluster must serve Gateway API
-`v1` resources used by the operator. OpenBao Operator 0.5.x is built against Gateway API v1.6.1.
+`v1` resources used by the operator. The operator is built against Gateway API v1.7.0.
 
 ## Choose the route mode
 

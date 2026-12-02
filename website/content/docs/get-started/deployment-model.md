@@ -1,7 +1,6 @@
 ---
 title: Choose a deployment model
 description: Choose tenancy, security, bootstrap, TLS, installation, and upgrade contracts for the environment.
-eyebrow: Get started · Step 1
 weight: 1
 verifiedBy:
   - charts/openbao-operator/values.yaml
@@ -20,7 +19,7 @@ verifiedBy:
 | Single-tenant | One team owns one operator and one namespace | Runs only the controller with `WATCH_NAMESPACE` | A direct target RoleBinding replaces `OpenBaoTenant` |
 
 The Helm chart defaults to multi-tenant mode. This is an implementation default, not a claim that every production
-deployment must be shared. Use [single-tenant mode](../single-tenant/) when its dedicated ownership boundary fits.
+deployment must be shared. Use [single-tenant mode](../../configure/installation/#run-in-single-tenant-mode) when its dedicated ownership boundary fits.
 
 ## Choose the cluster contract
 
@@ -39,16 +38,15 @@ non-static unseal, enabled self-init, and at least three replicas. Self-init als
 
 ## Choose the installation owner
 
-| Install path | Use it when | Primary verification |
+| Owner | Use it when | Install with |
 | --- | --- | --- |
-| Helm | The platform wants a released, configurable lifecycle | Pinned chart version, release namespace, Deployments, CRDs, admission policies |
-| Pinned release manifest | The platform wants the published default resources without Helm | Exact release URL and resulting default identities |
-| Kustomize overlay | Namespace, identity, or single-tenant wiring must be customized together | Rendered ServiceAccounts, RoleBindings, admission variables, and environment |
-| Source deployment | Local development or contribution only | Built image, generated resources, and development namespace |
+| Helm | The platform wants a versioned, configurable release | The chart and a values file |
+| GitOps or `kubectl` with custom settings | Another tool owns the resources, but names, namespaces, or tenancy differ from the defaults | A `helm template` render of the chart, committed or applied |
+| `kubectl` with default settings | The default namespace, names, and multi-tenant mode fit | The published `install.yaml` |
 
-Use Helm multi-tenant mode for the core guide. The 0.5.x chart also supports the dedicated single-tenant path: it
-sets `WATCH_NAMESPACE` from `tenancy.targetNamespace` and renders the matching target RoleBinding without a
-Provisioner.
+All customization goes through chart values; see [Customize the installation](../../configure/installation/). The
+chart defaults to multi-tenant mode. Set `tenancy.mode=single` and `tenancy.targetNamespace` for the dedicated
+single-tenant path, which runs no Provisioner.
 
 ## Separate authentication decisions
 
@@ -58,7 +56,7 @@ Operator lifecycle access and human login are different contracts:
 - `spec.selfInit.requests` must create at least one usable human authentication path before the root token is revoked.
 - Later OpenBao permission changes require administrator approval. [Approved policy reconciliation](../../operate/operator-policies/) can restore built-in policy contents after self-init.
 
-Review [operator authentication](../operator-authentication/) and [operator authorization](../operator-authorization/)
+Review [operator authentication](../../configure/operator-authentication/) and [operator authorization](../../configure/operator-authorization/)
 before a production bootstrap or any custom controller identity.
 
 ## Decide whether BlueGreen is justified

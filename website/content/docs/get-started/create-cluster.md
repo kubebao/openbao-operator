@@ -1,7 +1,6 @@
 ---
 title: Create the first cluster
 description: Create and verify a Development cluster, or complete the full Hardened contract before production.
-eyebrow: Get started · Step 4
 weight: 4
 verifiedBy:
   - charts/openbao-operator/Chart.yaml
@@ -41,7 +40,7 @@ For evaluation, the output must identify one default StorageClass. Stop and conf
 
 Declare `spec.profile`, `spec.controllerJWTMode: Target`, and self-init OIDC for every new cluster. Both profiles use
 the same controller authentication requirement. The evaluation manifest creates a separate, read-only client role;
-self-init revokes its bootstrap root token. See [controller JWT authentication](../../operate/controller-jwt-mode/).
+self-init revokes its bootstrap root token. See [operator authentication](../../configure/operator-authentication/#select-the-controller-credential).
 
 Changing the word `Development` to `Hardened` does not complete the production contract.
 

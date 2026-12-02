@@ -1,8 +1,7 @@
 ---
 title: Configure network policy
 description: Allow only the DNS, Kubernetes API, edge, and external dependency paths that an OpenBao cluster needs.
-eyebrow: Configure · Service boundary
-weight: 8
+weight: 11
 verifiedBy:
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
@@ -23,50 +22,6 @@ The operator manages standard Kubernetes `NetworkPolicy` resources. The platform
 and any supplementary CNI-specific policies.
 
 Add environment-specific peers and egress explicitly; enabling an edge resource does not silently widen pod access.
-
-## Use IPv6 and dual-stack networks
-
-OpenBao advertises the primary Pod IP from `status.podIP`. IPv6 literals include brackets, for example
-`https://[fd00::12]:8200`. Raft peers use the shared headless Service and Pod DNS names. On dual-stack clusters, that
-Service publishes both IP families. On single-stack clusters, it uses the available family.
-
-The main client Service and dedicated read-replica Service retain the Kubernetes default IP family policy unless
-you configure `ipFamilyPolicy` or `ipFamilies`. To request both families with IPv6 as the primary family:
-
-{{< command label="configure" title="Request IPv6-first dual-stack client Services" >}}
-spec:
-  service:
-    type: ClusterIP
-    ipFamilyPolicy: RequireDualStack
-    ipFamilies: [IPv6, IPv4]
-  readReplicas:
-    replicas: 1
-    service:
-      enabled: true
-      ipFamilyPolicy: RequireDualStack
-      ipFamilies: [IPv6, IPv4]
-{{< /command >}}
-
-`RequireDualStack` requires a dual-stack Kubernetes cluster. `PreferDualStack` also works on a single-stack cluster
-when you omit `ipFamilies`. Use `SingleStack` with `ipFamilies: [IPv6]` to request an IPv6-only client Service on a
-cluster that supports that family. Two entries in `ipFamilies` require `PreferDualStack` or `RequireDualStack`.
-Choose the primary family before creating the Service; Kubernetes does not allow changing an existing Service's primary
-family. If the requested primary family differs from the allocated family, the operator reports
-`Degraded=True` with reason `ServiceIPFamilyChangeNotSupported`. Keep the allocated family first in `ipFamilies`, or omit
-`ipFamilies` to retain it. The operator does not delete and recreate the Service. External load balancers and edge
-controllers must support the selected families independently.
-
-Use `/32` for a single IPv4 endpoint and `/128` for a single IPv6 endpoint in NetworkPolicy CIDR rules. Specify literal
-IPv6 URL endpoints with brackets. DNS endpoints can resolve to either family. Certificate verification still uses the
-configured TLS server name; selecting an IP family does not add IP SANs to an externally supplied certificate.
-
-The Cilium API-server policy requirement below applies to IPv4, IPv6, and dual-stack clusters. A configured allow-list
-does not prove that the CNI permits traffic.
-
-Scheduled network tests cover IPv4, IPv6, and both dual-stack primary-family orders with Cilium. They verify OperatorManaged
-and External TLS, peer discovery, client Services, and workload and lifecycle Job egress policy. IPv6 lifecycle tests
-cover scaling, restart, rolling upgrade, S3 and Azure backup and restore, and GCS backup through storage emulators.
-Cloud load balancers, other CNIs, ACME issuance over IPv6, and storage-driver compatibility require separate qualification.
 
 ## Understand the managed baseline
 
@@ -223,6 +178,50 @@ spec:
 Object-store Jobs use a separate operator-managed NetworkPolicy. The same `egressRules` list is appended to both the
 OpenBao workload policy and the Job policy; it cannot currently scope a transit rule only to OpenBao or a storage rule
 only to Jobs. The explicit contract is also used to decide whether Hardened backup and restore configurations are safe.
+
+## Use IPv6 and dual-stack networks
+
+OpenBao advertises the primary Pod IP from `status.podIP`. IPv6 literals include brackets, for example
+`https://[fd00::12]:8200`. Raft peers use the shared headless Service and Pod DNS names. On dual-stack clusters, that
+Service publishes both IP families. On single-stack clusters, it uses the available family.
+
+The main client Service and dedicated read-replica Service retain the Kubernetes default IP family policy unless
+you configure `ipFamilyPolicy` or `ipFamilies`. To request both families with IPv6 as the primary family:
+
+{{< command label="configure" title="Request IPv6-first dual-stack client Services" >}}
+spec:
+  service:
+    type: ClusterIP
+    ipFamilyPolicy: RequireDualStack
+    ipFamilies: [IPv6, IPv4]
+  readReplicas:
+    replicas: 1
+    service:
+      enabled: true
+      ipFamilyPolicy: RequireDualStack
+      ipFamilies: [IPv6, IPv4]
+{{< /command >}}
+
+`RequireDualStack` requires a dual-stack Kubernetes cluster. `PreferDualStack` also works on a single-stack cluster
+when you omit `ipFamilies`. Use `SingleStack` with `ipFamilies: [IPv6]` to request an IPv6-only client Service on a
+cluster that supports that family. Two entries in `ipFamilies` require `PreferDualStack` or `RequireDualStack`.
+Choose the primary family before creating the Service; Kubernetes does not allow changing an existing Service's primary
+family. If the requested primary family differs from the allocated family, the operator reports
+`Degraded=True` with reason `ServiceIPFamilyChangeNotSupported`. Keep the allocated family first in `ipFamilies`, or omit
+`ipFamilies` to retain it. The operator does not delete and recreate the Service. External load balancers and edge
+controllers must support the selected families independently.
+
+Use `/32` for a single IPv4 endpoint and `/128` for a single IPv6 endpoint in NetworkPolicy CIDR rules. Specify literal
+IPv6 URL endpoints with brackets. DNS endpoints can resolve to either family. Certificate verification still uses the
+configured TLS server name; selecting an IP family does not add IP SANs to an externally supplied certificate.
+
+The [Cilium API-server policy requirement](#restore-kubernetes-api-access-with-cilium) applies to IPv4, IPv6, and dual-stack clusters. A configured allow-list
+does not prove that the CNI permits traffic.
+
+Scheduled network tests cover IPv4, IPv6, and both dual-stack primary-family orders with Cilium. They verify OperatorManaged
+and External TLS, peer discovery, client Services, and workload and lifecycle Job egress policy. IPv6 lifecycle tests
+cover scaling, restart, rolling upgrade, S3 and Azure backup and restore, and GCS backup through storage emulators.
+Cloud load balancers, other CNIs, ACME issuance over IPv6, and storage-driver compatibility require separate qualification.
 
 ## Read the conditions
 

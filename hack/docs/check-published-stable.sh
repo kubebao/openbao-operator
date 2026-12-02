@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release preparation changes the stable documentation tree before publication.
+# Promoting a new minor line makes it the default documentation line.
 # Keep the existing public site until that exact stable release is published.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 config="${1:-${ROOT_DIR}/website/hugo.toml}"
@@ -31,8 +31,8 @@ version_field() {
 }
 release="$(version_field release)"
 source_ref="$(version_field sourceRef)"
-[[ "${release}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${release%.*}.x" == "${line}" && "${source_ref}" == "${release}" ]] || {
-  echo 'The stable documentation release and source ref must match its minor line.' >&2
+[[ "${release}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${release%.*}.x" == "${line}" && "${source_ref}" != "HEAD" ]] || {
+  echo 'The stable documentation release must match its minor line and must not follow HEAD.' >&2
   exit 1
 }
 

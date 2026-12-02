@@ -1,16 +1,15 @@
 ---
 title: OpenBaoCluster API
 description: Fields, defaults, and validation for the OpenBaoCluster API.
-eyebrow: Reference · Generated API
 weight: 1
 verifiedBy:
-  - api/v1alpha1 at 0.7.0
-  - website/generated/api-reference.md at 0.7.0
+  - api/v1alpha1
+  - website/generated/api-reference.md
 ---
 
 {{< callout type="note" title="Generated reference" >}}
 
-This page is synchronized from the generated API reference at `0.7.0` for the `0.7.x` documentation line.
+This page is generated from the `api/v1alpha1` Go types.
 {{< /callout >}}
 
 
@@ -2759,6 +2758,7 @@ _Appears in:_
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
+| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />AdminOps retains this checkpoint until the status controller publishes the target version. |  | Optional: \{\} <br /> |
 | `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the last leader step-down was performed. |  | Optional: \{\} <br /> |

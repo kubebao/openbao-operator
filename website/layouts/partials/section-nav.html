@@ -1,7 +1,7 @@
-{{- if and (in (slice "project" "contribute") .Section) (not .IsSection) -}}
+{{- if and (in (slice "project" "contribute") .Section) (or (not .IsSection) (ne .RelPermalink .FirstSection.RelPermalink)) -}}
   {{- $section := .CurrentSection -}}
   <nav class="section-nav" aria-label="{{ $section.Title }} sections">
-    <a href="{{ $section.RelPermalink }}">Overview</a>
+    <a href="{{ $section.RelPermalink }}"{{ if eq $.RelPermalink $section.RelPermalink }} aria-current="page"{{ end }}>Overview</a>
     {{- range $section.Pages.ByWeight -}}
       <a href="{{ .RelPermalink }}"{{ if eq $.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a>
     {{- end -}}

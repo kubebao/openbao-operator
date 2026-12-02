@@ -8,7 +8,7 @@
     "url": {{ $page.RelPermalink | jsonify }},
     "summary": {{ ($page.Description | default $page.Summary) | plainify | jsonify }},
     "content": {{ $page.Plain | htmlUnescape | jsonify }},
-    "section": {{ ($page.Params.eyebrow | default $page.Section | humanize) | jsonify }}
+    "section": {{ $page.CurrentSection.Title | jsonify }}
   }
 {{- end -}}
 ]

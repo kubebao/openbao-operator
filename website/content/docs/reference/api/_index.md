@@ -1,19 +1,20 @@
 ---
 title: API reference
 description: Generated fields, defaults, and validation for the OpenBao Operator custom resources.
-eyebrow: Reference
 weight: 1
 verifiedBy:
-  - api/v1alpha1 at 0.7.0
-  - website/generated/api-reference.md at 0.7.0
+  - api/v1alpha1
+  - website/generated/api-reference.md
 ---
 
 Use these pages when you need the exact field name, type, default, or validation rule for an operator custom resource.
 
-The repository generates the source reference from `api/v1alpha1`. The synchronization step pins the 0.7 release source ref
+The repository generates the source reference from `api/v1alpha1`. The synchronization step pins the Next source ref
 and writes one page per top-level resource so each page has a useful table of contents and unique anchors.
 
 {{< callout type="warning" title="Apply the matching CRDs" >}}
-Apply the CRDs from the matching 0.7.0 release for a new installation. Existing 0.6 installations must use the
-[API group migration](../../operate/api-group-migration/). Do not combine this schema with an older operator.
+The API reference follows the checked-out generated source on `main`, including local changes. Apply CRDs generated
+from that same checkout. Use the edge channel only when the checkout is clean and `git rev-parse HEAD` matches
+the `sha` in `metadata.json`. The edge publisher can briefly lag a newly merged commit. Do not combine this schema
+with a stable operator release.
 {{< /callout >}}

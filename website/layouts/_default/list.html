@@ -19,7 +19,6 @@
             <div class="page-list">
               {{ range .Pages.ByWeight }}
                 <a href="{{ .RelPermalink }}">
-                  <span>{{ .Params.eyebrow | default "Guide" }}</span>
                   <strong>{{ .Title }}</strong>
                   <p>{{ .Description }}</p>
                   <b aria-hidden="true">→</b>

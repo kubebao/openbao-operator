@@ -1,8 +1,7 @@
 ---
 title: Back up a cluster
 description: Schedule Raft snapshots, choose storage and OpenBao identities, trigger a backup, and verify the result.
-eyebrow: Operate · Data protection
-weight: 2
+weight: 10
 verifiedBy:
   - cmd/bao-backup/backup_flow.go
   - api/v1alpha1/openbaocluster_operations_types.go

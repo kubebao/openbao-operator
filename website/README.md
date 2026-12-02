@@ -1,28 +1,22 @@
 # Documentation website
 
-This directory contains the canonical OpenBao Operator documentation site. Hugo builds the complete stable,
-planned-minor, and `next` documentation lines without a JavaScript package or browser-bundle dependency graph.
+This directory contains the OpenBao Operator documentation site. Hugo builds the stable minor lines and `next`
+without a JavaScript package or browser-bundle dependency graph.
 
-The site uses a task-oriented product structure:
-
-- minor-line documentation organized by operator work
-- native Hugo version routing with `next` for `main`
-- release notes as the entry point for patch-level history
-- repository-owned Hugo layouts and CSS without a third-party theme
-- build-generated local search with a small browser script
-- Hugo shortcodes for the few structured patterns that improve scanning
-- no Node.js, package manager, package lock, browser bundle, or npm dependency graph
+- `content/` is the `next` line and the shared project, release, and contributor pages. It tracks `main`.
+- From 0.8 on, each stable minor line is read from git at its release tag. Lines released earlier are frozen snapshots
+  under `snapshots/` until they are retired or moved to a git ref.
+- Repository-owned Hugo layouts, CSS, and a small search script; no theme, Node.js, or npm.
 
 ## Run locally
 
 ```sh
-./website/scripts/sync-api-reference.sh --all --check
-
 # The devenv shell provides the repository-pinned Hugo version.
 devenv shell make docs-serve
 ```
 
-Open <http://127.0.0.1:1313/>.
+Open <http://127.0.0.1:1313/>. Stable lines need their source refs locally; run `git fetch origin --tags` if the
+build reports a missing ref.
 
 ## Build strictly
 
@@ -30,48 +24,75 @@ Open <http://127.0.0.1:1313/>.
 devenv shell make docs-build
 ```
 
-The API sync reads each stable line's exact `sourceRef` from `data/version_lines.yaml` and splits its generated reference into
-one Hugo page per custom resource. The `next` line uses `sourceRef: HEAD` and reads the checked-out
-`generated/api-reference.md`, including local changes. Run `make api-reference` and
-`website/scripts/sync-api-reference.sh --line next` after API changes.
-The 0.4.x line retains three release-specific runtime errata; later lines publish
-their matching generated source directly. A first-stable line can declare a qualified `fallbackSourceRef` so pre-tag
-checks generate the final-tag pages before that tag exists. The tagged build uses `sourceRef` and must produce the same
-content. The generated site is written to `website/public/` and is ignored by Git.
+The build:
 
-The redirect post-processing step writes version-aware compatibility pages into that generated destination. Its
-declarative policy and validation instructions live under `redirects/`.
+1. checks that `content/docs/reference/api/` matches `generated/api-reference.md` (`make api-reference` regenerates
+   both from `api/v1alpha1`);
+2. runs `scripts/fetch-release-lines.sh`, which extracts `website/content/_index.md`, `website/content/docs/`, and
+   `website/data/navigation.yaml` from each line with a `sourceRef` into the ignored `release-lines/` directory;
+3. builds the site into the ignored `public/` directory;
+4. writes the compatibility redirects described in `redirects/`;
+5. checks links, fragments, navigation, and duplicate IDs in the rendered HTML.
 
 ## Version policy
 
-- The unprefixed route covers the `0.7.x` contract. Main Pages deployment waits until that exact stable
-  release is published; the existing public site remains in place during release preparation.
-- `/0.6.x/` retains the 0.6 minor-line contract through OpenBao Operator 0.6.3.
-- `/0.5.x/` retains the 0.5 minor-line contract through OpenBao Operator 0.5.3.
-- `/0.4.x/` retains the archived stable 0.4 minor-line contract through 0.4.2.
-- `/next/` tracks unreleased behavior on `main`. It must never be presented as a stable production contract.
-- `/latest/` and its retained suffix routes are compatibility redirects to the equivalent unprefixed stable pages.
-  They do not track `main` and are not another editable content tree.
-- Patch releases update their existing minor line. A 0.5.3 release updates `0.5.x`; it does not create a `0.5.3`
-  documentation route.
+| Route | Source |
+| --- | --- |
+| `/` and `/docs/` | Current stable line, `0.7.x`: snapshot in `snapshots/0.7.x/` |
+| `/0.6.x/` | Previous stable line: snapshot in `snapshots/0.6.x/` |
+| `/next/` | `content/` on `main`; unreleased behavior, never a stable contract |
+| `/releases/`, `/project/`, `/contribute/` | `content/` on `main`, rendered once |
 
-Before publishing a minor release, copy the reviewed `next` contract into its stable minor line, pin that line's source
-to the final release tag, regenerate the API reference, and make that line the default. Keep `next` following the
-checked-out source without changing the stable snapshot.
+`data/version_lines.yaml` pins each git-built line to a `sourceRef`: its latest release tag, or a later commit on its
+`release-X.Y` branch that carries a documentation-only fix. A snapshot line has no `sourceRef`; its tree and its
+`data/navigation_<line>.yaml` are frozen on `main`. Layouts and shared pages always come from `main`, so every line
+must render with the current templates. Docs link to shared pages with root paths, such as `/releases/0.7.0/`, so a
+tree renders the same under any prefix. Patch releases update their minor line; they do not create
+a route. Retired lines redirect to their final release note: `/0.5.x/` to 0.5.3 and `/0.4.x/` to 0.4.2. `/latest/`
+routes redirect to the equivalent unprefixed stable pages.
 
-## Source and publication boundary
+Pages deploys from `main` only, and only while the default line's `release` is a published, non-prerelease GitHub
+release. Release workflows do not publish the site. Pages preserves the independently published `edge/` and
+`nightly/` channel directories.
 
-Hugo content under `content/` and `content-versions/` is the only hand-written documentation source. Generated API
-source lives under `generated/`; `make api-reference` refreshes it from `api/v1alpha1`. Do not recreate a parallel
-manual or edit generated pages directly.
+### Fix stable documentation
 
-Pages and tagged Release runs always build and validate. They publish only when the exact release configured for
-the default minor line is a published, non-prerelease GitHub release. Missing and draft stable releases leave the
-existing live site unchanged; unexpected API and configuration errors fail before publication. The tagged Release
-workflow checks the same eligibility after artifact promotion, so an RC cannot publish a prepared stable manual.
+For a git-built line:
 
-Pages and release workflows publish the validated `website/public/` artifact while preserving the independently
-published `edge/` and `nightly/` channel directories. The executable reference-deployments repository remains a
-separate future project.
+1. Merge the fix to `main` when it also applies to `next`.
+2. Merge the fix to `release-X.Y` in a normal PR.
+3. On `main`, set the line's `sourceRef` to the merge commit and run `make docs-build`.
+
+For a snapshot line, edit `snapshots/X.Y.x/` on `main`.
+
+### After a patch release
+
+On `main`, set the line's `sourceRef` and `release` to the new tag, update its `notice`, and add the release page under
+`content/releases/`.
+
+A snapshot line moves to git at its next patch release. Before tagging, copy `snapshots/X.Y.x/` to
+`website/content/` and `data/navigation_X_Y_x.yaml` to `website/data/navigation.yaml` on `release-X.Y`. After
+publication, set the line's `sourceRef` to the tag and its `branch` to `release-X.Y`, point its mount at
+`release-lines/X.Y.x/content`, and delete the snapshot and its navigation file.
+
+### After a new minor release
+
+On `main`:
+
+1. Add the `X.Y.x` line to `data/version_lines.yaml` with `sourceRef: "X.Y.0"`, `branch: "release-X.Y"`, and
+   `contentRoot: "website/content"`.
+2. Add its `release-lines/X.Y.x/content` mount to `hugo.toml` with the project, release, and contributor mounts, and
+   make it `defaultContentVersion`.
+3. Move the previous line to its prefixed route. Retire the oldest line: remove it from both files and delete its
+   snapshot, redirect its routes in `redirects/legacy_redirects.tsv`, and add a retirement callout to its final
+   release page.
+4. Add the release page under `content/releases/`.
+
+Merge this PR after the GitHub release is published; Pages does not deploy while the default release is unpublished.
+
+## Source boundary
+
+`content/` and `snapshots/` are the hand-written documentation sources on `main`. Do not edit the generated API pages
+directly.
 
 See [EDITORIAL.md](EDITORIAL.md) for the authoring, verification, versioning, and quality standard.

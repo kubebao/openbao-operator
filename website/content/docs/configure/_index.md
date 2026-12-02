@@ -1,7 +1,6 @@
 ---
 title: Configure a cluster
 description: Set the cluster baseline, then define its network, trust, exposure, and monitoring boundary.
-eyebrow: Cluster baseline
 weight: 2
 hideChildren: true
 verifiedBy:
@@ -19,6 +18,8 @@ constrains every later choice.
 | --- | --- |
 | [Choose a security profile](security-profile/) | Select the enforced `Development` or `Hardened` contract. |
 | [Initialize the cluster](initialize/) | Define bootstrap requests, human access, operator access, and recovery-key custody. |
+| [Operator authentication](operator-authentication/) | Align controller and Job identities, JWT audiences, and OpenBao roles. |
+| [Operator authorization](operator-authorization/) | Keep controller, backup, restore, and upgrade policies separate. |
 | [Configure unseal](unseal/) | Place the unseal root of trust and credentials outside the failure boundary you want to protect. |
 | [Configure storage](storage/) | Choose voter and audit storage, understand expansion, and account for the current resource-control gap. |
 | [Configure the server runtime](server/) | Set listener, lease, audit, plugin, and Raft Autopilot behavior. |

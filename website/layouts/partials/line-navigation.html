@@ -1,0 +1,6 @@
+{{- /* Docs navigation for the current line: data/navigation_<line>.yaml when the line has one, otherwise data/navigation.yaml. */ -}}
+{{- $primary := hugo.Data.navigation.primary -}}
+{{- with index hugo.Data (printf "navigation_%s" (replace site.Version.Name "." "_")) -}}
+  {{- $primary = .primary -}}
+{{- end -}}
+{{- return $primary -}}

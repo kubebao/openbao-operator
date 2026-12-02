@@ -1,8 +1,7 @@
 ---
 title: Migrate controller JWT authentication
 description: Replace the shared controller credential with a target-specific audience on an existing cluster.
-eyebrow: Operate
-weight: 48
+weight: 21
 verifiedBy:
   - internal/adapter/auth/controller_jwt.go
   - internal/port/auth/operator_jwt.go
@@ -12,8 +11,8 @@ verifiedBy:
 
 Migrate one OpenBaoCluster at a time. The procedure changes controller authentication without recreating OpenBao or
 its storage. Existing clusters keep Shared mode after an operator upgrade, including existing Hardened clusters.
-For new clusters, [declare the controller JWT mode](../controller-jwt-mode/). All new clusters require Target and
-self-init OIDC, regardless of security profile.
+New clusters always use Target with self-init OIDC; see
+[Select the controller credential](../../configure/operator-authentication/#select-the-controller-credential).
 
 ## Prepare the installation
 

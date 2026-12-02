@@ -69,7 +69,7 @@ It creates a recovery namespace with default-deny NetworkPolicies and specific
 DNS, API, storage, Transit, and restore-executor allowances. Configure
 `E2E_API_SERVER_ENDPOINT_IPS` for the recovery API addresses. For Cilium, enable
 the CIDR handling needed to allow those node addresses; see the
-[restore API access profile](../../website/content-versions/next/docs/configure/network.md#restore-kubernetes-api-access-with-cilium).
+[restore API access profile](../../website/content/docs/configure/network.md#restore-kubernetes-api-access-with-cilium).
 The source cluster specification includes its own API endpoint addresses and
 port-scoped egress rules for the two NodePorts. The fixture requires IPv4.
 

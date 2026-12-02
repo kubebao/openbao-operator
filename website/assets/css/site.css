@@ -409,20 +409,6 @@ kbd {
   align-items: start;
 }
 
-.eyebrow {
-  margin: 0 0 0.9rem;
-  color: var(--green-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
-  font-weight: 760;
-  letter-spacing: 0.17em;
-  text-transform: uppercase;
-}
-
-.home-main .eyebrow {
-  color: var(--mint);
-}
-
 .hero-copy h1 {
   max-width: 12ch;
   margin: 0;
@@ -555,10 +541,6 @@ kbd {
   column-gap: 5rem;
   align-items: end;
   margin-bottom: 2.2rem;
-}
-
-.section-heading .eyebrow {
-  grid-column: 1 / -1;
 }
 
 .section-heading h2,
@@ -1118,6 +1100,16 @@ kbd {
   color: #f4faf7;
 }
 
+.nav-label {
+  margin: 0.55rem 0 0.1rem;
+  padding: 0 0.55rem;
+  color: rgba(237, 246, 241, 0.36);
+  font-size: 0.64rem;
+  font-weight: 660;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .nav-divider {
   height: 1px;
   margin: 0.9rem 0.5rem;
@@ -1649,18 +1641,8 @@ kbd {
   transform: translateY(-2px);
 }
 
-.page-list span {
-  color: #38806c;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.6rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
 .page-list strong {
   display: block;
-  margin-top: 0.5rem;
   color: #17342c;
   font-size: 0.98rem;
 }
@@ -1796,14 +1778,6 @@ kbd {
 .journey-nav strong {
   color: #14715a;
   font-size: 0.86rem;
-}
-
-.archive-label {
-  padding-top: 0.8rem;
-  margin: 1rem 0 0;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  border-top: 1px solid var(--line);
 }
 
 .site-footer {
