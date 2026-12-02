@@ -1,13 +1,17 @@
 package workload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/zapr"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -99,9 +103,13 @@ func TestVoterRolloutRequiresFreshProgressAfterReady(t *testing.T) {
 
 func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
+	var output bytes.Buffer
+	logger := zapr.NewLogger(zap.New(zapcore.NewCore(
+		zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&output), zap.DebugLevel,
+	)))
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return checkVoterRollout(t.Context(), logger, c, c, observer, cluster, sts, "bao-1", true)
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -123,6 +131,29 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(sts.Annotations[constants.AnnotationVoterRolloutObservation]), &recorded))
 	require.Equal(t, first.ObservedAt, recorded.ObservedAt, "contact observations cannot extend the receipt lifetime")
 	require.Equal(t, first.LeaderIndex, recorded.LeaderIndex, "catch-up stays bound to the original leader index")
+
+	lines := bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n"))
+	require.Len(t, lines, 4)
+	for i, want := range []struct{ age, reference string }{
+		{"1ms", ""}, {"4ms", "1ms"}, {"4ms", "4ms"}, {"2ms", "4ms"},
+	} {
+		var got struct {
+			Observation     voterRolloutObservation `json:"observation"`
+			Reference       voterRolloutObservation `json:"reference"`
+			StartsNewWindow bool                    `json:"starts_new_window"`
+		}
+		require.NoError(t, json.Unmarshal(lines[i], &got))
+		require.Equal(t, i == 0, got.StartsNewWindow)
+		require.False(t, got.Observation.ObservedAt.IsZero())
+		require.Equal(t, map[string]voterFollowerObservation{
+			"bao-2": {Index: peer.LastIndex, LastContact: want.age},
+		}, got.Observation.Followers)
+		require.Equal(t, want.reference, got.Reference.Followers["bao-2"].LastContact)
+		if i > 0 {
+			require.Equal(t, leader.LastIndex, got.Observation.LeaderIndex)
+			require.Equal(t, first.LeaderIndex, got.Reference.LeaderIndex)
+		}
+	}
 }
 
 func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
