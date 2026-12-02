@@ -1118,6 +1118,16 @@ kbd {
   color: #f4faf7;
 }
 
+.nav-label {
+  margin: 0.55rem 0 0.1rem;
+  padding: 0 0.55rem;
+  color: rgba(237, 246, 241, 0.36);
+  font-size: 0.64rem;
+  font-weight: 660;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .nav-divider {
   height: 1px;
   margin: 0.9rem 0.5rem;

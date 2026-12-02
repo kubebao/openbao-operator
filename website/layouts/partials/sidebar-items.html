@@ -1,13 +1,22 @@
 {{- $current := .current -}}
 {{- $site := .site -}}
-<div class="nav-children">
+{{- $flat := .flat | default false -}}
+{{- if not $flat }}<div class="nav-children">{{ end -}}
   {{- range .items -}}
     {{- $item := . -}}
-    {{- with $site.GetPage (printf "/%s" .url) -}}
-      <a class="{{ if eq $current.RelPermalink .RelPermalink }}is-current{{ end }}" href="{{ .RelPermalink }}"{{ if eq $current.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ $item.title }}</a>
+    {{- if not .url -}}
+      {{- /* A label-only item groups its children at the same depth. */ -}}
+      <p class="nav-label">{{ $item.title }}</p>
       {{- with $item.items -}}
-        {{ partial "sidebar-items.html" (dict "current" $current "site" $site "items" .) }}
+        {{ partial "sidebar-items.html" (dict "current" $current "site" $site "items" . "flat" true) }}
+      {{- end -}}
+    {{- else -}}
+      {{- with $site.GetPage (printf "/%s" .url) -}}
+        <a class="{{ if eq $current.RelPermalink .RelPermalink }}is-current{{ end }}" href="{{ .RelPermalink }}"{{ if eq $current.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ $item.title }}</a>
+        {{- with $item.items -}}
+          {{ partial "sidebar-items.html" (dict "current" $current "site" $site "items" .) }}
+        {{- end -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}
-</div>
+{{- if not $flat }}</div>{{ end -}}

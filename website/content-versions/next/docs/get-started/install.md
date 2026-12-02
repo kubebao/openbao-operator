@@ -231,7 +231,7 @@ metadata before applying it so you know the exact commit and image digests under
    {{< /command >}}
 
    Confirm that the Deployment uses the rendered ServiceAccount and projected `openbao-token`. Continue with
-   [operator authentication](../operator-authentication/) when you customize the JWT audience or identity.
+   [operator authentication](../../configure/operator-authentication/) when you customize the JWT audience or identity.
 
 ## Deploy from source
 

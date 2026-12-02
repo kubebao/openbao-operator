@@ -63,9 +63,9 @@ For one dedicated namespace:
 
 - [Single-tenant mode](single-tenant/) explains the controller-only Helm and Kustomize paths and their namespace
   contract.
-- [Operator authentication](operator-authentication/) maps ServiceAccounts, projected JWTs, OpenBao roles, and human
+- [Operator authentication](../configure/operator-authentication/) maps ServiceAccounts, projected JWTs, OpenBao roles, and human
   bootstrap access.
-- [Operator authorization](operator-authorization/) records the distinct controller, backup, restore, and upgrade
+- [Operator authorization](../configure/operator-authorization/) records the distinct controller, backup, restore, and upgrade
   policies.
 - [Compatibility](../reference/compatibility/) separates chart constraints from the versions exercised by current CI.
 

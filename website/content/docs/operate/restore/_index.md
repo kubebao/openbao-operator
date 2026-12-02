@@ -2,7 +2,7 @@
 title: Restore a snapshot
 description: Choose a restore method or submit an OpenBaoRestore request for an existing cluster.
 eyebrow: Operate · Restore
-weight: 10
+weight: 11
 verifiedBy:
   - api/v1alpha1/openbaorestore_types.go
   - api/v1alpha1/openbaocluster_operations_types.go

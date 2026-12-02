@@ -31,7 +31,7 @@ Keep the complete policy set installed with the matching operator release.
 
 Cluster creation requires `spec.controllerJWTMode: Target` with self-init OIDC for both Development and Hardened
 profiles. Existing clusters with an omitted or Shared mode retain their authentication on ordinary updates. See
-[controller JWT authentication](../../get-started/operator-authentication/#select-the-controller-credential) for the creation and migration boundaries.
+[controller JWT authentication](../../configure/operator-authentication/#select-the-controller-credential) for the creation and migration boundaries.
 
 ## Keep the release policy set intact
 
@@ -103,7 +103,7 @@ Admission also requires owner references or operator-written owner-UID provenanc
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
-Use [operator authorization](../../get-started/operator-authorization/) for grant examples and
+Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 
 ## Allow scoped PVC binding synchronization

@@ -2,7 +2,7 @@
 title: Use Gateway API
 description: Attach OpenBao to a compatible Gateway with TLS passthrough or verified backend TLS.
 eyebrow: Configure · Service boundary
-weight: 7
+weight: 9
 verifiedBy:
   - go.mod
   - api/v1alpha1/openbaocluster_networking_types.go

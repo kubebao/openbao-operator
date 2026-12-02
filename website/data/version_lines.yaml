@@ -18,6 +18,7 @@
   fallbackSourceRef: "c33d9c7b408c2d4f0ccfcca2d1394f89de7af738"
   editRef: "main"
   contentRoot: "website/content-versions/0.6.x"
+  navigation: "navigation_0_6_x"
   editable: true
   notice: "Documentation for the 0.6 minor line through OpenBao Operator 0.6.3."
 "next":

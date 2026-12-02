@@ -1,5 +1,7 @@
 {{- if and (eq .Section "docs") (hasPrefix .RelPermalink (printf "%sdocs/get-started/" .Site.Home.RelPermalink)) -}}
-  {{- $group := index hugo.Data.navigation.primary 0 -}}
+  {{- $nav := hugo.Data.navigation -}}
+  {{- with (index hugo.Data.version_lines site.Version.Name).navigation }}{{ $nav = index hugo.Data . }}{{ end -}}
+  {{- $group := index $nav.primary 0 -}}
   {{- $items := first 6 $group.items -}}
   {{- $current := -1 -}}
   {{- range $index, $item := $items -}}

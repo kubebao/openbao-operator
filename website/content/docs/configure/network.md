@@ -2,7 +2,7 @@
 title: Configure network policy
 description: Allow only the DNS, Kubernetes API, edge, and external dependency paths that an OpenBao cluster needs.
 eyebrow: Configure · Service boundary
-weight: 8
+weight: 10
 verifiedBy:
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go

@@ -1,8 +1,10 @@
 ---
 title: Configure operator authorization
 description: Keep controller, backup, restore, and upgrade capabilities on separate OpenBao policies and identities.
-eyebrow: Get started · Supporting decision
-weight: 8
+eyebrow: Configure · Identity
+weight: 4
+aliases:
+  - /docs/get-started/operator-authorization/
 verifiedBy:
   - internal/adapter/config/builder.go
   - internal/adapter/config/testdata/render_self_init_backup_upgrade_policies.hcl

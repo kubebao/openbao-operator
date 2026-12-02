@@ -170,7 +170,7 @@ Helm values do not configure that manifest.
    Confirm that the Deployment uses the rendered ServiceAccount, mounts the projected `openbao-token`, and aligns its
    audience with `OPENBAO_JWT_AUDIENCE` for legacy Shared clusters. New clusters require Target mode, for which the
    controller requests a Pod-bound JWT with the cluster UID audience. Continue with
-   [operator authentication](../operator-authentication/) before creating or migrating a cluster.
+   [operator authentication](../../configure/operator-authentication/) before creating or migrating a cluster.
 
 ## Install the published manifest
 

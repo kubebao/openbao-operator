@@ -58,7 +58,7 @@ Operator lifecycle access and human login are different contracts:
 - `spec.selfInit.requests` must create at least one usable human authentication path before the root token is revoked.
 - Later OpenBao permission changes require administrator approval. [Approved policy reconciliation](../../operate/operator-policies/) can restore built-in policy contents after self-init.
 
-Review [operator authentication](../operator-authentication/) and [operator authorization](../operator-authorization/)
+Review [operator authentication](../../configure/operator-authentication/) and [operator authorization](../../configure/operator-authorization/)
 before a production bootstrap or any custom controller identity.
 
 ## Decide whether BlueGreen is justified

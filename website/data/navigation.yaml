@@ -17,12 +17,8 @@ primary:
         url: docs/get-started/prepare-day-2/
       - title: Single-tenant mode
         url: docs/get-started/single-tenant/
-      - title: Operator authentication
-        url: docs/get-started/operator-authentication/
-      - title: Operator authorization
-        url: docs/get-started/operator-authorization/
   - title: Configure
-    description: Set the security, storage, network, and trust baseline.
+    description: Set the security, identity, storage, network, and trust baseline.
     url: docs/configure/
     items:
       - title: Overview
@@ -31,6 +27,10 @@ primary:
         url: docs/configure/security-profile/
       - title: Initialize the cluster
         url: docs/configure/initialize/
+      - title: Operator authentication
+        url: docs/configure/operator-authentication/
+      - title: Operator authorization
+        url: docs/configure/operator-authorization/
       - title: Configure unseal
         url: docs/configure/unseal/
       - title: Configure storage
@@ -39,8 +39,9 @@ primary:
         url: docs/configure/server/
       - title: Expose OpenBao
         url: docs/configure/expose/
-      - title: Use Gateway API
-        url: docs/configure/gateway/
+        items:
+          - title: Use Gateway API
+            url: docs/configure/gateway/
       - title: Configure network policy
         url: docs/configure/network/
       - title: Monitor OpenBao
@@ -50,65 +51,71 @@ primary:
       - title: Use private registries
         url: docs/configure/air-gapped/
   - title: Operate
-    description: Prepare for upgrades, backups, incidents, and recovery.
+    description: Run routine changes, migrate between releases, and recover from incidents.
     url: docs/operate/
     items:
       - title: Operations overview
         url: docs/operate/
       - title: Review production readiness
         url: docs/operate/production-readiness/
-      - title: Back up a cluster
-        url: docs/operate/backups/
-      - title: Upgrade a cluster
-        url: docs/operate/upgrades/
-      - title: Upgrade OpenBao to 2.7
-        url: docs/operate/openbao-270/
-      - title: Reconcile approved operator policies
-        url: docs/operate/operator-policies/
-      - title: Migrate to the kubebao.org API group
-        url: docs/operate/api-group-migration/
+      - title: Routine operations
         items:
-          - title: Helm CLI
-            url: docs/operate/api-group-migration/helm/
-          - title: kubectl or Kustomize
-            url: docs/operate/api-group-migration/kubectl/
-          - title: Flux HelmRelease
-            url: docs/operate/api-group-migration/flux-helmrelease/
-          - title: Flux Kustomization
-            url: docs/operate/api-group-migration/flux-kustomization/
-          - title: Argo CD
-            url: docs/operate/api-group-migration/argocd/
-      - title: Migrate controller JWT authentication
-        url: docs/operate/controller-jwt-migration/
-      - title: Choose controller JWT authentication
-        url: docs/operate/controller-jwt-mode/
-      - title: Run planned maintenance
-        url: docs/operate/maintenance/
-      - title: Troubleshoot a cluster
-        url: docs/operate/troubleshoot/
-      - title: Recover from no leader
-        url: docs/operate/recover-no-leader/
-      - title: Recover a sealed cluster
-        url: docs/operate/recover-sealed/
-      - title: Recover a failed rollback
-        url: docs/operate/recover-failed-rollback/
-      - title: Restore a snapshot
-        url: docs/operate/restore/
+          - title: Back up a cluster
+            url: docs/operate/backups/
+          - title: Restore a snapshot
+            url: docs/operate/restore/
+            items:
+              - title: Restore into a new cluster
+                url: docs/operate/restore/new-cluster/
+              - title: Restore a snapshot manually
+                url: docs/operate/restore/manual/
+              - title: Prepare a recovery namespace
+                url: docs/operate/restore/prepare-namespace/
+              - title: Schedule restore tests
+                url: docs/operate/restore/tests/
+              - title: Restore authentication
+                url: docs/operate/restore/authentication/
+          - title: Upgrade a cluster
+            url: docs/operate/upgrades/
+          - title: Upgrade the operator
+            url: docs/operate/upgrade-operator/
+          - title: Run planned maintenance
+            url: docs/operate/maintenance/
+          - title: Reconcile approved operator policies
+            url: docs/operate/operator-policies/
+          - title: Decommission a cluster
+            url: docs/operate/decommission/
+      - title: Migrations
         items:
+          - title: Migrate to the kubebao.org API group
+            url: docs/operate/api-group-migration/
+            items:
+              - title: Helm CLI
+                url: docs/operate/api-group-migration/helm/
+              - title: kubectl or Kustomize
+                url: docs/operate/api-group-migration/kubectl/
+              - title: Flux HelmRelease
+                url: docs/operate/api-group-migration/flux-helmrelease/
+              - title: Flux Kustomization
+                url: docs/operate/api-group-migration/flux-kustomization/
+              - title: Argo CD
+                url: docs/operate/api-group-migration/argocd/
+          - title: Migrate controller JWT authentication
+            url: docs/operate/controller-jwt-migration/
+          - title: Upgrade OpenBao to 2.7
+            url: docs/operate/openbao-270/
+      - title: Incidents and recovery
+        items:
+          - title: Troubleshoot a cluster
+            url: docs/operate/troubleshoot/
+          - title: Recover from no leader
+            url: docs/operate/recover-no-leader/
+          - title: Recover a sealed cluster
+            url: docs/operate/recover-sealed/
+          - title: Recover a failed rollback
+            url: docs/operate/recover-failed-rollback/
           - title: Recover an uncertain restore
             url: docs/operate/restore/recover-uncertain/
-          - title: Restore into a new cluster
-            url: docs/operate/restore/new-cluster/
-          - title: Restore a snapshot manually
-            url: docs/operate/restore/manual/
-          - title: Prepare a recovery namespace
-            url: docs/operate/restore/prepare-namespace/
-          - title: Schedule restore tests
-            url: docs/operate/restore/tests/
-          - title: Restore authentication
-            url: docs/operate/restore/authentication/
-      - title: Decommission a cluster
-        url: docs/operate/decommission/
   - title: Security
     description: Review trust boundaries and production controls.
     url: docs/security/
@@ -148,8 +155,6 @@ primary:
             url: docs/reference/api/openbaotenant/
       - title: Status and events
         url: docs/reference/status-and-events/
-      - title: Upgrade the operator
-        url: docs/reference/operator-upgrades/
       - title: Release and support lifecycle
         url: docs/reference/release-lifecycle/
       - title: Known limitations

@@ -2,7 +2,7 @@
 title: Use private registries
 description: Mirror operator, OpenBao, and helper images and configure pull and verification credentials for disconnected environments.
 eyebrow: Configure · Deployment
-weight: 10
+weight: 13
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_configuration_types.go

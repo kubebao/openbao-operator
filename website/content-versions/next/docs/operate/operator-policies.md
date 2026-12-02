@@ -1,7 +1,8 @@
 ---
 title: Reconcile approved operator policies
 description: Enroll policy reconciliation, approve changed capabilities, and recover missing built-in policies.
-weight: 65
+eyebrow: Operate · Maintenance
+weight: 15
 verifiedBy:
   - internal/adapter/config/operator_policies.go
   - internal/adapter/config/selfinit_gohcl.go
@@ -34,7 +35,7 @@ spec:
 ```
 
 Self-init creates the initial approval and attaches it to the controller role. No manual enrollment is needed.
-Keep your [human administrator authentication](../../get-started/operator-authentication/)
+Keep your [human administrator authentication](../../configure/operator-authentication/)
 configuration; operator authentication does not provide human access.
 
 If the cluster is already initialized, use the enrollment procedure below, including when it originally used self-init.
@@ -60,7 +61,7 @@ current strategy and preserves the permissions needed by an unfinished upgrade.
 
 ## Enroll an existing cluster
 
-First configure [operator authentication](../../get-started/operator-authentication/) if the cluster does not already
+First configure [operator authentication](../../configure/operator-authentication/) if the cluster does not already
 have the controller's JWT auth mount and role. Policy reconciliation also works without self-init, but does not create
 or repair authentication configuration.
 

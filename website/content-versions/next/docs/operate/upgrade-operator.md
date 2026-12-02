@@ -1,8 +1,10 @@
 ---
 title: Upgrade the operator
 description: Supported operator upgrade paths, CRD sequencing, verification, and downgrade stance.
-eyebrow: Reference
-weight: 3
+eyebrow: Operate · Change management
+weight: 13
+aliases:
+  - /docs/reference/operator-upgrades/
 verifiedBy:
   - cmd/api-migration/README.md
   - website/content/docs/get-started/install.md
@@ -25,7 +27,7 @@ operator installation. Changes to the OpenBao workload version use `spec.version
 
 {{< callout type="warning" title="0.6 to 0.7 moves the API group" >}}
 The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Move a 0.6 installation with
-[the API group migration](../../operate/api-group-migration/), not with the Helm upgrade on this page.
+[the API group migration](../api-group-migration/), not with the Helm upgrade on this page.
 {{< /callout >}}
 
 {{< callout type="warning" title="Back up before changing the operator" >}}

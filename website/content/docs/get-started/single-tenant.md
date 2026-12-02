@@ -152,7 +152,7 @@ kubectl kustomize config/overlays/single-tenant-custom-identity
 {{< /command >}}
 
 Also update any manually managed OpenBao JWT role so its `bound_subject` matches the rendered ServiceAccount. See
-[operator authentication](../operator-authentication/).
+[operator authentication](../../configure/operator-authentication/).
 
 ## Change tenancy modes carefully
 

@@ -2,7 +2,7 @@
 title: Monitor OpenBao
 description: Scrape operator and workload metrics with explicit authentication, TLS verification, and network reachability.
 eyebrow: Configure · Observe
-weight: 9
+weight: 11
 verifiedBy:
   - internal/platform/entrypoint/health.go
   - charts/openbao-operator/values.yaml

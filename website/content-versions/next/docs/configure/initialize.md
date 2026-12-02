@@ -240,8 +240,8 @@ aligned:
   per-cluster audience. Use `spec.controllerJWTMode: Target` for target-specific controller credentials.
 - Manually managed roles must bind the rendered controller and Job ServiceAccount identities, not guessed defaults.
 
-Review [operator authentication](../../get-started/operator-authentication/) and
-[operator authorization](../../get-started/operator-authorization/) before replacing any generated role.
+Review [operator authentication](../operator-authentication/) and
+[operator authorization](../operator-authorization/) before replacing any generated role.
 
 ## Create initial recovery keys
 

@@ -2,7 +2,7 @@
 title: Decommission a cluster
 description: Select the deletion policy, delete the cluster, and verify retained or removed data.
 eyebrow: Operate · Teardown
-weight: 5
+weight: 16
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - internal/app/openbaocluster/deletionops/handler.go
