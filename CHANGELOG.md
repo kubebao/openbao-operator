@@ -2,6 +2,13 @@
 
 Release notes are generated and maintained via **release-please** based on **Conventional Commits**.
 
+## [0.6.4](https://github.com/kubebao/openbao-operator/compare/0.6.3...0.6.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** bump OpenTelemetry to v1.47.0 on 0.6 ([#1001](https://github.com/kubebao/openbao-operator/issues/1001)) ([72da9b6](https://github.com/kubebao/openbao-operator/commit/72da9b6d1f3c13dd737f683f578530ca0f0c6faa))
+
 ## [0.6.3](https://github.com/kubebao/openbao-operator/compare/0.6.2...0.6.3) (2026-11-17)
 
 

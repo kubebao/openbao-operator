@@ -4,8 +4,8 @@ description: >-
   OpenBao Operator installs the OpenBao Kubernetes operator and its required
   cluster-scoped resources.
 type: application
-version: 0.6.3
-appVersion: 0.6.3
+version: 0.6.4
+appVersion: 0.6.4
 icon: >-
   https://raw.githubusercontent.com/kubebao/openbao-operator/main/website/static/img/brand/kubebao-github-avatar.png
 home: https://github.com/kubebao/openbao-operator
@@ -30,20 +30,16 @@ annotations:
   artifacthub.io/containsSecurityUpdates: 'false'
   artifacthub.io/changes: |
     - kind: fixed
-      description: "restore: allow explicit snapshot budgets above the 8 GiB default"
-    - kind: fixed
-      description: "upgrade: backport Raft catch-up gating to release-0.6"
-    - kind: fixed
-      description: "workload: preserve promoted handoffs and heartbeat freshness"
+      description: "deps: bump OpenTelemetry to v1.47.0 on 0.6"
   artifacthub.io/images: |
     - name: openbao-operator
-      image: ghcr.io/kubebao/openbao-operator:0.6.3
+      image: ghcr.io/kubebao/openbao-operator:0.6.4
     - name: openbao-init
-      image: ghcr.io/kubebao/openbao-init:0.6.3
+      image: ghcr.io/kubebao/openbao-init:0.6.4
     - name: openbao-backup
-      image: ghcr.io/kubebao/openbao-backup:0.6.3
+      image: ghcr.io/kubebao/openbao-backup:0.6.4
     - name: openbao-upgrade
-      image: ghcr.io/kubebao/openbao-upgrade:0.6.3
+      image: ghcr.io/kubebao/openbao-upgrade:0.6.4
   artifacthub.io/crds: |
     - kind: OpenBaoCluster
       version: v1alpha1
