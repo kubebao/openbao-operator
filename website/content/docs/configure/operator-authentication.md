@@ -1,7 +1,7 @@
 ---
 title: Configure operator authentication
 description: Align Kubernetes identities, projected JWTs, OpenBao roles, and human access during bootstrap.
-weight: 3
+weight: 4
 aliases:
   - /docs/get-started/operator-authentication/
   - /docs/operate/controller-jwt-mode/

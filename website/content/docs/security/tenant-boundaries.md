@@ -25,7 +25,7 @@ Multi-tenant mode separates the identity that grants namespace access from the c
 boundary limits routine workload mutation to namespaces introduced through `OpenBaoTenant`; it does not make a shared
 Kubernetes cluster a complete security boundary by itself.
 
-Use [single-tenant mode](../../get-started/single-tenant/) when one team owns one operator and one namespace and does
+Use [single-tenant mode](../../configure/installation/#run-in-single-tenant-mode) when one team owns one operator and one namespace and does
 not need the Provisioner handoff.
 
 ## Understand the authority split

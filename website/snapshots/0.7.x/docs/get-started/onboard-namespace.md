@@ -16,12 +16,12 @@ verifiedBy:
 `OpenBaoTenant` authorizes the controller to manage an existing namespace and applies tenant guardrails. It does not
 create the namespace or an `OpenBaoCluster`.
 
-Skip this page only when the operator uses the verified [single-tenant mode](../single-tenant/).
+Skip this page only when the operator uses the verified [single-tenant mode](../../configure/installation/#run-in-single-tenant-mode).
 Review [tenant boundaries](../../security/tenant-boundaries/) when you need the authority model behind this handoff.
 
 {{< callout type="note" title="Check namespace Pod Security label ownership first" >}}
 If your platform manages or restricts Pod Security labels, ask the operator administrator to configure
-[`tenancy.namespacePodSecurityLabels.mode=external`](../install/#choose-namespace-pod-security-label-ownership)
+[`tenancy.namespacePodSecurityLabels.mode=external`](../../configure/installation/#set-pod-security-label-ownership)
 before you create `OpenBaoTenant`. This operator-wide Helm setting leaves label management to the platform.
 {{< /callout >}}
 
@@ -132,7 +132,7 @@ failure. Watching the tenant status first still gives the clearest rollout signa
 | Security violation | A self-service request targets another namespace | `metadata.namespace` and `spec.targetNamespace` |
 | `status.provisioned` stays false with namespace-not-found | The target namespace does not exist | Namespace name and platform provisioning |
 | Cluster keeps waiting after the tenant is true | The handoff RoleBinding is absent or wrong | `openbao-operator-tenant-rolebinding` and its subject |
-| Namespace label update is unauthorized | A platform controller or admission policy restricts Pod Security label updates | Inspect `status.lastError` and follow [external label ownership configuration](../install/#choose-namespace-pod-security-label-ownership) |
+| Namespace label update is unauthorized | A platform controller or admission policy restricts Pod Security label updates | Inspect `status.lastError` and follow [external label ownership configuration](../../configure/installation/#set-pod-security-label-ownership) |
 | Custom quota is ignored | The request used self-service | Create the request in the operator namespace through the platform path |
 | Admission dependency errors | Required policies or bindings are not ready | Operator installation and admission-policy status |
 

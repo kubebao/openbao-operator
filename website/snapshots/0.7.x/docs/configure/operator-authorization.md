@@ -1,7 +1,7 @@
 ---
 title: Configure operator authorization
 description: Keep controller, backup, restore, and upgrade capabilities on separate OpenBao policies and identities.
-weight: 4
+weight: 5
 aliases:
   - /docs/get-started/operator-authorization/
 verifiedBy:

@@ -1,6 +1,6 @@
 ---
 title: Decommission a cluster
-description: Select the deletion policy, delete the cluster, and verify retained or removed data.
+description: Select the deletion policy, delete the cluster, verify retained or removed data, and uninstall the operator.
 weight: 16
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
@@ -194,3 +194,20 @@ that the material is no longer required or that a tested recovery copy exists be
 
 This procedure authorizes cleanup. It does not transfer retained objects to a recreated cluster or repair an orphan
 Pod whose original ownership chain is gone.
+
+## Uninstall the operator
+
+Decommission every `OpenBaoCluster` first, and inventory every `OpenBaoTenant` and `OpenBaoRestore`. Then remove the
+operator with the tool that installed it.
+
+{{< command label="remove" title="Remove the Helm release" >}}
+helm uninstall openbao-operator --namespace openbao-operator-system
+{{< /command >}}
+
+Helm keeps the three CRDs. For a manifest installation, `kubectl delete` with the same manifest also deletes the CRDs.
+
+{{< callout type="warning" title="Deleting a CRD deletes its custom resources" >}}
+Deleting the CRDs also deletes every `OpenBaoCluster`, `OpenBaoTenant`, and `OpenBaoRestore` from the Kubernetes API,
+which can trigger or bypass lifecycle behavior depending on what remains. Delete the CRDs only after the inventory is
+complete.
+{{< /callout >}}

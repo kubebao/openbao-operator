@@ -501,7 +501,7 @@
 /docs/0.4.0/get-started/operator-authentication/	/docs/get-started/operator-authentication/	docs/user-guide/operator/authn.md
 /docs/0.4.0/get-started/operator-authorization/	/docs/get-started/operator-authorization/	docs/user-guide/operator/authz.md
 /docs/0.4.0/get-started/operator-identity/	/docs/get-started/operator-authentication/	docs/user-guide/operator/identity-and-access.md
-/docs/0.4.0/get-started/single-tenant-mode/	/docs/get-started/single-tenant/	docs/user-guide/operator/single-tenant-mode.md
+/docs/0.4.0/get-started/single-tenant-mode/	/docs/configure/installation/	docs/user-guide/operator/single-tenant-mode.md
 /docs/0.4.0/operate/	/docs/operate/	docs/user-guide/openbaocluster/operations/index.mdx
 /docs/0.4.0/operate/backups/	/docs/operate/backups/	docs/user-guide/openbaocluster/operations/backups.md
 /docs/0.4.0/operate/decommission/	/docs/operate/decommission/	docs/user-guide/openbaocluster/operations/deletion.md
@@ -606,7 +606,7 @@
 /docs/get-started/operator-authentication/	/docs/get-started/operator-authentication/	preserved canonical Hugo route
 /docs/get-started/operator-authorization/	/docs/get-started/operator-authorization/	preserved canonical Hugo route
 /docs/get-started/operator-identity/	/docs/get-started/operator-authentication/	docs/user-guide/operator/identity-and-access.md
-/docs/get-started/single-tenant-mode/	/docs/get-started/single-tenant/	docs/user-guide/operator/single-tenant-mode.md
+/docs/get-started/single-tenant-mode/	/docs/configure/installation/	docs/user-guide/operator/single-tenant-mode.md
 /docs/next/	/next/docs/	docs/index.mdx
 /docs/next/architecture/	/contribute/architecture/	docs/architecture/index.mdx
 /docs/next/architecture/backup-manager/	/contribute/architecture/operations/	docs/architecture/backup-manager.md
@@ -641,7 +641,7 @@
 /docs/next/get-started/operator-authentication/	/next/docs/get-started/operator-authentication/	docs/user-guide/operator/authn.md
 /docs/next/get-started/operator-authorization/	/next/docs/get-started/operator-authorization/	docs/user-guide/operator/authz.md
 /docs/next/get-started/operator-identity/	/next/docs/get-started/operator-authentication/	docs/user-guide/operator/identity-and-access.md
-/docs/next/get-started/single-tenant-mode/	/next/docs/get-started/single-tenant/	docs/user-guide/operator/single-tenant-mode.md
+/docs/next/get-started/single-tenant-mode/	/next/docs/configure/installation/	docs/user-guide/operator/single-tenant-mode.md
 /docs/next/operate/	/next/docs/operate/	docs/user-guide/openbaocluster/operations/index.mdx
 /docs/next/operate/backups/	/next/docs/operate/backups/	docs/user-guide/openbaocluster/operations/backups.md
 /docs/next/operate/decommission/	/next/docs/operate/decommission/	docs/user-guide/openbaocluster/operations/deletion.md

@@ -1,7 +1,7 @@
 ---
 title: Expose OpenBao
 description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
-weight: 8
+weight: 9
 verifiedBy:
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go

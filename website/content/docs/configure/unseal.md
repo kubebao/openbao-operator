@@ -1,7 +1,7 @@
 ---
 title: Configure unseal
 description: Choose the unseal trust root and meet the exact workload-identity, Secret, file, or HSM contract.
-weight: 5
+weight: 6
 verifiedBy:
   - api/v1alpha1/openbaocluster_unseal_types.go
   - api/v1alpha1/openbaocluster_configuration_types.go

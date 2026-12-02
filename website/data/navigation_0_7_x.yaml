@@ -15,8 +15,6 @@ primary:
         url: docs/get-started/create-cluster/
       - title: Prepare for production operations
         url: docs/get-started/prepare-day-2/
-      - title: Single-tenant mode
-        url: docs/get-started/single-tenant/
   - title: Configure
     description: Set the security, identity, storage, network, and trust baseline.
     url: docs/configure/
@@ -27,6 +25,8 @@ primary:
         url: docs/configure/security-profile/
       - title: Initialize the cluster
         url: docs/configure/initialize/
+      - title: Customize the installation
+        url: docs/configure/installation/
       - title: Operator authentication
         url: docs/configure/operator-authentication/
       - title: Operator authorization
