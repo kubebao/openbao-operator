@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -113,7 +114,19 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	}
 	var previous voterRolloutObservation
 	decodeErr := json.Unmarshal([]byte(live.Annotations[constants.AnnotationVoterRolloutObservation]), &previous)
-	if decodeErr != nil || previous.Context != current.Context || previous.ObservedAt.After(now) || now.Sub(previous.ObservedAt) > voterObservationLifetime {
+	startsNewWindow := decodeErr != nil || previous.Context != current.Context ||
+		previous.ObservedAt.After(now) || now.Sub(previous.ObservedAt) > voterObservationLifetime
+	if diagnostics := logger.V(1); diagnostics.Enabled() {
+		reference := previous
+		reference.Followers = maps.Clone(previous.Followers)
+		diagnostics.Info("Observed Raft voters for rollout",
+			"cluster_namespace", cluster.Namespace, "cluster_name", cluster.Name,
+			"target_pod", target, "replacing", replacing,
+			"leader_id", health.LeaderID, "leader_term", health.LeaderTerm,
+			"configuration_index", configuration.Config.Index,
+			"observation", current, "reference", reference, "starts_new_window", startsNewWindow)
+	}
+	if startsNewWindow {
 		if err := writeVoterObservation(ctx, c, live, current); err != nil {
 			return err
 		}
