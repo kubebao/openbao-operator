@@ -130,7 +130,7 @@ External drift is detected at the next verification while reconciliation and Ope
 The workload status records individual policy observations and the last successful complete verification. Policy
 errors are separate from other workload errors and appear in `PolicyReconciliationReady`, `Degraded`, and warning
 events. A warning event is emitted on the first failure or when its message changes. See
-[status and events](../../reference/status-and-events/#policy-reconciliation-status) for the fields and
+[status and events](../../../docs/reference/status-and-events/#policy-reconciliation-status) for the fields and
 [operation gating](../operations/#check-policy-readiness-per-operation) for their consumers.
 
 ## Preserve the handoff
@@ -143,4 +143,4 @@ events. A warning event is emitted on the first failure or when its message chan
 | During steady state | Generated resources remain operator-owned and changes route through the custom resource |
 | During an upgrade | Workload repair continues, but Autopilot and rollout changes respect upgrade ordering |
 
-For user-facing configuration choices, see [Configure a cluster](../../configure/).
+For user-facing configuration choices, see [Configure a cluster](../../../docs/configure/).

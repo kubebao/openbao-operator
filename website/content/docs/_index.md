@@ -14,7 +14,6 @@ Use the route that matches the work in front of you. This manual covers the 0.7 
   <a href="operate/"><strong>Operate</strong><p>Prepare for production, backups, upgrades, incidents, and recovery.</p></a>
   <a href="security/"><strong>Security</strong><p>Review trust boundaries, admission controls, workload posture, and tenant isolation.</p></a>
   <a href="reference/"><strong>Reference</strong><p>Check compatibility, support policy, API fields, conditions, and limitations.</p></a>
-  <a href="architecture/"><strong>Architecture</strong><p>Understand controller boundaries, lifecycle coordination, and operator invariants.</p></a>
 </div>
 
 {{< callout type="note" title="About versions" >}}

@@ -2,7 +2,7 @@
 title: Respond to a publishing incident
 description: Maintainer runbook for containing and recovering from CI, release, GitHub App, signing-key, or GHCR compromise.
 eyebrow: Maintainer runbook
-weight: 7
+weight: 8
 verifiedBy:
   - .github/workflows/release-please.yml
   - .github/workflows/prepare-release-as-pr.yml

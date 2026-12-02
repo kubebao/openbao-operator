@@ -159,20 +159,6 @@ primary:
         url: docs/reference/release-lifecycle/
       - title: Known limitations
         url: docs/reference/known-limitations/
-  - title: Architecture
-    description: Understand control-plane boundaries and lifecycle contracts.
-    url: docs/architecture/
-    items:
-      - title: Architecture overview
-        url: docs/architecture/
-      - title: Invariants and boundaries
-        url: docs/architecture/invariants-and-boundaries/
-      - title: Workload lifecycle
-        url: docs/architecture/workload-lifecycle/
-      - title: Operations
-        url: docs/architecture/operations/
-      - title: Tenant provisioning
-        url: docs/architecture/provisioning/
 secondary:
   - title: Releases
     url: releases/
@@ -194,6 +180,17 @@ secondary:
         url: contribute/setup/
       - title: Project standards
         url: contribute/standards/
+      - title: Architecture
+        url: contribute/architecture/
+        items:
+          - title: Invariants and boundaries
+            url: contribute/architecture/invariants-and-boundaries/
+          - title: Workload lifecycle
+            url: contribute/architecture/workload-lifecycle/
+          - title: Operations
+            url: contribute/architecture/operations/
+          - title: Tenant provisioning
+            url: contribute/architecture/provisioning/
       - title: Testing
         url: contribute/testing/
       - title: CI

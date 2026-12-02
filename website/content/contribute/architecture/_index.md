@@ -2,7 +2,7 @@
 title: Architecture
 description: The control-plane boundaries and lifecycle contracts that keep OpenBao Operator safe to reconcile.
 eyebrow: Architecture
-weight: 6
+weight: 3
 hideChildren: true
 verifiedBy:
   - .agents/rules/architecture.md

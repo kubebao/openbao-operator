@@ -151,7 +151,7 @@
 /contribute/testing/	/contribute/testing/	preserved canonical Hugo route
 /contribute/validate-and-ship/	/contribute/ci/	docs/contribute/validate-and-ship.mdx
 /dev/	/next/	unreleased compatibility alias
-/dev/architecture/	/next/docs/architecture/	unreleased compatibility alias
+/dev/architecture/	/contribute/architecture/	unreleased compatibility alias
 /dev/contributing/	/next/	unreleased compatibility alias
 /dev/security/	/next/docs/security/	unreleased compatibility alias
 /dev/user-guide/	/next/docs/get-started/	unreleased compatibility alias
@@ -468,22 +468,22 @@
 /docs/0.3.0/user-guide/validated-deployments/runbooks/cross-cluster-dr-restore-rustfs/	/releases/0.3.0/	archived 0.3.x contract
 /docs/0.3.0/validated-deployments/	/releases/0.3.0/	archived 0.3.x contract
 /docs/0.4.0/	/docs/	docs/index.mdx
-/docs/0.4.0/architecture/	/docs/architecture/	docs/architecture/index.mdx
-/docs/0.4.0/architecture/backup-manager/	/docs/architecture/operations/	docs/architecture/backup-manager.md
-/docs/0.4.0/architecture/cert-manager/	/docs/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
-/docs/0.4.0/architecture/components/	/docs/architecture/invariants-and-boundaries/	docs/architecture/components.md
-/docs/0.4.0/architecture/init-manager/	/docs/architecture/workload-lifecycle/	docs/architecture/init-manager.md
-/docs/0.4.0/architecture/lifecycle/	/docs/architecture/	docs/architecture/lifecycle/index.md
-/docs/0.4.0/architecture/lifecycle/day0-provisioning/	/docs/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
-/docs/0.4.0/architecture/lifecycle/day1-creation/	/docs/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
-/docs/0.4.0/architecture/lifecycle/day2-operations/	/docs/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
-/docs/0.4.0/architecture/lifecycle/dayN-backups/	/docs/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
-/docs/0.4.0/architecture/operation-lifecycle/	/docs/architecture/operations/	docs/architecture/operation-lifecycle.md
-/docs/0.4.0/architecture/operator-invariants/	/docs/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
-/docs/0.4.0/architecture/provisioner-manager/	/docs/architecture/provisioning/	docs/architecture/provisioner-manager.md
-/docs/0.4.0/architecture/restore-manager/	/docs/architecture/operations/	docs/architecture/restore-manager.md
-/docs/0.4.0/architecture/upgrade-manager/	/docs/architecture/operations/	docs/architecture/upgrade-manager.md
-/docs/0.4.0/architecture/workload-managers/	/docs/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
+/docs/0.4.0/architecture/	/contribute/architecture/	docs/architecture/index.mdx
+/docs/0.4.0/architecture/backup-manager/	/contribute/architecture/operations/	docs/architecture/backup-manager.md
+/docs/0.4.0/architecture/cert-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
+/docs/0.4.0/architecture/components/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/components.md
+/docs/0.4.0/architecture/init-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/init-manager.md
+/docs/0.4.0/architecture/lifecycle/	/contribute/architecture/	docs/architecture/lifecycle/index.md
+/docs/0.4.0/architecture/lifecycle/day0-provisioning/	/contribute/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
+/docs/0.4.0/architecture/lifecycle/day1-creation/	/contribute/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
+/docs/0.4.0/architecture/lifecycle/day2-operations/	/contribute/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
+/docs/0.4.0/architecture/lifecycle/dayN-backups/	/contribute/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
+/docs/0.4.0/architecture/operation-lifecycle/	/contribute/architecture/operations/	docs/architecture/operation-lifecycle.md
+/docs/0.4.0/architecture/operator-invariants/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
+/docs/0.4.0/architecture/provisioner-manager/	/contribute/architecture/provisioning/	docs/architecture/provisioner-manager.md
+/docs/0.4.0/architecture/restore-manager/	/contribute/architecture/operations/	docs/architecture/restore-manager.md
+/docs/0.4.0/architecture/upgrade-manager/	/contribute/architecture/operations/	docs/architecture/upgrade-manager.md
+/docs/0.4.0/architecture/workload-managers/	/contribute/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
 /docs/0.4.0/configure/	/docs/configure/	docs/user-guide/openbaocluster/configuration/index.mdx
 /docs/0.4.0/configure/cluster-overview/	/docs/get-started/create-cluster/	docs/user-guide/openbaocluster/overview.md
 /docs/0.4.0/configure/external-access/	/docs/configure/expose/	docs/user-guide/openbaocluster/configuration/external-access.md
@@ -552,13 +552,13 @@
 /docs/0.4.0/user-guide/openbaorestore/overview/	/docs/operate/restore/	docs/user-guide/openbaorestore/overview.md
 /docs/0.4.0/user-guide/openbaorestore/recovery-restore-after-upgrade/	/docs/operate/restore/	docs/user-guide/openbaorestore/recovery-restore-after-upgrade.md
 /docs/0.4.0/user-guide/openbaorestore/restore/	/docs/operate/restore/	docs/user-guide/openbaorestore/restore.md
-/docs/0.4.0/user-guide/validated-deployments/architectures/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/index.md
-/docs/0.4.0/user-guide/validated-deployments/architectures/cloud/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
+/docs/0.4.0/user-guide/validated-deployments/architectures/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/index.md
+/docs/0.4.0/user-guide/validated-deployments/architectures/cloud/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
 /docs/0.4.0/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3/	/docs/operate/backups/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3.md
 /docs/0.4.0/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme.md
-/docs/0.4.0/user-guide/validated-deployments/architectures/local/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
+/docs/0.4.0/user-guide/validated-deployments/architectures/local/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
 /docs/0.4.0/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs/	/docs/operate/restore/	docs/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs.md
-/docs/0.4.0/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
+/docs/0.4.0/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
 /docs/0.4.0/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme.md
 /docs/0.4.0/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls.md
 /docs/0.4.0/user-guide/validated-deployments/recipes/	/docs/	docs/user-guide/validated-deployments/recipes/index.md
@@ -573,22 +573,22 @@
 /docs/0.4.0/user-guide/validated-deployments/runbooks/	/docs/	docs/user-guide/validated-deployments/runbooks/index.md
 /docs/0.4.0/user-guide/validated-deployments/runbooks/cross-cluster-dr-restore-rustfs/	/docs/operate/restore/	docs/user-guide/validated-deployments/runbooks/cross-cluster-dr-restore-rustfs.md
 /docs/0.4.0/validated-deployments/	/docs/	docs/user-guide/validated-deployments/index.mdx
-/docs/architecture/	/docs/architecture/	preserved canonical Hugo route
-/docs/architecture/backup-manager/	/docs/architecture/operations/	docs/architecture/backup-manager.md
-/docs/architecture/cert-manager/	/docs/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
-/docs/architecture/components/	/docs/architecture/invariants-and-boundaries/	docs/architecture/components.md
-/docs/architecture/init-manager/	/docs/architecture/workload-lifecycle/	docs/architecture/init-manager.md
-/docs/architecture/lifecycle/	/docs/architecture/	docs/architecture/lifecycle/index.md
-/docs/architecture/lifecycle/day0-provisioning/	/docs/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
-/docs/architecture/lifecycle/day1-creation/	/docs/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
-/docs/architecture/lifecycle/day2-operations/	/docs/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
-/docs/architecture/lifecycle/dayN-backups/	/docs/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
-/docs/architecture/operation-lifecycle/	/docs/architecture/operations/	docs/architecture/operation-lifecycle.md
-/docs/architecture/operator-invariants/	/docs/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
-/docs/architecture/provisioner-manager/	/docs/architecture/provisioning/	docs/architecture/provisioner-manager.md
-/docs/architecture/restore-manager/	/docs/architecture/operations/	docs/architecture/restore-manager.md
-/docs/architecture/upgrade-manager/	/docs/architecture/operations/	docs/architecture/upgrade-manager.md
-/docs/architecture/workload-managers/	/docs/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
+/docs/architecture/	/contribute/architecture/	architecture moved to the contributor handbook
+/docs/architecture/backup-manager/	/contribute/architecture/operations/	docs/architecture/backup-manager.md
+/docs/architecture/cert-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
+/docs/architecture/components/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/components.md
+/docs/architecture/init-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/init-manager.md
+/docs/architecture/lifecycle/	/contribute/architecture/	docs/architecture/lifecycle/index.md
+/docs/architecture/lifecycle/day0-provisioning/	/contribute/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
+/docs/architecture/lifecycle/day1-creation/	/contribute/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
+/docs/architecture/lifecycle/day2-operations/	/contribute/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
+/docs/architecture/lifecycle/dayN-backups/	/contribute/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
+/docs/architecture/operation-lifecycle/	/contribute/architecture/operations/	docs/architecture/operation-lifecycle.md
+/docs/architecture/operator-invariants/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
+/docs/architecture/provisioner-manager/	/contribute/architecture/provisioning/	docs/architecture/provisioner-manager.md
+/docs/architecture/restore-manager/	/contribute/architecture/operations/	docs/architecture/restore-manager.md
+/docs/architecture/upgrade-manager/	/contribute/architecture/operations/	docs/architecture/upgrade-manager.md
+/docs/architecture/workload-managers/	/contribute/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
 /docs/configure/	/docs/configure/	preserved canonical Hugo route
 /docs/configure/cluster-overview/	/docs/get-started/create-cluster/	docs/user-guide/openbaocluster/overview.md
 /docs/configure/external-access/	/docs/configure/expose/	docs/user-guide/openbaocluster/configuration/external-access.md
@@ -608,22 +608,22 @@
 /docs/get-started/operator-identity/	/docs/get-started/operator-authentication/	docs/user-guide/operator/identity-and-access.md
 /docs/get-started/single-tenant-mode/	/docs/get-started/single-tenant/	docs/user-guide/operator/single-tenant-mode.md
 /docs/next/	/next/docs/	docs/index.mdx
-/docs/next/architecture/	/next/docs/architecture/	docs/architecture/index.mdx
-/docs/next/architecture/backup-manager/	/next/docs/architecture/operations/	docs/architecture/backup-manager.md
-/docs/next/architecture/cert-manager/	/next/docs/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
-/docs/next/architecture/components/	/next/docs/architecture/invariants-and-boundaries/	docs/architecture/components.md
-/docs/next/architecture/init-manager/	/next/docs/architecture/workload-lifecycle/	docs/architecture/init-manager.md
-/docs/next/architecture/lifecycle/	/next/docs/architecture/	docs/architecture/lifecycle/index.md
-/docs/next/architecture/lifecycle/day0-provisioning/	/next/docs/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
-/docs/next/architecture/lifecycle/day1-creation/	/next/docs/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
-/docs/next/architecture/lifecycle/day2-operations/	/next/docs/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
-/docs/next/architecture/lifecycle/dayN-backups/	/next/docs/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
-/docs/next/architecture/operation-lifecycle/	/next/docs/architecture/operations/	docs/architecture/operation-lifecycle.md
-/docs/next/architecture/operator-invariants/	/next/docs/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
-/docs/next/architecture/provisioner-manager/	/next/docs/architecture/provisioning/	docs/architecture/provisioner-manager.md
-/docs/next/architecture/restore-manager/	/next/docs/architecture/operations/	docs/architecture/restore-manager.md
-/docs/next/architecture/upgrade-manager/	/next/docs/architecture/operations/	docs/architecture/upgrade-manager.md
-/docs/next/architecture/workload-managers/	/next/docs/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
+/docs/next/architecture/	/contribute/architecture/	docs/architecture/index.mdx
+/docs/next/architecture/backup-manager/	/contribute/architecture/operations/	docs/architecture/backup-manager.md
+/docs/next/architecture/cert-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/cert-manager.md
+/docs/next/architecture/components/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/components.md
+/docs/next/architecture/init-manager/	/contribute/architecture/workload-lifecycle/	docs/architecture/init-manager.md
+/docs/next/architecture/lifecycle/	/contribute/architecture/	docs/architecture/lifecycle/index.md
+/docs/next/architecture/lifecycle/day0-provisioning/	/contribute/architecture/provisioning/	docs/architecture/lifecycle/day0-provisioning.md
+/docs/next/architecture/lifecycle/day1-creation/	/contribute/architecture/workload-lifecycle/	docs/architecture/lifecycle/day1-creation.md
+/docs/next/architecture/lifecycle/day2-operations/	/contribute/architecture/operations/	docs/architecture/lifecycle/day2-operations.md
+/docs/next/architecture/lifecycle/dayN-backups/	/contribute/architecture/operations/	docs/architecture/lifecycle/dayN-backups.md
+/docs/next/architecture/operation-lifecycle/	/contribute/architecture/operations/	docs/architecture/operation-lifecycle.md
+/docs/next/architecture/operator-invariants/	/contribute/architecture/invariants-and-boundaries/	docs/architecture/operator-invariants.md
+/docs/next/architecture/provisioner-manager/	/contribute/architecture/provisioning/	docs/architecture/provisioner-manager.md
+/docs/next/architecture/restore-manager/	/contribute/architecture/operations/	docs/architecture/restore-manager.md
+/docs/next/architecture/upgrade-manager/	/contribute/architecture/operations/	docs/architecture/upgrade-manager.md
+/docs/next/architecture/workload-managers/	/contribute/architecture/workload-lifecycle/	docs/architecture/workload-managers.md
 /docs/next/configure/	/next/docs/configure/	docs/user-guide/openbaocluster/configuration/index.mdx
 /docs/next/configure/cluster-overview/	/next/docs/get-started/create-cluster/	docs/user-guide/openbaocluster/overview.md
 /docs/next/configure/external-access/	/next/docs/configure/expose/	docs/user-guide/openbaocluster/configuration/external-access.md
@@ -692,13 +692,13 @@
 /docs/next/user-guide/openbaorestore/overview/	/next/docs/operate/restore/	docs/user-guide/openbaorestore/overview.md
 /docs/next/user-guide/openbaorestore/recovery-restore-after-upgrade/	/next/docs/operate/restore/	docs/user-guide/openbaorestore/recovery-restore-after-upgrade.md
 /docs/next/user-guide/openbaorestore/restore/	/next/docs/operate/restore/	docs/user-guide/openbaorestore/restore.md
-/docs/next/user-guide/validated-deployments/architectures/	/next/docs/architecture/	docs/user-guide/validated-deployments/architectures/index.md
-/docs/next/user-guide/validated-deployments/architectures/cloud/	/next/docs/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
+/docs/next/user-guide/validated-deployments/architectures/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/index.md
+/docs/next/user-guide/validated-deployments/architectures/cloud/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
 /docs/next/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3/	/next/docs/operate/backups/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3.md
 /docs/next/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme/	/next/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme.md
-/docs/next/user-guide/validated-deployments/architectures/local/	/next/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
+/docs/next/user-guide/validated-deployments/architectures/local/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
 /docs/next/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs/	/next/docs/operate/restore/	docs/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs.md
-/docs/next/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/next/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
+/docs/next/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
 /docs/next/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme/	/next/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme.md
 /docs/next/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls/	/next/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls.md
 /docs/next/user-guide/validated-deployments/recipes/	/next/docs/	docs/user-guide/validated-deployments/recipes/index.md
@@ -765,13 +765,13 @@
 /docs/user-guide/openbaorestore/overview/	/docs/operate/restore/	docs/user-guide/openbaorestore/overview.md
 /docs/user-guide/openbaorestore/recovery-restore-after-upgrade/	/docs/operate/restore/	docs/user-guide/openbaorestore/recovery-restore-after-upgrade.md
 /docs/user-guide/openbaorestore/restore/	/docs/operate/restore/	docs/user-guide/openbaorestore/restore.md
-/docs/user-guide/validated-deployments/architectures/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/index.md
-/docs/user-guide/validated-deployments/architectures/cloud/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
+/docs/user-guide/validated-deployments/architectures/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/index.md
+/docs/user-guide/validated-deployments/architectures/cloud/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/cloud/index.md
 /docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3/	/docs/operate/backups/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-development-awskms-s3.md
 /docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/cloud/amazon-eks-hardened-awskms-acme.md
-/docs/user-guide/validated-deployments/architectures/local/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
+/docs/user-guide/validated-deployments/architectures/local/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/index.md
 /docs/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs/	/docs/operate/restore/	docs/user-guide/validated-deployments/architectures/local/k3d-cross-cluster-dr-transit-rustfs.md
-/docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/docs/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
+/docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs/	/contribute/architecture/	docs/user-guide/validated-deployments/architectures/local/k3d-development-shared-edge-rustfs.md
 /docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-acme.md
 /docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls/	/docs/configure/unseal/	docs/user-guide/validated-deployments/architectures/local/k3d-hardened-transit-external-tls.md
 /docs/user-guide/validated-deployments/recipes/	/docs/	docs/user-guide/validated-deployments/recipes/index.md
@@ -789,7 +789,7 @@
 /docs/validated-deployments/runbooks/restore-from-s3-compatible-snapshot/	/docs/operate/restore/	legacy redirect
 /docs/validated-deployments/runbooks/scheduled-backups-s3-compatible/	/docs/operate/backups/	legacy redirect
 /latest/	/	stable compatibility alias
-/latest/architecture/	/docs/architecture/	stable compatibility alias
+/latest/architecture/	/contribute/architecture/	stable compatibility alias
 /latest/contributing/	/contribute/	stable compatibility alias
 /latest/reference/compatibility/	/docs/reference/compatibility/	stable compatibility alias
 /latest/security/	/docs/security/	stable compatibility alias
@@ -808,3 +808,12 @@
 /releases/0.2.0/	/releases/0.2.0/	preserved canonical Hugo route
 /releases/0.3.0/	/releases/0.3.0/	preserved canonical Hugo route
 /releases/0.4.0/	/releases/0.4.0/	preserved canonical Hugo route
+/docs/architecture/invariants-and-boundaries/	/contribute/architecture/invariants-and-boundaries/	architecture moved to the contributor handbook
+/docs/architecture/operations/	/contribute/architecture/operations/	architecture moved to the contributor handbook
+/docs/architecture/provisioning/	/contribute/architecture/provisioning/	architecture moved to the contributor handbook
+/docs/architecture/workload-lifecycle/	/contribute/architecture/workload-lifecycle/	architecture moved to the contributor handbook
+/next/docs/architecture/	/contribute/architecture/	architecture moved to the contributor handbook
+/next/docs/architecture/invariants-and-boundaries/	/contribute/architecture/invariants-and-boundaries/	architecture moved to the contributor handbook
+/next/docs/architecture/operations/	/contribute/architecture/operations/	architecture moved to the contributor handbook
+/next/docs/architecture/provisioning/	/contribute/architecture/provisioning/	architecture moved to the contributor handbook
+/next/docs/architecture/workload-lifecycle/	/contribute/architecture/workload-lifecycle/	architecture moved to the contributor handbook

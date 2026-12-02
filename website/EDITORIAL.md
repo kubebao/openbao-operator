@@ -12,13 +12,15 @@ This standard follows Google's guidance for [clear technical writing](https://de
 
 Use the existing information architecture:
 
-- `Get started` helps readers choose a deployment model, install the operator, and create a cluster.
-- `Configure` owns cluster configuration and integration tasks.
-- `Operate` owns production readiness, maintenance, backup, upgrade, recovery, restore, and decommissioning.
+- `Get started` takes an evaluating team from a deployment model to a first cluster and the production checklist.
+- `Configure` owns cluster configuration, operator identity, and integration tasks.
+- `Operate` owns routine operations, migrations between releases, and incident recovery. One-time migrations live in
+  the minor line that needs them.
 - `Security` explains trust, authority, admission, workload, supply-chain, and tenant boundaries.
-- `Reference` records exact API, compatibility, lifecycle, status, and limitation contracts.
-- `Architecture` explains durable component and lifecycle boundaries.
-- `Project`, `Releases`, and `Contribute` remain outside the operator task flow.
+- `Reference` records exact API, compatibility, lifecycle, status, and limitation contracts. Procedures do not belong
+  in Reference.
+- `Project`, `Releases`, and `Contribute` remain outside the operator task flow. `Contribute` includes the
+  architecture, which tracks `main` and is not versioned.
 
 Add a page only when it gives a task or contract a clear home. Prefer extending an existing page when a new page would
 repeat prerequisites, warnings, or explanations already owned by that task.

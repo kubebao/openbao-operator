@@ -177,6 +177,17 @@ secondary:
         url: contribute/setup/
       - title: Project standards
         url: contribute/standards/
+      - title: Architecture
+        url: contribute/architecture/
+        items:
+          - title: Invariants and boundaries
+            url: contribute/architecture/invariants-and-boundaries/
+          - title: Workload lifecycle
+            url: contribute/architecture/workload-lifecycle/
+          - title: Operations
+            url: contribute/architecture/operations/
+          - title: Tenant provisioning
+            url: contribute/architecture/provisioning/
       - title: Testing
         url: contribute/testing/
       - title: CI

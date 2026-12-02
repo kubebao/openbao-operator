@@ -2,7 +2,7 @@
 title: Test a change
 description: Choose the lowest-cost test layer that proves the changed behavior, then expand with risk.
 eyebrow: Contribute
-weight: 3
+weight: 4
 verifiedBy:
   - Makefile
   - test/e2e/suites.yaml

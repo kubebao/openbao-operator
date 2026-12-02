@@ -2,7 +2,7 @@
 title: Prepare a release
 description: Maintainer workflow for requesting, gating, publishing, and verifying an OpenBao Operator release.
 eyebrow: Maintainer runbook
-weight: 6
+weight: 7
 verifiedBy:
   - .github/workflows/prepare-release-as-pr.yml
   - .github/workflows/release-please.yml
