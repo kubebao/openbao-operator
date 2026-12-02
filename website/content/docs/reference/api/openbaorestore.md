@@ -3,13 +3,13 @@ title: OpenBaoRestore API
 description: Fields, defaults, and validation for the OpenBaoRestore API.
 weight: 2
 verifiedBy:
-  - api/v1alpha1 at 0.7.0
-  - website/generated/api-reference.md at 0.7.0
+  - api/v1alpha1
+  - website/generated/api-reference.md
 ---
 
 {{< callout type="note" title="Generated reference" >}}
 
-This page is synchronized from the generated API reference at `0.7.0` for the `0.7.x` documentation line.
+This page is generated from the `api/v1alpha1` Go types.
 {{< /callout >}}
 
 

@@ -100,20 +100,15 @@ maintenance.
 
 ## Maintain version lines
 
-The unprefixed route is the current stable minor line, `/next/` tracks unreleased `main`, and supported older minor
-lines retain an explicit prefix. Patch releases update their minor line instead of creating another documentation
-tree.
+The unprefixed route is the current stable minor line, `/next/` tracks unreleased `main`, and the previous minor line
+keeps an explicit prefix. On `main`, `website/content/` is `next`. From 0.8 on, each stable line is built from its
+release branch at the ref pinned in `website/data/version_lines.yaml`, so there is one tree to edit per branch. Lines
+released earlier are frozen snapshots under `website/snapshots/`.
 
-Apply a behavior change only to the lines that contain it:
-
-- update `website/content-versions/next/` for unreleased behavior on `main`;
-- update `website/content/` when preparing the next stable minor line;
-- update an existing stable line for supported patch behavior; and
-- keep release history in release notes instead of preserving obsolete instructions in task pages.
-
-Pin stable generated API content through `website/data/version_lines.yaml`. The `next` line uses `sourceRef: HEAD`
-to follow the checked-out generated API source. Never generate a stable reference from a newer schema or copy a
-`next` claim into stable documentation without release evidence.
+- Document unreleased behavior on `main` with the change that introduces it.
+- Fix a git-built stable line on its `release-X.Y` branch, then move the line's pin on `main`. Fix a snapshot line in
+  `website/snapshots/`. The website README describes the steps.
+- Keep release history in release notes instead of preserving obsolete instructions in task pages.
 
 ## Use the smallest useful presentation
 
@@ -123,8 +118,10 @@ Prefer Markdown, short tables, and ordinary links. Use Hugo shortcodes only when
 - `callout` for a warning or bounded note; and
 - `decision-table` for a genuine comparison across consistent dimensions.
 
-Use relative links or Hugo `relref` links for internal content. Link to the most authoritative external source. Keep
-link text descriptive and avoid duplicating navigation in page prose.
+Use relative links or Hugo `relref` links within a documentation line. Link from docs to release, project, and
+contributor pages with a root path such as `/releases/0.7.0/`: those pages exist once, unprefixed, and a root path
+works from every version prefix. Link to the most authoritative external source. Keep link text descriptive and avoid
+duplicating navigation in page prose.
 
 Layouts and components must work without JavaScript for primary content and navigation. Preserve keyboard access,
 visible focus, meaningful labels, sufficient contrast, responsive tables and code blocks, and unique element IDs.

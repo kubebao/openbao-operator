@@ -109,8 +109,8 @@ backup or upgrade end to end. If the condition is false, inspect its message and
 | Recovery restored older policies or authentication | Restore the intended authentication configuration and approval |
 
 Verification runs at most every five minutes when unchanged and healthy. A desired policy change triggers an immediate
-check. Permission failures retry after five minutes. See [workload reconciliation](../../../contribute/architecture/workload-lifecycle/#reconcile-approved-policies)
-and [operation gating](../../../contribute/architecture/operations/#check-policy-readiness-per-operation) for the full behavior.
+check. Permission failures retry after five minutes. See [workload reconciliation](/contribute/architecture/workload-lifecycle/#reconcile-approved-policies)
+and [operation gating](/contribute/architecture/operations/#check-policy-readiness-per-operation) for the full behavior.
 
 ## Update with compare-and-set
 

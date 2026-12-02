@@ -16,7 +16,7 @@ fail() {
 release_metadata=$'.release-please-manifest.json\nCHANGELOG.md\ncharts/openbao-operator/Chart.yaml'
 
 bash "${FILES_CHECK}" <<<"${release_metadata}" >/dev/null 2>&1 || fail "release metadata was rejected"
-bash "${FILES_CHECK}" <<<"${release_metadata}"$'\nrelease-notes/0.7.0.md\nrelease-notes/0.7.0-rc.1.mdx\nwebsite/content/releases/0.7.0.md\nwebsite/content-versions/0.6.x/docs/_index.md\nwebsite/data/version_lines.yaml\nwebsite/hugo.toml\nwebsite/README.md' \
+bash "${FILES_CHECK}" <<<"${release_metadata}"$'\nrelease-notes/0.7.0.md\nrelease-notes/0.7.0-rc.1.mdx\nwebsite/content/releases/0.7.0.md\nwebsite/content/docs/_index.md\nwebsite/data/version_lines.yaml\nwebsite/hugo.toml\nwebsite/README.md' \
   >/dev/null 2>&1 || fail "release notes and documentation content were rejected"
 
 for path in \

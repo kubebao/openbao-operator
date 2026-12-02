@@ -1,11 +1,11 @@
 ---
 title: Documentation
-description: Unreleased guidance tracking main for installing, configuring, operating, securing, and understanding OpenBao Operator.
+description: Guidance for installing, configuring, operating, securing, and understanding OpenBao Operator 0.7.
 weight: 1
 hideChildren: true
 ---
 
-Use the route that matches the work in front of you. This manual tracks unreleased behavior on `main`.
+Use the route that matches the work in front of you. This manual covers the 0.7 minor release line.
 
 <div class="link-grid">
   <a href="get-started/"><strong>Get started</strong><p>Choose a deployment model, install the operator, and create the first cluster.</p></a>
@@ -16,5 +16,7 @@ Use the route that matches the work in front of you. This manual tracks unreleas
 </div>
 
 {{< callout type="note" title="About versions" >}}
-Do not use `next` as a stable production contract. Select the unprefixed manual for the latest stable minor line.
+Use the [0.6 manual](/0.6.x/docs/) when operating a 0.6 installation. Follow the
+[API group migration](operate/api-group-migration/) before moving it to 0.7.
+The `next` line tracks unreleased `main`.
 {{< /callout >}}

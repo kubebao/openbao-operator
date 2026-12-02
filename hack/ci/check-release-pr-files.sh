@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-allowed='^(\.release-please-manifest\.json|CHANGELOG\.md|charts/openbao-operator/Chart\.yaml|release-notes/[^/]+\.mdx?|website/(content|content-versions|data)/.+|website/hugo\.toml|website/README\.md)$'
+allowed='^(\.release-please-manifest\.json|CHANGELOG\.md|charts/openbao-operator/Chart\.yaml|release-notes/[^/]+\.mdx?|website/(content|data)/.+|website/hugo\.toml|website/README\.md)$'
 
 count=0
 status=0

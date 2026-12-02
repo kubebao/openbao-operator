@@ -28,9 +28,15 @@ not run the Provisioner or use `OpenBaoTenant`.
 Single-tenant mode reduces the shared-platform machinery. It also gives the dedicated controller direct permissions
 in the target namespace, so the platform must own that RoleBinding explicitly.
 
+{{< callout type="warning" title="Migrate an existing installation" >}}
+These commands install a new operator. For an existing 0.6 installation, use the
+[API group migration](../../operate/api-group-migration/) instead of a direct chart upgrade.
+{{< /callout >}}
+
 ## Install with Helm
 
-Use the chart from the same source checkout as the Next behavior you are evaluating.
+Use the pinned 0.7.0 chart. Complete [artifact verification](../../security/supply-chain/) before
+installation.
 
 1. Create the target namespace through the platform's normal workflow. The chart must create a RoleBinding in this
    namespace during installation.
@@ -43,11 +49,10 @@ Use the chart from the same source checkout as the Next behavior you are evaluat
 
    {{< command label="apply" title="Install a single-tenant operator" >}}
    helm upgrade --install openbao-operator \
-     charts/openbao-operator \
+     oci://ghcr.io/kubebao/charts/openbao-operator \
+     --version 0.7.0 \
      --namespace openbao-operator-system \
      --create-namespace \
-     --set image.tag=edge \
-     --set operatorVersion=edge \
      --set tenancy.mode=single \
      --set tenancy.targetNamespace=openbao
    {{< /command >}}
@@ -80,25 +85,28 @@ that namespace.
    kubectl create namespace openbao
    {{< /command >}}
 
-2. Obtain the operator source for the commit you intend to evaluate.
+2. Obtain the matching published operator source.
 
    {{< command label="configure" title="Clone the operator source" >}}
    git clone https://github.com/kubebao/openbao-operator.git
    cd openbao-operator
-   git checkout <commit>
+   git checkout 0.7.0
    {{< /command >}}
 
-3. Set the operator namespace in `config/overlays/single-tenant/kustomization.yaml`.
+3. Set the manager image and `OPERATOR_VERSION` to the verified 0.7.0 release, as described in
+   [Install with a custom raw identity](../install/#install-with-a-custom-raw-identity).
+
+4. Set the operator namespace in `config/overlays/single-tenant/kustomization.yaml`.
 
    The shipped value is `openbao-operator-system`. Change both the `namespace` field and the namespace resource when
    your platform uses another namespace.
 
-4. Set `data.WATCH_NAMESPACE` in `config/overlays/single-tenant/target_namespace_config.yaml`.
+5. Set `data.WATCH_NAMESPACE` in `config/overlays/single-tenant/target_namespace_config.yaml`.
 
    The overlay uses this value for both the controller environment and the target RoleBinding namespace. The shipped
    value is `openbao`.
 
-5. Render the overlay before applying it.
+6. Render the overlay before applying it.
 
    {{< command label="inspect" title="Render the single-tenant install" >}}
    kubectl kustomize config/overlays/single-tenant
@@ -111,13 +119,13 @@ that namespace.
    - the RoleBinding subject names the rendered controller ServiceAccount and operator namespace;
    - no Provisioner Deployment, ServiceAccount, Service, or binding remains.
 
-6. Apply the overlay with server-side apply.
+7. Apply the overlay with server-side apply.
 
    {{< command label="apply" title="Install the single-tenant operator" >}}
    kubectl apply --server-side -k config/overlays/single-tenant
    {{< /command >}}
 
-7. Verify the controller and namespace scope.
+8. Verify the controller and namespace scope.
 
    {{< command label="verify" title="Verify single-tenant mode" >}}
    kubectl -n openbao-operator-system rollout status \

@@ -35,9 +35,9 @@ Create `release-X.Y` only after `X.Y.0` is published. Backport only the fixes an
 ## Prepare before the release PR
 
 A release PR can change only release metadata and documentation content: `.release-please-manifest.json`,
-`CHANGELOG.md`, `charts/openbao-operator/Chart.yaml`, `release-notes/`, `website/content/`,
-`website/content-versions/`, `website/data/`, `website/hugo.toml`, and `website/README.md`. Merge everything else,
-including code, CI, tests, fixtures, and docs tooling, in a normal PR first.
+`CHANGELOG.md`, `charts/openbao-operator/Chart.yaml`, `release-notes/`, `website/content/`, `website/data/`,
+`website/hugo.toml`, and `website/README.md`. Merge everything else, including code, CI, tests, fixtures, and docs
+tooling, in a normal PR first.
 
 Do these in normal PRs before the release PR:
 
@@ -52,8 +52,8 @@ Do these in normal PRs before the release PR:
   candidate. `OPERATOR_UPGRADE_TARGET_RELEASE` in the same file sets the version that ordinary CI upgrades to;
   qualification supplies the candidate version instead.
 - Add or update API migration fixtures only when a manifest migration needs coverage, and wire each fixture into a test.
-- For a new minor line, prepare the documentation line as described in the
-  [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
+- Make sure the documentation on the source branch describes the release. A minor release's documentation is the
+  `website/content/docs/` tree on `main` at the release commit.
 
 Review current `main`, Nightly, and performance results before you start.
 
@@ -64,8 +64,6 @@ Review current `main`, Nightly, and performance results before you start.
 - Put the human summary, upgrade notes, and migration callouts in `release-notes/X.Y.Z.md`. Release candidates use their
   exact version, such as `release-notes/X.Y.Z-rc.1.md`. The tag workflow puts this file at the top of the GitHub
   Release body.
-- For every stable release, including patches, add `website/content/releases/X.Y.Z.md` and update
-  `website/content/releases/_index.md`. These pages are written by hand. Run `make docs-build` to validate them.
 - When a stable `X.Y.0` follows release candidates, release-please generates its section from the last candidate tag.
   After release-please opens the stable PR, replace that section with a rollup from the previous stable release, and
   link the comparison to the previous stable tag. Keep the candidate sections below it. Do not add the stable section
@@ -105,6 +103,11 @@ Review current `main`, Nightly, and performance results before you start.
    `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
 8. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
+9. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
+   `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
+   the new tag. A new minor release also becomes the default line. Follow the
+   [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
+   Merging the PR deploys the site.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That

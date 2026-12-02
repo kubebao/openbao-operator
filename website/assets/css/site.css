@@ -1780,14 +1780,6 @@ kbd {
   font-size: 0.86rem;
 }
 
-.archive-label {
-  padding-top: 0.8rem;
-  margin: 1rem 0 0;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  border-top: 1px solid var(--line);
-}
-
 .site-footer {
   display: flex;
   align-items: center;

@@ -1,55 +1,42 @@
 ---
 title: Install the operator
-description: Install OpenBao Operator 0.7.0 with the intended tenancy, platform, identity, CRDs, and admission policy contract.
+description: Evaluate unreleased main through the edge channel or deploy a development image from source.
 weight: 2
 verifiedBy:
-  - charts/openbao-operator/Chart.yaml
+  - .github/workflows/ci.yml
+  - .github/workflows/publish-edge.yml
+  - hack/ci/generate-channel-manifests.sh
+  - hack/ci/publish-edge-chart.sh
+  - hack/tools/edge_chart
+  - internal/platform/constants/images.go
   - charts/openbao-operator/values.yaml
-  - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/templates/provisioner/deployment.yaml
   - charts/openbao-operator/templates/rbac/provisioner-clusterroles.yaml
-  - charts/openbao-operator/templates/admission
+  - charts/openbao-operator/templates/admission/provisioner-namespace-mutations.yaml
   - internal/service/provisioner/manager_tenant.go
   - config/default/kustomization.yaml
-  - config/manager/kustomization.yaml at 0.7.0
-  - config/manager/controller.yaml at 0.7.0
-  - config/manager/provisioner.yaml at 0.7.0
-  - config/overlays/custom-identity/kustomization.yaml
-  - internal/adapter/config/builder.go
-  - cmd/bao-backup/restore_flow.go
-  - .github/workflows/release.yml
+  - cmd/controller/startup_helpers.go
 ---
 
-Install a pinned 0.7.0 release and verify the rendered namespace, identities, controllers, CRDs, and admission policies.
-Complete [artifact verification](../../security/supply-chain/) before installation. The core procedure uses Helm
-in the chart's default multi-tenant mode. The release artifacts use KubeBao coordinates.
-Historical 0.5.1 artifacts retain their `dc-tec` publisher identity.
+Next tracks unreleased behavior on `main`. Use the edge channel for an executable evaluation install, or build from
+source when you are developing the operator. Do not treat either path as a stable production contract.
 
-{{< callout type="warning" title="These installation commands are for a new installation" >}}
-For an existing 0.6 installation, follow the [API group migration](../../operate/api-group-migration/).
-Applying the new chart or manifests directly leaves the old API resources unmanaged.
+Use server-side apply to avoid the CRD size limit for the `kubectl.kubernetes.io/last-applied-configuration` annotation.
+
+{{< callout type="warning" title="Use stable documentation for production" >}}
+The edge channel advances after successful `main` validation. Each chart version identifies one verified candidate.
+Use the current stable manual and a pinned release for production.
 {{< /callout >}}
 
 ## Before you begin
 
-- Use Kubernetes 1.34 or newer and check the [compatibility requirements](../../reference/compatibility/).
-  Release qualification covers selected scenarios on Kubernetes 1.34, 1.35, and 1.36.
+- Confirm that the cluster meets the [Next compatibility requirements](../../reference/compatibility/).
 - Use an identity that can create cluster-scoped CRDs, RBAC, and ValidatingAdmissionPolicies.
-- Decide whether Helm, a release manifest, or a maintained Kustomize overlay owns future upgrades.
-- Decide the tenancy model. Use the separate [single-tenant procedure](../single-tenant/) for one watched namespace.
+- Install `kubectl`, Helm, `curl`, `jq`, and Cosign. Source deployments also require the repository toolchain and a
+  registry the cluster can pull from.
+- Decide the tenancy model. Use the [single-tenant procedure](../single-tenant/) for one watched namespace.
 - If the cluster cannot pull from public registries, [mirror runtime images and configure registry credentials](../../configure/air-gapped/)
   before installing the operator.
-
-## Choose an installation path
-
-| Requirement | Path | What to verify |
-| --- | --- | --- |
-| Standard multi-tenant installation | Helm | Controller, Provisioner, CRDs, policies, and release identity |
-| Default resources without Helm | Pinned `install.yaml` release asset | Published version and default namespace or identity |
-| Custom namespace or prefix | `config/overlays/custom-identity` | Every subject and admission identity after rendering |
-| Dedicated single namespace | Helm `tenancy.mode=single` or `config/overlays/single-tenant` | Controller-only runtime and `WATCH_NAMESPACE` |
-| OpenShift | Helm with `platform=openshift`, or auto-detection | SCC-compatible workload security context |
-| Local development | Source deployment | Development image and generated resources |
 
 ## Choose namespace Pod Security label ownership
 
@@ -74,226 +61,278 @@ Rancher is one example: its webhook requires separate authorization to update Po
 [Rancher's namespace admission guidance](https://ranchermanager.docs.rancher.com/reference-guides/rancher-webhook#application-fails-to-deploy-due-to-rancher-webhook-blocking-access).
 Other platform controllers and admission policies can impose similar restrictions.
 
-Use the Helm procedure below when you need this setting. The published `install.yaml` uses the default `enforce` mode;
-Helm values do not configure that manifest.
+The generated edge installer and default source deployment use `enforce` mode. Helm values do not configure those
+manifests. Use the edge Helm chart or [local Helm rendering](#render-the-local-helm-contract) for external label ownership.
 
-## Install with Helm
+## Install an edge chart
 
-1. Set the release values.
+Edge charts use `oci://ghcr.io/kubebao/charts-edge/openbao-operator`. This repository is not registered in Artifact Hub.
+Each package contains the CRDs, RBAC, and admission policies from the candidate commit and pins the controller,
+Provisioner, and default helper images to the verified image digests. OpenBao server images remain cluster configuration.
 
-   {{< command label="configure" title="Set the 0.7.0 release values" >}}
-   export OPERATOR_RELEASE=openbao-operator
-   export OPERATOR_NAMESPACE=openbao-operator-system
-   export CHART_VERSION=0.7.0
+Use this procedure for a new Helm installation or an existing edge Helm release. It does not adopt an installation
+created with the generated manifest. Store your Helm overrides in `operator-values.yaml`; use an empty mapping (`{}`)
+if you do not need overrides.
+
+1. Download the current channel metadata and inspect the candidate.
+
+   {{< command label="inspect" title="Select an edge candidate" >}}
+   curl --fail --silent --show-error \
+     https://docs.kubebao.org/edge/latest/metadata.json \
+     --output edge-metadata.json
+   jq '{sha, chart, images}' edge-metadata.json
+   export EDGE_CHART=oci://ghcr.io/kubebao/charts-edge/openbao-operator
+   export EDGE_CHART_DIGEST="$(jq -er '.chart.digest' edge-metadata.json)"
    {{< /command >}}
 
-2. Inspect the chart defaults when the platform needs overrides.
+   The chart version has the form `0.0.0-edge.<CI-run-id>.<attempt>.g<commit>`. The `0.0.0` base is independent of stable
+   and planned release versions. Retain the metadata with your evaluation configuration. Pin the chart digest in GitOps
+   so a new merge does not change the selected candidate.
 
-   {{< command label="inspect" title="Read the pinned values" >}}
-   helm show values \
-     oci://ghcr.io/kubebao/charts/openbao-operator \
-     --version "${CHART_VERSION}"
+   Earlier edge charts used a release-derived base such as `0.5.1`. SemVer orders the new `0.0.0-edge` versions below
+   those older versions. Select the new version or digest directly when switching; do not rely on a highest-version
+   selector. Previously published versions and digests remain available.
+
+2. Verify the chart publisher identity.
+
+   {{< command label="verify" title="Verify the edge chart signature" >}}
+   cosign verify --new-bundle-format=true \
+     --certificate-identity \
+       https://github.com/kubebao/openbao-operator/.github/workflows/publish-edge.yml@refs/heads/main \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     "${EDGE_CHART#oci://}@${EDGE_CHART_DIGEST}"
    {{< /command >}}
 
-   Pin the chart and normally let its `appVersion` select the matching operator image. Set `image.tag` only for a
-   controlled prerelease or test. The complete pinned reference is
-   [`values.yaml`](https://github.com/kubebao/openbao-operator/blob/0.7.0/charts/openbao-operator/values.yaml).
+   Cosign must report successful verification. The channel's `provenance-index.json` also records the chart digest
+   and GitHub attestation identity.
 
-3. Save your overrides in `operator-values.yaml`, including external label ownership when required.
+3. Apply the CRDs from the selected chart before installing or upgrading the controller.
 
-   If you do not need overrides, create an empty values file:
-
-   {{< command label="configure" title="Prepare the operator values file" >}}
-   touch operator-values.yaml
+   {{< command label="apply" title="Apply the matching edge CRDs" >}}
+   helm show crds "${EDGE_CHART}@${EDGE_CHART_DIGEST}" > edge-crds.yaml
+   kubectl apply --server-side --field-manager=openbao-operator-crds -f edge-crds.yaml
    {{< /command >}}
 
-4. Render the installation with the values file.
+   Helm does not upgrade existing CRDs. Review any field ownership conflict before changing the existing CRD manager.
+   Use the [field-ownership procedure](#resolve-edge-upgrade-field-ownership-conflicts) if this apply fails.
+   An older controller or Helm rollback does not restore a previous CRD schema.
 
-   {{< command label="inspect" title="Render the Helm release" >}}
-   helm template "${OPERATOR_RELEASE}" \
-     oci://ghcr.io/kubebao/charts/openbao-operator \
-     --version "${CHART_VERSION}" \
-     --namespace "${OPERATOR_NAMESPACE}" \
-     --include-crds \
-     --values operator-values.yaml
-   {{< /command >}}
+4. Install the selected chart and reapply your current overrides.
 
-   Check the controller and Provisioner ServiceAccounts, RoleBinding subjects, admission-policy identity variables,
-   projected token audience, images, and namespaces.
-
-   `helm template` omits CRDs unless you pass `--include-crds`. When applying rendered manifests directly, create the
-   operator namespace and wait for the CRDs to become `Established` before starting the controllers or applying
-   OpenBao custom resources. Configure the same ordering when a GitOps controller applies the manifests.
-
-5. Install the chart with the same values file.
-
-   {{< command label="apply" title="Install OpenBao Operator" >}}
-   helm upgrade --install "${OPERATOR_RELEASE}" \
-     oci://ghcr.io/kubebao/charts/openbao-operator \
-     --version "${CHART_VERSION}" \
-     --namespace "${OPERATOR_NAMESPACE}" \
-     --values operator-values.yaml \
+   {{< command label="apply" title="Install the pinned edge chart" >}}
+   helm upgrade --install openbao-operator "${EDGE_CHART}@${EDGE_CHART_DIGEST}" \
+     --namespace openbao-operator-system \
      --create-namespace \
-     --wait
+     --reset-values \
+     --values operator-values.yaml \
+     --wait --timeout 5m
    {{< /command >}}
 
-6. Wait for both multi-tenant Deployments.
+   Use `--reset-values` on edge upgrades so the new package supplies its image pins. Reapply intentional custom values
+   from the values file. Avoid `--reuse-values`, which can retain image defaults from the previous candidate.
+   Overriding `image` or `helperImages`, or setting helper image environment variables through `controller.extraEnv`,
+   can replace the package's candidate image selection.
+
+5. Verify both deployments in multi-tenant mode.
+
+   {{< command label="verify" title="Verify the edge Helm installation" >}}
+   kubectl -n openbao-operator-system rollout status deployment/openbao-operator-controller --timeout=2m
+   kubectl -n openbao-operator-system rollout status deployment/openbao-operator-provisioner --timeout=2m
+   kubectl -n openbao-operator-system get deployments \
+     -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'
+   {{< /command >}}
+
+   Both deployments must use the manager digest in `edge-metadata.json`. Single-tenant mode runs only the controller.
+   Continue with [namespace onboarding](../onboard-namespace/).
+
+Published edge charts and their referenced images have no automatic expiry under the current retention policy.
+They remain evaluation artifacts with no production support commitment. Nightly Helm charts are not published yet.
+
+### Resolve edge upgrade field ownership conflicts
+
+An existing installation can report a server-side apply conflict when a different manager owns the CRD schema.
+Inspect the managers that own `spec.versions` on each installed CRD:
+
+```sh
+kubectl get crd openbaoclusters.kubebao.org openbaotenants.kubebao.org openbaorestores.kubebao.org \
+  --show-managed-fields -o json \
+  | jq '.items[] | {name: .metadata.name, schemaManagers: [
+      .metadata.managedFields[]? | select(.fieldsV1["f:spec"]["f:versions"] != null) |
+      {manager, operation}
+    ]}'
+```
+
+Review the selected chart's CRD changes before applying them. If the existing schema manager is `helm` and that
+workflow remains authoritative, retain it for the reviewed update:
+
+```sh
+kubectl apply --server-side --field-manager=helm -f edge-crds.yaml
+```
+
+Do not assume `helm` is the manager for every installation. Keep a GitOps controller's CRD ownership and upgrade
+policy consistent with that controller. Review any intentional ownership transfer separately; do not add
+`--force-conflicts` as a blanket retry.
+
+With Helm 4.2.3 and vCluster 0.36.1, an upgrade can also conflict on `app.kubernetes.io/version` and `helm.sh/chart`
+labels on the operator metrics Services when vCluster owns those fields. For those Service-label conflicts, add
+`--server-side=false` to the Helm upgrade command above. Keep `--reset-values` and the reviewed values file.
+This selects Helm's client-side update method; Kubernetes RBAC and admission remain enforced. It does not change
+the separate CRD apply step or configure a GitOps controller's HelmRelease.
+
+## Install the generated edge manifest
+
+The edge publisher promotes images and generates manifests from the same successful `main` commit. Inspect the channel
+metadata before applying it so you know the exact commit and image digests under evaluation.
+
+1. Set the edge channel URL and inspect its metadata.
+
+   {{< command label="inspect" title="Review the current edge build" >}}
+   export EDGE_ROOT=https://docs.kubebao.org/edge/latest
+   curl --fail --silent --show-error "${EDGE_ROOT}/metadata.json"
+   {{< /command >}}
+
+   Record the `sha`, generated time, and image digests. Follow the
+   [supply-chain verification](../../security/supply-chain/) procedure when the evaluation requires provenance
+   verification.
+
+2. Apply the generated multi-tenant installer.
+
+   {{< command label="apply" title="Install the edge manifest" >}}
+   kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
+   {{< /command >}}
+
+3. Wait for both multi-tenant controllers.
 
    {{< command label="verify" title="Verify the controller and Provisioner" >}}
-   kubectl -n "${OPERATOR_NAMESPACE}" rollout status \
+   kubectl -n openbao-operator-system rollout status \
      deployment/openbao-operator-controller --timeout=2m
-   kubectl -n "${OPERATOR_NAMESPACE}" rollout status \
+   kubectl -n openbao-operator-system rollout status \
      deployment/openbao-operator-provisioner --timeout=2m
    {{< /command >}}
 
-7. Verify the installed APIs and admission policies.
+4. Verify the installed APIs and admission policies.
 
    {{< command label="verify" title="Verify cluster-scoped resources" >}}
    kubectl get crd \
      openbaoclusters.kubebao.org \
      openbaotenants.kubebao.org \
      openbaorestores.kubebao.org
-   kubectl get validatingadmissionpolicies \
-     -l app.kubernetes.io/instance="${OPERATOR_RELEASE}"
+   kubectl get validatingadmissionpolicies
    {{< /command >}}
 
-8. Verify the controller identity and JWT configuration.
+5. Verify the controller identity.
 
-   {{< command label="inspect" title="Inspect the controller identity and audience" >}}
-   kubectl -n "${OPERATOR_NAMESPACE}" get serviceaccount \
+   {{< command label="inspect" title="Inspect the controller identity" >}}
+   kubectl -n openbao-operator-system get serviceaccount \
      openbao-operator-controller
-   kubectl -n "${OPERATOR_NAMESPACE}" get deployment \
+   kubectl -n openbao-operator-system get deployment \
      openbao-operator-controller -o yaml
    {{< /command >}}
 
-   Confirm that the Deployment uses the rendered ServiceAccount, mounts the projected `openbao-token`, and aligns its
-   audience with `OPENBAO_JWT_AUDIENCE` for legacy Shared clusters. New clusters require Target mode, for which the
-   controller requests a Pod-bound JWT with the cluster UID audience. Continue with
-   [operator authentication](../../configure/operator-authentication/) before creating or migrating a cluster.
+   Confirm that the Deployment uses the rendered ServiceAccount and projected `openbao-token`. Continue with
+   [operator authentication](../../configure/operator-authentication/) when you customize the JWT audience or identity.
 
-## Install the published manifest
+## Deploy from source
 
-Use the release asset when the platform wants the published default resources without a Helm release:
+Use a source deployment when you need a local change or an exact checkout that has not reached the edge channel.
 
-Use server-side apply to avoid the CRD size limit for the `kubectl.kubernetes.io/last-applied-configuration` annotation.
+1. Check out the intended commit and prepare the toolchain.
 
-{{< command label="apply" title="Apply the 0.7.0 installer manifest" >}}
-kubectl apply --server-side -f \
-  https://github.com/kubebao/openbao-operator/releases/download/0.7.0/install.yaml
-{{< /command >}}
+   {{< command label="configure" title="Prepare the source checkout" >}}
+   git clone https://github.com/kubebao/openbao-operator.git
+   cd openbao-operator
+   git checkout <commit>
+   make bootstrap
+   {{< /command >}}
 
-The manifest uses the repository's default operator namespace and identity. Do not rewrite the rendered YAML by hand
-for a custom identity; maintain a Kustomize overlay instead.
+2. Build and push an image that the cluster can pull.
 
-## Install with a custom raw identity
+   {{< command label="build" title="Publish the development image" >}}
+   export IMG=<registry>/openbao-operator:<commit>
+   make docker-build docker-push IMG="${IMG}"
+   {{< /command >}}
 
-Use `config/overlays/custom-identity` when the platform owns a different operator namespace or `namePrefix`.
-Obtain the pinned release source before changing the overlay:
+   For a local Kind cluster, load the image into every node instead of pushing it, then use the same image reference
+   for deployment.
 
-{{< command label="configure" title="Clone the 0.7.0 release source" >}}
-git clone --branch 0.7.0 --depth 1 \
-  https://github.com/kubebao/openbao-operator.git openbao-operator-0.7.0
-cd openbao-operator-0.7.0
-{{< /command >}}
+3. Deploy the generated resources and the selected image.
 
-In `config/manager/kustomization.yaml`, replace `newName` and `newTag` in the existing `controller` image entry
-with the values in this YAML fragment:
+   {{< command label="apply" title="Deploy the source build" >}}
+   make deploy IMG="${IMG}" OPERATOR_VERSION=edge
+   {{< /command >}}
 
-```yaml
-images:
-- name: controller
-  newName: ghcr.io/kubebao/openbao-operator
-  newTag: 0.7.0
-```
+## Render the local Helm contract
 
-Set the existing `OPERATOR_VERSION` environment entry to `0.7.0` in both `config/manager/controller.yaml` and
-`config/manager/provisioner.yaml`. This value selects the matching helper images.
+Use the checked-out chart when you need to evaluate Helm rendering, including the single-tenant or OpenShift paths.
+The edge image and operator version keep helper-image selection aligned with the unreleased build.
 
-The tagged source contains placeholder image and version values until these entries are changed. Render the overlay
-after setting both:
+Save any overrides in `operator-values.yaml`, including [label ownership](#choose-namespace-pod-security-label-ownership)
+when required. If you do not need overrides, create an empty file with `touch operator-values.yaml`.
 
-{{< command label="inspect" title="Render the custom identity" >}}
-kubectl kustomize config/overlays/custom-identity
-{{< /command >}}
-
-Before applying the overlay, confirm:
-
-1. Controller and Provisioner Deployments use `ghcr.io/kubebao/openbao-operator:0.7.0`.
-2. Both Deployments set `OPERATOR_VERSION` to `0.7.0`.
-3. Controller and Provisioner ServiceAccounts have the intended names and namespace.
-4. RoleBinding and ClusterRoleBinding subjects point at those ServiceAccounts.
-5. Admission-policy variables use the same namespace and ServiceAccount names.
-6. `OPENBAO_JWT_AUDIENCE` matches the projected `openbao-token` audience.
-7. The OpenBao JWT role's bound subject matches the rendered controller identity.
-
-Apply only after the render is internally consistent:
-
-{{< command label="apply" title="Apply the custom identity overlay" >}}
-kubectl apply --server-side -k config/overlays/custom-identity
-{{< /command >}}
-
-## Install on OpenShift
-
-The chart defaults to `platform=auto`. Set `platform=openshift` when the installation must force OpenShift behavior:
-
-{{< command label="apply" title="Force OpenShift rendering" >}}
-helm upgrade --install openbao-operator \
-  oci://ghcr.io/kubebao/charts/openbao-operator \
-  --version 0.7.0 \
+{{< command label="inspect" title="Render the local edge chart" >}}
+helm template openbao-operator charts/openbao-operator \
   --namespace openbao-operator-system \
-  --create-namespace \
-  --set platform=openshift
+  --kube-version <kubernetes-version> \
+  --values operator-values.yaml \
+  --include-crds \
+  --set image.tag=edge \
+  --set operatorVersion=edge
 {{< /command >}}
 
-OpenShift mode omits fixed `runAsUser` and `fsGroup` IDs so the Security Context Constraint can assign namespace-scoped
-IDs. Validate the result against the target cluster's SCC and admission configuration.
+Replace `<kubernetes-version>` with the target cluster's version, such as `1.36.0`. Without `--kube-version`,
+`helm template` uses Helm's built-in default, which Helm 3.18 and older set below the chart's 1.34 minimum.
 
-## Install from source for development
+Review the controller and Provisioner ServiceAccounts, RoleBinding subjects, admission-policy identities, projected
+token audience, images, and namespaces before applying the render.
 
-Use this path only for local development and contribution:
+`helm template` omits CRDs unless you pass `--include-crds`. When applying rendered manifests directly, create the
+operator namespace and wait for the CRDs to become `Established` before starting the controllers or applying
+OpenBao custom resources. Configure the same ordering when a GitOps controller applies the manifests.
 
-{{< command label="apply" title="Deploy a development image" >}}
-make install
-make deploy IMG=ghcr.io/kubebao/openbao-operator:dev
+## Select the target platform
+
+The chart defaults to `platform=auto`. The controller checks the API groups during startup and selects OpenShift
+when `security.openshift.io` is present. A failed discovery request or a request that exceeds 10 seconds blocks startup.
+Check API server connectivity and discovery permissions before restarting the controller.
+
+To bypass discovery, set the chart value to `platform=kubernetes` or `platform=openshift`. OpenShift mode omits fixed
+`runAsUser` and `fsGroup` IDs so the Security Context Constraint can assign namespace-scoped IDs.
+
+The chart sets `OPERATOR_PLATFORM`. This environment variable takes precedence over the deprecated `--platform`
+controller flag. Accepted values are `auto`, `kubernetes`, and `openshift`; other values block startup.
+
+## Refresh an edge installation
+
+The edge channel is mutable. Re-read `metadata.json`, then apply CRDs before the complete installer when the recorded
+commit changes.
+
+{{< command label="upgrade" title="Refresh to the current edge build" >}}
+kubectl apply --server-side -f "${EDGE_ROOT}/crds.yaml"
+kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
 {{< /command >}}
 
-## Upgrade the operator
+Re-render custom identities and review OpenBao-side policy changes before refreshing. Self-init does not update
+existing OpenBao policies.
 
-{{< callout type="warning" title="Migrate existing 0.6 installations" >}}
-The 0.7 operator serves `kubebao.org/v1alpha1` and does not reconcile existing `openbao.org/v1alpha1` resources.
-Do not run a direct Helm upgrade or apply the 0.7 installer to an existing 0.6 installation.
-{{< /callout >}}
+## Remove the source or edge deployment
 
-Upgrade older installations to published 0.6.3 first. Then follow the
-[API group migration](../../operate/api-group-migration/) with the destination release's matching `api-migration`
-binary, chart, and images. The guide covers preparation, ownership transfer, verification, rollback, and cleanup
-for Helm, kubectl/Kustomize, Flux, and Argo CD.
+Use the same generated manifest that installed the operator. Inventory every `OpenBaoCluster`, `OpenBaoTenant`, and
+`OpenBaoRestore` before deleting CRDs because CR deletion can trigger lifecycle behavior.
 
-Finish `commit` before returning control to GitOps. Rollback through the migration command is available only until
-source-resource deletion begins. Routine operator downgrades remain unsupported.
-
-## Uninstall the operator
-
-{{< command label="remove" title="Remove the Helm release" >}}
-helm uninstall openbao-operator --namespace openbao-operator-system
+{{< command label="remove" title="Remove the edge deployment" >}}
+kubectl delete -f "${EDGE_ROOT}/install.yaml"
 {{< /command >}}
-
-{{< callout type="warning" title="Helm retains all three CRDs" >}}
-Deleting the CRDs also deletes their custom resources from the Kubernetes API and can trigger or bypass lifecycle
-expectations depending on what remains. Inventory every `OpenBaoCluster`, `OpenBaoTenant`, and `OpenBaoRestore` before a
-separate CRD-deletion operation.
-{{< /callout >}}
 
 ## Troubleshoot installation
 
 | Symptom | Check |
 | --- | --- |
 | `no matches for kind "OpenBaoCluster"` | Verify that the CRDs are installed and `Established`. Include `--include-crds` when rendering the chart with `helm template`. |
-| Controller starts but Provisioner is absent | Confirm that the chart did not render `tenancy.mode=single` |
+| Controller starts but Provisioner is absent | Confirm that you did not render `tenancy.mode=single` |
 | Tenant provisioning fails on a namespace label update | Inspect the tenant error and [configure label ownership](#choose-namespace-pod-security-label-ownership) if the platform restricts Pod Security label updates |
-| Pods run but admission rejects ordinary resources | Inspect policy bindings, rendered identity variables, and the API server's ValidatingAdmissionPolicy support |
+| Pods cannot pull the source image | Push it to a cluster-reachable registry or load it into every local node |
+| Pods run but admission rejects ordinary resources | Inspect policy bindings, rendered identity variables, and API-server ValidatingAdmissionPolicy support |
 | Custom names break reconciliation | Compare every ServiceAccount, RoleBinding subject, admission variable, and JWT bound subject |
-| OpenShift rejects Pod identity fields | Confirm auto-detection or set `platform=openshift`, then review SCC ownership |
-| Helm upgrade leaves an old API schema | Apply the release `crds.yaml` before retrying the controller upgrade |
+| OpenShift rejects Pod identity fields | Render `platform=openshift`, then review SCC ownership |
 
 In multi-tenant mode, continue with [namespace onboarding](../onboard-namespace/).

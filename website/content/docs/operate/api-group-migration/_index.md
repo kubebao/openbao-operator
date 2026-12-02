@@ -66,8 +66,8 @@ Argo CD applies the rendered resources without creating Helm release storage. Ap
 ## Before you start
 
 {{< callout type="note" title="Match the guide to the destination release" >}}
-These instructions migrate 0.6.3 to 0.7.0. Use the matching destination binary, chart, and images together.
-RC.2 also accepts source 0.6.3 and remains an evaluation release. The RC.1 binary accepts only source 0.6.1;
+For a stable migration, follow the [0.7 guide](/docs/operate/api-group-migration/) and use its matching release
+artifacts. RC.2 accepts source 0.6.3 and remains an evaluation release. The RC.1 binary accepts only source 0.6.1;
 its [historical instructions](https://github.com/kubebao/openbao-operator/blob/0.7.0-rc.1/website/content/docs/operate/api-group-migration/_index.md)
 do not include the startup-budget and Raft catch-up fixes. Do not mix artifacts from these releases.
 {{< /callout >}}
@@ -85,7 +85,7 @@ Meet these conditions before running `plan`. Your installation guide includes th
 
 {{< checklist title="Preflight" >}}
 - The operator runs 0.6.3. The command refuses any other source release. Upgrade an older installation first, following
-  the [0.6.3 release guidance](../../../releases/0.6.3/) for CRDs, controller permissions, and rollout recovery.
+  the [0.6.3 release guidance](/releases/0.6.3/) for CRDs, controller permissions, and rollout recovery.
 - The operator controller Deployment runs exactly one replica, and the source admission policies are enabled.
 - Every `OpenBaoCluster` is available at its current generation, or paused with the pause observed by the operator.
 - No upgrade, backup, restore, blue-green, or break-glass operation is in flight, and no backup trigger is pending:

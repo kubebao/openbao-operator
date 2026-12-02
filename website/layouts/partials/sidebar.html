@@ -1,5 +1,4 @@
-{{- $nav := hugo.Data.navigation -}}
-{{- with (index hugo.Data.version_lines site.Version.Name).navigation }}{{ $nav = index hugo.Data . }}{{ end -}}
+{{- $primary := partial "line-navigation.html" . -}}
 <aside class="sidebar" id="site-sidebar" data-sidebar>
   {{- $defaultSite := hugo.Sites.Default -}}
   <div class="sidebar-head">
@@ -13,7 +12,7 @@
     </div>
   </div>
   <nav aria-label="Documentation">
-    {{ range $nav.primary }}
+    {{ range $primary }}
       {{- $group := . -}}
       {{- with $.Site.GetPage (printf "/%s" .url) -}}
       {{- $targetURL := .RelPermalink -}}
@@ -29,7 +28,7 @@
       {{- end -}}
     {{ end }}
     <div class="nav-divider"></div>
-    {{ range $nav.secondary }}
+    {{ range hugo.Data.navigation.secondary }}
       {{- $group := . -}}
       {{- $targetSite := $defaultSite -}}
       {{- if hasPrefix .url "docs/" }}{{ $targetSite = $.Site }}{{ end -}}

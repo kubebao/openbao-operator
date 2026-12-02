@@ -10,9 +10,10 @@ See [Documentation Style Guide](../../website/EDITORIAL.md).
 
 ## Structure
 
-- `website/content/docs/` — Current stable minor line
-- `website/content-versions/next/docs/` — Unreleased `main` documentation
-- `website/content-versions/<minor>/docs/` — Frozen or maintained stable minor lines
+- `website/content/docs/` — Documentation for the branch you are on: `next` on `main`, the minor line on `release-X.Y`
+- `website/snapshots/<line>/` — Frozen stable lines released before docs were built from git refs
+- Later stable lines are built from their release branches at the refs in `website/data/version_lines.yaml`;
+  see `website/README.md`
 - `website/content/contribute/` — Contributor guides and architecture, tracking `main` and shared across lines
 
 ## Rules
@@ -29,9 +30,8 @@ See [Documentation Style Guide](../../website/EDITORIAL.md).
 Non-trivial changes should update:
 
 - `website/content/contribute/architecture/` for new components or changed controller boundaries
-- `website/content-versions/next/docs/` for user-facing behavior on `main`, and `website/content/docs/` when it also
-  applies to the current stable line
-- the `security/` section of those trees for security-related changes
+- `website/content/docs/` for user-facing behavior
+- `website/content/docs/security/` for security-related changes
 
 ## Building Docs
 

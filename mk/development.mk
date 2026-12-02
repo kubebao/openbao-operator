@@ -178,10 +178,10 @@ verify-vendor: vendor ## Verify vendor/ is synchronized with modules and project
 .PHONY: verify-generated
 verify-generated: manifests generate api-reference admission-contracts ## Verify generated artifacts are up-to-date (does not modify tracked files).
 	@{ \
-		git diff --exit-code -- api/v1alpha1 config/crd/bases website/generated/api-reference.md internal/platform/admission/zz_generated.contracts.json; \
+		git diff --exit-code -- api/v1alpha1 config/crd/bases website/generated/api-reference.md website/content/docs/reference/api internal/platform/admission/zz_generated.contracts.json; \
 	} || { \
 		echo "Generated artifacts are out of date. Run 'make manifests generate api-reference admission-contracts' and commit the result."; \
-		git --no-pager diff -- api/v1alpha1 config/crd/bases website/generated/api-reference.md internal/platform/admission/zz_generated.contracts.json; \
+		git --no-pager diff -- api/v1alpha1 config/crd/bases website/generated/api-reference.md website/content/docs/reference/api internal/platform/admission/zz_generated.contracts.json; \
 		exit 1; \
 	}
 
@@ -209,6 +209,7 @@ update-api-stability-inventory: ## Update the resolved CRD stability snapshot af
 .PHONY: api-reference
 api-reference: crd-ref-docs ## Generate CRD API reference docs from api/v1alpha1.
 	@CRD_REF_DOCS_BIN="$(CRD_REF_DOCS)" bash hack/docs/generate-api-reference.sh
+	@bash website/scripts/sync-api-reference.sh
 
 .PHONY: verify-openbao-config-compat
 verify-openbao-config-compat: ## Validate versioned HCL contracts, decoded values, and expected rejections.
@@ -485,7 +486,8 @@ FUZZ_TARGET_FILTER ?=
 
 .PHONY: docs-build
 docs-build: ## Build and validate the canonical Hugo documentation site. Writes ./website/public/.
-	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --all --check
+	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
+	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh"
 	@$(HUGO) --source "$(DOCS_DIR)" --gc --minify --panicOnWarning --cleanDestinationDir
 	@"$(DOCS_DIR)/scripts/apply-legacy-redirects.sh" --destination "$(DOCS_DESTINATION)"
 	@"$(DOCS_DIR)/scripts/apply-legacy-redirects.sh" --destination "$(DOCS_DESTINATION)" --check
@@ -493,7 +495,8 @@ docs-build: ## Build and validate the canonical Hugo documentation site. Writes 
 
 .PHONY: docs-serve
 docs-serve: ## Serve the Hugo documentation locally. http://localhost:1313/
-	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --all --check
+	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
+	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh"
 	@$(HUGO) server --source "$(DOCS_DIR)" --baseURL http://127.0.0.1:1313/
 
 .PHONY: docs-preview
