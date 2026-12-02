@@ -40,6 +40,26 @@ make test-e2e-ci E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMP
 The operator-upgrade harness (`make test-e2e-operator-upgrade`) covers migrating an existing Shared cluster to Target
 with a fixture administrator role, while preserving cluster and PVC UIDs.
 
+## Operator upgrade
+
+`make test-e2e-operator-upgrade` upgrades a published stable operator, 0.7.0 or later, to the candidate.
+`test/fixtures/operator-upgrade/versions.env` pins the baseline; refresh it with
+`make update-operator-upgrade-baseline BASELINE_VERSION=X.Y.Z`.
+
+1. The harness seeds legacy Shared-mode resources under the pinned 0.5.3 CREATE contract and upgrades them to the
+   fixed 0.6.3 source in `legacy-bootstrap.env`.
+2. It migrates them to the published baseline's chart and images with that release's checksum-verified migration CLI.
+   Candidate code does not take part in this bootstrap.
+3. It verifies the baseline manager and helper images, healthy Pods, retained PVCs, and pre-existing data, and records
+   the resource identities.
+4. It applies the candidate CRDs and upgrades the operator in place with Helm. Cluster, Tenant, StatefulSet, PVC, and
+   recovery Secret identities must survive, and the legacy Shared-to-Target authentication and credential-custody
+   checks run against the candidate.
+
+Ordinary CI upgrades to `OPERATOR_UPGRADE_TARGET_RELEASE` from `versions.env`, or to the version in
+`.release-please-manifest.json` when that pin is unset. Release qualification supplies the candidate version. The
+0.5.0-to-0.5.1 schema fixtures and the standalone API group migration qualification run separately.
+
 ## Restore suites
 
 The `backup-restore` lane covers storage-provider backup and restore. The `restore-tests` lane covers managed targets,
