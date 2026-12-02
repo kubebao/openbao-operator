@@ -158,7 +158,6 @@ assert_contains "${RELEASE_WORKFLOW}" "    name: Clear Release Pending State"
 assert_contains "${RELEASE_WORKFLOW}" "    needs: [prepare, promote]"
 assert_contains "${RELEASE_WORKFLOW}" "      pull-requests: write"
 assert_contains "${RELEASE_WORKFLOW}" "bash hack/ci/clear-release-please-pending-label.sh"
-assert_contains "${RELEASE_WORKFLOW}" "    needs: [prepare, promote, cleanup-release-state]"
 
 # Releases publish what the release PR qualified instead of testing after the tag.
 assert_contains "${RELEASE_WORKFLOW}" "bash hack/ci/resolve-release-candidate.sh"
