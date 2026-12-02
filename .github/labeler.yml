@@ -220,7 +220,6 @@ infra:
       - any-glob-to-any-file:
           - 'config/manager/**/*'
           - 'config/default/**/*'
-          - 'config/overlays/**/*'
           - 'config/samples/**/*'
           - 'internal/platform/resourceapply/**/*'
           - 'internal/platform/resourceidentity/**/*'

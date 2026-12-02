@@ -55,21 +55,19 @@ and empty collections. It does not accept arbitrary edits that appear semantical
 Both manager Deployments receive `OPERATOR_SERVICE_ACCOUNT_NAME` for the controller identity and
 `OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME` for the provisioner identity. They also receive the namespace and, for
 Helm, `OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE`. Without identity settings, the checker uses the default
-Kustomize namespace and ServiceAccount names. Custom installations must set these values consistently with their
-admission policies. An installation name prefix selects only that installation's policies.
+namespace and ServiceAccount names. The chart sets these values consistently with its admission policies. An installation name prefix selects only that installation's policies.
 
-Helm and the PVC and Pod sync overlays also set `OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS` and
+Helm also sets `OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS` and
 `OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS` on both managers. These settings contain the approved JSON caller maps
 rendered into the managed-resource policy. The checker accepts that declared scope and rejects added callers,
 namespaces, or annotation keys. JSON whitespace and object-key order do not affect the comparison. Other CEL
 expressions remain part of the release contract.
 
-Custom installations must supply the same caller maps to the policies and both managers. Update these resources
-together when changing an allowance. Deployment environment changes roll the manager Pods; old managers can pause
+The chart renders the same caller maps into the policies and both managers. If you edit rendered manifests, update
+these resources together when changing an allowance. Deployment environment changes roll the manager Pods; old managers can pause
 reconciliation while the installed policy differs from their settings. Roll back the policies and manager settings
 together. The checker never derives approved scope from the installed policy.
-Caller names remain literal, including names that contain `$()`. The sync overlays use generated ConfigMap key
-references for the manager settings. Changes to the ConfigMap content change its name and roll the manager Pods.
+Caller names remain literal, including names that contain `$()`.
 
 ## Use fail-closed mode
 
@@ -149,10 +147,8 @@ allowance supports initial binding metadata; later changes or removals of these 
 admission enabled and grant only the required caller and namespaces.
 {{< /callout >}}
 
-For Kustomize, adapt `config/overlays/pvc-binding-sync/kustomization.yaml`. Its replacement sets the named
-`pvc_binding_sync_callers` policy variable without replacing the other checks. The generated ConfigMap is a build
-input; the policy does not read it at runtime. Rebuild and reapply the overlay after changing the caller list.
-Both managers read this ConfigMap key into their trusted admission settings when their Pods start.
+Without Helm, [render the chart](../../configure/installation/#render-the-chart-without-helm) with these values and
+reapply the render after changing the caller list.
 
 After applying the configuration, verify that the virtual PVC becomes `Bound` and the syncer no longer reports
 mutation-lock denials for that PVC. Existing retry backoff can delay synchronization. Removing the configured caller
@@ -192,8 +188,8 @@ annotation when present. It can add, change, or remove the configured annotation
 references, finalizers, deletion metadata, and all other annotations must remain unchanged. It grants no Pod creation
 or deletion and no access to other resource kinds.
 Annotation keys under `openbao.org/`, `vcluster.loft.sh/`, `kubernetes.io/`, `k8s.io/`, or subdomains of the two
-Kubernetes domains remain protected. The Helm schema rejects these keys. In a Kustomize configuration, one protected
-key disables the whole allowance for that caller and namespace, including otherwise permitted keys.
+Kubernetes domains remain protected. The Helm schema rejects these keys. If a protected key reaches
+the policy anyway, it disables the whole allowance for that caller and namespace, including otherwise permitted keys.
 
 {{< callout type="note" title="Review each annotation's effects" >}}
 The configured identity can supply any value for the allowed keys on managed server and helper Pods in the listed
@@ -201,10 +197,8 @@ namespace. Admission cannot prove that a value came from the host cluster or dis
 using the same identity. Grant only observed keys whose effects the platform administrator accepts.
 {{< /callout >}}
 
-For Kustomize, adapt `config/overlays/pod-metadata-sync/kustomization.yaml`. The replacement configures only
-`pod_metadata_sync_callers`; the policy does not read the generated ConfigMap at runtime. Combine this configuration
-with the separate PVC binding allowance when both paths require it.
-Both managers read this ConfigMap key into their trusted admission settings when their Pods start.
+Without Helm, [render the chart](../../configure/installation/#render-the-chart-without-helm) with these values.
+Combine this configuration with the separate PVC binding allowance when both paths require it.
 
 Verify that the main-resource denial stops and the virtual Pod receives status updates. Syncer retry backoff can
 delay recovery. A policy change does not establish that the syncer has retried an existing Pod; inspect its requests
