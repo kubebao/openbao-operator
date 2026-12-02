@@ -5,7 +5,7 @@ eyebrow: Reference
 weight: 3
 verifiedBy:
   - cmd/api-migration/README.md
-  - docs/user-guide/operator/installation.md
+  - website/content/docs/get-started/install.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - .github/workflows/release.yml
@@ -32,28 +32,22 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
 
-## Preserve restore recovery requirements
-
-- Finish in-flight restores before upgrading. Requests from older releases do not use the submission claim.
-- A restore into an existing cluster now ends `Unknown` and waits for an administrator acknowledgement. The operator
-  no longer drains read replicas or restarts voters automatically; `Resume` runs a managed restart instead. See
-  [Recover an uncertain restore](../../operate/restore/recover-uncertain/).
-- `status.restore` on `OpenBaoCluster` is deprecated and no longer written.
-- `openbao_restore_state` adds values 4–7. An unresolved recovery takes precedence; otherwise the newest retained
-  request determines the value. Update alerts that assume the previous values.
-- Static-unseal clusters can use `spec.unseal.credentialsSecretRef` as their key source, and admission prevents
-  changing it later. Earlier releases ignored this field for static clusters. A cluster that already has an
-  operator-generated `<cluster>-unseal-key` keeps using that key, so an existing reference stays ignored.
-
 ## Upgrade a Helm installation
 
 1. Replace `X.Y.Z` with the exact target release.
-2. Apply the release CRDs.
+2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD is too large for the client-side
+   `last-applied-configuration` annotation.
+
+   Review the release CRD schema and any local changes before transferring field ownership. Helm can retain
+   ownership of `spec.versions`. The `--force-conflicts` flag replaces conflicting fields with the reviewed release
+   schema.
 
    ```bash
-   kubectl apply -f \
+   kubectl apply --server-side --force-conflicts -f \
      https://github.com/kubebao/openbao-operator/releases/download/X.Y.Z/crds.yaml
    ```
+
+   Confirm that all three CRDs apply successfully before upgrading the chart.
 
 3. Upgrade the chart.
 
