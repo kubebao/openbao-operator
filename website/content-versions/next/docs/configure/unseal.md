@@ -94,6 +94,12 @@ later updates while any prohibited field remains in the submitted object.
 
 ## Configure a cloud KMS
 
+{{< callout type="note" title="OpenBao 2.7 requires seal plugins" >}}
+On OpenBao 2.7, the typed AWS, Azure, GCP, OCI, and PKCS#11 seal settings require a matching `kms` entry in
+`spec.plugins`. The operator blocks these configurations without that plugin. Follow the
+[2.7 migration procedure]({{< relref "/docs/operate/openbao-270" >}}) before you upgrade an existing cluster.
+{{< /callout >}}
+
 Use a workload identity on the OpenBao ServiceAccount and omit the credential Secret. This AWS fragment shows the
 shape; GCP and Azure use their platform-specific ServiceAccount annotations or Pod labels.
 
@@ -218,13 +224,6 @@ spec:
 The Secret must contain `token` and `ca.crt`. Use an orphan or periodic token with only the transit encrypt and decrypt
 permissions. Set both `tlsClientCert` and `tlsClientKey` when using client-certificate authentication.
 
-## OpenBao 2.7 seal plugins
-
-OpenBao 2.7 requires a matching `spec.plugins` KMS declaration for the typed
-AWS, Azure, GCP, OCI, and PKCS#11 seal settings. The operator blocks these
-configurations without a matching plugin. Follow the [2.7 migration procedure]({{< relref "/docs/operate/openbao-270" >}})
-before upgrading an existing cluster.
-
 ## Configure a plugin-backed KMS seal
 
 OpenBao 2.6.0 and later can use a plugin catalog entry with `type: kms` as the seal implementation. The unseal
@@ -292,6 +291,12 @@ The Secret must contain `client.crt`, `client.key`, and `ca.crt`. Set `tls12Ciph
 specific TLS 1.2 suite.
 
 ## Configure PKCS#11
+
+{{< callout type="note" title="OpenBao 2.7 requires seal plugins" >}}
+On OpenBao 2.7, the typed AWS, Azure, GCP, OCI, and PKCS#11 seal settings require a matching `kms` entry in
+`spec.plugins`. The operator blocks these configurations without that plugin. Follow the
+[2.7 migration procedure]({{< relref "/docs/operate/openbao-270" >}}) before you upgrade an existing cluster.
+{{< /callout >}}
 
 Prepare the HSM and runtime before creating the cluster:
 
