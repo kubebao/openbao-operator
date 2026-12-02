@@ -34,12 +34,14 @@ const (
 type rollingMembershipStub struct {
 	configuration *portopenbao.RaftConfigurationResponse
 	state         *portopenbao.RaftAutopilotStateResponse
+	observations  int
 }
 
 func (s *rollingMembershipStub) ReadRaftConfiguration(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
 	return s.configuration, nil
 }
 func (s *rollingMembershipStub) ReadRaftAutopilotState(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
+	s.observations++
 	return s.state, nil
 }
 
@@ -59,7 +61,7 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}},
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: cluster.Spec.Image}}}}},
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: updatedRaftRevision, UpdateRevision: updatedRaftRevision, ReadyReplicas: 3, UpdatedReplicas: 3}}
-	objects := []client.Object{cluster, sts, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
+	objects := []client.Object{withoutUpgradeStatus(cluster), sts, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
 	observer := &rollingMembershipStub{configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}}, state: &portopenbao.RaftAutopilotStateResponse{Leader: "bao-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}}}
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		name := fmt.Sprintf("bao-%d", ordinal)
@@ -73,10 +75,13 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 		observer.state.Voters = append(observer.state.Voters, name)
 		observer.state.Servers[name] = portopenbao.RaftAutopilotServerState{ID: name, Healthy: true, NodeStatus: "alive", LastContact: "1ms", LastTerm: 3, LastIndex: 2000}
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
+	seedUpgradeStatus(t, c, cluster)
 	m := newManagerWithClientFactory(c, scheme, nil, func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{IsHealthyFunc: func(context.Context) (bool, error) { return true, nil }}, nil
-	}, nil).WithVoterRolloutGuard(workloadsvc.NewManager(c, scheme, "").WithRaftMembershipReader(observer))
+	}, nil).WithVoterRolloutGuard(workloadsvc.NewManager(c, scheme, "").WithRaftMembershipReader(observer)).
+		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	return m, cluster, sts, observer
 }
@@ -127,4 +132,68 @@ func TestRollingResumeRequiresRaftCatchupEvenWhenTargetIsAlreadyReady(t *testing
 	jobs := &batchv1.JobList{}
 	require.NoError(t, m.client.List(t.Context(), jobs))
 	require.Empty(t, jobs.Items)
+}
+
+func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
+	for _, change := range []string{"restart", "Pod replaced", "leader changed"} {
+		t.Run(change, func(t *testing.T) {
+			m, cluster, sts, observer := rollingRaftFixture(t, 1)
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+
+			reconcile := func(wantComplete bool) {
+				t.Helper()
+				// Reload progress and recreate the guard for each reconciliation.
+				require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+				manager := *m
+				manager.WithVoterRolloutGuard(workloadsvc.NewManager(m.client, m.scheme, "").WithRaftMembershipReader(observer))
+				before := observer.observations
+				_, err := manager.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+				require.NoError(t, err)
+				require.Equal(t, before+1, observer.observations)
+				require.Equal(t, wantComplete, cluster.Status.Upgrade.CompletedAt != nil)
+				require.Equal(t, cluster.Status.Upgrade.FromVersion, cluster.Status.CurrentVersion)
+				if wantComplete {
+					require.Zero(t, cluster.Status.Upgrade.CurrentPartition)
+					require.Equal(t, []int32{2, 1, 0}, cluster.Status.Upgrade.CompletedPods)
+				} else {
+					require.EqualValues(t, 1, cluster.Status.Upgrade.CurrentPartition)
+					require.Equal(t, []int32{2, 1}, cluster.Status.Upgrade.CompletedPods)
+				}
+			}
+			reconcile(false)
+
+			switch change {
+			case "Pod replaced":
+				pod := &corev1.Pod{}
+				require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-0"}, pod))
+				require.NoError(t, m.client.Delete(t.Context(), pod))
+				pod.UID = "replacement"
+				pod.ResourceVersion = ""
+				require.NoError(t, m.client.Create(t.Context(), pod))
+			case "leader changed":
+				observer.state.Leader = "bao-1"
+				for i := range observer.configuration.Config.Servers {
+					server := &observer.configuration.Config.Servers[i]
+					server.Leader = server.NodeID == observer.state.Leader
+					peer := observer.state.Servers[server.NodeID]
+					peer.LastTerm++
+					observer.state.Servers[server.NodeID] = peer
+				}
+			}
+			for name, peer := range observer.state.Servers {
+				peer.LastContact = refreshedRaftContact
+				observer.state.Servers[name] = peer
+			}
+			if change != "restart" {
+				reconcile(false)
+				for name, peer := range observer.state.Servers {
+					peer.LastContact = "250us"
+					observer.state.Servers[name] = peer
+				}
+			}
+			reconcile(true)
+		})
+	}
 }

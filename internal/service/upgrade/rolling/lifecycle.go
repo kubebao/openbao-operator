@@ -123,7 +123,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 		Namespace: cluster.Namespace,
 		Name:      upgrade.StableVoterStatefulSetName(cluster),
 	}
-	if err := m.client.Get(ctx, stsKey, sts); err != nil {
+	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
 		return false, fmt.Errorf("failed to get StatefulSet while checking upgrade convergence: %w", err)
 	}
 
@@ -192,7 +192,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 		}
 	}
 
-	if err := m.checkRaftVoterRollout(ctx, logger, cluster, "", false); err != nil {
+	if err := m.checkRaftVoterRolloutForStatefulSet(ctx, logger, cluster, sts, "", false); err != nil {
 		if errors.Is(err, errPartitionRetry) {
 			logger.Info("Waiting for Raft catch-up before finalizing rolling upgrade", "reason", err.Error())
 			return false, nil

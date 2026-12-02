@@ -58,7 +58,7 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
 			m := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
-			done, err := m.targetPodAlreadyRolledOut(t.Context(), logr.Discard(), cluster, rolloutTargetPod{Name: pod.Name})
+			done, err := m.targetPodUpdatedAndReady(t.Context(), logr.Discard(), cluster, pod.Name)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, done)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{}), "observation must not delete a Pod")

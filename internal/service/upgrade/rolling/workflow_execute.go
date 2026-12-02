@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -21,7 +22,8 @@ func (m *Manager) reconcileUpgradeExecution(
 	metrics *upgrade.Metrics,
 	strategy string,
 ) (recon.Result, error) {
-	completed, err := m.performPodByPodUpgrade(ctx, logger, cluster, metrics)
+	podStartTime := time.Now()
+	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster, metrics)
 	if err != nil {
 		if errors.Is(err, errPartitionRetry) {
 			logger.Info("Holding rolling upgrade until partition and Raft checks pass", "reason", err.Error(), "retryAfter", constants.RequeueShort)
@@ -30,17 +32,19 @@ func (m *Manager) reconcileUpgradeExecution(
 		}
 		return m.handleUpgradeExecutionFailure(ctx, logger, cluster, metrics, strategy, err)
 	}
-	if !completed {
+	if !readyToFinalize {
 		return m.requeueAfterProgressPatch(ctx, cluster, "failed to update upgrade progress")
 	}
 
-	return m.finalizeConvergedUpgrade(ctx, logger, cluster)
+	return m.finalizeConvergedUpgrade(ctx, logger, cluster, metrics, podStartTime)
 }
 
 func (m *Manager) finalizeConvergedUpgrade(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	metrics *upgrade.Metrics,
+	podStartTime time.Time,
 ) (recon.Result, error) {
 	converged, err := m.waitForFinalizationConverged(ctx, logger, cluster)
 	if err != nil {
@@ -48,6 +52,13 @@ func (m *Manager) finalizeConvergedUpgrade(
 	}
 	if !converged {
 		return m.requeueAfterProgressPatch(ctx, cluster, "failed to persist upgrade progress while waiting for convergence")
+	}
+	target, completed, err := nextRolloutTargetPod(cluster)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if !completed {
+		recordCompletedTargetPodUpgrade(logger, cluster, metrics, target, podStartTime)
 	}
 	if err := m.recordUpgradeCompletion(ctx, cluster); err != nil {
 		return recon.Result{}, err

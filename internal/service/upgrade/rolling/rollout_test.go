@@ -514,7 +514,7 @@ func TestPerformPodByPodUpgrade_ResumesWhenTargetAlreadyRolledOut(t *testing.T) 
 	if err != nil || !completed {
 		t.Fatalf("fresh caught-up observation: completed=%v err=%v", completed, err)
 	}
-	if cluster.Status.Upgrade.CurrentPartition != 0 || len(cluster.Status.Upgrade.CompletedPods) != 3 {
+	if cluster.Status.Upgrade.CurrentPartition != 1 || len(cluster.Status.Upgrade.CompletedPods) != 2 {
 		t.Fatalf("unexpected progress: %+v", cluster.Status.Upgrade)
 	}
 	if err := m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts); err != nil {
@@ -783,11 +783,11 @@ func TestTargetPodAlreadyRolledOut_DoesNotDeletePodBeforePartitionAdvance(t *tes
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	rolledOut, err := mgr.targetPodAlreadyRolledOut(
+	rolledOut, err := mgr.targetPodUpdatedAndReady(
 		context.Background(),
 		testr.New(t),
 		cluster,
-		rolloutTargetPod{CurrentPartition: 1, NextPartition: 0, Ordinal: 0, Name: podName},
+		podName,
 	)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -13,7 +14,7 @@ import (
 )
 
 // performPodByPodUpgrade executes the rolling update, one pod at a time.
-// Returns true when all pods have been upgraded.
+// Returns true when the rollout can proceed to finalization.
 // Returns false with nil error when waiting for a condition (caller should requeue).
 func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *upgrade.Metrics) (bool, error) {
 	target, completed, err := nextRolloutTargetPod(cluster)
@@ -32,16 +33,36 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 
 	podStartTime := time.Now()
 
-	alreadyRolledOut, err := m.targetPodAlreadyRolledOut(ctx, logger, cluster, target)
+	alreadyRolledOut, err := m.targetPodUpdatedAndReady(ctx, logger, cluster, target.Name)
 	if err != nil {
 		return false, err
 	}
 	if alreadyRolledOut {
+		if target.NextPartition == 0 {
+			sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+			if err != nil {
+				return false, err
+			}
+			// Finalization confirms the last Pod and all voters after the final partition is released.
+			update := sts.Spec.UpdateStrategy.RollingUpdate
+			if sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
+				update != nil && update.Partition != nil && *update.Partition == 0 {
+				return true, nil
+			}
+		}
+		if err := m.checkRaftVoterRollout(ctx, logger, cluster, target.Name, false); err != nil {
+			return false, err
+		}
+		logger.Info("Target pod is already updated, ready, and caught up; resuming rolling-upgrade progress",
+			"pod", target.Name, "partition", target.CurrentPartition, "nextPartition", target.NextPartition)
 		if err := m.setStatefulSetPartition(ctx, cluster, target.NextPartition); err != nil {
 			return false, fmt.Errorf("failed to advance partition while resuming rolled-out target: %w", err)
 		}
+		if target.NextPartition == 0 {
+			return true, nil
+		}
 		recordCompletedTargetPodUpgrade(logger, cluster, metrics, target, podStartTime)
-		return target.NextPartition == 0, nil
+		return false, nil
 	}
 
 	stepDownComplete, err := m.ensureTargetPodLeadershipTransferred(ctx, logger, cluster, target, metrics)
@@ -63,35 +84,26 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 	if !rolloutComplete {
 		return false, nil
 	}
+	if target.NextPartition == 0 {
+		return true, nil
+	}
 
 	recordCompletedTargetPodUpgrade(logger, cluster, metrics, target, podStartTime)
-	return target.NextPartition == 0, nil
+	return false, nil
 }
 
-func (m *Manager) targetPodAlreadyRolledOut(
+func (m *Manager) targetPodUpdatedAndReady(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	target rolloutTargetPod,
+	podName string,
 ) (bool, error) {
-	revisionUpdated, err := m.podRevisionAlreadyUpdated(ctx, logger, cluster, target.Name)
+	revisionUpdated, err := m.podRevisionAlreadyUpdated(ctx, logger, cluster, podName)
 	if err != nil || !revisionUpdated {
 		return false, err
 	}
 
-	podReady, err := m.waitForPodReady(ctx, logger, cluster, target.Name)
-	if err != nil || !podReady {
-		return false, err
-	}
-
-	if err := m.checkRaftVoterRollout(ctx, logger, cluster, target.Name, false); err != nil {
-		return false, err
-	}
-	logger.Info("Target pod is already updated, ready, and caught up; resuming rolling-upgrade progress",
-		"pod", target.Name,
-		"partition", target.CurrentPartition,
-		"nextPartition", target.NextPartition)
-	return true, nil
+	return m.waitForPodReady(ctx, logger, cluster, podName)
 }
 
 type rolloutTargetPod struct {
@@ -163,6 +175,9 @@ func (m *Manager) waitForTargetPodRollout(
 	podReady, err := m.waitForPodReady(ctx, logger, cluster, target.Name)
 	if err != nil || !podReady {
 		return podReady, err
+	}
+	if target.NextPartition == 0 {
+		return true, nil
 	}
 
 	podHealthy, err := m.waitForPodHealthy(ctx, logger, cluster, target.Name)
