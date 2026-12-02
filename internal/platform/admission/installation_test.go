@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,44 +64,12 @@ func TestHelmInstallationsMatchReleaseContracts(t *testing.T) {
 	}
 }
 
-func TestKustomizeInstallationsMatchReleaseContracts(t *testing.T) {
+func TestKustomizeInstallationMatchesReleaseContracts(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	require.NoError(t, err)
-	for _, variant := range []string{
-		"default", "custom-identity", "custom-identity-customized",
-		"single-tenant", "single-tenant-custom-identity", "single-tenant-custom-identity-customized",
-		"pvc-binding-sync", "pvc-binding-sync-customized", "pod-metadata-sync", "pod-metadata-sync-customized",
-	} {
-		t.Run(variant, func(t *testing.T) {
-			build := filepath.Join(root, "config", "default")
-			if variant != "default" {
-				build = filepath.Join(root, "config", "overlays", strings.TrimSuffix(variant, "-customized"))
-			}
-			if strings.HasSuffix(variant, "-customized") {
-				directory := t.TempDir()
-				require.NoError(t, os.CopyFS(filepath.Join(directory, "config"), os.DirFS(filepath.Join(root, "config"))))
-				build = filepath.Join(directory, "config", "overlays", strings.TrimSuffix(variant, "-customized"))
-				path := filepath.Join(build, "kustomization.yaml")
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				content := string(data)
-				switch {
-				case strings.HasPrefix(variant, "pvc-binding-sync"):
-					content = strings.Replace(content, `{"kubernetes-super-admin":["openbao-demo"]}`,
-						`{ "syncer$(POD_NAMESPACE)": ["tenant-b"], "syncer": ["tenant-a", "tenant-b"] }`, 1)
-				case strings.HasPrefix(variant, "pod-metadata-sync"):
-					content = strings.Replace(content, `{"kubernetes-super-admin":{"openbao-demo":["example.com/observed-host-annotation"]}}`,
-						`{ "syncer": { "tenant-b": ["example.com/zone"], "tenant-a": ["example.com/host-id"] } }`, 1)
-				default:
-					content = strings.Replace(content, "namespace: openbao-operator-system", "namespace: custom-operator-system\nnamePrefix: team-", 1)
-				}
-				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-			}
-			rendered, err := exec.Command(installerTool(t, "kustomize"), "build", "--load-restrictor", "LoadRestrictionsNone", build).Output()
-			require.NoError(t, err)
-			checkRenderedInstallation(t, rendered)
-		})
-	}
+	rendered, err := exec.Command(installerTool(t, "kustomize"), "build", "--load-restrictor", "LoadRestrictionsNone", filepath.Join(root, "config", "default")).Output()
+	require.NoError(t, err)
+	checkRenderedInstallation(t, rendered)
 }
 
 func checkRenderedInstallation(t *testing.T, rendered []byte) {

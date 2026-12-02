@@ -1,8 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: single-tenant-settings
-  annotations:
-    config.kubernetes.io/local-config: "true"
-data:
-  WATCH_NAMESPACE: openbao

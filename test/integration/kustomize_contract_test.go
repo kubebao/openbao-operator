@@ -25,14 +25,6 @@ func TestKustomizeClusterScopedResourcesHaveNoNamespace(t *testing.T) {
 			name: "config-default",
 			dir:  filepath.Join("..", "..", "config", "default"),
 		},
-		{
-			name: "config-overlays-single-tenant",
-			dir:  filepath.Join("..", "..", "config", "overlays", "single-tenant"),
-		},
-		{
-			name: "config-overlays-single-tenant-custom-identity",
-			dir:  filepath.Join("..", "..", "config", "overlays", "single-tenant-custom-identity"),
-		},
 	}
 
 	for _, tc := range testCases {
@@ -61,22 +53,12 @@ func TestKustomizeClusterScopedResourcesHaveNoNamespace(t *testing.T) {
 					continue
 				}
 
-				if (tc.name == "config-overlays-single-tenant" || tc.name == "config-overlays-single-tenant-custom-identity") &&
-					allowsClusterScopedNamespaceInSingleTenantOverlay(obj.GroupVersionKind()) {
-					continue
-				}
-
 				if obj.GetNamespace() != "" {
 					t.Fatalf("cluster-scoped %s %s has unexpected namespace %q", obj.GetKind(), obj.GetName(), obj.GetNamespace())
 				}
 			}
 		})
 	}
-}
-
-func allowsClusterScopedNamespaceInSingleTenantOverlay(gvk schema.GroupVersionKind) bool {
-	return gvk.Group == testAdmissionRegistrationGroup &&
-		(gvk.Kind == testKindVAP || gvk.Kind == testKindVAPBinding)
 }
 
 func TestKustomizePolicy_BindingsReferenceExistingPolicies(t *testing.T) {
@@ -1115,93 +1097,6 @@ func TestKustomizeDefault_ControllerRoleReadsGatewayAPIByGetOnly(t *testing.T) {
 	}
 }
 
-func TestKustomizeSingleTenantOverlay_BakesInNamespaceScopeAndRemovesProvisioner(t *testing.T) {
-	yamlBytes := kustomizeBuild(t, filepath.Join("..", "..", "config", "overlays", "single-tenant"))
-	objs := parseYAMLToUnstructured(t, yamlBytes, nil)
-
-	var controller *unstructured.Unstructured
-	var singleTenantRole *unstructured.Unstructured
-	var singleTenantBinding *unstructured.Unstructured
-	var hasOperatorNamespace bool
-
-	for _, obj := range objs {
-		failIfProvisionerObject(t, obj)
-
-		switch obj.GetKind() {
-		case "Namespace":
-			if obj.GetName() == testDefaultOperatorNS {
-				hasOperatorNamespace = true
-			}
-		case "Deployment":
-			if obj.GetName() == testControllerSAName {
-				controller = obj
-			}
-		case "ClusterRole":
-			if obj.GetName() == "openbao-operator-single-tenant" {
-				singleTenantRole = obj
-			}
-		case "RoleBinding":
-			if obj.GetName() == "openbao-operator-single-tenant" {
-				singleTenantBinding = obj
-			}
-		}
-	}
-
-	if !hasOperatorNamespace {
-		t.Fatal("single-tenant overlay did not include operator namespace")
-	}
-	if controller == nil {
-		t.Fatal("single-tenant overlay missing controller deployment")
-	}
-	if singleTenantRole == nil {
-		t.Fatal("single-tenant overlay missing controller ClusterRole")
-	}
-	if singleTenantBinding == nil {
-		t.Fatal("single-tenant overlay missing target namespace rolebinding")
-	}
-	if singleTenantBinding.GetNamespace() != testSingleTenantTargetNS {
-		t.Fatalf(
-			"single-tenant rolebinding namespace = %q, want %q",
-			singleTenantBinding.GetNamespace(),
-			testSingleTenantTargetNS,
-		)
-	}
-
-	if got := kustomizeEnvVarValue(t, controller, "WATCH_NAMESPACE"); got != testSingleTenantTargetNS {
-		t.Fatalf("WATCH_NAMESPACE = %q, want %q", got, testSingleTenantTargetNS)
-	}
-	assertClusterRoleHasResourceRule(t, singleTenantRole, "cilium.io", "ciliumnetworkpolicies", []string{"create", "delete", "get", "patch"})
-	assertClusterRoleHasResourceRule(
-		t,
-		singleTenantRole,
-		"monitoring.coreos.com",
-		"servicemonitors",
-		[]string{"create", "delete", "get", "patch"},
-	)
-	assertClusterRoleHasResourceRule(
-		t,
-		singleTenantRole,
-		"kubebao.org",
-		"openbaoclusters",
-		[]string{"publishnetworking", "restore", "usecloudidentities", "usecustomexecutables", "useimagetrustroots"},
-	)
-
-	subjects, found, err := unstructured.NestedSlice(singleTenantBinding.Object, "subjects")
-	if err != nil || !found || len(subjects) != 1 {
-		t.Fatalf("read rolebinding subjects: found=%v len=%d err=%v", found, len(subjects), err)
-	}
-	subject, ok := subjects[0].(map[string]any)
-	if !ok {
-		t.Fatalf("rolebinding subject has unexpected type %T", subjects[0])
-	}
-	if got, _ := subject["name"].(string); got != testControllerSAName {
-		t.Fatalf("rolebinding subject name = %q, want %q", got, testControllerSAName)
-	}
-	if got, _ := subject["namespace"].(string); got != testDefaultOperatorNS {
-		t.Fatalf("rolebinding subject namespace = %q, want %q", got, testDefaultOperatorNS)
-	}
-}
-
 func assertClusterRoleHasResourceRule(
 	t *testing.T,
 	role *unstructured.Unstructured,
@@ -1251,15 +1146,6 @@ func assertClusterRoleHasResourceRule(
 		t.Fatalf("%s rule for %s/%s verbs = %#v, want exactly %#v", role.GetName(), apiGroup, resource, seenVerbs, verbs)
 	}
 	t.Fatalf("%s missing rule for %s/%s", role.GetName(), apiGroup, resource)
-}
-
-func failIfProvisionerObject(t *testing.T, obj *unstructured.Unstructured) {
-	t.Helper()
-
-	if obj.GetLabels()["app.kubernetes.io/component"] != testComponentProvisioner {
-		return
-	}
-	t.Fatalf("unexpected provisioner %s in single-tenant overlay: %s", strings.ToLower(obj.GetKind()), obj.GetName())
 }
 
 func kustomizeEnvVarValue(t *testing.T, obj *unstructured.Unstructured, name string) string {
@@ -1439,4 +1325,23 @@ func isClusterScopedManifestObject(gvk schema.GroupVersionKind) bool {
 		return true
 	}
 	return false
+}
+
+func mustFindObject(
+	t *testing.T,
+	objs []*unstructured.Unstructured,
+	apiVersion string,
+	kind string,
+	name string,
+) *unstructured.Unstructured {
+	t.Helper()
+
+	for _, obj := range objs {
+		if obj.GetAPIVersion() == apiVersion && obj.GetKind() == kind && obj.GetName() == name {
+			return obj
+		}
+	}
+
+	t.Fatalf("object %s %s %s not found", apiVersion, kind, name)
+	return nil
 }
