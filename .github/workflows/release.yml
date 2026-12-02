@@ -766,30 +766,3 @@ jobs:
           REPO: ${{ github.repository }}
           TAG_HEAD_SHA: ${{ github.sha }}
         run: bash hack/ci/clear-release-please-pending-label.sh
-
-  deploy-docs:
-    name: Deploy Docs Site
-    runs-on: *runner
-    needs: [prepare, promote, cleanup-release-state]
-    concurrency:
-      group: gh-pages
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Build docs
-        uses: ./.github/actions/docs-build
-
-      - name: Publish docs site
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          COMMIT_MESSAGE: "docs: publish release ${{ needs.prepare.outputs.version }}"
-        run: |
-          set -euo pipefail
-          bash hack/docs/publish-gh-pages.sh website/public
