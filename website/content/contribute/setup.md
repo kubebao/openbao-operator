@@ -1,100 +1,93 @@
 ---
 title: Set up a contributor workstation
-description: Bootstrap repository-managed tools and choose a local controller development loop.
+description: Install the pinned toolchain, run the local baseline, and choose a controller development loop.
 weight: 1
 verifiedBy:
   - devenv.nix
   - devenv.yaml
   - devenv.lock
-  - hack/dev/verify-devenv.sh
-  - hack/dev/install-ast-grep.sh
-  - mk/dependencies.mk
-  - mk/development.mk
+  - hack/dev/tool-versions.env
+  - hack/dev/doctor.sh
+  - mk/ci.mk
   - mk/deploy.mk
   - mk/build.mk
-  - go.mod
-  - .hugo-version
+  - cmd/controller/startup_helpers.go
+  - internal/adapter/auth/controller_jwt.go
 ---
 
-Use the pinned development environment and run the repository-managed bootstrap before changing code. Use a cluster
-loop only when the behavior depends on admission, RBAC, networking, storage, or workload lifecycle.
+Use the pinned development environment for every change. Use a cluster loop only when the behavior depends on
+admission, RBAC, networking, storage, or the workload lifecycle.
 
 ## Install prerequisites
 
-Install [Nix](https://nixos.org/download/) and [devenv](https://devenv.sh/getting-started/), then let `devenv.lock`
-select the package set. The environment reads the repository's existing Go and Hugo declarations and rejects a
-package set that does not match them. Shared CLI versions live in `hack/dev/tool-versions.env`; Devenv and GitHub
-Actions consume that manifest. The environment supplies Docker CLI, kubectl, Helm 4, Trivy, Python 3,
-Kind, and Tilt.
+Install [Nix](https://nixos.org/download/), [devenv](https://devenv.sh/getting-started/), and Docker. `devenv.lock`
+selects the package set, and the environment rejects one that does not match the Go version in `go.mod` or the Hugo
+version in `.hugo-version`. Shared CLI versions live in `hack/dev/tool-versions.env`, which CI uses too. The shell
+provides the Docker CLI, kubectl, Helm, Kind, Tilt, Trivy, and Python.
 
-Docker daemon access and a Kubernetes cluster remain external runtime dependencies. Kind is available for a
-reproducible local cluster; Tilt shortens repeated in-cluster rebuilds.
-
-{{< command label="verify" title="Validate and enter the development environment" >}}
+```sh
 devenv test
 devenv tasks run operator:bootstrap
 devenv tasks run operator:doctor
 devenv shell
-{{< /command >}}
+```
 
-`devenv test` validates the pinned, service-independent toolchain contract. Entering or testing the environment also
-installs the declaratively configured pre-commit and pre-push hooks idempotently. `operator:bootstrap` installs the
-additional repository-managed tools required by the core contributor workflow, while `operator:doctor` checks external
-services such as Docker and Kubernetes access. Run `devenv tasks list` to inspect the supported contributor entry
-points. Specialized Make targets install their debugger, live-reload, mutation, or benchmark tools only when invoked.
-Treat the hook bypass variables as deliberate one-off exceptions, not a normal workflow.
+- `devenv test` checks the pinned toolchain and installs the pre-commit and pre-push hooks.
+- `operator:bootstrap` installs the remaining repository-managed tools.
+- `operator:doctor` checks Docker and Kubernetes access. It only warns when Docker is unreachable, but the baseline
+  below needs Docker.
 
-The default shell keeps the runtime and CI toolchain small. Activate the optional editor profile when an editor needs
-Gopls, Delve, or the additional Go editor helpers supplied by Devenv:
-
-{{< command label="develop" title="Enter the shell with Go editor tooling" >}}
-devenv --profile editor shell
-{{< /command >}}
-
-## Choose a development loop
-
-| Loop | Use it for | Commands |
-| --- | --- | --- |
-| Host controller | Fast controller, renderer, and decision-logic work | `make install`, then `make run-controller` |
-| In-cluster controller | Admission, RBAC, networking, and lifecycle behavior | Build, load, and deploy a development image |
-| Tilt | Repeated in-cluster controller edits | `make tilt-up`, then `make tilt-down` |
-
-{{< command label="apply" title="Run the controller on the host" >}}
-devenv tasks run operator:bootstrap
-devenv tasks run operator:doctor
-devenv shell
-
-# Run these commands inside the shell.
-make install
-make run-controller
-{{< /command >}}
-
-The host loop does not reproduce webhook reachability or cluster-local NetworkPolicy behavior.
-
-{{< command label="apply" title="Run the controller in Kind" >}}
-kind create cluster --name openbao-dev
-make docker-build IMG=openbao-operator:dev
-kind load docker-image openbao-operator:dev --name openbao-dev
-make deploy IMG=openbao-operator:dev
-kubectl get pods -n openbao-operator-system
-{{< /command >}}
+Run `devenv tasks list` to see the other entry points. For Gopls, Delve, and other editor tooling, use
+`devenv --profile editor shell`. The hook bypass variables are for deliberate one-off exceptions only.
 
 ## Establish the local baseline
 
-{{< command label="verify" title="Run the PR-equivalent core gate" >}}
-devenv test
-devenv tasks run operator:bootstrap
-devenv tasks run operator:doctor
+Run the pull-request-equivalent checks before you ask for review:
+
+```sh
 devenv tasks run operator:ci-core
-{{< /command >}}
+```
 
-Use targeted tests during development, then rerun the core gate before review. If controller boundaries change, also regenerate and verify the architecture rules.
+This runs `make ci-core`: lint, formatting, generated-file and API contract checks, unit and integration tests, fuzz
+smoke, security scans of the built images, the OpenBao configuration check, the docs build, and the Helm checks. It
+needs Docker. During development, run [focused tests]({{< relref "/contribute/testing.md" >}}) instead.
 
-{{< command label="verify" title="Verify architecture policy" >}}
-make generate-ast-rules
-make verify-arch-policy
-make test-ast
-make lint-ast
-{{< /command >}}
+## Choose a development loop
 
-Continue with [project standards]({{< relref "/contribute/standards.md" >}}) and [testing]({{< relref "/contribute/testing.md" >}}).
+| Loop | Use it for | Limits |
+| --- | --- | --- |
+| Host controller | Renderers, workload reconciliation, and decision logic | No admission webhooks, NetworkPolicy, or Target controller authentication |
+| Kind | Admission, RBAC, networking, and lifecycle behavior | Slower rebuilds |
+| Tilt | Repeated in-cluster edits | Needs a running cluster; `make tilt-up`, then `make tilt-down` |
+
+### Run the controller on the host
+
+```sh
+make install
+OPERATOR_VERSION=edge WATCH_NAMESPACE=<namespace> make run-controller
+```
+
+`make install` installs the CRDs only. `OPERATOR_VERSION` selects the default helper image tag; without it, clusters
+that do not set their images fail to reconcile. `WATCH_NAMESPACE` runs the controller in single-tenant mode for one
+namespace. Without it, the controller runs in multi-tenant mode and waits for the tenant handoff, so you must also
+run `make run-provisioner` and create an `OpenBaoTenant`.
+
+The host controller has no Pod identity, so it cannot request Target controller tokens. New clusters require Target
+authentication, so operations that call the OpenBao API, such as Autopilot and policy reconciliation, fail on the
+host. Use Kind for those paths.
+
+### Run the controller in Kind
+
+```sh
+kind create cluster --name openbao-dev
+make docker-build IMG=openbao-operator:dev
+kind load docker-image openbao-operator:dev --name openbao-dev
+make deploy IMG=openbao-operator:dev OPERATOR_VERSION=edge
+kubectl get pods -n openbao-operator-system
+```
+
+`OPERATOR_VERSION=edge` makes the controller use the published edge helper images. Without it, the development
+manifest's `0.0.0` version selects helper image tags that do not exist. `make deploy-dev` does the same mapping, but
+pushes to a registry instead of loading the image into Kind.
+
+Continue with [project standards]({{< relref "/contribute/standards.md" >}}).
