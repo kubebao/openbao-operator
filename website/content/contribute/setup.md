@@ -1,7 +1,6 @@
 ---
 title: Set up a contributor workstation
 description: Bootstrap repository-managed tools and choose a local controller development loop.
-eyebrow: Contribute
 weight: 1
 verifiedBy:
   - devenv.nix

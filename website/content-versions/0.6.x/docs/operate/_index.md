@@ -1,7 +1,6 @@
 ---
 title: Operate OpenBao
 description: Back up, upgrade, maintain, troubleshoot, recover, and restore an OpenBao cluster.
-eyebrow: Day 2 operations
 weight: 3
 hideChildren: true
 verifiedBy:

@@ -1,7 +1,6 @@
 ---
 title: Install the operator
 description: Evaluate unreleased main through the edge channel or deploy a development image from source.
-eyebrow: Get started · Step 2
 weight: 2
 verifiedBy:
   - .github/workflows/ci.yml

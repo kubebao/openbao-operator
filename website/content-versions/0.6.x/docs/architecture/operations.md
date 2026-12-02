@@ -1,7 +1,6 @@
 ---
 title: Operations
 description: The coordination model for backup, restore, upgrade, status persistence, and operation locks.
-eyebrow: Day 2 and recovery
 weight: 3
 verifiedBy:
   - internal/app/openbaocluster/adminops/reconcile.go

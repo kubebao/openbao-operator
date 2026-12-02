@@ -1,7 +1,6 @@
 ---
 title: Migrate a Flux HelmRelease installation
 description: Suspend Flux, migrate its existing Helm release, and return reconciliation to reviewed Git.
-eyebrow: Operate · API group migration
 weight: 30
 verifiedBy:
   - cmd/api-migration/gitops.go

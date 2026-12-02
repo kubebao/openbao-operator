@@ -1,7 +1,6 @@
 ---
 title: OpenBaoCluster API
 description: Fields, defaults, and validation for the OpenBaoCluster API.
-eyebrow: Reference · Generated API
 weight: 1
 verifiedBy:
   - api/v1alpha1 at 0.7.0

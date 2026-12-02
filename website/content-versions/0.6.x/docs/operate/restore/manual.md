@@ -1,7 +1,6 @@
 ---
 title: Restore a snapshot manually
 description: Apply a standard Raft snapshot to a separately provisioned cluster without an OpenBaoRestore request.
-eyebrow: Operate · Restore
 weight: 3
 verifiedBy:
   - cmd/bao-backup/backup_flow.go

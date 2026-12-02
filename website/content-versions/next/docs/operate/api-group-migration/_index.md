@@ -1,7 +1,6 @@
 ---
 title: Migrate to the kubebao.org API group
 description: Prepare a 0.6.3 API group migration and choose the guide for your installation method.
-eyebrow: Operate · API group migration
 weight: 20
 hideChildren: true
 verifiedBy:

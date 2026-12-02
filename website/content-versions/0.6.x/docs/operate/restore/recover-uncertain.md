@@ -1,7 +1,6 @@
 ---
 title: Recover an uncertain restore
 description: Inspect a restore that ended Unknown, complete recovery, and release management with Resume or Abandon.
-eyebrow: Operate · Restore
 weight: 1
 verifiedBy:
   - internal/service/restore/acknowledgement.go

@@ -151,7 +151,6 @@ generate_line() {
       printf '%s\n' '---'
       printf 'title: %s\n' "${title}"
       printf 'description: %s\n' "${description}"
-      printf '%s\n' 'eyebrow: Reference · Generated API'
       printf 'weight: %s\n' "${weight}"
       printf '%s\n' 'verifiedBy:'
       printf '  - api/v1alpha1 at %s\n' "${source_ref}"

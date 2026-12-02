@@ -1,7 +1,6 @@
 ---
 title: OpenBaoRestore API
 description: Fields, defaults, and validation for the OpenBaoRestore API.
-eyebrow: Reference · Generated API
 weight: 2
 verifiedBy:
   - api/v1alpha1 at 0.6.3

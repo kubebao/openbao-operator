@@ -1,7 +1,6 @@
 ---
 title: Prepare a recovery namespace
 description: Prepare and approve a namespace where the operator may create restore targets.
-eyebrow: Operate · Restore
 weight: 4
 verifiedBy:
   - config/policy/openbao-protect-restore-execution.yaml

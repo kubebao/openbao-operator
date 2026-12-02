@@ -1,7 +1,6 @@
 ---
 title: Threat model
 description: Assets, actors, trust boundaries, threats, and operator controls for an OpenBao service on Kubernetes.
-eyebrow: Security · Fundamentals
 weight: 1
 verifiedBy:
   - internal/adapter/config/operator_policies.go

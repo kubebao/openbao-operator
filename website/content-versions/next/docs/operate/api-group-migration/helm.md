@@ -1,7 +1,6 @@
 ---
 title: Migrate a Helm CLI installation
 description: Move an existing Helm-managed 0.6.3 operator to kubebao.org with the migration command.
-eyebrow: Operate · API group migration
 weight: 10
 verifiedBy:
   - cmd/api-migration/config.go

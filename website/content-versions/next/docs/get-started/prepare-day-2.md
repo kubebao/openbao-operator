@@ -1,7 +1,6 @@
 ---
 title: Prepare for production operations
 description: Establish access, backup, restore, monitoring, and safe upgrade procedures after creating the first cluster.
-eyebrow: Get started · Step 5
 weight: 5
 verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go

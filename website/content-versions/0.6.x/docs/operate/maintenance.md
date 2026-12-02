@@ -1,7 +1,6 @@
 ---
 title: Run planned maintenance
 description: Drain, scale, restart, or pause a cluster without bypassing quorum and admission safeguards.
-eyebrow: Operate · Maintenance
 weight: 4
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go

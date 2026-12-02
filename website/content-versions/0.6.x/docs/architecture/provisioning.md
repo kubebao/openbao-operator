@@ -1,7 +1,6 @@
 ---
 title: Tenant provisioning
 description: The namespace-scoped RBAC, Secret access, policy defaults, and handoff established by OpenBaoTenant.
-eyebrow: Day 0
 weight: 4
 verifiedBy:
   - internal/controller/provisioner/controller.go

@@ -88,7 +88,6 @@ Use concise frontmatter:
 ---
 title: Configure an integration
 description: State the result and the important boundary in one sentence.
-eyebrow: Configure
 weight: 10
 verifiedBy:
   - api/v1alpha1/example_types.go

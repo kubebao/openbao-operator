@@ -1,7 +1,6 @@
 ---
 title: Follow project standards
 description: Apply the repository rules for Go, controllers, errors, security, documentation, commits, and generated artifacts.
-eyebrow: Contribute
 weight: 2
 verifiedBy:
   - .ast-grep/policy/architecture-boundaries.yml

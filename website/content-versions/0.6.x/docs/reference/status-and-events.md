@@ -1,7 +1,6 @@
 ---
 title: Status and events
 description: Condition types, phases, Kubernetes Events, and audit-log signals exposed by the operator.
-eyebrow: Reference
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go

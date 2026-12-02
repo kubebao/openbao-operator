@@ -1,7 +1,6 @@
 ---
 title: Security
 description: Review OpenBao Operator trust boundaries, security profiles, admission controls, workload posture, and tenant isolation.
-eyebrow: Security
 weight: 4
 hideChildren: true
 verifiedBy:

@@ -1,7 +1,6 @@
 ---
 title: Choose a deployment model
 description: Choose tenancy, security, bootstrap, TLS, installation, and upgrade contracts for the environment.
-eyebrow: Get started · Step 1
 weight: 1
 verifiedBy:
   - charts/openbao-operator/values.yaml

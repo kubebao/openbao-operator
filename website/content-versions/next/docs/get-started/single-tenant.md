@@ -1,7 +1,6 @@
 ---
 title: Install in single-tenant mode
 description: Run one controller for one existing namespace with Helm or the Kustomize overlay.
-eyebrow: Get started · Supporting decision
 weight: 6
 verifiedBy:
   - cmd/controller/startup_helpers.go

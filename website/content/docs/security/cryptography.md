@@ -1,7 +1,6 @@
 ---
 title: Cryptography policy
 description: Review minimum key sizes, TLS cipher policy, certificate validation, and external-provider boundaries.
-eyebrow: Security · Fundamentals
 weight: 8
 verifiedBy:
   - internal/platform/cryptopolicy/keys.go

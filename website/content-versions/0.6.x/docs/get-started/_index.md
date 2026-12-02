@@ -1,7 +1,6 @@
 ---
 title: Get started
 description: Choose a deployment model, install OpenBao Operator, onboard a namespace, and create the first cluster.
-eyebrow: Get started
 weight: 1
 hideChildren: true
 verifiedBy:

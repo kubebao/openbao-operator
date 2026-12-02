@@ -1,7 +1,6 @@
 ---
 title: Migrate an Argo CD installation
 description: Apply chart checkpoints with Argo CD suspended and return Applications to reviewed Git.
-eyebrow: Operate · API group migration
 weight: 50
 verifiedBy:
   - cmd/api-migration/config.go

@@ -1,7 +1,6 @@
 ---
 title: API reference
 description: Generated fields, defaults, and validation for the OpenBao Operator custom resources.
-eyebrow: Reference
 weight: 1
 verifiedBy:
   - api/v1alpha1 at 0.6.0

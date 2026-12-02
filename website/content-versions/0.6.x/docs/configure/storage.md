@@ -1,7 +1,6 @@
 ---
 title: Configure storage
 description: Choose data and audit storage, expand PVCs safely, and understand the current workload-resource controls.
-eyebrow: Configure · Persistence
 weight: 4
 verifiedBy:
   - api/v1alpha1/openbaocluster_workload_types.go

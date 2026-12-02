@@ -1,7 +1,6 @@
 ---
 title: Schedule restore tests
 description: Restore the latest backup into a disposable target on a schedule and report whether it applied.
-eyebrow: Operate · Restore
 weight: 5
 verifiedBy:
   - api/v1alpha1/restore_test_types.go

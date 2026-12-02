@@ -1,7 +1,6 @@
 ---
 title: Install the operator
 description: Install OpenBao Operator 0.6.3 with the intended tenancy, platform, identity, CRDs, and admission policy contract.
-eyebrow: Get started · Step 2
 weight: 2
 verifiedBy:
   - charts/openbao-operator/Chart.yaml

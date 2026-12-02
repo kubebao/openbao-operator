@@ -1,7 +1,6 @@
 ---
 title: Project
 description: Direction, public design work, governance, and ways to participate in OpenBao Operator.
-eyebrow: OpenBao Operator
 weight: 7
 hideChildren: true
 ---

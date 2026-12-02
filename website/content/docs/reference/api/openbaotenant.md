@@ -1,7 +1,6 @@
 ---
 title: OpenBaoTenant API
 description: Fields, defaults, and validation for the OpenBaoTenant API.
-eyebrow: Reference · Generated API
 weight: 3
 verifiedBy:
   - api/v1alpha1 at 0.7.0

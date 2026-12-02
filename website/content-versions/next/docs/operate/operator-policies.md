@@ -1,7 +1,6 @@
 ---
 title: Reconcile approved operator policies
 description: Enroll policy reconciliation, approve changed capabilities, and recover missing built-in policies.
-eyebrow: Operate · Maintenance
 weight: 15
 verifiedBy:
   - internal/adapter/config/operator_policies.go

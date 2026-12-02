@@ -1,7 +1,6 @@
 ---
 title: Claims and Service Offerings
 description: Future self-service design above the concrete OpenBaoCluster lifecycle API.
-eyebrow: Project · Design
 weight: 2
 verifiedBy:
   - api/v1alpha1

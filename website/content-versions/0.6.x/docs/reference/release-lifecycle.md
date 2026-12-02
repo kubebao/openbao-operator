@@ -1,7 +1,6 @@
 ---
 title: Release and support lifecycle
 description: Release channels, support window, stable gates, and the pre-GA API lifecycle.
-eyebrow: Reference
 weight: 4
 verifiedBy:
   - SECURITY.md

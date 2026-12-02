@@ -1,7 +1,6 @@
 ---
 title: Invariants and boundaries
 description: The safety properties, package layers, controller split, and status ownership model of OpenBao Operator.
-eyebrow: Control plane
 weight: 1
 verifiedBy:
   - .agents/rules/architecture.md

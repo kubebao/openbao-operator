@@ -1,7 +1,6 @@
 ---
 title: Recover a sealed cluster
 description: Isolate seal, credential, trust, and network failures without replacing recovery material.
-eyebrow: Operate · Recovery
 weight: 32
 verifiedBy:
   - api/v1alpha1/openbaocluster_unseal_types.go

@@ -1,7 +1,6 @@
 ---
 title: Restore authentication
 description: Keep operator and lifecycle JWT trust working after a snapshot replaces the target's auth configuration.
-eyebrow: Operate · Restore
 weight: 6
 verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go

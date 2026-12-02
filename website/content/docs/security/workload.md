@@ -1,7 +1,6 @@
 ---
 title: Workload security
 description: Review the generated pod security contexts, token mounts, writable storage, namespace enforcement, and lifecycle Jobs.
-eyebrow: Security · Workload
 weight: 5
 verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml

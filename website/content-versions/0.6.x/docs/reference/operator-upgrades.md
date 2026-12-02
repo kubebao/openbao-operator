@@ -1,7 +1,6 @@
 ---
 title: Upgrade the operator
 description: Supported operator upgrade paths, CRD sequencing, verification, and downgrade stance.
-eyebrow: Reference
 weight: 3
 verifiedBy:
   - docs/user-guide/operator/installation.md

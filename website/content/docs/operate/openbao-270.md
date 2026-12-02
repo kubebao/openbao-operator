@@ -1,7 +1,6 @@
 ---
 title: Upgrade OpenBao to 2.7
 description: Prepare external seal and application plugins before upgrading OpenBao to 2.7.
-eyebrow: Operate · Migration
 weight: 22
 ---
 

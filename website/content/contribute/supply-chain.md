@@ -1,7 +1,6 @@
 ---
 title: Protect the software supply chain
 description: Apply dependency, provenance, reproducibility, distribution, and governance controls from design through publication.
-eyebrow: Contribute
 weight: 6
 verifiedBy:
   - .github/workflows/ci.yml

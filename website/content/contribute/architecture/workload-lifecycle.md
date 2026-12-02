@@ -1,7 +1,6 @@
 ---
 title: Workload lifecycle
 description: How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.
-eyebrow: Cluster lifecycle
 weight: 2
 verifiedBy:
   - internal/app/openbaocluster/applications.go

@@ -1,7 +1,6 @@
 ---
 title: Admission guardrails
 description: Keep the operator's required admission policies enforced and understand which actions they protect.
-eyebrow: Security · Infrastructure
 weight: 4
 verifiedBy:
   - charts/openbao-operator/templates/admission

@@ -1,7 +1,6 @@
 ---
 title: Roadmap
 description: Current project direction, future modules, design principles, and explicit non-goals.
-eyebrow: Project · Direction
 weight: 1
 verifiedBy:
   - api/v1alpha1

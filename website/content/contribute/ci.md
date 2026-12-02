@@ -1,7 +1,6 @@
 ---
 title: Run CI-equivalent checks
 description: Map local validation to pull-request, main, nightly, and release workflow lanes.
-eyebrow: Contribute
 weight: 5
 verifiedBy:
   - devenv.nix

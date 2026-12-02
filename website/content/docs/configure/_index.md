@@ -1,7 +1,6 @@
 ---
 title: Configure a cluster
 description: Set the cluster baseline, then define its network, trust, exposure, and monitoring boundary.
-eyebrow: Cluster baseline
 weight: 2
 hideChildren: true
 verifiedBy:

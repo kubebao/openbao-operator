@@ -1,7 +1,6 @@
 ---
 title: Configure read replicas
 description: Add a steady non-voter pool, choose its client endpoint, and operate its storage and lifecycle safely.
-eyebrow: Configure · Deployment
 weight: 12
 verifiedBy:
   - api/v1alpha1/openbaocluster_workload_types.go

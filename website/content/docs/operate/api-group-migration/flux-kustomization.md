@@ -1,7 +1,6 @@
 ---
 title: Migrate a Flux Kustomization installation
 description: Apply operator-only checkpoints while Flux is suspended, then resume reviewed destination sources.
-eyebrow: Operate · API group migration
 weight: 40
 verifiedBy:
   - cmd/api-migration/gitops.go

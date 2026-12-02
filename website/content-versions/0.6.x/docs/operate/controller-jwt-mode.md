@@ -1,7 +1,6 @@
 ---
 title: Configure controller JWT authentication
 description: Require Target for new clusters and migrate existing Shared authentication without recreating storage.
-eyebrow: Operate
 weight: 49
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go

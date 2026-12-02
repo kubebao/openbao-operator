@@ -1,7 +1,6 @@
 ---
 title: Create the first cluster
 description: Create and verify a Development cluster, or complete the full Hardened contract before production.
-eyebrow: Get started · Step 4
 weight: 4
 verifiedBy:
   - charts/openbao-operator/Chart.yaml

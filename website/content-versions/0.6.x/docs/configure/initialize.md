@@ -1,7 +1,6 @@
 ---
 title: Initialize the cluster
 description: Define self-init requests, usable human access, operator JWT authentication, and recovery-key custody.
-eyebrow: Configure · Bootstrap
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go

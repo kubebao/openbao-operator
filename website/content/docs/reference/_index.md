@@ -1,7 +1,6 @@
 ---
 title: Reference
 description: Exact compatibility, support, API, status, event, release, and limitation contracts for OpenBao Operator.
-eyebrow: Reference
 weight: 5
 hideChildren: true
 ---

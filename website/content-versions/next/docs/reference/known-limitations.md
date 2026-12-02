@@ -1,7 +1,6 @@
 ---
 title: Known limitations
 description: Current unsupported paths, incomplete contracts, and operational boundaries in the pre-GA release line.
-eyebrow: Reference
 weight: 5
 verifiedBy:
   - api/v1alpha1

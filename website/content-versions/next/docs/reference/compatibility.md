@@ -1,7 +1,6 @@
 ---
 title: Compatibility
 description: Validated Kubernetes and OpenBao versions, focused qualification, and the production upgrade stance.
-eyebrow: Reference
 weight: 1
 verifiedBy:
   - test/e2e/suites.yaml

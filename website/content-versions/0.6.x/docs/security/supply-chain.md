@@ -1,7 +1,6 @@
 ---
 title: Supply-chain verification
 description: Verify managed container images, pin successful results by digest, and understand the limits of in-cluster verification.
-eyebrow: Security · Workload
 weight: 6
 verifiedBy:
   - .github/workflows/release.yml

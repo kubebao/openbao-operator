@@ -1,7 +1,6 @@
 ---
 title: Secrets and credentials
 description: Understand which Kubernetes Secrets the operator creates or reads, who can access them, and what survives deletion.
-eyebrow: Security · Fundamentals
 weight: 3
 verifiedBy:
   - internal/adapter/cluster/rbac.go

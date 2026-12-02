@@ -1,7 +1,6 @@
 ---
 title: Tenant boundaries
 description: Verify how multi-tenant mode separates namespace introduction, cluster discovery, namespaced mutation, and tenant-user access.
-eyebrow: Security · Multi-tenant
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaotenant_types.go

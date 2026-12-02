@@ -1,7 +1,6 @@
 ---
 title: Contribute
 description: Local setup, standards, testing, CI, supply-chain controls, and release guidance for OpenBao Operator contributors.
-eyebrow: Contributor handbook
 weight: 7
 hideChildren: true
 verifiedBy:

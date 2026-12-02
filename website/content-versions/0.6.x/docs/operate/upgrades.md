@@ -1,7 +1,6 @@
 ---
 title: Upgrade a cluster
 description: Select an upgrade strategy, create a recovery point, request a version change, and verify the rollout.
-eyebrow: Operate · Change management
 weight: 3
 verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go

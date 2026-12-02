@@ -1,7 +1,6 @@
 ---
 title: Onboard a namespace
 description: Authorize the controller to manage an existing namespace and verify the tenant guardrails and RBAC handoff.
-eyebrow: Get started · Step 3
 weight: 3
 verifiedBy:
   - api/v1alpha1/openbaotenant_types.go

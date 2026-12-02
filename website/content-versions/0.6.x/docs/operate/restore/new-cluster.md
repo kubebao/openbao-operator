@@ -1,7 +1,6 @@
 ---
 title: Restore into a new cluster
 description: Let the operator create a single-voter target, restore a snapshot into it, and retain or delete the target.
-eyebrow: Operate · Restore
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaorestore_target_types.go

@@ -1,7 +1,6 @@
 ---
 title: Test a change
 description: Choose the lowest-cost test layer that proves the changed behavior, then expand with risk.
-eyebrow: Contribute
 weight: 4
 verifiedBy:
   - Makefile

@@ -1,7 +1,6 @@
 ---
 title: Documentation
 description: Guidance for installing, configuring, operating, securing, and understanding OpenBao Operator 0.7.
-eyebrow: Operator handbook
 weight: 1
 hideChildren: true
 ---

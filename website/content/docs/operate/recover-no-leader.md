@@ -1,7 +1,6 @@
 ---
 title: Recover from no leader
 description: Diagnose pod, network, and membership failures before using destructive manual Raft recovery.
-eyebrow: Operate · Recovery
 weight: 31
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go

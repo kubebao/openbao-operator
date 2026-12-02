@@ -1,7 +1,6 @@
 ---
 title: Migrate controller JWT authentication
 description: Replace the shared controller credential with a target-specific audience on an existing cluster.
-eyebrow: Operate · Migration
 weight: 21
 verifiedBy:
   - internal/adapter/auth/controller_jwt.go

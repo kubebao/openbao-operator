@@ -1,7 +1,6 @@
 ---
 title: Upgrade the operator
 description: Supported operator upgrade paths, CRD sequencing, verification, and downgrade stance.
-eyebrow: Operate · Change management
 weight: 13
 aliases:
   - /docs/reference/operator-upgrades/

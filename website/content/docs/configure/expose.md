@@ -1,7 +1,6 @@
 ---
 title: Expose OpenBao
 description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
-eyebrow: Configure · Service boundary
 weight: 8
 verifiedBy:
   - api/v1alpha1/openbaocluster_networking_types.go
