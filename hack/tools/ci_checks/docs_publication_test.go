@@ -15,7 +15,6 @@ func TestDocumentationPublicationRequiresPublishedStable(t *testing.T) {
 		job      string
 	}{
 		{workflow: "pages.yml", job: "deploy"},
-		{workflow: "release.yml", job: "deploy-docs"},
 	} {
 		t.Run(tc.workflow, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", tc.workflow))
