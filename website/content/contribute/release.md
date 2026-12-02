@@ -83,23 +83,38 @@ devenv shell -- make verify-workflows
 Also confirm that compatibility guidance, generated API surfaces, and release notes match the candidate. Review current
 main, Nightly, and performance evidence, and the release PR's qualification results, before authorizing publication.
 
+For a failed qualification lane, rerun the failed jobs on the unchanged candidate. Retained successful jobs and unexpired
+binary bundles can be reused for that run. Re-executed producers replace fixed-name artifacts; availability reports use separate
+names for each attempt. Candidate discovery requires the final qualification job to succeed. If GitHub omits approval
+history after a partial retry, discovery checks the earlier successful review-history step in the same workflow run and
+at the same head. Missing or failed proof stops discovery. Rerunning the protected approval job requires another human
+approval. Label and review events queue a new merge-gate evaluation against live PR state.
+
 Refresh the runtime upgrade baseline from a published stable release:
 
 ```sh
 make update-operator-upgrade-baseline BASELINE_VERSION=X.Y.Z
 ```
 
-The command updates `test/fixtures/operator-upgrade/versions.env` and the Hardened fixture from that release's
-provenance index. Review the pinned chart, manager, and init digests. The harness retrieves the baseline chart by
-digest for both CRD application and Helm upgrade. It reads its default target from
-`.release-please-manifest.json`; release qualification supplies the candidate version and checks that the pins match
-the latest published stable release below that version. Runtime inputs stay pinned. If another publication changes
-the expected predecessor, the check stops qualification and requires a reviewed refresh.
+The command updates `test/fixtures/operator-upgrade/versions.env` and the Hardened fixture from the published
+provenance index. Review the chart, manager, init, and migration CLI checksums. Release qualification checks that
+these pins match the latest published stable release below the candidate version. If another publication changes
+the expected predecessor, qualification stops and requires a reviewed refresh.
 
-The harness seeds legacy Shared-mode resources under the pinned 0.5.3 CREATE contract, then runs the published runtime
-baseline. Before the candidate handoff, it verifies the baseline manager and helper images, healthy Pods, retained
-resource identities, and pre-existing data. This preserves legacy migration and credential-custody coverage after
-new clusters require Target authentication.
+The runtime upgrade test starts with published 0.7.0 or a later stable release. It seeds legacy Shared-mode resources
+under the pinned 0.5.3 CREATE contract, upgrades them to the fixed 0.6.3 source in `legacy-bootstrap.env`, then migrates
+them with the published runtime baseline's chart, images, and checksum-verified migration CLI. Candidate code does
+not participate in this bootstrap. The historical 0.5.0-to-0.5.1 schema fixtures and standalone API-group migration
+qualification remain separate.
+
+After baseline reconciliation, the test verifies the manager and helper images, healthy Pods, retained PVCs, and
+pre-existing data. It records the new API-group resource identities, then applies candidate CRDs and upgrades the
+operator in place through Helm. Cluster, Tenant, StatefulSet, PVC, and recovery Secret identities must survive this
+upgrade. Legacy Shared-to-Target authentication and credential-custody checks still run against the candidate.
+
+Ordinary CI uses `OPERATOR_UPGRADE_TARGET_RELEASE` from `versions.env` to exercise the next version without changing
+release metadata. Without that pin, the harness reads `.release-please-manifest.json`. Release qualification supplies
+the candidate version directly.
 
 Add an upgrade section for the target release. Add or update API migration fixtures only when a manifest migration
 needs coverage, and wire each new fixture into a test. The legacy seed release, runtime upgrade baseline, historical

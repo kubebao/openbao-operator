@@ -79,6 +79,7 @@ if "/actions/workflows/release-candidate.yml/runs?" in endpoint:
     assert f"head_sha={sha}" in endpoint and "event=pull_request" in endpoint and "status=success" in endpoint
     runs = {
         "qualified": [run(101)],
+        "partial_retry": [run(101)],
         "newest_unqualified": [run(102), run(101)],
         "skipped_only": [run(102)],
         "failed_job": [run(103)],
@@ -101,7 +102,7 @@ elif endpoint.endswith("/approvals"):
         raise SystemExit(1)
     approvals = [{"state": "approved", "user": {"login": "dc-tec", "type": "User"},
                   "environments": [{"name": "release-candidate"}]}]
-    if case == "no_approval":
+    if case in ("no_approval", "partial_retry"):
         approvals = []
     if case == "wrong_approver":
         approvals[0]["user"]["login"] = "someone-else"
@@ -124,6 +125,14 @@ elif endpoint.startswith(f"repos/{repo}/actions/runs/") and "/jobs?filter=latest
         print(json.dumps({"jobs": [{"name": "Qualified Release Candidate", "conclusion": "success"}]}))
     else:
         raise SystemExit(f"unexpected run: {run_id}")
+elif endpoint == f"repos/{repo}/actions/runs/101":
+    print(json.dumps({"id": 101, "run_attempt": 2 if case == "partial_retry" else 1,
+                      "path": ".github/workflows/release-candidate.yml", "head_sha": sha,
+                      "event": "pull_request", "head_repository": {"full_name": repo},
+                      "status": "completed", "conclusion": "success"}))
+elif "/attempts/1/jobs?" in endpoint:
+    print(json.dumps({"jobs": [{"name": "Approve Candidate Publication", "conclusion": "success",
+          "steps": [{"name": "Require release manager approval", "conclusion": "success"}]}]}))
 elif endpoint == f"repos/{repo}/commits/{tag_sha}/pulls":
     prs = [{"number": 7, "merged_at": "2026-10-30T00:00:00Z", "merge_commit_sha": tag_sha}]
     if resolve_case == "no_pr":
@@ -154,6 +163,7 @@ expect_run() {
 }
 
 TEST_CASE=qualified expect_run 101
+TEST_CASE=partial_retry expect_run 101
 TEST_CASE=newest_unqualified expect_run 101
 TEST_CASE=paginated expect_run 104
 

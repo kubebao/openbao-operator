@@ -55,6 +55,8 @@ elif '/jobs?' in endpoint:
 elif endpoint.endswith('/approvals'):
     print(json.dumps([] if case == 'no_approval' else [{'state': 'approved',
         'user': {'login': 'dc-tec', 'type': 'User'}, 'environments': [{'name': 'release-candidate'}]}]))
+elif endpoint.endswith('/runs/101'):
+    print(json.dumps({'id': 101, 'run_attempt': 1}))
 else:
     raise SystemExit('unexpected endpoint: ' + endpoint)
 ''')
@@ -103,6 +105,47 @@ else:
                         result = subprocess.run(["bash", "hack/ci/check-release-approval.sh"],
                                                 cwd=ROOT, env=env, capture_output=True)
                         self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_partial_retry_retains_only_verified_same_run_approval(self):
+        """GitHub can omit approval history when only downstream jobs are retried."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "gh"
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+endpoint = next(arg for arg in sys.argv[1:] if arg.startswith('repos/'))
+case = os.environ['CASE']
+if endpoint.endswith('/approvals'):
+    if case == 'api_error':
+        raise SystemExit(1)
+    print(json.dumps([{'state': 'rejected', 'user': {'login': 'dc-tec', 'type': 'User'},
+                      'environments': [{'name': 'release-candidate'}]}] if case == 'rejected' else []))
+elif '/attempts/' in endpoint:
+    print(json.dumps({'jobs': [{'name': 'Approve Candidate Publication',
+        'conclusion': 'failure' if case == 'failed_gate' else 'success',
+        'steps': [{'name': 'Require release manager approval',
+                   'conclusion': 'skipped' if case == 'skipped_check' else 'success'}]}]}))
+else:
+    print(json.dumps({'id': 101, 'status': 'completed', 'conclusion': 'success',
+        'run_attempt': 1 if case == 'first_attempt' else 2,
+        'path': '.github/workflows/ci.yml' if case == 'wrong_workflow' else '.github/workflows/release-candidate.yml',
+        'head_sha': 'b' * 40 if case == 'changed_head' else os.environ['HEAD_SHA'],
+        'event': 'pull_request', 'head_repository': {'full_name': 'fork/repo' if case == 'fork' else os.environ['REPO']}}))
+''')
+            binary.chmod(0o755)
+            for case in ['retained', 'disabled', 'first_attempt', 'wrong_workflow', 'changed_head',
+                         'fork', 'failed_gate', 'skipped_check', 'rejected', 'api_error', 'publish', 'other_approver']:
+                with self.subTest(case=case):
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                               REPO='kubebao/openbao-operator', RUN_ID='101', HEAD_SHA=SHA,
+                               ENVIRONMENT_NAME='release-publish' if case == 'publish' else 'release-candidate', CASE=case,
+                               REQUIRED_APPROVER='other' if case == 'other_approver' else 'dc-tec',
+                               ALLOW_PRIOR_ATTEMPT_APPROVAL='false' if case == 'disabled' else 'true')
+                    result = subprocess.run(['bash', 'hack/ci/check-release-approval.sh'], cwd=ROOT,
+                                            env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, case == 'retained', result.stdout + result.stderr)
+                    if case == 'retained':
+                        self.assertIn('verified approval in attempt 1', result.stdout)
 
 
 class RegistryPublication(unittest.TestCase):
