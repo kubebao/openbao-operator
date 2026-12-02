@@ -35,10 +35,9 @@ Documentation is versioned by minor release, not by patch:
 | Unprefixed | Current stable minor line |
 | `/latest/` | Compatibility redirect to the current stable home |
 | `/0.6.x/` | Published 0.6.x line through 0.6.3 |
-| `/0.5.x/` | Previous stable 0.5.x line through 0.5.3 |
-| `/0.4.x/` | Archived stable 0.4.x line through 0.4.2 |
 | `/next/` | Unreleased behavior on `main`; evaluation only |
 
+Retired lines redirect to their final release note: `/0.5.x/` to 0.5.3 and `/0.4.x/` to 0.4.2.
 A patch release updates the existing minor line and its release note. Before a new `0.X.0` release, the reviewed
 `next` contract becomes that minor line and its generated API reference is pinned to the final tag.
 

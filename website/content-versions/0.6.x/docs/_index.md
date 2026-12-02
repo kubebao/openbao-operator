@@ -18,6 +18,6 @@ Use the route that matches the work in front of you. This manual covers the 0.6 
 </div>
 
 {{< callout type="note" title="About versions" >}}
-This manual describes OpenBao Operator 0.6.0. Use the [0.5 manual](/0.5.x/docs/) for that release line.
+This manual describes the OpenBao Operator 0.6 minor line. For 0.5, see the [0.5.3 release notes](/releases/0.5.3/).
 The `next` line continues to track unreleased `main`.
 {{< /callout >}}

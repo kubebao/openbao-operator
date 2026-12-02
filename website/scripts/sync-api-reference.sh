@@ -8,7 +8,7 @@ MODE="write"
 LINE="all"
 
 usage() {
-  echo "usage: $0 [--check] [--line 0.4.x|0.5.x|0.6.x|0.7.x|next|--all]" >&2
+  echo "usage: $0 [--check] [--line 0.6.x|0.7.x|next|--all]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -61,7 +61,6 @@ generate_line() {
   local source_location
   local source_marker
   local source_end_marker
-  local apply_errata="false"
   local line_tmp="${SYNC_TMP_DIR}/${line//./-}"
 
   source_ref="$(version_field "${line}" sourceRef)"
@@ -95,13 +94,6 @@ generate_line() {
     source_location="website/generated/api-reference.md"
     source_marker='<!-- BEGIN RESOURCE '
     source_end_marker='<!-- END RESOURCE -->'
-  elif git -C "${REPO_DIR}" cat-file -e "${read_ref}:docs/reference/api.md" 2>/dev/null; then
-    # Release lines created before the Hugo migration retain the historical
-    # generated Docusaurus source in Git. Read it without keeping that site in
-    # the current tree.
-    source_location="docs/reference/api.md"
-    source_marker='<TabItem value="'
-    source_end_marker='</TabItem>'
   else
     echo "generated API source not found at ${read_ref} for ${line}" >&2
     return 1
@@ -112,10 +104,6 @@ generate_line() {
     git -C "${REPO_DIR}" show "${read_ref}:${source_location}" > "${source_path}"
   fi
 
-  if [[ "${line}" == "0.4.x" ]]; then
-    apply_errata="true"
-  fi
-
   generate_page() {
     local value="$1"
     local title="$2"
@@ -124,7 +112,7 @@ generate_line() {
     local body_path="${line_tmp}/${value}.body.md"
     local page_path="${line_tmp}/${value}.md"
 
-    awk -v marker="${source_marker}${value}" -v end_marker="${source_end_marker}" -v resource="${value}" -v apply_errata="${apply_errata}" '
+    awk -v marker="${source_marker}${value}" -v end_marker="${source_end_marker}" -v resource="${value}" '
       index($0, marker) == 1 { in_resource = 1; next }
       in_resource && $0 == end_marker { found_end = 1; exit }
       in_resource {
@@ -150,15 +138,6 @@ generate_line() {
           gsub(/\[RestoreTest\]\(#restoretest\)/, "[RestoreTest](../openbaocluster/#restoretest)", line)
           gsub(/\[UnsealConfig\]\(#unsealconfig\)/, "[UnsealConfig](../openbaocluster/#unsealconfig)", line)
         }
-        if (apply_errata == "true" && resource == "openbaocluster" && index(line, "| `tokenSecretRef`") == 1 && index(line, "backup operations") > 0) {
-          line = "| `tokenSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#localobjectreference-v1-core)_ | TokenSecretRef optionally references a same-namespace Secret containing an OpenBao API token for backup operations.<br />Set either `jwtAuthRole` or `tokenSecretRef`; 0.4.2 runtime readiness does not fall back to the generated root-token Secret.<br />If `jwtAuthRole` is set, this field is ignored in favor of JWT Auth. |  | Optional: \\{\\} <br /> |"
-        }
-        if (apply_errata == "true" && resource == "openbaocluster" && index(line, "| `DeleteAll`") == 1) {
-          line = "| `DeleteAll` | DeletionPolicyDeleteAll currently deletes StatefulSets and PVCs.<br />External backup deletion is not implemented in 0.4.2; remove those objects explicitly. |"
-        }
-        if (apply_errata == "true" && resource == "openbaocluster" && index(line, "| `extraSANs`") == 1) {
-          line = "| `extraSANs` _string array_ | ExtraSANs lists additional subject alternative names required in server certificates.<br />OperatorManaged includes them in generated certificates; External validates them against the supplied certificate. |  | Optional: \\{\\} <br /> |"
-        }
         print line
       }
       END {
@@ -177,18 +156,10 @@ generate_line() {
       printf '%s\n' 'verifiedBy:'
       printf '  - api/v1alpha1 at %s\n' "${source_ref}"
       printf '  - %s at %s\n' "${source_location}" "${source_ref}"
-      if [[ "${value}" == "openbaocluster" && "${apply_errata}" == "true" ]]; then
-        printf '  - internal/service/workloadidentity/readiness.go at %s\n' "${source_ref}"
-        printf '  - internal/app/openbaocluster/deletionops/handler.go at %s\n' "${source_ref}"
-        printf '  - internal/platform/openbaotls/validation.go at %s\n' "${source_ref}"
-      fi
       printf '%s\n\n' '---'
       printf '%s\n\n' '{{< callout type="note" title="Generated reference" >}}'
       # shellcheck disable=SC2016 # Markdown backticks are literal; values use printf placeholders.
       printf 'This page is synchronized from the generated API reference at `%s` for the `%s` documentation line.\n' "${source_ref}" "${line}"
-      if [[ "${value}" == "openbaocluster" && "${apply_errata}" == "true" ]]; then
-        printf '%s\n' 'The sync also corrects three known 0.4.2 comment mismatches where runtime behavior is authoritative.'
-      fi
       printf '%s\n\n' '{{< /callout >}}'
       cat "${body_path}"
     } > "${page_path}"
@@ -223,12 +194,12 @@ generate_line() {
 
 status=0
 if [[ "${LINE}" == "all" ]]; then
-  for line in 0.4.x 0.5.x 0.6.x 0.7.x next; do
+  for line in 0.6.x 0.7.x next; do
     generate_line "${line}" || status=1
   done
 else
   case "${LINE}" in
-    0.4.x|0.5.x|0.6.x|0.7.x|next)
+    0.6.x|0.7.x|next)
       generate_line "${LINE}" || status=1
       ;;
     *)

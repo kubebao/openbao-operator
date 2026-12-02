@@ -34,8 +34,7 @@ The API sync reads each stable line's exact `sourceRef` from `data/version_lines
 one Hugo page per custom resource. The `next` line uses `sourceRef: HEAD` and reads the checked-out
 `generated/api-reference.md`, including local changes. Run `make api-reference` and
 `website/scripts/sync-api-reference.sh --line next` after API changes.
-The 0.4.x line retains three release-specific runtime errata; later lines publish
-their matching generated source directly. A first-stable line can declare a qualified `fallbackSourceRef` so pre-tag
+Each line publishes its matching generated source directly. A first-stable line can declare a qualified `fallbackSourceRef` so pre-tag
 checks generate the final-tag pages before that tag exists. The tagged build uses `sourceRef` and must produce the same
 content. The generated site is written to `website/public/` and is ignored by Git.
 
@@ -47,12 +46,11 @@ declarative policy and validation instructions live under `redirects/`.
 - The unprefixed route covers the `0.7.x` contract. Main Pages deployment waits until that exact stable
   release is published; the existing public site remains in place during release preparation.
 - `/0.6.x/` retains the 0.6 minor-line contract through OpenBao Operator 0.6.3.
-- `/0.5.x/` retains the 0.5 minor-line contract through OpenBao Operator 0.5.3.
-- `/0.4.x/` retains the archived stable 0.4 minor-line contract through 0.4.2.
+- Retired lines redirect to their final release note. `/0.5.x/` resolves to 0.5.3 and `/0.4.x/` to 0.4.2.
 - `/next/` tracks unreleased behavior on `main`. It must never be presented as a stable production contract.
 - `/latest/` and its retained suffix routes are compatibility redirects to the equivalent unprefixed stable pages.
   They do not track `main` and are not another editable content tree.
-- Patch releases update their existing minor line. A 0.5.3 release updates `0.5.x`; it does not create a `0.5.3`
+- Patch releases update their existing minor line. A 0.6.3 release updates `0.6.x`; it does not create a `0.6.3`
   documentation route.
 
 Before publishing a minor release, copy the reviewed `next` contract into its stable minor line, pin that line's source
