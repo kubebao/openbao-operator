@@ -21,7 +21,9 @@ permissions:
 
 concurrency:
   group: release-pr-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Review and label changes queue a fresh check of live PR state. Cancelling
+  # the running required check can leave a completed qualification unusable.
+  cancel-in-progress: false
 
 jobs:
   gate:

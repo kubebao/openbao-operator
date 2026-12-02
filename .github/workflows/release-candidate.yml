@@ -476,7 +476,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: api-migration-${{ matrix.case }}
+          name: api-migration-${{ matrix.case }}-${{ github.run_attempt }}
           path: dist/test/api-migration/
           if-no-files-found: ignore
           retention-days: 7
@@ -627,6 +627,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate
+          overwrite: true
           path: dist/candidate/
           if-no-files-found: error
           retention-days: 30

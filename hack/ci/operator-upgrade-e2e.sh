@@ -8,6 +8,8 @@ MIGRATION_FIXTURE_DIR="${ROOT_DIR}/test/fixtures/api-migration"
 # upgrade qualification follows the previous stable operator release instead.
 # shellcheck source=../../test/fixtures/operator-upgrade/versions.env
 source "${FIXTURE_DIR}/versions.env"
+# shellcheck source=../../test/fixtures/operator-upgrade/legacy-bootstrap.env
+source "${FIXTURE_DIR}/legacy-bootstrap.env"
 
 FROM_VERSION="${OPERATOR_UPGRADE_E2E_FROM_VERSION:-${OPERATOR_UPGRADE_BASELINE}}"
 BASELINE_CHART="${OPERATOR_UPGRADE_E2E_BASELINE_CHART:-${OPERATOR_UPGRADE_BASELINE_CHART}}"
@@ -20,9 +22,12 @@ VERIFY_ONLY="${OPERATOR_UPGRADE_E2E_VERIFY_ONLY:-false}"
 LEGACY_SEED_VERSION="${OPERATOR_UPGRADE_LEGACY_SEED}"
 LEGACY_SEED_INIT_IMAGE="${OPERATOR_UPGRADE_LEGACY_SEED_INIT_IMAGE}"
 BASELINE_MANAGER_IMAGE="${OPERATOR_UPGRADE_E2E_BASELINE_MANAGER_IMAGE:-${OPERATOR_UPGRADE_BASELINE_MANAGER_IMAGE}}"
-# The candidate serves kubebao.org. A baseline line that served openbao.org
-# reaches it through the API group migration instead of an in-place upgrade.
-API_MIGRATION_SOURCE="${OPERATOR_UPGRADE_E2E_API_MIGRATION_SOURCE-${OPERATOR_UPGRADE_API_MIGRATION_SOURCE:-}}"
+# Legacy fixtures cross the API boundary under published artifacts first. The
+# candidate handoff always tests an in-place upgrade within kubebao.org.
+BOOTSTRAP_SOURCE_VERSION="${OPERATOR_UPGRADE_BOOTSTRAP_SOURCE}"
+BOOTSTRAP_CHART_PIN="${OPERATOR_UPGRADE_BOOTSTRAP_CHART}"
+BOOTSTRAP_MANAGER_IMAGE="${OPERATOR_UPGRADE_BOOTSTRAP_MANAGER_IMAGE}"
+BOOTSTRAP_INIT_IMAGE="${OPERATOR_UPGRADE_BOOTSTRAP_INIT_IMAGE}"
 TARGET_GROUP="kubebao.org"
 
 KIND_BIN="${KIND:-kind}"
@@ -190,41 +195,19 @@ pvc_uid_set() {
   jq -Rsc 'split("\n") | map(select(length > 0)) | sort' <<<"${uid_lines}"
 }
 
-# assert_cluster_continues checks that a Cluster is the one created before the
-# upgrade. An in-place upgrade keeps the object; an API group migration creates
-# a new one whose import marker names the source UID.
+# Published-baseline identities must survive the candidate's in-place upgrade.
 assert_cluster_continues() {
   local resource="$1"
   local source_uid="$2"
-  local cluster_json
-
-  cluster_json="$("${KUBECTL_BIN}" get "${resource}" -n "${TENANT_NAMESPACE}" -o json)"
-  if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-    assert_equal "${resource} does not continue its source Cluster" "${source_uid}" \
-      "$(jq -r '.metadata.annotations["migration.kubebao.org/source-uid"] // ""' <<<"${cluster_json}")"
-  else
-    assert_equal "${resource} UID changed during the operator upgrade" "${source_uid}" \
-      "$(jq -r '.metadata.uid' <<<"${cluster_json}")"
-  fi
+  assert_equal "${resource} UID changed during the operator upgrade" "${source_uid}" \
+    "$("${KUBECTL_BIN}" get "${resource}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 }
 
-# assert_statefulset_continues checks a Cluster StatefulSet. A migration
-# recreates it for the new owner without restarting its Pods.
 assert_statefulset_continues() {
   local name="$1"
   local source_uid="$2"
-  local cluster_resource="$3"
-  local statefulset_json
-
-  statefulset_json="$("${KUBECTL_BIN}" get "statefulset/${name}" -n "${TENANT_NAMESPACE}" -o json)"
-  if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-    assert_equal "StatefulSet ${name} is not controlled by ${cluster_resource}" \
-      "$("${KUBECTL_BIN}" get "${cluster_resource}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')" \
-      "$(jq -r '.metadata.ownerReferences[]? | select(.controller == true) | .uid' <<<"${statefulset_json}")"
-  else
-    assert_equal "StatefulSet ${name} UID changed during the operator upgrade" "${source_uid}" \
-      "$(jq -r '.metadata.uid' <<<"${statefulset_json}")"
-  fi
+  assert_equal "StatefulSet ${name} UID changed during the operator upgrade" "${source_uid}" \
+    "$("${KUBECTL_BIN}" get "statefulset/${name}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 }
 
 assert_resource_absent() {
@@ -255,6 +238,17 @@ render_hardened_fixture() {
       }
       { print }
     ' "${FIXTURE_DIR}/hardened-cluster.yaml"
+}
+
+apply_published_hardened_fixture() {
+  local manifest="${WORK_DIR}/published-hardened.yaml"
+  # Migration preserves per-Cluster helper pins. Replace the old explicit pin
+  # with the published baseline helper before checking baseline reconciliation.
+  HARDENED_INIT_IMAGE="${DEFAULT_HARDENED_INIT_IMAGE}" E2E_CANDIDATE_PR="" \
+    render_hardened_fixture >"${manifest}"
+  "${API_MIGRATION_BIN}" convert --write "${manifest}" >/dev/null
+  inject_api_server_endpoint_ips "${api_server_endpoint_ips}" <"${manifest}" | \
+    "${KUBECTL_BIN}" apply -f - >/dev/null
 }
 
 discover_api_server_endpoint_ips() {
@@ -462,6 +456,8 @@ verify_harness() {
   fi
   local required_files=(
     "${FIXTURE_DIR}/versions.env"
+    "${FIXTURE_DIR}/legacy-bootstrap.env"
+    "${ROOT_DIR}/hack/ci/operator-upgrade-baseline.py"
     "${ROOT_DIR}/hack/ci/operator-upgrade-jwt-migration.py"
     "${ROOT_DIR}/release-notes/${MIGRATION_TO_VERSION}.md"
     "${MIGRATION_FIXTURE_DIR}/${MIGRATION_FROM_VERSION}-openbaocluster.yaml"
@@ -504,12 +500,11 @@ verify_harness() {
     echo "legacy seed helper must be an immutable official image" >&2
     exit 1
   fi
-  if [[ -n "${API_MIGRATION_SOURCE}" && ! "${API_MIGRATION_SOURCE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "API migration source must be a stable semver: ${API_MIGRATION_SOURCE}" >&2
-    exit 1
-  fi
-  if [[ -n "${API_MIGRATION_SOURCE}" && "${API_MIGRATION_SOURCE}" != "${FROM_VERSION}" ]]; then
-    echo "API migration source must match the digest-pinned upgrade baseline: ${FROM_VERSION}" >&2
+  if ! [[ "${BOOTSTRAP_SOURCE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+          "${BOOTSTRAP_CHART_PIN}" =~ ^oci://ghcr\.io/kubebao/charts/openbao-operator@sha256:[0-9a-f]{64}$ &&
+          "${BOOTSTRAP_MANAGER_IMAGE}" =~ ^ghcr\.io/kubebao/openbao-operator@sha256:[0-9a-f]{64}$ &&
+          "${BOOTSTRAP_INIT_IMAGE}" =~ ^ghcr\.io/kubebao/openbao-init@sha256:[0-9a-f]{64}$ ]]; then
+    echo "legacy bootstrap must use reviewed published source artifacts" >&2
     exit 1
   fi
   if ! [[ "${TARGET_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
@@ -540,11 +535,7 @@ verify_harness() {
     exit 1
   fi
 
-  local procedure="in-place upgrade"
-  if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-    procedure="API group migration from ${API_MIGRATION_SOURCE}"
-  fi
-  echo "Operator upgrade E2E harness verified: ${FROM_VERSION} -> ${TARGET_VERSION} (baseline chart: ${BASELINE_CHART}; API migration fixtures: ${MIGRATION_FROM_VERSION} -> ${MIGRATION_TO_VERSION}; ${procedure})"
+  echo "Operator upgrade E2E harness verified: ${FROM_VERSION} -> ${TARGET_VERSION} (baseline chart: ${BASELINE_CHART}; API migration fixtures: ${MIGRATION_FROM_VERSION} -> ${MIGRATION_TO_VERSION}; in-place upgrade; legacy bootstrap from ${BOOTSTRAP_SOURCE_VERSION})"
 }
 
 verify_harness
@@ -555,9 +546,6 @@ fi
 for command_name in "${KIND_BIN}" "${KUBECTL_BIN}" "${HELM_INSTALL_BIN}" "${HELM_BIN}" "${DOCKER_BIN}" jq python3; do
   require_command "${command_name}"
 done
-if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-  require_command go
-fi
 verify_hardened_init_image
 verify_baseline_manager_image
 
@@ -582,6 +570,8 @@ collect_diagnostics() {
     operator-upgrade-seed \
     operator-upgrade-read \
     operator-upgrade-baseline-read \
+    operator-upgrade-bootstrap-read \
+    operator-upgrade-hardened-bootstrap-read \
     operator-upgrade-transit-config \
     operator-upgrade-hardened-seed \
     operator-upgrade-hardened-read \
@@ -629,6 +619,19 @@ if [[ "${#baseline_chart_archives[@]}" -ne 1 || ! -f "${baseline_chart_archives[
   exit 1
 fi
 baseline_chart_archive="${baseline_chart_archives[0]}"
+# The published migration CLI requires a chart directory, not an archive.
+tar -xzf "${baseline_chart_archive}" -C "${baseline_chart_dir}"
+baseline_chart="${baseline_chart_dir}/openbao-operator"
+bootstrap_chart_dir="${WORK_DIR}/bootstrap-chart"
+mkdir "${bootstrap_chart_dir}"
+"${HELM_BIN}" pull "${BOOTSTRAP_CHART_PIN}" --destination "${bootstrap_chart_dir}" >&2
+bootstrap_chart_archives=("${bootstrap_chart_dir}"/*.tgz)
+if [[ "${#bootstrap_chart_archives[@]}" -ne 1 || ! -f "${bootstrap_chart_archives[0]}" ]]; then
+  echo "expected exactly one published bootstrap chart" >&2
+  exit 1
+fi
+bootstrap_chart_archive="${bootstrap_chart_archives[0]}"
+
 
 if "${KIND_BIN}" get clusters | grep -qx "${CLUSTER_NAME}"; then
   echo "Kind cluster ${CLUSTER_NAME} already exists; choose another OPERATOR_UPGRADE_E2E_KIND_CLUSTER" >&2
@@ -857,92 +860,131 @@ jq -e '
   (.spec.upgrade | has("tokenSecretRef") | not)
 ' <<<"${migration_json}" >/dev/null
 
-echo "Establishing published operator ${FROM_VERSION} before the candidate handoff..." >&2
+echo "Establishing published operator ${BOOTSTRAP_SOURCE_VERSION} before the candidate handoff..." >&2
 # Helm owns the legacy schema but does not upgrade installed CRDs. Transfer
 # schema ownership only for the reviewed baseline CRD bundle.
-"${HELM_BIN}" show crds "${baseline_chart_archive}" | \
+"${HELM_BIN}" show crds "${bootstrap_chart_archive}" | \
   "${KUBECTL_BIN}" apply --server-side --force-conflicts -f - >/dev/null
-"${HELM_BIN}" upgrade openbao-operator "${baseline_chart_archive}" \
+"${HELM_BIN}" upgrade openbao-operator "${bootstrap_chart_archive}" \
   --namespace "${OPERATOR_NAMESPACE}" \
-  --set-string "image.repository=${BASELINE_MANAGER_IMAGE%@*}" \
-  --set-string "image.digest=${BASELINE_MANAGER_IMAGE#*@}" \
-  --set-string "operatorVersion=${FROM_VERSION}" \
-  --set-string "helperImages.init=${DEFAULT_HARDENED_INIT_IMAGE}" \
+  --set-string "image.repository=${BOOTSTRAP_MANAGER_IMAGE%@*}" \
+  --set-string "image.digest=${BOOTSTRAP_MANAGER_IMAGE#*@}" \
+  --set-string "operatorVersion=${BOOTSTRAP_SOURCE_VERSION}" \
+  --set-string "helperImages.init=${BOOTSTRAP_INIT_IMAGE}" \
   --wait --timeout 5m >/dev/null
 for deployment in openbao-operator-controller openbao-operator-provisioner; do
   "${KUBECTL_BIN}" rollout status "deployment/${deployment}" -n "${OPERATOR_NAMESPACE}" --timeout=5m >/dev/null
-  assert_equal "Published baseline manager image does not match its reviewed digest" "${BASELINE_MANAGER_IMAGE}" \
+  assert_equal "Published baseline manager image does not match its reviewed digest" "${BOOTSTRAP_MANAGER_IMAGE}" \
     "$("${KUBECTL_BIN}" get "deployment/${deployment}" -n "${OPERATOR_NAMESPACE}" \
       -o jsonpath='{.spec.template.spec.containers[?(@.name=="manager")].image}')"
 done
-HARDENED_INIT_IMAGE="${DEFAULT_HARDENED_INIT_IMAGE}" E2E_CANDIDATE_PR="" render_hardened_fixture | \
+HARDENED_INIT_IMAGE="${BOOTSTRAP_INIT_IMAGE}" E2E_CANDIDATE_PR="" render_hardened_fixture | \
   inject_api_server_endpoint_ips "${api_server_endpoint_ips}" | \
   "${KUBECTL_BIN}" apply -f - >/dev/null
 for cluster_name in operator-upgrade operator-upgrade-transit operator-upgrade-hardened; do
-  wait_for_statefulset_init_image "${cluster_name}" "${DEFAULT_HARDENED_INIT_IMAGE}"
+  wait_for_statefulset_init_image "${cluster_name}" "${BOOTSTRAP_INIT_IMAGE}"
   "${KUBECTL_BIN}" wait "openbaocluster/${cluster_name}" -n "${TENANT_NAMESPACE}" \
     --for=condition=Available --timeout=10m >/dev/null
   replicas=1
   if [[ "${cluster_name}" == "operator-upgrade-hardened" ]]; then
     replicas=3
   fi
-  wait_for_baseline_pods "${cluster_name}" "${replicas}"
+  DEFAULT_HARDENED_INIT_IMAGE="${BOOTSTRAP_INIT_IMAGE}" wait_for_baseline_pods "${cluster_name}" "${replicas}"
 done
-verify_baseline_data read-data-job.yaml operator-upgrade-baseline-read
-verify_baseline_data hardened-read-data-job.yaml operator-upgrade-hardened-baseline-read
+verify_baseline_data read-data-job.yaml operator-upgrade-bootstrap-read
+verify_baseline_data hardened-read-data-job.yaml operator-upgrade-hardened-bootstrap-read
 assert_equal "Development Cluster UID changed before the candidate handoff" "${cluster_uid}" \
   "$("${KUBECTL_BIN}" get "${CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 assert_equal "Development PVC UID changed before the candidate handoff" "${pvc_uid}" \
   "$("${KUBECTL_BIN}" get "${PVC_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 assert_equal "Hardened PVC UIDs changed before the candidate handoff" "${hardened_pvc_uids}" \
   "$(pvc_uid_set operator-upgrade-hardened 3)"
-jq -n --arg version "${FROM_VERSION}" --arg manager "${BASELINE_MANAGER_IMAGE}" \
-  --arg helper "${DEFAULT_HARDENED_INIT_IMAGE}" \
+jq -n --arg version "${BOOTSTRAP_SOURCE_VERSION}" --arg manager "${BOOTSTRAP_MANAGER_IMAGE}" \
+  --arg helper "${BOOTSTRAP_INIT_IMAGE}" \
   '{publishedBaseline: $version, managerImage: $manager, initImage: $helper, retainedData: "verified"}'
 
-# migrate_to_candidate moves the installation to the candidate chart with the
-# api-migration command built from this tree, as an administrator runs it.
-migrate_to_candidate() {
+# Establish the actual runtime baseline with its published migration binary,
+# chart and images. Candidate code never participates in this bootstrap.
+migrate_to_published_baseline() {
   local state_dir="${WORK_DIR}/api-migration-state"
   local config_path="${WORK_DIR}/api-migration.json"
   local values_path="${WORK_DIR}/api-migration-values.yaml"
   local command_name
 
-  echo "Moving the installation to candidate ${TARGET_VERSION} with the api-migration command..." >&2
-  mkdir -p "${API_MIGRATION_BIN_DIR}"
-  (cd "${ROOT_DIR}" && go build -mod=vendor -o "${API_MIGRATION_BIN}" ./cmd/api-migration)
-  # The command runs helm and kubectl from PATH: give it the clients this job selected.
+  echo "Migrating legacy fixtures to published baseline ${FROM_VERSION}..." >&2
+  python3 "${ROOT_DIR}/hack/ci/operator-upgrade-baseline.py" migration-cli --output "${API_MIGRATION_BIN}"
+  assert_equal "Published migration binary version differs from the baseline" "${FROM_VERSION}" \
+    "$("${API_MIGRATION_BIN}" version)"
   ln -sf "$(command -v "${HELM_BIN}")" "${API_MIGRATION_BIN_DIR}/helm"
   ln -sf "$(command -v "${KUBECTL_BIN}")" "${API_MIGRATION_BIN_DIR}/kubectl"
   cat >"${values_path}" <<EOF
 image:
-  repository: operator-upgrade.local/openbao-operator
-  tag: "${TARGET_VERSION}"
-  # The baseline release pins its published digest; the candidate uses its tag.
-  digest: ""
-operatorVersion: "${TARGET_VERSION}"
+  repository: "${BASELINE_MANAGER_IMAGE%@*}"
+  digest: "${BASELINE_MANAGER_IMAGE#*@}"
+operatorVersion: "${FROM_VERSION}"
 helperImages:
-  # The baseline release pins its published init image; the candidate derives its own.
-  init: ""
-controller:
-  extraEnv:
-    - name: OPERATOR_INIT_IMAGE_REPOSITORY
-      value: operator-upgrade.local/openbao-init
+  init: "${DEFAULT_HARDENED_INIT_IMAGE}"
 EOF
   jq -n \
     --arg kubeconfig "${KUBECONFIG_PATH}" \
     --arg context "kind-${CLUSTER_NAME}" \
     --arg namespace "${OPERATOR_NAMESPACE}" \
-    --arg source "${API_MIGRATION_SOURCE}" \
-    --arg chart "${CANDIDATE_CHART}" \
+    --arg source "${BOOTSTRAP_SOURCE_VERSION}" \
+    --arg chart "${baseline_chart}" \
     --arg values "${values_path}" \
     '{kubeconfig: $kubeconfig, context: $context, release: "openbao-operator", operatorNamespace: $namespace,
       sourceVersion: $source, destinationChart: $chart, destinationValues: $values}' >"${config_path}"
-  PATH="${API_MIGRATION_BIN_DIR}:${PATH}" "${API_MIGRATION_BIN}" plan --state "${state_dir}" --config "${config_path}" >&2
+  PATH="${API_MIGRATION_BIN_DIR}:${PATH}" "${API_MIGRATION_BIN}" plan \
+    --state "${state_dir}" --config "${config_path}" --timeout 30m >&2
   for command_name in migrate commit; do
-    PATH="${API_MIGRATION_BIN_DIR}:${PATH}" "${API_MIGRATION_BIN}" "${command_name}" --state "${state_dir}" >&2
+    PATH="${API_MIGRATION_BIN_DIR}:${PATH}" "${API_MIGRATION_BIN}" "${command_name}" \
+      --state "${state_dir}" --timeout 30m >&2
   done
 }
+
+wait_for_workloads_settled
+migrate_to_published_baseline
+CLUSTER_KIND="openbaoclusters.${TARGET_GROUP}"
+RESTORE_KIND="openbaorestores.${TARGET_GROUP}"
+TENANT_KIND="openbaotenants.${TARGET_GROUP}"
+CLUSTER_RESOURCE="${CLUSTER_KIND}/operator-upgrade"
+TRANSIT_CLUSTER_RESOURCE="${CLUSTER_KIND}/operator-upgrade-transit"
+HARDENED_CLUSTER_RESOURCE="${CLUSTER_KIND}/operator-upgrade-hardened"
+apply_published_hardened_fixture
+for deployment in openbao-operator-controller openbao-operator-provisioner; do
+  assert_equal "Published baseline manager image differs from the reviewed digest" "${BASELINE_MANAGER_IMAGE}" \
+    "$("${KUBECTL_BIN}" get "deployment/${deployment}" -n "${OPERATOR_NAMESPACE}" \
+      -o jsonpath='{.spec.template.spec.containers[?(@.name=="manager")].image}')"
+done
+for cluster_name in operator-upgrade operator-upgrade-transit operator-upgrade-hardened; do
+  wait_for_statefulset_init_image "${cluster_name}" "${DEFAULT_HARDENED_INIT_IMAGE}"
+  replicas=1
+  if [[ "${cluster_name}" == operator-upgrade-hardened ]]; then replicas=3; fi
+  wait_for_baseline_pods "${cluster_name}" "${replicas}"
+done
+wait_for_workloads_settled
+verify_baseline_data read-data-job.yaml operator-upgrade-baseline-read
+verify_baseline_data hardened-read-data-job.yaml operator-upgrade-hardened-baseline-read
+assert_equal "Development PVC changed during baseline bootstrap" "${pvc_uid}" \
+  "$("${KUBECTL_BIN}" get "${PVC_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+assert_equal "Hardened PVCs changed during baseline bootstrap" "${hardened_pvc_uids}" \
+  "$(pvc_uid_set operator-upgrade-hardened 3)"
+# API migration creates new custom resources and StatefulSets. Take the upgrade
+# identity baseline only after published 0.7 reconciliation and data checks.
+cluster_uid="$("${KUBECTL_BIN}" get "${CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+statefulset_uid="$("${KUBECTL_BIN}" get statefulset/operator-upgrade -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+hardened_cluster_uid="$("${KUBECTL_BIN}" get "${HARDENED_CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+hardened_statefulset_uid="$("${KUBECTL_BIN}" get statefulset/operator-upgrade-hardened -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+migration_uid="$("${KUBECTL_BIN}" get "${CLUSTER_KIND}/api-stability-migration" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+transit_cluster_uid="$("${KUBECTL_BIN}" get "${TRANSIT_CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+transit_statefulset_uid="$("${KUBECTL_BIN}" get statefulset/operator-upgrade-transit -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+transit_pvc_uids="$(pvc_uid_set operator-upgrade-transit 1)"
+tenant_uid="$("${KUBECTL_BIN}" get "${TENANT_KIND}/openbao-upgrade-e2e" -n "${OPERATOR_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+legacy_root_uid="$("${KUBECTL_BIN}" get secret/operator-upgrade-root-token -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+legacy_unseal_uid="$("${KUBECTL_BIN}" get secret/operator-upgrade-unseal-key -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+jq -n --arg version "${FROM_VERSION}" --arg manager "${BASELINE_MANAGER_IMAGE}" \
+  --arg helper "${DEFAULT_HARDENED_INIT_IMAGE}" \
+  '{publishedBaseline: $version, managerImage: $manager, initImage: $helper, retainedData: "verified", apiGroup: "kubebao.org"}'
 
 # target_manifest copies a fixture for the candidate. After an API group
 # migration, manifests name kubebao.org, as the administrator converts them.
@@ -952,9 +994,7 @@ target_manifest() {
   target_path="${WORK_DIR}/target-$(basename "${source_path}")"
 
   cp "${source_path}" "${target_path}"
-  if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-    "${API_MIGRATION_BIN}" convert --write "${target_path}" >/dev/null
-  fi
+  "${API_MIGRATION_BIN}" convert --write "${target_path}" >/dev/null
   echo "${target_path}"
 }
 
@@ -972,32 +1012,29 @@ contents = re.sub(r"(?m)^appVersion:.*$", f"appVersion: {version}", contents, co
 chart_path.write_text(contents, encoding="utf-8")
 PY
 
-if [[ -n "${API_MIGRATION_SOURCE}" ]]; then
-  wait_for_workloads_settled
-  migrate_to_candidate
-else
-  echo "Applying candidate CRDs before the Helm upgrade..." >&2
-  make build-crds >/dev/null
-  "${KUBECTL_BIN}" apply --server-side -f "${ROOT_DIR}/dist/crds.yaml" >/dev/null
-  "${KUBECTL_BIN}" wait \
-    --for=condition=Established \
-    "crd/openbaoclusters.${TARGET_GROUP}" \
-    "crd/openbaotenants.${TARGET_GROUP}" \
-    "crd/openbaorestores.${TARGET_GROUP}" \
-    --timeout=2m >/dev/null
+echo "Applying candidate CRDs before the Helm upgrade..." >&2
+make build-crds >/dev/null
+"${KUBECTL_BIN}" apply --server-side --force-conflicts -f "${ROOT_DIR}/dist/crds.yaml" >/dev/null
+"${KUBECTL_BIN}" wait \
+  --for=condition=Established \
+  "crd/openbaoclusters.${TARGET_GROUP}" \
+  "crd/openbaotenants.${TARGET_GROUP}" \
+  "crd/openbaorestores.${TARGET_GROUP}" \
+  --timeout=2m >/dev/null
 
-  echo "Upgrading the operator to candidate ${TARGET_VERSION}..." >&2
-  echo "Upgrade client: $("${HELM_BIN}" version --short)" >&2
-  "${HELM_BIN}" upgrade openbao-operator "${CANDIDATE_CHART}" \
-    --namespace "${OPERATOR_NAMESPACE}" \
-    --set-string image.repository=operator-upgrade.local/openbao-operator \
-    --set-string "image.tag=${TARGET_VERSION}" \
-    --set-string "operatorVersion=${TARGET_VERSION}" \
-    --set-string 'controller.extraEnv[0].name=OPERATOR_INIT_IMAGE_REPOSITORY' \
-    --set-string 'controller.extraEnv[0].value=operator-upgrade.local/openbao-init' \
-    --wait \
-    --timeout 5m >/dev/null
-fi
+echo "Upgrading the operator to candidate ${TARGET_VERSION}..." >&2
+echo "Upgrade client: $("${HELM_BIN}" version --short)" >&2
+"${HELM_BIN}" upgrade openbao-operator "${CANDIDATE_CHART}" \
+  --namespace "${OPERATOR_NAMESPACE}" \
+  --set-string image.repository=operator-upgrade.local/openbao-operator \
+  --set-string "image.tag=${TARGET_VERSION}" \
+  --set-string image.digest= \
+  --set-string helperImages.init= \
+  --set-string "operatorVersion=${TARGET_VERSION}" \
+  --set-string 'controller.extraEnv[0].name=OPERATOR_INIT_IMAGE_REPOSITORY' \
+  --set-string 'controller.extraEnv[0].value=operator-upgrade.local/openbao-init' \
+  --wait \
+  --timeout 5m >/dev/null
 
 # The candidate's resources. Both groups' CRDs exist after a migration, so
 # every name is qualified with the group.
@@ -1056,12 +1093,19 @@ wait_for_statefulset_init_image operator-upgrade-hardened "${HARDENED_INIT_IMAGE
 wait_for_hardened_cluster
 
 assert_cluster_continues "${CLUSTER_RESOURCE}" "${cluster_uid}"
-assert_statefulset_continues operator-upgrade "${statefulset_uid}" "${CLUSTER_RESOURCE}"
+assert_statefulset_continues operator-upgrade "${statefulset_uid}"
 assert_equal "PVC UID changed during the operator upgrade" "${pvc_uid}" \
   "$("${KUBECTL_BIN}" get "${PVC_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 assert_cluster_continues "${CLUSTER_KIND}/api-stability-migration" "${migration_uid}"
 assert_cluster_continues "${HARDENED_CLUSTER_RESOURCE}" "${hardened_cluster_uid}"
-assert_statefulset_continues operator-upgrade-hardened "${hardened_statefulset_uid}" "${HARDENED_CLUSTER_RESOURCE}"
+assert_cluster_continues "${TRANSIT_CLUSTER_RESOURCE}" "${transit_cluster_uid}"
+assert_statefulset_continues operator-upgrade-transit "${transit_statefulset_uid}"
+assert_equal "Transit PVC UIDs changed during the operator upgrade" "${transit_pvc_uids}" \
+  "$(pvc_uid_set operator-upgrade-transit 1)"
+assert_equal "Tenant UID changed during the operator upgrade" "${tenant_uid}" \
+  "$("${KUBECTL_BIN}" get "${TENANT_KIND}/openbao-upgrade-e2e" -n "${OPERATOR_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+
+assert_statefulset_continues operator-upgrade-hardened "${hardened_statefulset_uid}"
 # Later checks follow the Cluster the candidate owns.
 cluster_uid="$("${KUBECTL_BIN}" get "${CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 assert_equal "Hardened PVC UIDs changed during the operator upgrade" "${hardened_pvc_uids}" \
@@ -1142,8 +1186,6 @@ jq -n --arg uid "${cluster_uid}" \
   -n "${TENANT_NAMESPACE}" --wait=true --timeout=2m >/dev/null
 
 echo "Verifying retained legacy root-token and unseal-key custody..." >&2
-legacy_root_uid="$("${KUBECTL_BIN}" get secret/operator-upgrade-root-token -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
-legacy_unseal_uid="$("${KUBECTL_BIN}" get secret/operator-upgrade-unseal-key -n "${TENANT_NAMESPACE}" -o jsonpath='{.metadata.uid}')"
 "${KUBECTL_BIN}" delete "${CLUSTER_RESOURCE}" -n "${TENANT_NAMESPACE}" --wait=true --timeout=5m >/dev/null
 for secret_name in operator-upgrade-root-token operator-upgrade-unseal-key; do
   "${KUBECTL_BIN}" get "secret/${secret_name}" -n "${TENANT_NAMESPACE}" -o json | \
