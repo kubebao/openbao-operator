@@ -6,38 +6,21 @@ description: Documentation standards for the OpenBao Operator
 
 # Documentation Standards
 
-See [Documentation Style Guide](../../website/EDITORIAL.md).
+Follow [`website/EDITORIAL.md`](../../website/EDITORIAL.md) for structure, style, links, and `verifiedBy` evidence.
+[`website/README.md`](../../website/README.md) covers building the site and maintaining version lines.
 
-## Structure
+## Where to update
 
-- `website/content/docs/` — Documentation for the branch you are on: `next` on `main`, the minor line on `release-X.Y`
-- `website/snapshots/<line>/` — Frozen stable lines released before docs were built from git refs
-- Later stable lines are built from their release branches at the refs in `website/data/version_lines.yaml`;
-  see `website/README.md`
-- `website/content/contribute/` — Contributor guides and architecture, tracking `main` and shared across lines
+- `website/content/docs/` for user-facing behavior on the branch you are on: `next` on `main`, the minor line on
+  `release-X.Y`.
+- `website/snapshots/<line>/` when a fix also applies to a stable line that is still a snapshot.
+- `website/content/contribute/architecture/` for new components or changed controller boundaries.
 
-## Rules
+Update the docs in the same change as the behavior.
 
-1. Update docs when behavior changes
-2. Use the Hugo `callout` shortcode for warnings and notes
-3. Use relative links between docs
-4. Tables must have consistent spacing (MD060)
-5. Code blocks must specify language
-6. Keep lines under 120 characters when possible
-
-## Key Locations to Update
-
-Non-trivial changes should update:
-
-- `website/content/contribute/architecture/` for new components or changed controller boundaries
-- `website/content/docs/` for user-facing behavior
-- `website/content/docs/security/` for security-related changes
-
-## Building Docs
+## Build
 
 ```sh
-make docs-serve         # Local preview (CI-equivalent)
-make docs-build         # Validate (CI-equivalent; strict)
-
-# Or use the pinned local Nix invocation documented in website/README.md.
+make docs-build   # strict build and link, navigation, and redirect checks
+make docs-serve   # local preview
 ```

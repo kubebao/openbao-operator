@@ -1,60 +1,56 @@
 # Documentation standard
 
 The OpenBao Operator documentation describes supported behavior for people who install, configure, secure, and operate
-OpenBao on Kubernetes. Write for the reader's task and verify product claims against the applicable code or release.
+OpenBao on Kubernetes. Write for the reader's task and verify product claims against the code or release they describe.
 
 This standard follows Google's guidance for [clear technical writing](https://developers.google.com/tech-writing/one),
 [procedures](https://developers.google.com/style/procedures), [headings](https://developers.google.com/style/headings),
 [voice](https://developers.google.com/style/voice), [person](https://developers.google.com/style/person), and
-[prescriptive language](https://developers.google.com/style/prescriptive-documentation).
+[prescriptive language](https://developers.google.com/style/prescriptive-documentation). The
+[website README](README.md) covers building the site and maintaining version lines.
 
-## Organize documentation by task
-
-Use the existing information architecture:
+## Put each page in its section
 
 - `Get started` takes an evaluating team from a deployment model to a first cluster and the production checklist.
-- `Configure` owns cluster configuration, operator identity, and integration tasks.
+- `Configure` owns installation settings, cluster configuration, operator identity, and integrations.
 - `Operate` owns routine operations, migrations between releases, and incident recovery. One-time migrations live in
   the minor line that needs them.
 - `Security` explains trust, authority, admission, workload, supply-chain, and tenant boundaries.
 - `Reference` records exact API, compatibility, lifecycle, status, and limitation contracts. Procedures do not belong
   in Reference.
-- `Project`, `Releases`, and `Contribute` remain outside the operator task flow. `Contribute` includes the
-  architecture, which tracks `main` and is not versioned.
+- `Project`, `Releases`, and `Contribute` sit outside the operator task flow, track `main`, and are not versioned.
+  `Contribute` includes the architecture.
 
-Add a page only when it gives a task or contract a clear home. Prefer extending an existing page when a new page would
-repeat prerequisites, warnings, or explanations already owned by that task.
+Add a page only when a task or contract has no clear home. Extend an existing page rather than repeat its
+prerequisites, warnings, or explanations.
 
 ## Write directly
 
 - State the outcome before background or rationale.
 - Use active voice, second person, present tense, and direct verbs.
-- Use sentence case for headings.
-- Start task headings with a base-form verb. Use noun phrases for concept and reference headings.
+- Use sentence case for headings. Start task headings with a base-form verb; use noun phrases for concepts and
+  reference.
 - Keep one idea in each sentence and one topic in each paragraph.
-- Put prerequisites before the procedure.
 - Present one recommended path first. Put genuine alternatives in a separate section.
-- Use `must` for requirements, `can` for permission or capability, and `might` for possibility.
-- Remove slogans, repeated navigation, commentary about the page, and implementation history that does not affect the
-  current contract.
+- Use `must` for requirements, `can` for capability, and `might` for possibility.
+- Remove slogans, repeated navigation, commentary about the page, and history that does not affect the current
+  contract. Release history belongs in release notes.
 
 ## Write complete procedures
 
-Use numbered steps for ordered work. Start each step with an imperative and keep one primary action in each step.
-Introduce commands with the action and expected effect. Explain placeholders before readers copy the command, and
-state the observable result afterward.
+- Put prerequisites before the steps. Use numbered steps for ordered work, one primary action per step, each starting
+  with an imperative.
+- Introduce each command with its action and effect, explain placeholders such as `<namespace>` before the command,
+  and state the observable result after it.
+- Make examples complete for the task they claim. Label partial manifests and policies as fragments.
+- Keep commands safe to paste after substitution. Avoid commands that overwrite operator-owned resources, expose
+  credentials, or imply that a destructive operation is reversible.
+- Do not present schema validation, a successful reconcile, or one status field as proof that authentication,
+  authorization, recovery, or an external integration works.
 
-Examples must be internally complete for the task they claim to perform. Label partial policy, manifest, or
-configuration fragments as fragments. Do not present schema validation, reconciliation success, or one status field as
-proof that authentication, authorization, recovery, or an external integration works.
+## Keep boundaries visible
 
-Use explicit placeholders such as `<namespace>` and `<cluster>`. Keep shell examples safe to paste after substitution.
-Avoid commands that overwrite operator-owned resources, expose credentials, or imply that a destructive operation is
-reversible.
-
-## Preserve operational boundaries
-
-Keep requirements and warnings that protect security, data, availability, or access. A shorter page must not hide:
+A shorter page must not hide:
 
 - authority and ownership boundaries;
 - trust roots, credentials, or secret custody;
@@ -64,25 +60,14 @@ Keep requirements and warnings that protect security, data, availability, or acc
 - backup, restore, and rollback prerequisites; or
 - the difference between API acceptance, controller observation, and end-to-end readiness.
 
-Use a warning callout only when ignoring it can cause material harm. Use a note for scope, ownership, limitations, and
-other context. Do not use callouts as decoration.
+Use a warning callout only when ignoring it can cause material harm. Use a note for scope, ownership, and limitations.
 
 ## Verify product claims
 
-Behavioral pages use the `verifiedBy` frontmatter field to identify the narrowest authoritative repository surfaces.
-Choose evidence in this order:
-
-1. API fields and defaults: Go API types, generated CRDs, and admission policy.
-2. Helm behavior: values, schema, templates, and chart tests.
-3. Runtime behavior: controllers, application services, unit tests, integration tests, and end-to-end tests.
-4. Commands and examples: current samples, release artifacts, workflow configuration, and rendered output.
-5. Compatibility and release claims: the validation matrix, release tag, and release automation.
-
-Do not copy a claim merely because an older page contained it. When code and documentation disagree, document the
-supported runtime behavior or resolve the product contract before publication. Track unresolved product work in the
-issue or pull-request workflow.
-
-Use concise frontmatter:
+List the narrowest authoritative sources for a page's claims in its `verifiedBy` frontmatter. Hugo does not render the
+field; it tells reviewers and maintainers what to check. Prefer, in order: API types, generated CRDs, and admission
+policy; Helm values and templates; controllers, services, and their tests; samples, release artifacts, and workflows;
+the validation matrix and release automation.
 
 ```yaml
 ---
@@ -95,55 +80,31 @@ verifiedBy:
 ---
 ```
 
-Use `aliases` only for intentional route continuity. Hugo does not render `verifiedBy`; it exists for review and
-maintenance.
+Do not copy a claim because an older page made it. When the code and the docs disagree, document the runtime behavior
+or settle the product contract before publishing. Do not describe an environment-specific recipe as validated without
+reproducible evidence.
 
-## Maintain version lines
+## Format and link
 
-The unprefixed route is the current stable minor line, `/next/` tracks unreleased `main`, and the previous minor line
-keeps an explicit prefix. On `main`, `website/content/` is `next`. From 0.8 on, each stable line is built from its
-release branch at the ref pinned in `website/data/version_lines.yaml`, so there is one tree to edit per branch. Lines
-released earlier are frozen snapshots under `website/snapshots/`.
-
-- Document unreleased behavior on `main` with the change that introduces it.
-- Fix a git-built stable line on its `release-X.Y` branch, then move the line's pin on `main`. Fix a snapshot line in
-  `website/snapshots/`. The website README describes the steps.
-- Keep release history in release notes instead of preserving obsolete instructions in task pages.
-
-## Use the smallest useful presentation
-
-Prefer Markdown, short tables, and ordinary links. Use Hugo shortcodes only when their semantics improve scanning:
-
-- `command` for a named command sequence;
-- `callout` for a warning or bounded note; and
-- `decision-table` for a genuine comparison across consistent dimensions.
-
-Use relative links or Hugo `relref` links within a documentation line. Link from docs to release, project, and
-contributor pages with a root path such as `/releases/0.7.0/`: those pages exist once, unprefixed, and a root path
-works from every version prefix. Link to the most authoritative external source. Keep link text descriptive and avoid
-duplicating navigation in page prose.
-
-Layouts and components must work without JavaScript for primary content and navigation. Preserve keyboard access,
-visible focus, meaningful labels, sufficient contrast, responsive tables and code blocks, and unique element IDs.
-
-Add documentation pages to `data/navigation.yaml`. Use nested `items` for child pages, such as individual API resources.
-The sidebar resolves entries against the selected documentation version and omits pages that do not exist in that
-version. `make docs-build` checks navigation coverage and rejects sidebar links that cross documentation versions.
-
-## Keep reference deployments executable
-
-Environment-specific deployment recipes belong in a separate executable reference repository with pinned versions,
-manifests, automated conformance checks, and retained evidence. The manual owns reusable product contracts and must not
-describe an environment recipe as validated without reproducible evidence.
+- Prefer Markdown, short tables, and ordinary links. Use the `command` shortcode for a named command sequence,
+  `callout` for a warning or bounded note, and `checklist` for a verification list.
+- Give every code block a language. Wrap prose at 120 characters.
+- Link within a documentation line with relative links or `relref`. Link to release, project, and contributor pages
+  with a root path, such as `/releases/0.7.0/`; those pages exist once, and a root path works under every version
+  prefix.
+- Use descriptive link text, and link to the most authoritative external source.
+- Use `aliases` when you move a page, so the old URL keeps working.
+- Add every page to the line's navigation file: `data/navigation.yaml` for `next`, or `data/navigation_<line>.yaml`
+  for a stable line. `make docs-build` rejects pages missing from navigation and sidebar links that cross versions.
+- Layouts must work without JavaScript for content and navigation, with keyboard access, visible focus, and unique
+  element IDs.
 
 ## Definition of done
 
 A documentation change is complete when:
 
-- the page has one clear task or contract;
-- behavioral claims cite current `verifiedBy` evidence for the applicable version line;
-- examples are complete, safe, and aligned with the API and runtime;
-- security, data, availability, access, and compatibility boundaries remain explicit;
-- headings, navigation, links, anchors, search, and responsive layout work in the rendered site;
-- generated reference content is synchronized; and
-- `make docs-build` plus the relevant code, chart, or workflow checks pass.
+- each page has one clear task or contract;
+- behavioral claims cite current `verifiedBy` evidence for the line they describe;
+- examples are complete, safe, and match the API and runtime;
+- security, data, availability, access, and compatibility boundaries stay explicit; and
+- `make docs-build` and the relevant code, chart, or workflow checks pass.
