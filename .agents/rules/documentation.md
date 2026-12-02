@@ -10,10 +10,10 @@ See [Documentation Style Guide](../../website/EDITORIAL.md).
 
 ## Structure
 
-- `website/content/docs/` — Planned stable documentation
+- `website/content/docs/` — Current stable minor line
 - `website/content-versions/next/docs/` — Unreleased `main` documentation
 - `website/content-versions/<minor>/docs/` — Frozen or maintained stable minor lines
-- `website/content/contribute/` — Contributor guides shared across documentation lines
+- `website/content/contribute/` — Contributor guides and architecture, tracking `main` and shared across lines
 
 ## Rules
 
@@ -28,10 +28,10 @@ See [Documentation Style Guide](../../website/EDITORIAL.md).
 
 Non-trivial changes should update:
 
-- `website/content/docs/architecture/` for new components
-- `website/content/docs/` for user-facing behavior
-- `website/content/docs/security/` for security-related changes
-- the matching `content-versions` line when a change applies to stable or `next`
+- `website/content/contribute/architecture/` for new components or changed controller boundaries
+- `website/content-versions/next/docs/` for user-facing behavior on `main`, and `website/content/docs/` when it also
+  applies to the current stable line
+- the `security/` section of those trees for security-related changes
 
 ## Building Docs
 

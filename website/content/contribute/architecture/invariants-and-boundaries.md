@@ -38,7 +38,7 @@ agreement tests to change together.
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
 | L0 | `api/v1alpha1` | Declarative API data and validation markers |
-| L1 | `cmd/*`, `internal/platform/entrypoint` | Process startup and dependency construction |
+| L1 | `cmd/*` | Process startup and dependency construction; shared startup helpers live in `internal/platform/entrypoint` |
 | L2 | `internal/controller/*` | Fetch, observe, delegate, patch, and requeue |
 | L3 | `internal/app/*` | Coordinate domain workflows and phase ordering |
 | L4 | `internal/service/*` | Own domain behavior such as workload, backup, restore, and upgrade |
@@ -54,7 +54,8 @@ Dependencies point inward through the declared seams:
 - adapters may call ports and platform utilities, but never services or controllers;
 - ports never import adapters.
 
-The generated architecture policy enforces package allowlists. A new import across these boundaries requires an explicit
+`.ast-grep/policy/architecture-boundaries.yml` declares the package allowlists, and `make lint-ast` enforces the rules
+generated from it. A new import across these boundaries requires an explicit
 architecture decision, not only a compiling build.
 
 ## Keep controller work separated
@@ -66,6 +67,8 @@ architecture decision, not only a compiling build.
 | `OpenBaoCluster` status | Observation, conditions, finalizer, and cluster deletion | Status aggregation and deletion must not be coupled to workload mutation. |
 | `OpenBaoRestore` | Validation and destructive restore workflow | Restore has its own request, status, finalizer, and operation-lock lifecycle. |
 | `OpenBaoTenant` provisioner | Tenant onboarding and namespace-scoped guardrails | Privileged namespace setup is a Day 0 responsibility, not a workload side effect. |
+| Tenant Secret RBAC | Secret allowlists in each tenant Role | Secret references change with cluster specs, not with tenant onboarding. |
+| Restore metrics | Restore state metrics for the target cluster | Metric refresh must not add work to the restore polling loop. |
 
 Each controller delegates to its matching `internal/app` package. Application code sequences domain services; services
 own their write surfaces. Controllers must not accumulate broad business orchestration.
@@ -78,7 +81,7 @@ The `OpenBaoCluster` status is divided among server-side apply field managers.
 | --- | --- |
 | Observed status | Phase, leader, replicas, current version, observed generation, and conditions |
 | Workload status | Initialization, self-initialization, and workload progress |
-| AdminOps status | Backup, upgrade, blue-green, requests, break-glass, and AdminOps state |
+| AdminOps status | Backup, restore, upgrade, accepted upgrade strategy, blue-green, requests, break-glass, and AdminOps state |
 | Operation lock | `status.operationLock` only |
 
 A writer applies only its plane. Within the shared AdminOps plane, a writer must read the latest object, mutate its
@@ -87,7 +90,7 @@ from the API after a write when the next decision depends on the committed value
 
 ## Account for tenancy watch boundaries
 
-Single-tenant mode can watch owned child resources in the operator namespace. Multi-tenant mode avoids cluster-wide
+Single-tenant mode can watch owned child resources in the namespace set by `WATCH_NAMESPACE`. Multi-tenant mode avoids cluster-wide
 child watches because those watches would require list and watch access across tenant namespaces. It relies on parent
 events, explicit progress requeues, retries, and periodic status refresh instead.
 

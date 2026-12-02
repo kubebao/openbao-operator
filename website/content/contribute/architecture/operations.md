@@ -5,7 +5,6 @@ weight: 3
 verifiedBy:
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/service/configuration/policies.go
-  - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/patch_test.go
   - internal/app/openbaorestore/reconcile.go
   - internal/app/openbaorestore/reconcile_test.go

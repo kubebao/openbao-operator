@@ -6,22 +6,22 @@ description: Layered architecture and dependency direction rules for the OpenBao
 
 # Architecture Rules
 
-See [Architecture Documentation](../../website/content/docs/architecture/_index.md).
+See [Architecture Documentation](../../website/content/contribute/architecture/_index.md).
 
 ## Layer Model (L0-L7)
 
 - `L0` API types: `api/v1alpha1`
-- `L1` Entrypoints/bootstrap: `cmd/*`, `internal/platform/entrypoint`
+- `L1` Entrypoints/bootstrap: `cmd/*` (startup helpers live in `internal/platform/entrypoint`)
 - `L2` Controller plumbing: `internal/controller/*`
 - `L3` App orchestration: `internal/app/*`
 - `L4` Services/managers:
   `internal/service/{backup,bootstrap,certs,configuration,identity,init,networking,opslifecycle,provisioner,restore,upgrade,workload,workloadidentity}`
 - `L5` Ports/contracts:
-  `internal/port/{adminops,auth,backup,blobstore,imageverify,initmanager,openbao,security,workload}`
+  `internal/port/{adminops,auth,backup,blobstore,imageverify,initmanager,openbao,restore,security,workload}`
 - `L6` Adapters/integrations:
   `internal/adapter/{auth,cluster,config,kube,openbao,probe,raft,revision,security,storage,storageenv}`
 - `L7` Platform/cross-cutting:
-  `internal/platform/{admission,constants,entrypoint,errors,hardenedcontract,logging,observability,openbaotls,predicates,reconcile,resourceapply,resourceidentity,resourceownership,semver,statusapply,statuspatch,testutil}`
+  `internal/platform/{admission,constants,cryptopolicy,entrypoint,errors,hardenedcontract,kubernetestls,logging,observability,openbaotls,predicates,reconcile,resourceapply,resourceidentity,resourceownership,semver,statusapply,statuspatch,testutil}`
 
 ## Separation of Concerns
 

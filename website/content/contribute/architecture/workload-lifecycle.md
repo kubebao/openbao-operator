@@ -25,15 +25,17 @@ state: the operator starts one pod, confirms initialization, and only then appli
 
 The application layer runs the workload reconcilers in this order:
 
-1. Reconcile certificate material or verify its readiness.
-2. Reconcile infrastructure. This step validates the version and image, computes safe StatefulSet intent, renders
+1. Delete terminal pods so their StatefulSet can replace them.
+2. Reconcile certificate material or verify its readiness.
+3. Reconcile infrastructure. This step validates the version and image, computes safe StatefulSet intent, renders
    bootstrap configuration, and then reconciles networking, identity, and voter and read-replica workloads.
-3. Reconcile storage expansion and any restart needed to observe it.
-4. Reconcile initialization while the cluster is uninitialized.
-5. Reconcile Day 2 Autopilot settings after initialization, when no upgrade blocks the change.
+4. Reconcile storage expansion and any restart needed to observe it.
+5. Reconcile initialization while the cluster is uninitialized.
+6. Reconcile Day 2 Autopilot settings after initialization, when no upgrade blocks the change.
+7. Advance the voter rollout. It applies under its own field owner, `openbao-voter-rollout`.
 
-The infrastructure step is an application-level sequence, not six independent top-level reconcilers. That ordering keeps
-configuration and resource identity aligned before the workload is applied.
+The infrastructure step runs its parts in sequence, which keeps configuration and resource identity aligned before the
+workload is applied.
 
 ## Keep service write surfaces narrow
 
@@ -44,7 +46,7 @@ configuration and resource identity aligned before the workload is applied.
 | Networking | Reconcile Services, Ingress or Gateway resources, backend trust, and NetworkPolicies |
 | Identity | Reconcile the workload ServiceAccount and namespaced RBAC |
 | Workload | Reconcile voter and read-replica StatefulSets, PodDisruptionBudgets, revision resources, and rollout triggers |
-| Storage | Reconcile volume expansion and controlled restart progress |
+| Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
 The services share three contracts:

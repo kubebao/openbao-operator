@@ -51,6 +51,8 @@ but its controllers do not cross the namespace boundary before provisioning comp
 
 ## Assign namespace policy ownership
 
+Set the mode with `OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE` on the operator.
+
 | Mode | Pod Security label owner |
 | --- | --- |
 | `enforce` | The provisioner writes `restricted` enforce, audit, and warn labels and treats update denial as a provisioning failure. This is the default when the mode is unset. |

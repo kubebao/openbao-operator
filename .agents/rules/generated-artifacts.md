@@ -38,5 +38,4 @@ make test-update-golden # internal/adapter/config/testdata golden HCL
 - Touching `go.mod`, `go.sum`, or `hack/security/osv/`: run `make vendor`, verify with `make verify-vendor`, and commit `vendor/` updates.
 - Touching `dist/install.yaml` or `charts/openbao-operator/`: run `make helm-sync`.
 - Touching `.ast-grep/policy/architecture-boundaries.yml`: run `make generate-ast-rules verify-arch-policy`.
-- Touching `internal/service/provisioner/rbac.go` or `hack/gen-rbac/`: run `make rbac-sync`.
 - Touching `internal/adapter/config/*`: consider `make test-update-golden`.
