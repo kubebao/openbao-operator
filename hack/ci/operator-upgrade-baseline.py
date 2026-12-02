@@ -11,7 +11,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -95,11 +94,14 @@ def download_migration_cli(pins, destination):
     try:
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
             temporary = Path(output.name)
-            digest = hashlib.sha256()
-            with urllib.request.urlopen(url, timeout=60) as response:
-                while chunk := response.read(1024 * 1024):
-                    digest.update(chunk)
-                    output.write(chunk)
+            subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                            "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
+                            "--connect-timeout", "10", "--max-time", "120", url],
+                           stdout=output, check=True)
+        digest = hashlib.sha256()
+        with temporary.open("rb") as downloaded:
+            while chunk := downloaded.read(1024 * 1024):
+                digest.update(chunk)
         if digest.hexdigest() != expected:
             raise ValueError("published migration binary checksum mismatch")
         temporary.chmod(0o700)

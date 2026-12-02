@@ -2,7 +2,6 @@
 
 import importlib.util
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -50,9 +49,13 @@ class BaselineSelection(unittest.TestCase):
             target = Path(directory) / "api-migration"
             target.write_bytes(b"existing binary")
             for downloaded, success in [(b"corrupted binary", False), (content, True)]:
+                def download(_args, *, stdout, check):
+                    self.assertTrue(check)
+                    stdout.write(downloaded)
+
                 with self.subTest(success=success), patch.object(BASELINE.platform, "system", return_value="Linux"), \
                         patch.object(BASELINE.platform, "machine", return_value="x86_64"), \
-                        patch.object(BASELINE.urllib.request, "urlopen", return_value=io.BytesIO(downloaded)) as request:
+                        patch.object(BASELINE.subprocess, "run", side_effect=download) as request:
                     if success:
                         BASELINE.download_migration_cli(pins, target)
                         self.assertEqual(target.read_bytes(), content)
@@ -60,8 +63,30 @@ class BaselineSelection(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "checksum"):
                             BASELINE.download_migration_cli(pins, target)
                         self.assertEqual(target.read_bytes(), b"existing binary")
-                    self.assertIn("/0.7.0/api-migration-linux-amd64", request.call_args.args[0])
+                    command = request.call_args.args[0]
+                    self.assertIn("/0.7.0/api-migration-linux-amd64", command[-1])
+                    self.assertEqual(command[command.index("--proto") + 1], "=https")
+                    self.assertEqual(command[command.index("--proto-redir") + 1], "=https")
                     self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["api-migration"])
+
+    def test_failed_download_preserves_existing_binary_and_removes_partial_bytes(self):
+        pins = {'OPERATOR_UPGRADE_BASELINE': '0.7.0',
+                'OPERATOR_UPGRADE_MIGRATION_CLI_LINUX_AMD64_SHA256': 'a' * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'api-migration'
+            target.write_bytes(b'existing binary')
+
+            def interrupted(_args, *, stdout, check):
+                stdout.write(b'partial response')
+                raise subprocess.CalledProcessError(22, ['curl'])
+
+            with patch.object(BASELINE.platform, 'system', return_value='Linux'), \
+                    patch.object(BASELINE.platform, 'machine', return_value='x86_64'), \
+                    patch.object(BASELINE.subprocess, 'run', side_effect=interrupted), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                BASELINE.download_migration_cli(pins, target)
+            self.assertEqual(target.read_bytes(), b'existing binary')
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['api-migration'])
 
     def test_historical_candidate_ignores_later_and_unpublished_releases(self):
         releases = [release(version) for version in ["0.5.3", "0.6.0", "0.6.1", "0.7.0"]]
