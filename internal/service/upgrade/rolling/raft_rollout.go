@@ -15,9 +15,24 @@ import (
 )
 
 func (m *Manager) checkRaftVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, target string, replacing bool) error {
-	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
 		return err
+	}
+	return m.checkRaftVoterRolloutForStatefulSet(ctx, logger, cluster, sts, target, replacing)
+}
+
+func (m *Manager) checkRaftVoterRolloutForStatefulSet(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet,
+	target string,
+	replacing bool,
+) error {
+	replicas, err := portworkload.VoterReplicaCount(sts)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPartitionRetry, operatorerrors.WrapTransientKubernetesAPI(err))
 	}
 	if replicas == 1 {
 		return nil
