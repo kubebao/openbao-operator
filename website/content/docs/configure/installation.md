@@ -166,6 +166,6 @@ Set `platform: openshift` or `platform: kubernetes` to skip detection, and alway
 with `helm template`. OpenShift mode omits fixed `runAsUser` and `fsGroup` IDs so the Security Context Constraint can
 assign namespace-scoped IDs. Validate the result against the cluster's SCC and admission configuration.
 
-The chart passes the value to the controller as the deprecated `--platform` flag. When you run the controller outside
-the chart, set the `OPERATOR_PLATFORM` environment variable instead; it takes precedence over the flag. Accepted
-values are `auto`, `kubernetes`, and `openshift`; other values block startup.
+The chart passes the value to the controller as the `OPERATOR_PLATFORM` environment variable, which takes precedence
+over the deprecated `--platform` flag. Accepted values are `auto`, `kubernetes`, and `openshift`; other values block
+startup.
