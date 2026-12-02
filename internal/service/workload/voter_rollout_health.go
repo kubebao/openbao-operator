@@ -116,10 +116,10 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	decodeErr := json.Unmarshal([]byte(live.Annotations[constants.AnnotationVoterRolloutObservation]), &previous)
 	startsNewWindow := decodeErr != nil || previous.Context != current.Context ||
 		previous.ObservedAt.After(now) || now.Sub(previous.ObservedAt) > voterObservationLifetime
-	if diagnostics := logger.V(1); diagnostics.Enabled() {
+	if logger.Enabled() {
 		reference := previous
 		reference.Followers = maps.Clone(previous.Followers)
-		diagnostics.Info("Observed Raft voters for rollout",
+		logger.Info("Observed Raft voters for rollout",
 			"cluster_namespace", cluster.Namespace, "cluster_name", cluster.Name,
 			"target_pod", target, "replacing", replacing,
 			"leader_id", health.LeaderID, "leader_term", health.LeaderTerm,
