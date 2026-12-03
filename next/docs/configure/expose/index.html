@@ -76,12 +76,16 @@ load-balancer address; use <code>readinessMode: Created</code> only for controll
       service.beta.kubernetes.io/aws-load-balancer-type: nlb</code></pre></div><p>Provider annotations are passed through to the generated Service, which exposes port 8200. Confirm whether the
 resulting load balancer is public or private; the operator cannot infer that boundary from the annotation. There is no
 dedicated integration-readiness condition for a direct Service.</p><h2 id=supply-external-certificates>Supply external certificates</h2><p>With <code>tls.mode: External</code>, create these same-namespace Secrets before expecting the cluster to become ready:</p><table><thead><tr><th>Secret</th><th>Required keys</th></tr></thead><tbody><tr><td><code>&lt;cluster>-tls-ca</code></td><td><code>ca.crt</code></td></tr><tr><td><code>&lt;cluster>-tls-server</code></td><td><code>tls.crt</code>, <code>tls.key</code>, <code>ca.crt</code></td></tr></tbody></table><p>Put the leaf certificate first in <code>tls.crt</code>, followed by its intermediate certificates. <code>tls.key</code> must match the leaf
-certificate. Put the same CA bundle in both Secrets. The operator uses <code>&lt;cluster>-tls-ca</code> for trust. Pods mount
-<code>&lt;cluster>-tls-server</code> and use its <code>ca.crt</code> for health probes and Raft join. Trust anchors come from <code>ca.crt</code>.</p><p>The server certificate must chain to <code>ca.crt</code> and cover <code>openbao-cluster-&lt;cluster>.local</code>. It must also cover each
+certificate. The operator uses <code>&lt;cluster>-tls-ca</code> for trust. Pods mount <code>&lt;cluster>-tls-server</code> and use its <code>ca.crt</code>
+for health probes and Raft join. The serving chain must verify against each bundle independently. During CA overlap,
+you can update the Secrets separately while both bundles still trust the current serving chain.</p><p>The server certificate must cover <code>openbao-cluster-&lt;cluster>.local</code>. It must also cover each
 enabled Ingress or Gateway hostname and every entry in <code>spec.tls.extraSANs</code>. Values that parse as IP addresses must be
 IP SANs; all other values must be DNS SANs. The operator validates this contract but does not issue or rotate External
-certificates.</p><p>For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and enable TLS 1.3. Check that clients, metrics scrapers,
-and any proxy that connects to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
+certificates.</p><p>For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and allow TLS 1.3 on the listener. If
+<code>spec.configuration.listener.tlsMaxVersion</code> is unset, OpenBao allows TLS 1.3 by default. During an upgrade, wait for
+<code>status.currentVersion</code> to reach 2.7.0 or later before switching the serving certificate. The <code>TLSReady</code> condition
+reports incompatible versions and trust bundles. Check that clients, metrics scrapers, and any proxy that connects
+to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
 throughout the chain and retire any previous authentication anchors after migration. Configure hybrid key exchange
 separately to protect session confidentiality. <a href=../server/#require-post-quantum-tls-key-exchange>Require hybrid TLS key exchange</a></p><p>Use a PEM-encoded, seed-only PKCS#8 private key for an ML-DSA leaf certificate. If the private key contains both
 the seed and the expanded key, convert it with OpenSSL 3.6 before creating the server Secret.</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-sh data-lang=sh><span class=line><span class=cl>openssl pkey -in server-export.key -provparam ml-dsa.output_formats<span class=o>=</span>seed-only -out tls.key
