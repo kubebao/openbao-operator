@@ -1,6 +1,7 @@
 """Regression checks for reproducible operator-upgrade baseline selection."""
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,72 @@ def release(version):
 
 
 class BaselineSelection(unittest.TestCase):
+    def test_published_migration_binary_requires_matching_checksums(self):
+        version = "0.7.0"
+        chart = "ghcr.io/kubebao/charts/openbao-operator"
+        digest = "sha256:" + "a" * 64
+        index = {"release": {"tag": version, "source_ref": "refs/tags/" + version},
+                 "chart": {"ref": chart, "digest": digest, "oci_subject": chart + "@" + digest},
+                 "images": [{"name": name, "ref": "ghcr.io/kubebao/" + name, "digest": digest,
+                             "oci_subject": "ghcr.io/kubebao/" + name + "@" + digest}
+                            for name in ["openbao-operator", "openbao-init"]],
+                 "release_artifacts": {"files": [
+                     {"path": "dist/api-migration-" + platform, "sha256": "b" * 64,
+                      "checksums_txt_sha256": "b" * 64, "included_in_checksums_txt": True}
+                     for platform in ["darwin-arm64", "linux-amd64", "linux-arm64"]]}}
+        pins = BASELINE.release_pins(index, version)
+        self.assertEqual(pins["OPERATOR_UPGRADE_MIGRATION_CLI_LINUX_AMD64_SHA256"], "b" * 64)
+        index["release_artifacts"]["files"][0]["checksums_txt_sha256"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "migration binary checksum"):
+            BASELINE.release_pins(index, version)
+
+    def test_bootstrap_download_verifies_before_replacing_existing_binary(self):
+        content = b"published migration binary"
+        pins = {"OPERATOR_UPGRADE_BASELINE": "0.7.0",
+                "OPERATOR_UPGRADE_MIGRATION_CLI_LINUX_AMD64_SHA256": hashlib.sha256(content).hexdigest()}
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "api-migration"
+            target.write_bytes(b"existing binary")
+            for downloaded, success in [(b"corrupted binary", False), (content, True)]:
+                def download(_args, *, stdout, check):
+                    self.assertTrue(check)
+                    stdout.write(downloaded)
+
+                with self.subTest(success=success), patch.object(BASELINE.platform, "system", return_value="Linux"), \
+                        patch.object(BASELINE.platform, "machine", return_value="x86_64"), \
+                        patch.object(BASELINE.subprocess, "run", side_effect=download) as request:
+                    if success:
+                        BASELINE.download_migration_cli(pins, target)
+                        self.assertEqual(target.read_bytes(), content)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "checksum"):
+                            BASELINE.download_migration_cli(pins, target)
+                        self.assertEqual(target.read_bytes(), b"existing binary")
+                    command = request.call_args.args[0]
+                    self.assertIn("/0.7.0/api-migration-linux-amd64", command[-1])
+                    self.assertEqual(command[command.index("--proto") + 1], "=https")
+                    self.assertEqual(command[command.index("--proto-redir") + 1], "=https")
+                    self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["api-migration"])
+
+    def test_failed_download_preserves_existing_binary_and_removes_partial_bytes(self):
+        pins = {'OPERATOR_UPGRADE_BASELINE': '0.7.0',
+                'OPERATOR_UPGRADE_MIGRATION_CLI_LINUX_AMD64_SHA256': 'a' * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'api-migration'
+            target.write_bytes(b'existing binary')
+
+            def interrupted(_args, *, stdout, check):
+                stdout.write(b'partial response')
+                raise subprocess.CalledProcessError(22, ['curl'])
+
+            with patch.object(BASELINE.platform, 'system', return_value='Linux'), \
+                    patch.object(BASELINE.platform, 'machine', return_value='x86_64'), \
+                    patch.object(BASELINE.subprocess, 'run', side_effect=interrupted), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                BASELINE.download_migration_cli(pins, target)
+            self.assertEqual(target.read_bytes(), b'existing binary')
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['api-migration'])
+
     def test_historical_candidate_ignores_later_and_unpublished_releases(self):
         releases = [release(version) for version in ["0.5.3", "0.6.0", "0.6.1", "0.7.0"]]
         releases += [dict(release("0.6.2"), draft=True), dict(release("0.6.3"), prerelease=True)]
@@ -96,6 +163,7 @@ class BaselineSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ["hack/ci/operator-upgrade-e2e.sh", "hack/ci/operator-upgrade-jwt-migration.py",
+                         "hack/ci/operator-upgrade-baseline.py",
                          "release-notes/0.5.1.md"]:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +189,61 @@ class BaselineSelection(unittest.TestCase):
                                         env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f" -> {expected}-e2e (baseline chart:", result.stdout)
+
+    def test_published_baseline_clears_candidate_helper_and_trust_overrides(self):
+        source = (ROOT / 'hack/ci/operator-upgrade-e2e.sh').read_text()
+        functions = '\n'.join(
+            name + '() {' + source.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}'
+            for name in ('render_hardened_fixture', 'apply_published_hardened_fixture')
+        )
+        pins = BASELINE.read_pins(ROOT / 'test/fixtures/operator-upgrade/versions.env')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cli = root / 'api-migration'
+            cli.write_text('''#!/usr/bin/env python3
+import pathlib, sys
+p = pathlib.Path(sys.argv[3])
+p.write_text(p.read_text().replace('openbao.org/v1alpha1', 'kubebao.org/v1alpha1'))
+''')
+            cli.chmod(0o700)
+            kubectl = root / 'kubectl'
+            kubectl.write_text('#!/usr/bin/env bash\ncat > "${APPLIED_FIXTURE}"\n')
+            kubectl.chmod(0o700)
+            applied = root / 'applied.yaml'
+            result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + functions +
+                                     '\ninject_api_server_endpoint_ips() { cat; }\napply_published_hardened_fixture'],
+                                    env=dict(os.environ, WORK_DIR=directory, API_MIGRATION_BIN=str(cli),
+                                             KUBECTL_BIN=str(kubectl), APPLIED_FIXTURE=str(applied),
+                                             FIXTURE_DIR=str(ROOT / 'test/fixtures/operator-upgrade'),
+                                             DEFAULT_HARDENED_INIT_IMAGE=pins['OPERATOR_UPGRADE_BASELINE_INIT_IMAGE'],
+                                             HARDENED_INIT_IMAGE='candidate-only-helper', E2E_CANDIDATE_PR='42',
+                                             api_server_endpoint_ips='[]'), text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = applied.read_text()
+            self.assertIn('apiVersion: kubebao.org/v1alpha1', manifest)
+            self.assertIn(pins['OPERATOR_UPGRADE_BASELINE_INIT_IMAGE'], manifest)
+            self.assertNotIn('candidate-only-helper', manifest)
+            self.assertNotIn('refs/pull/42', manifest)
+
+    def test_in_place_upgrade_rejects_replaced_resource_uids(self):
+        source = (ROOT / 'hack/ci/operator-upgrade-e2e.sh').read_text()
+        functions = '\n'.join(
+            name + '() {' + source.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}'
+            for name in ('assert_equal', 'assert_cluster_continues', 'assert_statefulset_continues')
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'kubectl'
+            binary.write_text('#!/usr/bin/env bash\nprintf "%s" "${CURRENT_UID}"\n')
+            binary.chmod(0o700)
+            for check in ['assert_cluster_continues openbaoclusters.kubebao.org/cluster baseline-uid',
+                          'assert_statefulset_continues cluster baseline-uid']:
+                for current in ['baseline-uid', 'replacement-uid', '']:
+                    with self.subTest(check=check, current=current):
+                        result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + functions + '\n' + check],
+                                                env=dict(os.environ, KUBECTL_BIN=str(binary), CURRENT_UID=current,
+                                                         TENANT_NAMESPACE='upgrade-test'),
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode == 0, current == 'baseline-uid', result.stderr)
 
     def test_candidate_check_rejects_stale_pins(self):
         image = {"name": "openbao-operator", "ref": "ghcr.io/kubebao/openbao-operator", "digest": "sha256:" + "a" * 64}
