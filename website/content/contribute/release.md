@@ -201,10 +201,14 @@ baseline policy remain unchanged.
 
 ### Review the manager image CBOM
 
-The advisory **Manager Image CBOM** job inventories cryptographic material packaged as files in the candidate manager
-image, including the public CA trust bundle from the distroless base image. Download the `manager-cbom` artifact
-from the candidate run within 30 days. It contains one CycloneDX 1.7 Cryptography Bill of Materials (CBOM) for each
-Linux architecture. Each report identifies the candidate image index digest, build commit, and platform.
+Release packaging scans the digest-pinned manager image for cryptographic material stored in image files,
+including the public CA trust bundle from the distroless base image. It produces one CycloneDX 1.7 Cryptography
+Bill of Materials (CBOM) for each of `linux/amd64` and `linux/arm64`. Each report identifies the manager image
+index digest and its platform.
+
+The `release-candidate` workflow artifact includes both reports. Published releases include them as GitHub
+Release assets alongside the SBOMs. Verify the files with the signed `checksums.txt`. Qualification checks
+the reports' schema and byte reproducibility. The findings are advisory.
 
 Use the [cryptography policy]({{< relref "/docs/security/cryptography.md" >}}) and
 [listener configuration]({{< relref "/docs/configure/server.md#require-post-quantum-tls-key-exchange" >}}) for

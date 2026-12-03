@@ -294,6 +294,49 @@ class PostReleasePublisherTests(unittest.TestCase):
         self.fixture("0.6.0", REPOSITORY)
         self.assert_success(self.verify())
 
+    def add_manager_cbom(self, arch, platform=None):
+        image = self.provenance["images"][0]
+        report = self.assets / f"cbom-openbao-operator-linux-{arch}.cdx.json"
+        report.write_text(json.dumps({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.7",
+            "metadata": {
+                "component": {"name": image["ref"] + "@" + image["digest"]},
+                "properties": [{"name": "openbao-operator:platform", "value": platform or f"linux/{arch}"}],
+            },
+        }), encoding="utf-8")
+        manifest = self.assets / "checksums.txt"
+        manifest.write_text(
+            manifest.read_text() + hashlib.sha256(report.read_bytes()).hexdigest() + "  " + report.name + "\n",
+            encoding="utf-8",
+        )
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        self.provenance["release_artifacts"]["checksums_txt"]["digest"] = "sha256:" + digest
+        (self.assets / "checksums.intoto.jsonl").write_text(json.dumps({
+            "publisher": self.publisher, "digest": digest,
+        }), encoding="utf-8")
+
+    def test_signed_manager_cbom_pair(self):
+        self.fixture("0.8.0", REPOSITORY)
+        self.add_manager_cbom("amd64")
+        self.add_manager_cbom("arm64")
+        self.assert_success(self.verify())
+
+    def test_signed_manager_cbom_pair_requires_both_platforms(self):
+        self.fixture("0.8.0", REPOSITORY)
+        self.add_manager_cbom("amd64")
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cbom-openbao-operator-linux-arm64.cdx.json must appear once", result.stderr)
+
+    def test_signed_manager_cbom_must_match_its_platform(self):
+        self.fixture("0.8.0", REPOSITORY)
+        self.add_manager_cbom("amd64")
+        self.add_manager_cbom("arm64", platform="linux/amd64")
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must describe the published manager image for linux/arm64", result.stderr)
+
     def test_maintenance_release_ignores_other_release_lines(self):
         self.fixture("0.5.2", REPOSITORY, base="release-0.5")
         # A branch-head retry has a descendant tag target, not the release PR merge.
