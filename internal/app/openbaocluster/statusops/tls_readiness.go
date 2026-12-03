@@ -2,6 +2,8 @@ package statusops
 
 import (
 	"context"
+	"crypto/x509"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,6 +14,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
 // EvaluateTLSReadiness evaluates the TLS assets that the operator can observe.
@@ -90,11 +93,21 @@ func EvaluateTLSReadiness(
 	}
 
 	if tlsMode == openbaov1alpha1.TLSModeExternal {
-		if err := openbaotls.ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
+		leaf, err := openbaotls.ValidateExternalServerSecret(cluster, caSecret, serverSecret)
+		if err != nil {
 			return ConditionResult{
 				Status:  metav1.ConditionFalse,
 				Reason:  reasonTLSSecretInvalid,
 				Message: "External TLS assets are invalid: " + err.Error(),
+			}
+		}
+		if leaf.PublicKeyAlgorithm == x509.MLDSA {
+			if err := validateMLDSAListener(cluster); err != nil {
+				return ConditionResult{
+					Status:  metav1.ConditionFalse,
+					Reason:  reasonTLSSecretInvalid,
+					Message: "External TLS assets are incompatible: " + err.Error(),
+				}
 			}
 		}
 		return ConditionResult{
@@ -116,4 +129,34 @@ func EvaluateTLSReadiness(
 		Reason:  reasonReady,
 		Message: "TLS assets are provisioned",
 	}
+}
+
+// Keep version compatibility in status so reconciliation can continue upgrading the cluster.
+func validateMLDSAListener(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if config := cluster.Spec.Configuration; config != nil && config.Listener != nil {
+		listener := config.Listener
+		if listener.TLSMaxVersion == openbaov1alpha1.TLSVersion12 || (listener.TLSDisable != nil && *listener.TLSDisable) {
+			return fmt.Errorf("an ML-DSA leaf certificate requires TLS 1.3 on the OpenBao listener")
+		}
+	}
+
+	for _, version := range []struct {
+		field string
+		value string
+	}{
+		{field: "spec.version", value: cluster.Spec.Version},
+		{field: "status.currentVersion", value: cluster.Status.CurrentVersion},
+	} {
+		if version.field == "status.currentVersion" && version.value == "" {
+			continue
+		}
+		supported, err := platformsemver.AtLeast(version.value, 2, 7, 0)
+		if err != nil {
+			return fmt.Errorf("cannot evaluate %s for an ML-DSA leaf certificate: %w", version.field, err)
+		}
+		if !supported {
+			return fmt.Errorf("an ML-DSA leaf certificate requires OpenBao 2.7.0 or later, but %s is %q", version.field, version.value)
+		}
+	}
+	return nil
 }
