@@ -22,11 +22,11 @@ func ConfigureTLS(config *tls.Config) {
 	}
 	previous := config.VerifyConnection
 	config.VerifyConnection = func(state tls.ConnectionState) error {
-		if err := ValidateCertificates(state.PeerCertificates); err != nil {
+		if err := validateCertificateKeys(state.PeerCertificates, validateTLSCertificateKey); err != nil {
 			return fmt.Errorf("TLS peer key policy: %w", err)
 		}
 		for _, chain := range state.VerifiedChains {
-			if err := ValidateCertificates(chain); err != nil {
+			if err := validateCertificateKeys(chain, validateTLSCertificateKey); err != nil {
 				return fmt.Errorf("TLS verified-chain key policy: %w", err)
 			}
 		}

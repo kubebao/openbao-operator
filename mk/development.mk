@@ -1091,7 +1091,7 @@ test-policy-reconciliation-openbao: ## Test policy authorization and repair agai
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/policyreconciliation -count=1 -v
 
 .PHONY: test-tls-key-exchange-openbao
-test-tls-key-exchange-openbao: ## Test hybrid PQ TLS with operator-issued certificates against OpenBao 2.7.2 (requires Docker).
+test-tls-key-exchange-openbao: ## Test hybrid TLS, operator-issued certificates, and external ML-DSA against OpenBao 2.7.2 (requires Docker).
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/tlskeyexchange -count=1 -v
 
 .PHONY: test-controller-jwt-openbao

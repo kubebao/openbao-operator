@@ -203,6 +203,7 @@ func TestDiscoverConfig(t *testing.T) {
 					}
 					jwks := jwksDocument{
 						Keys: []jwkKey{
+							{Kty: "AKP"},
 							{
 								Kty: "RSA",
 								X5c: []string{base64.StdEncoding.EncodeToString(certDER)},
@@ -719,8 +720,8 @@ func TestPemPublicKeysFromJWKS_UnsupportedKeyType(t *testing.T) {
 	if err == nil {
 		t.Fatal("pemPublicKeysFromJWKS() expected error for unsupported key type, got nil")
 	}
-	if !strings.Contains(err.Error(), "unsupported") {
-		t.Errorf("pemPublicKeysFromJWKS() error message should mention unsupported, got: %v", err)
+	if !strings.Contains(err.Error(), "no supported public keys") {
+		t.Errorf("pemPublicKeysFromJWKS() error should indicate that no supported keys remain, got: %v", err)
 	}
 	if len(keys) != 0 {
 		t.Fatalf("pemPublicKeysFromJWKS() keys = %d, want 0", len(keys))

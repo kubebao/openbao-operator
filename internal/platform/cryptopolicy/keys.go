@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,7 +13,7 @@ import (
 	"fmt"
 )
 
-// ValidatePublicKey checks the algorithm and minimum size of an imported key.
+// ValidatePublicKey checks the algorithm and minimum size of an imported signature verification key.
 func ValidatePublicKey(publicKey crypto.PublicKey) error {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
@@ -46,20 +47,34 @@ func ValidatePublicKey(publicKey crypto.PublicKey) error {
 	return nil
 }
 
-// ValidateCertificates checks every certificate's public key, including trust anchors.
+// ValidateCertificates checks the public keys in a signature verification chain, including trust anchors.
 func ValidateCertificates(certificates []*x509.Certificate) error {
+	return validateCertificateKeys(certificates, ValidatePublicKey)
+}
+
+func validateTLSCertificateKey(publicKey crypto.PublicKey) error {
+	if key, ok := publicKey.(*mldsa.PublicKey); ok {
+		if key == nil || *key == (mldsa.PublicKey{}) {
+			return fmt.Errorf("invalid ML-DSA public key")
+		}
+		return nil
+	}
+	return ValidatePublicKey(publicKey)
+}
+
+func validateCertificateKeys(certificates []*x509.Certificate, validateKey func(crypto.PublicKey) error) error {
 	for i, certificate := range certificates {
 		if certificate == nil {
 			return fmt.Errorf("certificate %d is nil", i)
 		}
-		if err := ValidatePublicKey(certificate.PublicKey); err != nil {
+		if err := validateKey(certificate.PublicKey); err != nil {
 			return fmt.Errorf("certificate %d: %w", i, err)
 		}
 	}
 	return nil
 }
 
-// ValidatePEMCertificates checks all certificate blocks in a supplied PEM bundle.
+// ValidatePEMCertificates checks all certificate blocks in a supplied TLS trust bundle.
 func ValidatePEMCertificates(data []byte) error {
 	count := 0
 	for len(data) > 0 {
@@ -75,7 +90,7 @@ func ValidatePEMCertificates(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("parse certificate %d: %w", count, err)
 		}
-		if err := ValidatePublicKey(certificate.PublicKey); err != nil {
+		if err := validateTLSCertificateKey(certificate.PublicKey); err != nil {
 			return fmt.Errorf("certificate %d: %w", count, err)
 		}
 		count++
@@ -96,7 +111,7 @@ func ValidateTLSCertificate(certificate *tls.Certificate) error {
 		if err != nil {
 			return fmt.Errorf("parse TLS certificate %d: %w", i, err)
 		}
-		if err := ValidatePublicKey(parsed.PublicKey); err != nil {
+		if err := validateTLSCertificateKey(parsed.PublicKey); err != nil {
 			return fmt.Errorf("TLS certificate %d: %w", i, err)
 		}
 	}
