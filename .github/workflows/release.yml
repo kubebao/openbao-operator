@@ -294,6 +294,8 @@ jobs:
             sbom-openbao-init.spdx.json
             sbom-openbao-backup.spdx.json
             sbom-openbao-upgrade.spdx.json
+            cbom-openbao-operator-linux-amd64.cdx.json
+            cbom-openbao-operator-linux-arm64.cdx.json
         run: bash hack/ci/verify-byte-reproducibility.sh
 
       - name: Write reproducibility report
@@ -382,6 +384,8 @@ jobs:
           compare_file "sbom-openbao-init.spdx.json"
           compare_file "sbom-openbao-backup.spdx.json"
           compare_file "sbom-openbao-upgrade.spdx.json"
+          compare_file "cbom-openbao-operator-linux-amd64.cdx.json"
+          compare_file "cbom-openbao-operator-linux-arm64.cdx.json"
 
       - name: Upload reproducibility report
         if: always()
@@ -412,6 +416,8 @@ jobs:
             dist/release/sbom-openbao-init.spdx.json
             dist/release/sbom-openbao-backup.spdx.json
             dist/release/sbom-openbao-upgrade.spdx.json
+            dist/release/cbom-openbao-operator-linux-amd64.cdx.json
+            dist/release/cbom-openbao-operator-linux-arm64.cdx.json
           if-no-files-found: error
           retention-days: 30
 
@@ -755,6 +761,8 @@ jobs:
             dist/sbom-openbao-init.spdx.json
             dist/sbom-openbao-backup.spdx.json
             dist/sbom-openbao-upgrade.spdx.json
+            dist/cbom-openbao-operator-linux-amd64.cdx.json
+            dist/cbom-openbao-operator-linux-arm64.cdx.json
             dist/provenance-index.json
           )
 

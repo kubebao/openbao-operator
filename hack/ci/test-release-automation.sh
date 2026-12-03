@@ -215,6 +215,47 @@ assert_contains "${ROOT_DIR}/.github/workflows/post-release-verification.yml" 'g
 assert_contains "${ROOT_DIR}/.github/workflows/post-release-verification.yml" "EXPECTED_CHART_FILE=dist/reviewed-Chart.yaml"
 assert_contains "${ROOT_DIR}/.github/workflows/post-release-verification.yml" "Setup Helm"
 
+# Normalize scan metadata and the software graph while preserving crypto links.
+cbom_image="ghcr.io/kubebao/openbao-operator@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+jq -n --arg image "$cbom_image" '{
+  bomFormat: "CycloneDX", specVersion: "1.7", serialNumber: "scan-1",
+  metadata: {timestamp: "2026-01-01T00:00:00Z", component: {
+    "bom-ref": "image", name: $image, purl: ("pkg:oci/" + ($image | split("/")[-1]) + "?arch=amd64")
+  }},
+  components: [
+    {type: "library", "bom-ref": "library-1"},
+    {type: "cryptographic-asset", "bom-ref": "crypto:key"},
+    {type: "cryptographic-asset", "bom-ref": "crypto:cert", cryptoProperties: {certificateProperties: {
+      relatedCryptographicAssets: [{type: "public-key", ref: "crypto:key"}]
+    }}}
+  ],
+  dependencies: [
+    {ref: "image", dependsOn: ["library-1", "crypto:cert"]},
+    {ref: "crypto:cert", dependsOn: ["crypto:key"]},
+    {ref: "library-1", dependsOn: []}
+  ]
+}' > "$tmp_dir/cbom-scan-1.json"
+jq '
+  .serialNumber = "scan-2" | .metadata.timestamp = "2026-01-01T00:00:01Z"
+  | .components |= reverse | .dependencies |= reverse
+  | (.. | strings | select(. == "library-1")) = "library-2"
+' "$tmp_dir/cbom-scan-1.json" > "$tmp_dir/cbom-scan-2.json"
+
+for scan in 1 2; do
+  jq -eS --arg image "$cbom_image" --arg arch amd64 -f "$ROOT_DIR/hack/ci/normalize-manager-cbom.jq" \
+    "$tmp_dir/cbom-scan-$scan.json" > "$tmp_dir/cbom-normalized-$scan.json"
+done
+cmp -s "$tmp_dir/cbom-normalized-1.json" "$tmp_dir/cbom-normalized-2.json" || fail "CBOM normalization is not reproducible"
+jq -e '
+  [.components[]["bom-ref"]] == ["crypto:cert", "crypto:key"]
+  and .components[0].cryptoProperties.certificateProperties.relatedCryptographicAssets[0].ref == "crypto:key"
+  and .dependencies == [{ref: "crypto:cert", dependsOn: ["crypto:key"]}, {ref: "image", dependsOn: ["crypto:cert"]}]
+' "$tmp_dir/cbom-normalized-1.json" >/dev/null || fail "CBOM normalization lost crypto components or links"
+if jq -e --arg image "$cbom_image" --arg arch arm64 -f "$ROOT_DIR/hack/ci/normalize-manager-cbom.jq" \
+  "$tmp_dir/cbom-scan-1.json" >/dev/null 2>&1; then
+  fail "CBOM normalization accepted a report for the wrong platform"
+fi
+
 python3 "${ROOT_DIR}/hack/ci/test-post-release.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "${ROOT_DIR}/hack/ci/test-release-authorization.py"
 

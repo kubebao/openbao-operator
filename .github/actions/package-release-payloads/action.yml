@@ -1,7 +1,7 @@
 name: Package release payloads
 description: >-
-  Generate the installer, CRDs, policy approval files, Helm chart, api-migration binaries, normalized SBOMs, and
-  checksums for one set of digest-pinned release images. Callers set up repository tools, Helm, and registry access
+  Generate the installer, CRDs, policy approval files, Helm chart, api-migration binaries, normalized SBOMs and CBOMs,
+  and checksums for one set of digest-pinned release images. Callers set up repository tools, Helm, and registry access
   first.
 
 inputs:
@@ -30,10 +30,10 @@ inputs:
     description: Upgrade executor image reference pinned by digest.
     required: true
   registry-username:
-    description: Registry user for SBOM image pulls.
+    description: Registry user for SBOM and CBOM image pulls.
     required: true
   registry-password:
-    description: Registry token for SBOM image pulls.
+    description: Registry token for SBOM and CBOM image pulls.
     required: true
 
 runs:
@@ -133,6 +133,35 @@ runs:
           "${OUTPUT_DIR}/sbom-openbao-backup.spdx.json" \
           "${OUTPUT_DIR}/sbom-openbao-upgrade.spdx.json"
 
+    - name: Generate and validate manager image CBOMs
+      shell: bash
+      env:
+        MANAGER_IMAGE: ${{ inputs.manager-image }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        TRIVY_USERNAME: ${{ inputs.registry-username }}
+        TRIVY_PASSWORD: ${{ inputs.registry-password }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$MANAGER_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]; then
+          echo "Expected a manager image digest" >&2
+          exit 1
+        fi
+
+        reports_dir="$(cd "$OUTPUT_DIR" && pwd)"
+        for arch in amd64 arm64; do
+          report="cbom-openbao-operator-linux-$arch.cdx.json"
+          docker run --rm --env TRIVY_USERNAME --env TRIVY_PASSWORD \
+            docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --image-src remote --platform "linux/$arch" --scanners crypto --format cyclonedx \
+            --offline-scan --skip-db-update --skip-java-db-update --skip-version-check --disable-telemetry \
+            "$MANAGER_IMAGE" |
+            jq -eS --arg image "$MANAGER_IMAGE" --arg arch "$arch" -f hack/ci/normalize-manager-cbom.jq > "$reports_dir/$report"
+
+          docker run --rm --network none --volume "$reports_dir:/reports:ro" \
+            docker.io/cyclonedx/cyclonedx-cli:0.33.1@sha256:252c2e26f468c25fea1e63ecde1bc3198ad6e9dbb57f5ed3236bddcb2281b3a7 \
+            validate --input-file "/reports/$report" --input-format json --input-version v1_7 --fail-on-errors
+        done
+
     - name: Generate deterministic checksums
       shell: bash
       env:
@@ -147,5 +176,6 @@ runs:
           cd "${OUTPUT_DIR}"
           sha256sum install.yaml crds.yaml operator-policy-approval.hcl operator-policy-approval-with-backup.hcl \
             api-migration-darwin-arm64 api-migration-linux-amd64 api-migration-linux-arm64 \
-            "${sbom_names[@]}" > checksums.txt
+            "${sbom_names[@]}" \
+            cbom-openbao-operator-linux-amd64.cdx.json cbom-openbao-operator-linux-arm64.cdx.json > checksums.txt
         )
