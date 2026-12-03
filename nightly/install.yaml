@@ -7562,6 +7562,12 @@ spec:
                   When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
                   the pod-by-pod rolling update with leader step-down.
                 properties:
+                  completedAt:
+                    description: |-
+                      CompletedAt records when the target workload passed the final rollout checks.
+                      AdminOps retains this checkpoint until the status controller publishes the target version.
+                    format: date-time
+                    type: string
                   completedPods:
                     description: CompletedPods lists ordinals of pods that have been
                       successfully upgraded.
@@ -10539,10 +10545,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261130-3fba3271d695
+          value: nightly-20261203-01125998178a
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:0ac1568dcc36595326a260aae497f0aeec5fc90ffa15ec21fac4a2f1cc497a25
+        image: ghcr.io/kubebao/openbao-operator@sha256:2d03209ca7b27f26e03ea9988332bca16ad4de11ccc35fbd3e3e564803545772
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10663,8 +10669,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261130-3fba3271d695
-        image: ghcr.io/kubebao/openbao-operator@sha256:0ac1568dcc36595326a260aae497f0aeec5fc90ffa15ec21fac4a2f1cc497a25
+          value: nightly-20261203-01125998178a
+        image: ghcr.io/kubebao/openbao-operator@sha256:2d03209ca7b27f26e03ea9988332bca16ad4de11ccc35fbd3e3e564803545772
         livenessProbe:
           httpGet:
             path: /healthz
