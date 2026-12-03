@@ -508,63 +508,6 @@ jobs:
             ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
             ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
 
-  manager-cbom:
-    name: Manager Image CBOM
-    runs-on: *runner
-    needs: [prepare, build]
-    # This pilot inventories image files. Keep it outside release qualification.
-    continue-on-error: true
-    timeout-minutes: 10
-    permissions:
-      packages: read
-    steps:
-      - name: Generate manager image CBOMs
-        env:
-          MANAGER_IMAGE: ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ ! "${MANAGER_IMAGE}" =~ @sha256:[0-9a-f]{64}$ ]]; then
-            echo "Expected a manager image digest" >&2
-            exit 1
-          fi
-          mkdir -p dist/manager-cbom
-          # Trivy 0.76.2 supports the crypto scanner. Keep this pin local to the pilot.
-          for arch in amd64 arm64; do
-            docker run --rm --env TRIVY_USERNAME --env TRIVY_PASSWORD \
-              docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
-              image --image-src remote --platform "linux/${arch}" --scanners crypto --format cyclonedx \
-              --offline-scan --skip-db-update --skip-java-db-update --skip-version-check --disable-telemetry \
-              "${MANAGER_IMAGE}" |
-              jq -e --arg image "${MANAGER_IMAGE}" --arg commit "${GITHUB_SHA}" --arg platform "linux/${arch}" '
-                select(.metadata.component.name == $image and any(.components[]?; .type == "cryptographic-asset"))
-                | .metadata.properties += [
-                    {name: "openbao-operator:sourceCommit", value: $commit},
-                    {name: "openbao-operator:platform", value: $platform},
-                    {name: "openbao-operator:cryptoScope", value: "cryptographic material in container image files"}
-                  ]
-              ' > "dist/manager-cbom/cbom-openbao-operator-linux-${arch}.cdx.json"
-          done
-
-      - name: Validate CycloneDX reports
-        run: |
-          set -euo pipefail
-          for report in dist/manager-cbom/*.cdx.json; do
-            docker run --rm --network none --volume "${PWD}/dist/manager-cbom:/reports:ro" \
-              docker.io/cyclonedx/cyclonedx-cli:0.33.1@sha256:252c2e26f468c25fea1e63ecde1bc3198ad6e9dbb57f5ed3236bddcb2281b3a7 \
-              validate --input-file "/reports/${report##*/}" --input-format json --input-version v1_7 --fail-on-errors
-          done
-
-      - name: Upload manager image CBOMs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: manager-cbom
-          overwrite: true
-          path: dist/manager-cbom/*.cdx.json
-          if-no-files-found: error
-          retention-days: 30
-
   verify-byte-reproducibility:
     name: Verify Byte Reproducibility
     runs-on: *runner
@@ -646,6 +589,8 @@ jobs:
             sbom-openbao-init.spdx.json
             sbom-openbao-backup.spdx.json
             sbom-openbao-upgrade.spdx.json
+            cbom-openbao-operator-linux-amd64.cdx.json
+            cbom-openbao-operator-linux-arm64.cdx.json
         run: bash hack/ci/verify-byte-reproducibility.sh
 
       - name: Record qualified candidate payloads
@@ -661,7 +606,8 @@ jobs:
           for file in install.yaml crds.yaml operator-policy-approval.hcl operator-policy-approval-with-backup.hcl \
             checksums.txt "openbao-operator-${CHART_VERSION}.tgz" api-migration-darwin-arm64 \
             api-migration-linux-amd64 api-migration-linux-arm64 sbom-openbao-operator.spdx.json \
-            sbom-openbao-init.spdx.json sbom-openbao-backup.spdx.json sbom-openbao-upgrade.spdx.json; do
+            sbom-openbao-init.spdx.json sbom-openbao-backup.spdx.json sbom-openbao-upgrade.spdx.json \
+            cbom-openbao-operator-linux-amd64.cdx.json cbom-openbao-operator-linux-arm64.cdx.json; do
             cp "dist/primary/${file}" "dist/candidate/payloads/${file}"
           done
           {
