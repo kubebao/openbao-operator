@@ -230,6 +230,25 @@ for expected in "${expected_image_refs[@]}"; do
   fi
 done
 
+# Older releases do not advertise CBOMs. Once either appears, require the signed pair.
+amd64_cbom="cbom-openbao-operator-linux-amd64.cdx.json"
+arm64_cbom="cbom-openbao-operator-linux-arm64.cdx.json"
+if [[ -f "$tmpdir/$amd64_cbom" || -f "$tmpdir/$arm64_cbom" ]]; then
+  info "verifying published manager image CBOMs"
+  for arch in amd64 arm64; do
+    report="cbom-openbao-operator-linux-$arch.cdx.json"
+    if ! awk -v report="$report" '$2 == report { count++ } END { exit(count != 1) }' "$tmpdir/checksums.txt"; then
+      fail "$report must appear once in the signed checksums"
+    fi
+    if ! jq -e --arg image "$manager_image@$manager_digest" --arg platform "linux/$arch" '
+      .bomFormat == "CycloneDX" and .specVersion == "1.7" and .metadata.component.name == $image
+      and any(.metadata.properties[]?; .name == "openbao-operator:platform" and .value == $platform)
+    ' "$tmpdir/$report" >/dev/null; then
+      fail "$report must describe the published manager image for linux/$arch"
+    fi
+  done
+fi
+
 attestation_signer_workflow="$(jq -er '.identity_constraints.reusable_build_signer_workflow' "${tmpdir}/provenance-index.json")"
 info "verifying published image attestations"
 REPO="${PUBLISHER_REPO}" \
