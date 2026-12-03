@@ -32,7 +32,8 @@ func (m *Manager) reconcileExternalTLS(ctx context.Context, logger logr.Logger, 
 		return true, nil
 	}
 
-	if err := openbaotls.ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
+	serverCert, err := openbaotls.ValidateExternalServerSecret(cluster, caSecret, serverSecret)
+	if err != nil {
 		logger.Info("External TLS assets are not usable yet; waiting for external provider to populate valid material", "error", err.Error())
 		return true, nil
 	}
@@ -41,11 +42,7 @@ func (m *Manager) reconcileExternalTLS(ctx context.Context, logger logr.Logger, 
 	// This enables hot-reload when cert-manager or other external tools rotate certificates.
 	serverCertPEM := serverSecret.Data[tlsCertKey]
 
-	// For external TLS, parse the certificate to record its expiry time.
-	serverCert, parseErr := parseCertificate(serverCertPEM)
-	if parseErr == nil {
-		metrics.setServerCertExpiry(serverCert.NotAfter, "External")
-	}
+	metrics.setServerCertExpiry(serverCert.NotAfter, "External")
 
 	if err := m.signalReloadIfNeeded(ctx, logger, cluster, serverCertPEM); err != nil {
 		return false, err

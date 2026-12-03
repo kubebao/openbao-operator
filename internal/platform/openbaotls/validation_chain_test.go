@@ -35,6 +35,40 @@ func TestValidateExternalServerSecretIntermediateChain(t *testing.T) {
 	}{
 		{name: "leaf and intermediate with root-only trust"},
 		{
+			name: "staged CA overlap in only one Secret",
+			configure: func(ca, _ *corev1.Secret) {
+				ca.Data["ca.crt"] = append(append([]byte{}, trusted.root...), untrusted.root...)
+			},
+		},
+		{
+			name: "missing pod CA",
+			configure: func(_ *corev1.Secret, server *corev1.Secret) {
+				delete(server.Data, "ca.crt")
+			},
+			wantErrPart: "server TLS Secret ca.crt is invalid: ca.crt is empty",
+		},
+		{
+			name: "malformed pod CA",
+			configure: func(_ *corev1.Secret, server *corev1.Secret) {
+				server.Data["ca.crt"] = []byte("not a PEM certificate")
+			},
+			wantErrPart: "server TLS Secret ca.crt is invalid",
+		},
+		{
+			name: "pod CA does not trust the serving chain",
+			configure: func(_ *corev1.Secret, server *corev1.Secret) {
+				server.Data["ca.crt"] = untrusted.root
+			},
+			wantErrPart: "by server TLS Secret ca.crt",
+		},
+		{
+			name: "operator CA does not trust the serving chain",
+			configure: func(ca, _ *corev1.Secret) {
+				ca.Data["ca.crt"] = untrusted.root
+			},
+			wantErrPart: "by CA TLS Secret ca.crt",
+		},
+		{
 			name: "root included in server chain",
 			configure: func(_ *corev1.Secret, server *corev1.Secret) {
 				server.Data["tls.crt"] = append(server.Data["tls.crt"], trusted.root...)
@@ -84,11 +118,12 @@ func TestValidateExternalServerSecretIntermediateChain(t *testing.T) {
 			ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": trusted.root}}
 			server := &corev1.Secret{Data: map[string][]byte{
 				"tls.crt": append(append([]byte{}, trusted.leaf...), trusted.intermediate...), "tls.key": trusted.key,
+				"ca.crt": trusted.root,
 			}}
 			if tt.configure != nil {
 				tt.configure(ca, server)
 			}
-			err := ValidateExternalServerSecret(cluster, ca, server)
+			_, err := ValidateExternalServerSecret(cluster, ca, server)
 			if tt.wantErrPart != "" {
 				require.ErrorContains(t, err, tt.wantErrPart)
 				return
@@ -130,8 +165,10 @@ func TestValidateExternalServerSecretIntermediateChain(t *testing.T) {
 			ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": chain.root}}
 			server := &corev1.Secret{Data: map[string][]byte{
 				"tls.crt": append(append([]byte{}, chain.leaf...), chain.intermediate...), "tls.key": chain.key,
+				"ca.crt": chain.root,
 			}}
-			require.ErrorContains(t, ValidateExternalServerSecret(cluster, ca, server), tt.wantErrPart)
+			_, err := ValidateExternalServerSecret(cluster, ca, server)
+			require.ErrorContains(t, err, tt.wantErrPart)
 		})
 	}
 }

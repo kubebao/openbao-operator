@@ -2,8 +2,10 @@ package statusops
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,10 +34,14 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 	t.Parallel()
 
 	scheme := newTLSReadinessTestScheme(t)
-	validCASecret, validServerSecret := newTLSReadinessTestSecrets(t)
+	serverSigner, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	validCASecret, validServerSecret := newTLSReadinessTestSecrets(t, serverSigner)
 	caKey := types.NamespacedName{Namespace: "default", Name: "example" + constants.SuffixTLSCA}
 	serverKey := types.NamespacedName{Namespace: "default", Name: "example" + constants.SuffixTLSServer}
 	readFailure := errors.New("injected read failure")
+	serverWithoutCA := validServerSecret.DeepCopy()
+	delete(serverWithoutCA.Data, "ca.crt")
 
 	tests := []struct {
 		name       string
@@ -189,12 +196,29 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			name: "valid external assets",
 			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
 				cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeExternal
+				cluster.Spec.Version = "2.6.5"
+				cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+					Listener: &openbaov1alpha1.ListenerConfig{TLSMaxVersion: openbaov1alpha1.TLSVersion12},
+				}
 			},
 			objects: []client.Object{validCASecret.DeepCopy(), validServerSecret.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionTrue,
 				Reason:  reasonReady,
 				Message: "TLS assets are provisioned and valid",
+			},
+			wantReads: []types.NamespacedName{caKey, serverKey},
+		},
+		{
+			name: "external server Secret lacks pod CA",
+			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
+				cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeExternal
+			},
+			objects: []client.Object{validCASecret.DeepCopy(), serverWithoutCA},
+			want: ConditionResult{
+				Status:  metav1.ConditionFalse,
+				Reason:  reasonTLSSecretInvalid,
+				Message: "External TLS assets are invalid: server TLS Secret ca.crt is invalid: ca.crt is empty",
 			},
 			wantReads: []types.NamespacedName{caKey, serverKey},
 		},
@@ -245,6 +269,54 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 	}
 }
 
+func TestEvaluateExternalTLSReadinessMLDSA(t *testing.T) {
+	t.Parallel()
+	scheme := newTLSReadinessTestScheme(t)
+	serverSigner, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	caSecret, serverSecret := newTLSReadinessTestSecrets(t, serverSigner)
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(caSecret, serverSecret).Build()
+
+	for _, tt := range []struct {
+		name      string
+		desired   string
+		running   string
+		max       openbaov1alpha1.TLSVersion
+		disable   bool
+		wantError string
+	}{
+		{name: "default listener before first boot", desired: "2.7.0"},
+		{name: "explicit TLS 1.3", desired: "v2.7.2", running: "2.7.0", max: openbaov1alpha1.TLSVersion13},
+		{name: "TLS 1.2 only", desired: "2.7.2", max: openbaov1alpha1.TLSVersion12, wantError: "requires TLS 1.3"},
+		{name: "TLS disabled on listener", desired: "2.7.2", disable: true, wantError: "requires TLS 1.3"},
+		{name: "older desired version", desired: "2.6.5", running: "2.7.0", wantError: `spec.version is "2.6.5"`},
+		{name: "older running version during upgrade", desired: "2.7.2", running: "2.6.5", wantError: `status.currentVersion is "2.6.5"`},
+		{name: "prerelease before minimum version", desired: "2.7.0-rc.1", wantError: "requires OpenBao 2.7.0 or later"},
+		{name: "invalid running version", desired: "2.7.2", running: "unknown", wantError: "cannot evaluate status.currentVersion"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newOpenBaoClusterStatusTestObject()
+			cluster.Spec.TLS = openbaov1alpha1.TLSConfig{Enabled: true, Mode: openbaov1alpha1.TLSModeExternal}
+			cluster.Spec.Version = tt.desired
+			cluster.Status.CurrentVersion = tt.running
+			if tt.max != "" || tt.disable {
+				cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+					Listener: &openbaov1alpha1.ListenerConfig{TLSMaxVersion: tt.max, TLSDisable: &tt.disable},
+				}
+			}
+
+			got := EvaluateTLSReadiness(t.Context(), reader, cluster)
+			if tt.wantError == "" {
+				require.Equal(t, metav1.ConditionTrue, got.Status, got.Message)
+				return
+			}
+			require.Equal(t, metav1.ConditionFalse, got.Status, got.Message)
+			require.Equal(t, reasonTLSSecretInvalid, got.Reason)
+			require.Contains(t, got.Message, tt.wantError)
+		})
+	}
+}
+
 type tlsReadRecorder struct {
 	client.Reader
 	errors map[types.NamespacedName]error
@@ -277,7 +349,7 @@ func newTLSReadinessTestScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func newTLSReadinessTestSecrets(t *testing.T) (*corev1.Secret, *corev1.Secret) {
+func newTLSReadinessTestSecrets(t *testing.T, serverKey crypto.Signer) (*corev1.Secret, *corev1.Secret) {
 	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -300,10 +372,6 @@ func newTLSReadinessTestSecrets(t *testing.T) (*corev1.Secret, *corev1.Secret) {
 	}
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 
-	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey(server) error = %v", err)
-	}
 	serverTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "test-server"},
@@ -314,13 +382,13 @@ func newTLSReadinessTestSecrets(t *testing.T) (*corev1.Secret, *corev1.Secret) {
 		DNSNames:     []string{"openbao-cluster-example.local"},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 	}
-	serverDER, err := x509.CreateCertificate(rand.Reader, serverTemplate, caTemplate, &serverKey.PublicKey, caKey)
+	serverDER, err := x509.CreateCertificate(rand.Reader, serverTemplate, caTemplate, serverKey.Public(), caKey)
 	if err != nil {
 		t.Fatalf("CreateCertificate(server) error = %v", err)
 	}
-	serverKeyDER, err := x509.MarshalECPrivateKey(serverKey)
+	serverKeyDER, err := x509.MarshalPKCS8PrivateKey(serverKey)
 	if err != nil {
-		t.Fatalf("MarshalECPrivateKey() error = %v", err)
+		t.Fatalf("MarshalPKCS8PrivateKey() error = %v", err)
 	}
 
 	caSecret := &corev1.Secret{
@@ -337,7 +405,7 @@ func newTLSReadinessTestSecrets(t *testing.T) (*corev1.Secret, *corev1.Secret) {
 		},
 		Data: map[string][]byte{
 			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDER}),
-			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: serverKeyDER}),
+			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER}),
 			"ca.crt":  caPEM,
 		},
 	}
