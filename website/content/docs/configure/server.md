@@ -124,9 +124,9 @@ be combined with `listener.tlsDisable: true`.
 order. A list containing only hybrid groups requires `tlsMinVersion: tls13`. Adding a classical group permits classical
 fallback. Pure `MLKEM1024` is not accepted because the operator's default clients do not enable it.
 
-The policy applies in `OperatorManaged`, `External`, and `ACME` TLS modes. `OperatorManaged` creates an ECDSA CA and
-ECDSA server certificates. These certificates work with hybrid key exchange, but server authentication remains
-classical. The policy does not select ML-DSA certificates or make every cluster connection post-quantum.
+The policy applies in `OperatorManaged`, `External`, and `ACME` TLS modes. `OperatorManaged` uses ECDSA for the CA and
+server certificates. With `External`, you can supply an ML-DSA certificate chain for TLS 1.3 server authentication.
+[Supply external certificates](../expose/#supply-external-certificates)
 
 {{< callout type="warning" title="Check clients before requiring hybrid key exchange" >}}
 Clients that support only classical key exchange cannot connect after enforcement. This includes application clients,

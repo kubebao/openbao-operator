@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -28,6 +29,9 @@ func TestTLSHandshakePolicy(t *testing.T) {
 	weakIssuer, err := rsa.GenerateKey(rand.Reader, 1024)
 	require.NoError(t, err)
 	strongLeaf, weakAnchor := policySignedCertificate(t, ecKey, weakIssuer)
+	pqKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	pqCertificate, pqRoots := policySignedCertificate(t, pqKey, pqKey)
 	for _, tt := range []struct {
 		name        string
 		version     uint16
@@ -41,6 +45,9 @@ func TestTLSHandshakePolicy(t *testing.T) {
 		{name: "TLS 1.2 ChaCha20", version: tls.VersionTLS12,
 			cipher: tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, certificate: strong, roots: roots},
 		{name: "TLS 1.3", version: tls.VersionTLS13, certificate: strong, roots: roots},
+		{name: "TLS 1.3 ML-DSA", version: tls.VersionTLS13, certificate: pqCertificate, roots: pqRoots},
+		{name: "TLS 1.2 ML-DSA", version: tls.VersionTLS12,
+			certificate: pqCertificate, roots: pqRoots, bad: true},
 		{name: "TLS 1.2 ECDSA AES-GCM", version: tls.VersionTLS12,
 			cipher: tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, certificate: ecCertificate, roots: ecRoots},
 		{name: "TLS 1.2 ECDSA ChaCha20", version: tls.VersionTLS12,

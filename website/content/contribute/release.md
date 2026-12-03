@@ -199,6 +199,19 @@ exact `reusable-build.yml@refs/pull/N/merge` subject and GitHub OIDC issuer. The
 `failurePolicy: Block` and transparency-log verification. Production defaults and the upgrade fixture's published
 baseline policy remain unchanged.
 
+### Review the manager image CBOM
+
+The advisory **Manager Image CBOM** job inventories cryptographic material packaged as files in the candidate manager
+image, including the public CA trust bundle from the distroless base image. Download the `manager-cbom` artifact
+from the candidate run within 30 days. It contains one CycloneDX 1.7 Cryptography Bill of Materials (CBOM) for each
+Linux architecture. Each report identifies the candidate image index digest, build commit, and platform.
+
+Use the [cryptography policy]({{< relref "/docs/security/cryptography.md" >}}) and
+[listener configuration]({{< relref "/docs/configure/server.md#require-post-quantum-tls-key-exchange" >}}) for
+algorithms used by operator code and OpenBao listeners. Those include generated ECDSA P-256 keys, certificate
+validation, and configurable hybrid TLS key exchange. Actual negotiated groups and external trust chains require
+deployment evidence.
+
 ### Configure release approvals
 
 Before using these workflows, configure both `release-candidate` and `release-publish` environments:

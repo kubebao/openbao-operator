@@ -23,13 +23,15 @@ keys or TLS 1.2 CBC suites.
 | RSA | 2048-bit modulus |
 | ECDSA | 224-bit curve; generated CA and server keys use P-256 |
 | Ed25519 | Standard 32-byte public-key encoding |
+| ML-DSA | ML-DSA-44, ML-DSA-65, or ML-DSA-87 for TLS certificate keys |
 
 Unsupported key types fail validation. The checks use the parsed public key, including for custom Sigstore trust
 roots; a metadata label does not establish key strength.
 
 The policy covers imported CA bundles and server certificates, transit and KMIP client-certificate material,
 Kubernetes client certificates, raw and certificate-backed JWKs, image-verification keys and trust roots, and keys in
-TLS peer chains. Keyless image verification also checks the signing certificate and its verified chain.
+TLS peer chains. Keyless image verification also checks the signing certificate and its verified chain. Image-signing
+material and JWKs use the RSA, ECDSA, and Ed25519 key policy.
 
 Metrics TLS checks supplied certificates when selecting them for a handshake. A rotated certificate that fails the
 policy causes the handshake to fail. Replace the certificate with a supported key to restore metrics access.
