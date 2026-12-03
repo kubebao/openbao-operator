@@ -122,6 +122,9 @@ var _ = Describe("Cluster TLS Lifecycle", Label("tls", "cluster", "lifecycle"), 
 		requests := append([]openbaov1alpha1.SelfInitRequest{}, framework.DefaultAdminSelfInitRequests()...)
 		requests = append(requests, e2ehelpers.CreateE2ERequests(f.Namespace)...)
 
+		supportsOpenBao27TLS, err := platformsemver.AtLeast(openBaoVersion, 2, 7, 0)
+		Expect(err).NotTo(HaveOccurred())
+
 		cluster := &openbaov1alpha1.OpenBaoCluster{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      clusterName,
@@ -157,6 +160,20 @@ var _ = Describe("Cluster TLS Lifecycle", Label("tls", "cluster", "lifecycle"), 
 				},
 				DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 			},
+		}
+		minTLSVersion := uint16(tls.VersionTLS12)
+		var keyExchangeGroups []tls.CurveID
+		if supportsOpenBao27TLS {
+			cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+				Listener: &openbaov1alpha1.ListenerConfig{
+					TLSMinVersion: openbaov1alpha1.TLSVersion13,
+					TLSKeyExchangePreferences: []openbaov1alpha1.TLSKeyExchangeGroup{
+						openbaov1alpha1.TLSKeyExchangeX25519MLKEM768,
+					},
+				},
+			}
+			minTLSVersion = tls.VersionTLS13
+			keyExchangeGroups = []tls.CurveID{tls.X25519MLKEM768}
 		}
 		Expect(c.Create(ctx, cluster)).To(Succeed())
 
@@ -249,25 +266,45 @@ var _ = Describe("Cluster TLS Lifecycle", Label("tls", "cluster", "lifecycle"), 
 		servedLeafSerial := func() (string, error) {
 			dialer := &net.Dialer{Timeout: 3 * time.Second}
 			conn, dialErr := tls.DialWithDialer(dialer, "tcp", forwardedAddr, &tls.Config{
-				RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12,
+				RootCAs:          roots,
+				ServerName:       "localhost",
+				MinVersion:       minTLSVersion,
+				CurvePreferences: keyExchangeGroups,
 			})
 			if dialErr != nil {
 				return "", dialErr
 			}
 			defer func() { _ = conn.Close() }()
-			if len(conn.ConnectionState().PeerCertificates) == 0 {
+			state := conn.ConnectionState()
+			if supportsOpenBao27TLS && (state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768) {
+				return "", fmt.Errorf("expected TLS 1.3 with X25519MLKEM768, got TLS 0x%x with %s", state.Version, state.CurveID)
+			}
+			if len(state.PeerCertificates) == 0 {
 				return "", fmt.Errorf("TLS listener did not serve a certificate")
 			}
-			return conn.ConnectionState().PeerCertificates[0].SerialNumber.String(), nil
+			return state.PeerCertificates[0].SerialNumber.String(), nil
 		}
 		By("verifying the pod serves the initial certificate")
 		Eventually(servedLeafSerial, framework.DefaultWaitTimeout, framework.DefaultPollInterval).
 			Should(Equal(initialLeafCert.SerialNumber.String()))
 
-		nativeTLSReload, err := platformsemver.AtLeast(openBaoVersion, 2, 7, 0)
-		Expect(err).NotTo(HaveOccurred())
+		if supportsOpenBao27TLS {
+			By("verifying the pod rejects a classical-only TLS 1.3 client")
+			dialer := &net.Dialer{Timeout: 3 * time.Second}
+			conn, dialErr := tls.DialWithDialer(dialer, "tcp", forwardedAddr, &tls.Config{
+				RootCAs:          roots,
+				ServerName:       "localhost",
+				MinVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521},
+			})
+			if conn != nil {
+				Expect(conn.Close()).To(Succeed())
+			}
+			Expect(dialErr).To(MatchError(ContainSubstring("remote error: tls: handshake failure")))
+		}
+
 		wrapperWatchFile := "-watch-file=" + constants.PathTLS + "/tls.crt"
-		if nativeTLSReload {
+		if supportsOpenBao27TLS {
 			Expect(initialPod.Spec.Containers[0].Args).NotTo(ContainElement(wrapperWatchFile))
 		} else {
 			Expect(initialPod.Spec.Containers[0].Args).To(ContainElement(wrapperWatchFile))
@@ -355,7 +392,7 @@ var _ = Describe("Cluster TLS Lifecycle", Label("tls", "cluster", "lifecycle"), 
 			g.Expect(pod.UID).To(Equal(initialPodUID))
 			g.Expect(isPodReady(pod)).To(BeTrue())
 			g.Expect(openBaoRestartCount(pod)).To(Equal(initialRestartCount))
-			if !nativeTLSReload {
+			if !supportsOpenBao27TLS {
 				g.Expect(pod.Annotations).NotTo(BeNil())
 				g.Expect(pod.Annotations[tlsCertHashAnnotation]).NotTo(BeEmpty())
 				g.Expect(pod.Annotations[tlsCertHashAnnotation]).NotTo(Equal(initialCertHash))

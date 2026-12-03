@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"math/big"
@@ -52,4 +53,17 @@ func TestValidatePublicKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMLDSACertificateKeyPolicy(t *testing.T) {
+	for _, parameters := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		t.Run(parameters.String(), func(t *testing.T) {
+			key, err := mldsa.GenerateKey(parameters)
+			require.NoError(t, err)
+			require.NoError(t, validateTLSCertificateKey(key.Public()))
+			require.ErrorContains(t, ValidatePublicKey(key.Public()), "unsupported public key type")
+		})
+	}
+	require.ErrorContains(t, validateTLSCertificateKey((*mldsa.PublicKey)(nil)), "invalid ML-DSA public key")
+	require.ErrorContains(t, validateTLSCertificateKey(&mldsa.PublicKey{}), "invalid ML-DSA public key")
 }

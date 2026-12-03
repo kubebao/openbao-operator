@@ -1028,6 +1028,7 @@
       "reading the secret over TLS with explicit CA validation",
       "recording the initial certificate and pod reload state",
       "verifying the pod serves the initial certificate",
+      "verifying the pod rejects a classical-only TLS 1.3 client",
       "deleting the managed tls-server Secret as the operator controller",
       "verifying the OpenBao pod stays ready without being recreated while the secret is reissued",
       "triggering reconcile and waiting for the tls-server Secret to be reissued",
