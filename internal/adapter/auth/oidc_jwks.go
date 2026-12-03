@@ -37,7 +37,7 @@ type jwkKey struct {
 	X5c []string `json:"x5c,omitempty"`
 }
 
-// FetchJWKSKeys fetches and parses JWKS keys from the provided JWKS URI.
+// FetchJWKSKeys fetches the JWKS and returns its supported public keys as PEM.
 func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, jwksURL string) ([]string, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is required")
@@ -97,6 +97,20 @@ func pemPublicKeysFromJWKS(jwks jwksDocument) ([]string, error) {
 	seen := make(map[string]struct{}, len(jwks.Keys))
 
 	for _, key := range jwks.Keys {
+		switch key.Kty {
+		case "RSA", "EC":
+		case "OKP":
+			// Preserve support for certificate-backed Ed25519 keys.
+			if len(key.X5c) == 0 {
+				continue
+			}
+		case "":
+			return nil, fmt.Errorf("jwk is missing required kty")
+		default:
+			// RFC 7517 allows issuers to publish key types this client does not understand.
+			continue
+		}
+
 		pemKey, err := pemPublicKeyFromJWK(key)
 		if err != nil {
 			return nil, err
@@ -109,7 +123,7 @@ func pemPublicKeysFromJWKS(jwks jwksDocument) ([]string, error) {
 	}
 
 	if len(pemKeys) == 0 {
-		return nil, fmt.Errorf("no public keys found in jwks")
+		return nil, fmt.Errorf("no supported public keys found in jwks")
 	}
 	return pemKeys, nil
 }

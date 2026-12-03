@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -51,4 +52,81 @@ func TestJWKConversionPreservesLargeRSAPublicKey(t *testing.T) {
 	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 	require.NoError(t, err)
 	require.Equal(t, key, parsed)
+}
+
+func TestMixedJWKSKeyPolicy(t *testing.T) {
+	rawRSA := jwkKey{Kty: "RSA", N: validRSAN, E: validRSAE}
+	rawEC := jwkKey{Kty: "EC", Crv: "P-256", X: validECX, Y: validECY}
+	rsaPEM, err := pemPublicKeyFromJWK(rawRSA)
+	require.NoError(t, err)
+	ecPEM, err := pemPublicKeyFromJWK(rawEC)
+	require.NoError(t, err)
+	unknown := jwkKey{Kty: "AKP", X5c: []string{"unused-certificate"}}
+
+	for _, tt := range []struct {
+		name string
+		keys []jwkKey
+		want []string
+		err  string
+	}{
+		{
+			name: "supported keys alongside unknown keys",
+			keys: []jwkKey{unknown, rawRSA, {Kty: "OKP", Crv: "Ed25519"}, rawEC, rawRSA},
+			want: []string{rsaPEM, ecPEM},
+		},
+		{
+			name: "no supported keys",
+			keys: []jwkKey{unknown, {Kty: "OKP", Crv: "Ed25519"}},
+			err:  "no supported public keys",
+		},
+		{
+			name: "missing key type",
+			keys: []jwkKey{rawRSA, {}},
+			err:  "missing required kty",
+		},
+		{
+			name: "weak supported key",
+			keys: []jwkKey{unknown, rawRSA, {Kty: "RSA", N: "AQ", E: validRSAE}},
+			err:  "at least 2048 bits",
+		},
+		{
+			name: "malformed supported certificate",
+			keys: []jwkKey{rawRSA, {Kty: "OKP", X5c: []string{"invalid-base64"}}},
+			err:  "failed to decode jwk x5c certificate",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			keys, err := pemPublicKeysFromJWKS(jwksDocument{Keys: tt.keys})
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				require.Empty(t, keys)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, keys)
+		})
+	}
+}
+
+func TestMixedJWKSPreservesCertificateBackedEd25519(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, publicKey, privateKey)
+	require.NoError(t, err)
+	keys, err := pemPublicKeysFromJWKS(jwksDocument{Keys: []jwkKey{
+		{Kty: "AKP"},
+		{Kty: "OKP", Crv: "Ed25519", X5c: []string{base64.StdEncoding.EncodeToString(der)}},
+	}})
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	block, _ := pem.Decode([]byte(keys[0]))
+	require.NotNil(t, block)
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	require.NoError(t, err)
+	require.Equal(t, publicKey, parsed)
 }
