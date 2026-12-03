@@ -2,6 +2,19 @@
 
 Release notes are generated and maintained via **release-please** based on **Conventional Commits**.
 
+## [0.7.1](https://github.com/kubebao/openbao-operator/compare/0.7.0...0.7.1) (2026-12-03)
+
+
+### Features
+
+* **security:** support external ML-DSA TLS ([#1007](https://github.com/kubebao/openbao-operator/issues/1007)) ([ba75a7c](https://github.com/kubebao/openbao-operator/commit/ba75a7cc0c4586af0090d9d81d4353e279103194))
+
+
+### Bug Fixes
+
+* **auth:** accept mixed JWKS during signing key rollover ([#1006](https://github.com/kubebao/openbao-operator/issues/1006)) ([ba75a7c](https://github.com/kubebao/openbao-operator/commit/ba75a7cc0c4586af0090d9d81d4353e279103194))
+* **deps:** patch minimatch in 0.7 release tooling ([#1000](https://github.com/kubebao/openbao-operator/issues/1000)) ([9661625](https://github.com/kubebao/openbao-operator/commit/96616251169f8123b8054b8ffb4c83c05d5c6c83))
+
 ## [0.7.0](https://github.com/kubebao/openbao-operator/compare/0.6.3...0.7.0) (2026-11-22)
 
 ### ⚠ BREAKING CHANGES
