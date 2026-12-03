@@ -58,10 +58,12 @@ branch moves. Rerun failed jobs to retry a flaky lane; a rerun qualifies the sam
 branch is rejected, because the tag rebuild must reproduce the qualified tree.</div></div></aside><p>A rerun of failed jobs reuses the run&rsquo;s successful jobs and unexpired binary bundles. Candidate discovery accepts the
 run when its final qualification job succeeded and its approval step succeeded, on this or an earlier attempt of the
 same run at the same head. Rerunning the protected approval job requires another approval.</p><p>The gate runs its scripts from the default branch, not from the release PR or its base branch. A patch PR against
-<code>release-X.Y</code> is therefore checked by <code>main</code>&rsquo;s gate scripts.</p><h2 id=review-the-manager-image-cbom>Review the manager image CBOM</h2><p>The advisory <strong>Manager Image CBOM</strong> job inventories cryptographic material packaged as files in the candidate manager
-image, including the public CA trust bundle from the distroless base image. Download the <code>manager-cbom</code> artifact
-from the candidate run within 30 days. It contains one CycloneDX 1.7 Cryptography Bill of Materials (CBOM) for each
-Linux architecture. Each report identifies the candidate image index digest, build commit, and platform.</p><p>Use the <a href=/docs/security/cryptography/>cryptography policy</a> and
+<code>release-X.Y</code> is therefore checked by <code>main</code>&rsquo;s gate scripts.</p><h2 id=review-the-manager-image-cbom>Review the manager image CBOM</h2><p>Release packaging scans the digest-pinned manager image for cryptographic material stored in image files,
+including the public CA trust bundle from the distroless base image. It produces one CycloneDX 1.7 Cryptography
+Bill of Materials (CBOM) for each of <code>linux/amd64</code> and <code>linux/arm64</code>. Each report identifies the manager image
+index digest and its platform.</p><p>The <code>release-candidate</code> workflow artifact includes both reports. Published releases include them as GitHub
+Release assets alongside the SBOMs. Verify the files with the signed <code>checksums.txt</code>. Qualification checks
+the reports&rsquo; schema and byte reproducibility. The findings are advisory.</p><p>Use the <a href=/docs/security/cryptography/>cryptography policy</a> and
 <a href=/docs/configure/server/#require-post-quantum-tls-key-exchange>listener configuration</a> for
 algorithms used by operator code and OpenBao listeners. Those include generated ECDSA P-256 keys, certificate
 validation, and configurable hybrid TLS key exchange. Actual negotiated groups and external trust chains require
