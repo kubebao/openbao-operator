@@ -96,15 +96,17 @@ For a planned rotation on a mount that uses `jwt_validation_pubkeys`:
 1. Retain an administrator session independent of the JWT issuer. Obtain the current and replacement public keys
    from the trusted issuer.
 2. Update `auth/jwt-operator/config` with both public keys before switching the signer. Preserve the existing
-   issuer, allowed signing algorithms, and role restrictions.
+   issuer and role restrictions. If the mount uses `jwt_supported_algs` and the signing algorithm changes,
+   include both the old and replacement algorithms during the overlap.
 3. Switch the signer. Verify a fresh controller login and fresh logins for the backup, restore, and upgrade
    roles you use.
 4. Once JWTs from the old signer have expired, including any expiration leeway, remove the retired public key.
-   Verify that a fresh login accepts a token from the replacement key. In a rehearsal, use a still-valid test JWT
-   from the retired key to verify that a fresh login rejects it.
+   Remove its algorithm from `jwt_supported_algs` if no other signer on the mount uses it. Verify that a fresh
+   login accepts a token from the replacement key. In a rehearsal, use a still-valid test JWT from the retired
+   key to verify that a fresh login rejects it.
 
 If the signing key is compromised, remove it without waiting for JWTs to expire. Revoke any affected OpenBao
 tokens issued by earlier logins.
 
-If you restore a snapshot taken before the rotation, check the restored key list. Reapply the current keys
-through the administrator session and verify controller access before releasing the restore hold.
+If you restore a snapshot taken before the rotation, check the restored keys and allowed algorithms. Reapply the
+current settings through the administrator session and verify controller access before releasing the restore hold.
