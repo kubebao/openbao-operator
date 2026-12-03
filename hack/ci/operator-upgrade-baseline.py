@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Refresh reviewed upgrade pins or check them against published release metadata."""
+"""Verify published upgrade pins and download the checksum-pinned migration CLI."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -61,7 +64,51 @@ def release_pins(index, version):
         if image["oci_subject"] != subject:
             raise ValueError(f"baseline {name} subject does not match its digest")
         pins[f"OPERATOR_UPGRADE_BASELINE_{field}_IMAGE"] = subject
+    if tuple(map(int, version.split("."))) >= (0, 7, 0):
+        files = index.get("release_artifacts", {}).get("files", [])
+        for target in ["darwin-arm64", "linux-amd64", "linux-arm64"]:
+            matches = [item for item in files if item["path"] == f"dist/api-migration-{target}"]
+            if len(matches) != 1:
+                raise ValueError(f"missing published migration binary checksum for {target}")
+            item = matches[0]
+            digest = item["sha256"]
+            if (not re.fullmatch(r"[0-9a-f]{64}", digest) or
+                    not item["included_in_checksums_txt"] or item["checksums_txt_sha256"] != digest):
+                raise ValueError(f"published migration binary checksum disagrees for {target}")
+            pins[f"OPERATOR_UPGRADE_MIGRATION_CLI_{target.upper().replace('-', '_')}_SHA256"] = digest
     return pins
+
+
+def download_migration_cli(pins, destination):
+    """Fetch only the reviewed published binary; never execute unverified bytes."""
+    system = platform.system().lower()
+    machine = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    key = f"OPERATOR_UPGRADE_MIGRATION_CLI_{system.upper()}_{(machine or '').upper()}_SHA256"
+    expected = pins.get(key, "")
+    version = pins["OPERATOR_UPGRADE_BASELINE"]
+    if not STABLE.fullmatch(version) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("no reviewed published migration binary checksum for this platform")
+    url = f"https://github.com/kubebao/openbao-operator/releases/download/{version}/api-migration-{system}-{machine}"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+            temporary = Path(output.name)
+            subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                            "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
+                            "--connect-timeout", "10", "--max-time", "120", url],
+                           stdout=output, check=True)
+        digest = hashlib.sha256()
+        with temporary.open("rb") as downloaded:
+            while chunk := downloaded.read(1024 * 1024):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("published migration binary checksum mismatch")
+        temporary.chmod(0o700)
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def read_pins(path):
@@ -70,13 +117,19 @@ def read_pins(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["check", "refresh"])
+    parser.add_argument("operation", choices=["check", "refresh", "migration-cli"])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "kubebao/openbao-operator"))
     parser.add_argument("--target", default=os.environ.get("OPERATOR_UPGRADE_E2E_TARGET_RELEASE"))
     parser.add_argument("--version", help="Published stable baseline to pin with refresh")
+    parser.add_argument("--output", type=Path, help="Verified migration binary destination")
     args = parser.parse_args()
     path = ROOT / "test/fixtures/operator-upgrade/versions.env"
     current = read_pins(path)
+    if args.operation == "migration-cli":
+        if not args.output:
+            raise ValueError("migration-cli requires --output")
+        download_migration_cli(current, args.output)
+        return
     if args.operation == "check":
         target = (args.target or current.get("OPERATOR_UPGRADE_TARGET_RELEASE") or
                   json.loads((ROOT / ".release-please-manifest.json").read_text())["."])
@@ -117,5 +170,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

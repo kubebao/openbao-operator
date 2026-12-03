@@ -10,7 +10,7 @@ spec:
   profile: Hardened
   initContainer:
     enabled: true
-    image: "ghcr.io/kubebao/openbao-init@sha256:d58b50f976dcc175e705382b3bc21723430eed16d2ae64e8060833d8d6458ce0"
+    image: "ghcr.io/kubebao/openbao-init@sha256:cef35425e12aef5054a7a8cf99a2f47f978f5c640479486de65e6f1f56004030"
   selfInit:
     enabled: true
     oidc:
