@@ -34,6 +34,7 @@ Complete those tasks in order for a new production cluster.
 | [Use Gateway API](gateway/) | Attach a compatible listener with passthrough or verified backend TLS. |
 | [Configure network policy](network/) | Allow DNS, Kubernetes API, edge, monitoring, and external dependency traffic. |
 | [Monitor OpenBao](monitor/) | Scrape operator and workload signals with explicit credentials, trust, and reachability. |
+| [Add Argo CD health checks](argocd-health/) | Let sync waves and `argocd app wait --health` wait for a ready cluster and surface failed restores. |
 
 Treat these as one boundary: a route without NetworkPolicy reachability is unusable, and a monitoring resource without
 certificate trust or credentials is not an operational signal.
