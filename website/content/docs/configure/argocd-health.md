@@ -11,6 +11,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/versioning.go
+  - internal/service/restore/acknowledgement.go
 ---
 
 Add the operator's Lua health checks to Argo CD so that an Application reports an `OpenBaoCluster` as Healthy only after
@@ -201,29 +202,65 @@ Healthy, and the health message adds the warning after the `Available` message. 
 | `Failed` | `Degraded` |
 | `Unknown` | `Degraded` |
 
-The health message is `status.message`. `Unknown` means the operator submitted the snapshot but cannot confirm that
-OpenBao applied it, and it does not retry. Follow
-[Recover an uncertain restore](../../operate/restore/recover-uncertain/) before you acknowledge the restore. For the
-restore conditions, see [OpenBaoRestore status](../../reference/status-and-events/#openbaorestore-status).
+The health message is `status.message`. `Unknown` means the operator cannot confirm whether it submitted the
+snapshot, or cannot confirm that OpenBao applied a submitted snapshot, and it does not retry. On an existing cluster,
+the operator can confirm only that OpenBao accepted the snapshot, so a restore into an existing cluster that submits its
+snapshot ends `Unknown`. Follow [Recover an uncertain restore](../../operate/restore/recover-uncertain/) before you
+acknowledge the restore.
+
+Acknowledging the restore does not change its phase. An existing-cluster restore stays `Unknown` after `Resume`, so
+Argo CD still reports it Degraded after management resumes, and `Abandon` also leaves it `Unknown`. To see whether
+recovery was released, read `status.message` and the `RecoveryReleased` condition, which is `True` with reason
+`Resumed` or `Abandoned` once management is handed back; see
+[Monitor recovery](../../operate/restore/recover-uncertain/#monitor-recovery). For the other restore conditions, see
+[OpenBaoRestore status](../../reference/status-and-events/#openbaorestore-status).
 
 ## Wait for OpenBao before dependent resources
 
-Argo CD applies a sync wave only after every resource in the earlier waves is Healthy. Put the `OpenBaoCluster` in an
-earlier wave than the resources that need a serving OpenBao, such as External Secrets stores. Add this annotation
-fragment to the `OpenBaoCluster` metadata, and leave the dependent resources in the default wave `0` or later:
+Argo CD applies a sync wave only after every resource in the earlier waves is Healthy. When one Application manages
+OpenBao and the resources that use it, put the `OpenBaoCluster` in a wave after its prerequisites and before the
+resources that need a serving OpenBao:
 
-```yaml
-metadata:
-  annotations:
-    argocd.argoproj.io/sync-wave: "-1"
-```
+| Wave | Resources |
+| --- | --- |
+| `0` | Prerequisites: the operator's CRDs, the operator, and tenant prerequisites such as the `OpenBaoTenant`. |
+| `1` | The `OpenBaoCluster`. |
+| `2` | Resources that need a serving OpenBao, such as External Secrets stores. |
 
-In a pipeline, wait until the Application is Healthy before later steps run. Replace `<application>` with the
-Application name and `<seconds>` with the longest time a sync can take:
+The cluster cannot become Healthy until its CRD exists and the operator runs, so a cluster in an earlier wave than its
+prerequisites stalls the first sync. Resources without the annotation are in wave `0`. For the tenant, see
+[Apply tenant and cluster together](../../get-started/onboard-namespace/#apply-tenant-and-cluster-together).
+
+1. Add this annotation fragment to the `OpenBaoCluster` metadata:
+
+   ```yaml
+   metadata:
+     annotations:
+       argocd.argoproj.io/sync-wave: "1"
+   ```
+
+2. Add this annotation fragment to the metadata of each resource that needs a serving OpenBao:
+
+   ```yaml
+   metadata:
+     annotations:
+       argocd.argoproj.io/sync-wave: "2"
+   ```
+
+In a pipeline, sync the revision the pipeline pushed, then wait until the Application is both synced and Healthy
+before later steps run. Replace `<application>` with the Application name, `<revision>` with the Git revision to
+deploy, such as a commit SHA, and `<seconds>` with the longest time a sync can take:
 
 ```bash
-argocd app wait <application> --health --timeout <seconds>
+argocd app sync <application> --revision <revision>
+argocd app wait <application> --sync --health --timeout <seconds>
 ```
 
-The command exits with an error if the Application is not Healthy before the timeout. A dependent resource that needs
-more than ready replicas, such as a configured auth method or policy, needs its own readiness check.
+`--health` alone is not enough: until Argo CD applies the new revision, the Application can still report Healthy for
+the previous deployment, so the wait returns before the change lands. `--sync` also waits until the live resources
+match the revision. For an Application with automated sync, omit `--revision`: Argo CD refuses a revision other than
+the Application's target revision while automated sync is enabled.
+
+`argocd app wait` exits with an error if the Application is not synced and Healthy before the timeout. A dependent
+resource that needs more than ready replicas, such as a configured auth method or policy, needs its own readiness
+check.
