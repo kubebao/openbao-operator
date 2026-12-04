@@ -24,9 +24,33 @@ tests:
     message: Cluster phase is Upgrading
   inputPath: testdata/progressing_upgrading.yaml
 - healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3; current version is 2.7.2
+  inputPath: testdata/progressing_upgradeRequested.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3; current version is 2.7.2
+  inputPath: testdata/progressing_upgradeRequestedWhileBackingUp.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.2
+  inputPath: testdata/progressing_currentVersionMissing.yaml
+- healthStatus:
+    status: Suspended
+    message: Reconciliation is paused; availability is not being evaluated
+  inputPath: testdata/suspended_paused.yaml
+- healthStatus:
+    status: Suspended
+    message: Reconciliation is paused; availability is not being evaluated
+  inputPath: testdata/suspended_pausedAfterFailedUpgrade.yaml
+- healthStatus:
     status: Healthy
     message: All 3 replicas are ready
   inputPath: testdata/healthy_running.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_vPrefixedVersion.yaml
 - healthStatus:
     status: Healthy
     message: All 3 replicas are ready

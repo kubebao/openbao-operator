@@ -18,6 +18,17 @@ for _, condition in ipairs(obj.status.conditions or {}) do
   conditions[condition.type] = condition
 end
 
+local available = conditions.Available
+local availableCurrent = available ~= nil and
+  (available.observedGeneration == nil or available.observedGeneration == generation)
+
+-- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
+if availableCurrent and available.status == "Unknown" and available.reason == "Paused" then
+  hs.status = "Suspended"
+  hs.message = available.message or "Reconciliation is paused"
+  return hs
+end
+
 -- Degraded reasons that only warn: a cluster that is otherwise ready stays Healthy.
 local warningReasons = { RootTokenStored = true }
 local degraded = conditions.Degraded
@@ -37,11 +48,16 @@ if obj.status.phase == "Failed" then
   return hs
 end
 
+-- spec.version can start with "v"; the version read from the pods does not.
+local desiredVersion = obj.spec.version
+local currentVersion = obj.status.currentVersion
+local versionReached = currentVersion ~= nil and (currentVersion == desiredVersion or
+  "v" .. currentVersion == desiredVersion or currentVersion == "v" .. desiredVersion)
+
 local readyPhases = { Running = true, BackingUp = true }
-local available = conditions.Available
-local availableNow = available ~= nil and available.status == "True" and
-  (available.observedGeneration == nil or available.observedGeneration == generation)
-if availableNow and readyPhases[obj.status.phase] then
+local availableNow = availableCurrent and available.status == "True"
+local ready = availableNow and readyPhases[obj.status.phase]
+if ready and versionReached then
   hs.status = "Healthy"
   hs.message = available.message or "Available"
   if warning ~= nil then
@@ -51,7 +67,13 @@ if availableNow and readyPhases[obj.status.phase] then
 end
 
 hs.status = "Progressing"
-if available ~= nil and available.status ~= "True" then
+if ready then
+  -- The old voters stay ready until the upgrade starts, so readiness alone does not mean the new version runs.
+  hs.message = "Waiting for the cluster to report version " .. desiredVersion
+  if currentVersion ~= nil then
+    hs.message = hs.message .. "; current version is " .. currentVersion
+  end
+elseif available ~= nil and available.status ~= "True" then
   hs.message = available.message
 elseif available ~= nil and not availableNow then
   hs.message = "Waiting for the operator to observe the latest spec"

@@ -9,13 +9,15 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaorestore_types.go
   - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
+  - internal/app/openbaocluster/statusops/versioning.go
 ---
 
-Add the operator's Lua health checks to Argo CD so that an Application reports an `OpenBaoCluster` as Healthy only
-after the operator has observed its latest spec and every voter replica is ready, and reports a failed or uncertain
-`OpenBaoRestore` as Degraded. Argo CD has no built-in health check for the `kubebao.org` kinds, so without these checks
-an Application's health says nothing about OpenBao. With them, sync waves and `argocd app wait --health` can wait for
-the cluster before they apply resources that depend on it.
+Add the operator's Lua health checks to Argo CD so that an Application reports an `OpenBaoCluster` as Healthy only after
+the operator has observed its latest spec, every voter replica is ready, and the cluster runs `spec.version`, and
+reports a failed or uncertain `OpenBaoRestore` as Degraded. Argo CD has no built-in health check for the `kubebao.org`
+kinds, so without these checks an Application's health says nothing about OpenBao. With them, sync waves and
+`argocd app wait --health` can wait for the cluster before they apply resources that depend on it.
 
 The scripts live in the repository under `config/argocd/kubebao.org/`, in the layout Argo CD uses for its built-in
 checks, with a test fixture for each health state.
@@ -51,6 +53,17 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
          conditions[condition.type] = condition
        end
 
+       local available = conditions.Available
+       local availableCurrent = available ~= nil and
+         (available.observedGeneration == nil or available.observedGeneration == generation)
+
+       -- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
+       if availableCurrent and available.status == "Unknown" and available.reason == "Paused" then
+         hs.status = "Suspended"
+         hs.message = available.message or "Reconciliation is paused"
+         return hs
+       end
+
        -- Degraded reasons that only warn: a cluster that is otherwise ready stays Healthy.
        local warningReasons = { RootTokenStored = true }
        local degraded = conditions.Degraded
@@ -70,11 +83,16 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
          return hs
        end
 
+       -- spec.version can start with "v"; the version read from the pods does not.
+       local desiredVersion = obj.spec.version
+       local currentVersion = obj.status.currentVersion
+       local versionReached = currentVersion ~= nil and (currentVersion == desiredVersion or
+         "v" .. currentVersion == desiredVersion or currentVersion == "v" .. desiredVersion)
+
        local readyPhases = { Running = true, BackingUp = true }
-       local available = conditions.Available
-       local availableNow = available ~= nil and available.status == "True" and
-         (available.observedGeneration == nil or available.observedGeneration == generation)
-       if availableNow and readyPhases[obj.status.phase] then
+       local availableNow = availableCurrent and available.status == "True"
+       local ready = availableNow and readyPhases[obj.status.phase]
+       if ready and versionReached then
          hs.status = "Healthy"
          hs.message = available.message or "Available"
          if warning ~= nil then
@@ -84,7 +102,13 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
        end
 
        hs.status = "Progressing"
-       if available ~= nil and available.status ~= "True" then
+       if ready then
+         -- The old voters stay ready until the upgrade starts, so readiness alone does not mean the new version runs.
+         hs.message = "Waiting for the cluster to report version " .. desiredVersion
+         if currentVersion ~= nil then
+           hs.message = hs.message .. "; current version is " .. currentVersion
+         end
+       elseif available ~= nil and available.status ~= "True" then
          hs.message = available.message
        elseif available ~= nil and not availableNow then
          hs.message = "Waiting for the operator to observe the latest spec"
@@ -130,17 +154,33 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
 
 ## OpenBaoCluster health
 
+The check reports the health of the first row that matches:
+
 | Health | When |
 | --- | --- |
-| `Progressing` | The operator has not reported status, `status.observedGeneration` is older than `metadata.generation`, or the cluster is neither Healthy nor Degraded, such as during the `Initializing` and `Upgrading` phases. |
+| `Progressing` | The operator has not reported status, or `status.observedGeneration` is older than `metadata.generation`. |
+| `Suspended` | The `Available` condition is `Unknown` with reason `Paused` for the current generation. |
 | `Degraded` | The `Degraded` condition is `True` with any reason except `RootTokenStored`, or `status.phase` is `Failed`. |
-| `Healthy` | The `Available` condition is `True` for the current generation, and `status.phase` is `Running` or `BackingUp`. |
+| `Healthy` | The `Available` condition is `True` for the current generation, `status.phase` is `Running` or `BackingUp`, and `status.currentVersion` equals `spec.version`. |
+| `Progressing` | Any other state, such as the `Initializing` and `Upgrading` phases. |
 
-The check compares generations first, so after you change the spec, the cluster reports Progressing until the operator
-observes the change, even if the previous status was Degraded. The health message is the `Degraded` condition's
-message when the cluster is Degraded, and otherwise the `Available` condition's message or the phase.
+Because generations come first, after you change the spec the cluster reports Progressing until the operator observes
+the change, even if the previous status was Degraded. The health message is the `Degraded` condition's message when
+the cluster is Degraded, and otherwise the `Available` condition's message, the version the check waits for, or the
+phase.
 
-Healthy means what the `Available` condition means: every voter replica in `spec.replicas` is Ready.
+The operator sets `Available` to `Unknown` with reason `Paused` while `spec.paused` is `true`, because it does not
+evaluate availability during a pause. A paused cluster keeps its last phase, so a cluster paused after a failed upgrade
+reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a sync does not move past the wave that
+contains a paused cluster, and `argocd app wait --health` keeps waiting.
+
+Healthy means that every voter replica in `spec.replicas` is Ready, as the `Available` condition reports, and that the
+operator has recorded `spec.version` in `status.currentVersion`. A leading `v` on either version does not matter.
+After you change `spec.version`, the existing voters stay ready until the upgrade starts, so `Available` alone would
+let a later sync wave start before the upgrade. The cluster reports Progressing until the operator records the new
+version, and Degraded if the upgrade fails. This is the end state that
+[Verify the result](../../operate/upgrades/#verify-the-result) describes for an upgrade.
+
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
 the other conditions the operator reports, see
