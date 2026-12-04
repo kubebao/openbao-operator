@@ -11,10 +11,13 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const (
-	healthPage      = "../../../website/content/docs/configure/argocd-health.md"
-	healthKeyPrefix = "resource.customizations.health."
-)
+const healthKeyPrefix = "resource.customizations.health."
+
+// healthPages are the documentation lines that publish the health checks: next, then each stable line with a copy.
+var healthPages = []string{
+	"../../../website/content/docs/configure/argocd-health.md",
+	"../../../website/snapshots/0.7.x/docs/configure/argocd-health.md",
+}
 
 func TestDocsMatchHealthChecks(t *testing.T) {
 	scripts := map[string]string{}
@@ -24,25 +27,31 @@ func TestDocsMatchHealthChecks(t *testing.T) {
 		group, kind := filepath.Split(kindDir)
 		scripts[healthKeyPrefix+strings.TrimSuffix(group, "/")+"_"+kind] = script
 	}
-	documented := documentedHealthChecks(t)
-	require.ElementsMatch(t, slices.Collect(maps.Keys(scripts)), slices.Collect(maps.Keys(documented)),
-		"%s must document one argocd-cm key per health.lua", healthPage)
-	for key, script := range scripts {
-		t.Run(key, func(t *testing.T) {
-			require.Equal(t, strings.TrimSuffix(string(readFile(t, script)), "\n"),
-				strings.TrimSuffix(documented[key], "\n"),
-				"copy %s into the %s block of %s", script, key, healthPage)
+	for _, page := range healthPages {
+		name, err := filepath.Rel("../../../website", page)
+		require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			documented := documentedHealthChecks(t, page)
+			require.ElementsMatch(t, slices.Collect(maps.Keys(scripts)), slices.Collect(maps.Keys(documented)),
+				"%s must document one argocd-cm key per health.lua", page)
+			for key, script := range scripts {
+				t.Run(key, func(t *testing.T) {
+					require.Equal(t, strings.TrimSuffix(string(readFile(t, script)), "\n"),
+						strings.TrimSuffix(documented[key], "\n"),
+						"copy %s into the %s block of %s", script, key, page)
+				})
+			}
 		})
 	}
 }
 
-// documentedHealthChecks parses the page's yaml blocks that hold health customizations as Argo CD would read them
+// documentedHealthChecks parses page's yaml blocks that hold health customizations as Argo CD would read them
 // from argocd-cm. Each block loses its fence's indentation first, as Markdown renders it.
-func documentedHealthChecks(t *testing.T) map[string]string {
+func documentedHealthChecks(t *testing.T, page string) map[string]string {
 	t.Helper()
 	checks := map[string]string{}
 	inBlock, fence, block := false, "", []string{}
-	for _, line := range strings.Split(string(readFile(t, healthPage)), "\n") {
+	for _, line := range strings.Split(string(readFile(t, page)), "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case !inBlock && trimmed == "```yaml":
@@ -62,6 +71,6 @@ func documentedHealthChecks(t *testing.T) map[string]string {
 			block = append(block, strings.TrimPrefix(line, fence))
 		}
 	}
-	require.NotEmpty(t, checks, "%s has no %s keys in a yaml block", healthPage, healthKeyPrefix)
+	require.NotEmpty(t, checks, "%s has no %s keys in a yaml block", page, healthKeyPrefix)
 	return checks
 }
