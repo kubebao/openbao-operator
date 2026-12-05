@@ -12,6 +12,8 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/service/restore/acknowledgement.go
+  - internal/service/restore/target.go
+  - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
 Add the operator's Lua health checks to Argo CD so that an Application reports an `OpenBaoCluster` as Healthy only after
@@ -182,6 +184,12 @@ let a later sync wave start before the upgrade. The cluster reports Progressing 
 version, and Degraded if the upgrade fails. This is the end state that
 [Verify the result](../../operate/upgrades/#verify-the-result) describes for an upgrade.
 
+Build metadata, such as `+build.1`, must match too. OpenBao writes its version to the `openbao-version` Pod label with
+`+` replaced by `-`, because label values cannot contain `+`, so a new cluster with `spec.version: 2.7.3+build.1` first
+reports `2.7.3-build.1`. The check does not treat the two as equal, because `2.7.3-build.1` is also a valid prerelease
+version. The operator compares the exact strings as well: it treats the cluster as needing an upgrade, and records
+`spec.version` exactly when that upgrade completes. The cluster reports Progressing until then.
+
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
 the other conditions the operator reports, see
@@ -208,8 +216,9 @@ the operator can confirm only that OpenBao accepted the snapshot, so a restore i
 snapshot ends `Unknown`. Follow [Recover an uncertain restore](../../operate/restore/recover-uncertain/) before you
 acknowledge the restore.
 
-Acknowledging the restore does not change its phase. An existing-cluster restore stays `Unknown` after `Resume`, so
-Argo CD still reports it Degraded after management resumes, and `Abandon` also leaves it `Unknown`. To see whether
+A restore into an existing cluster stays `Unknown` after `Resume` or `Abandon`, so Argo CD still reports it Degraded
+after management resumes. A retained fresh target whose snapshot application the operator confirmed becomes `Completed`
+after `Resume`, and Argo CD then reports it Healthy. To see whether
 recovery was released, read `status.message` and the `RecoveryReleased` condition, which is `True` with reason
 `Resumed` or `Abandoned` once management is handed back; see
 [Monitor recovery](../../operate/restore/recover-uncertain/#monitor-recovery). For the other restore conditions, see
@@ -249,10 +258,10 @@ prerequisites stalls the first sync. Resources without the annotation are in wav
 
 In a pipeline, sync the revision the pipeline pushed, then wait until the Application is both synced and Healthy
 before later steps run. Replace `<application>` with the Application name, `<revision>` with the Git revision to
-deploy, such as a commit SHA, and `<seconds>` with the longest time a sync can take:
+deploy, such as a commit SHA, and `<seconds>` with the longest time each command can wait:
 
 ```bash
-argocd app sync <application> --revision <revision>
+argocd app sync <application> --revision <revision> --timeout <seconds>
 argocd app wait <application> --sync --health --timeout <seconds>
 ```
 
