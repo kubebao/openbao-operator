@@ -187,10 +187,10 @@ version, and Degraded if the upgrade fails. This is the end state that
 Build metadata, such as `+build.1`, must match too. OpenBao writes its version to the `openbao-version` Pod label with
 `+` replaced by `-`, because label values cannot contain `+`, so a cluster with `spec.version: 2.7.3+build.1` reports
 `2.7.3-build.1`. The check does not treat the two as equal, because `2.7.3-build.1` is also a valid prerelease version.
-Because the 0.7 operator takes the version from the label, a cluster whose `spec.version` has build metadata stays
+Operator 0.7.0 takes the version from the label, so with 0.7.0 a cluster whose `spec.version` has build metadata stays
 Progressing.
 
-After a rolling upgrade, the 0.7 operator records the new version only when OpenBao reports it in the Pods'
+After a rolling upgrade, operator 0.7.0 records the new version only when OpenBao reports it in the Pods'
 `openbao-version` labels, so the cluster can stay Progressing for a short time until the Pods report the new version.
 
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
