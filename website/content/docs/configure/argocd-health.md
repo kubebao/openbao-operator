@@ -187,8 +187,11 @@ version, and Degraded if the upgrade fails. This is the end state that
 Build metadata, such as `+build.1`, must match too. OpenBao writes its version to the `openbao-version` Pod label with
 `+` replaced by `-`, because label values cannot contain `+`, so a new cluster with `spec.version: 2.7.3+build.1` first
 reports `2.7.3-build.1`. The check does not treat the two as equal, because `2.7.3-build.1` is also a valid prerelease
-version. The operator compares the exact strings as well: it treats the cluster as needing an upgrade, and records
-`spec.version` exactly when that upgrade completes. The cluster reports Progressing until then.
+version. The operator compares the exact strings as well and treats the cluster as needing an upgrade. With the
+`RollingUpdate` strategy, the operator records `spec.version` exactly when that upgrade completes, and the cluster
+reports Progressing until then. With the `BlueGreen` strategy, the operator records the new version only when the Pod
+label matches `spec.version`, which a version with build metadata never does, so the cluster stays Progressing after
+the blue/green upgrade reaches `Idle`.
 
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
