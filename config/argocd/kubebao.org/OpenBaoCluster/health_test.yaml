@@ -1,0 +1,91 @@
+tests:
+- healthStatus:
+    status: Progressing
+    message: Waiting for the operator to report status
+  inputPath: testdata/progressing_noStatus.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the operator to observe the latest spec
+  inputPath: testdata/progressing_staleGeneration.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the operator to observe the latest spec
+  inputPath: testdata/progressing_staleGenerationDegraded.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the operator to observe the latest spec
+  inputPath: testdata/progressing_staleAvailable.yaml
+- healthStatus:
+    status: Progressing
+    message: No replicas are ready yet
+  inputPath: testdata/progressing_initializing.yaml
+- healthStatus:
+    status: Progressing
+    message: Cluster phase is Upgrading
+  inputPath: testdata/progressing_upgrading.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3; current version is 2.7.2
+  inputPath: testdata/progressing_upgradeRequested.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3; current version is 2.7.2
+  inputPath: testdata/progressing_upgradeRequestedWhileBackingUp.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.2
+  inputPath: testdata/progressing_currentVersionMissing.yaml
+- healthStatus:
+    status: Suspended
+    message: Reconciliation is paused; availability is not being evaluated
+  inputPath: testdata/suspended_paused.yaml
+- healthStatus:
+    status: Suspended
+    message: Reconciliation is paused; availability is not being evaluated
+  inputPath: testdata/suspended_pausedAfterFailedUpgrade.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_running.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_vPrefixedVersion.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_buildMetadata.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3+build.1; current version is 2.7.3-build.1
+  inputPath: testdata/progressing_buildMetadataFromLabel.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_backingUp.yaml
+- healthStatus:
+    status: Healthy
+    message: 'All 3 replicas are ready. Warning: SelfInit is disabled. The operator is storing the root token in a
+      Secret, which violates Zero Trust principles. Anyone with Secret read access in this namespace can access the
+      root token. Strongly consider enabling SelfInit (spec.selfInit.enabled=true) for production deployments.'
+  inputPath: testdata/healthy_rootTokenStored.yaml
+- healthStatus:
+    status: Healthy
+    message: 'Available. Warning: SelfInit is disabled. The operator is storing the root token in a Secret, which
+      violates Zero Trust principles. Anyone with Secret read access in this namespace can access the root token.
+      Strongly consider enabling SelfInit (spec.selfInit.enabled=true) for production deployments.'
+  inputPath: testdata/healthy_rootTokenStoredNoAvailableMessage.yaml
+- healthStatus:
+    status: Degraded
+    message: 'cannot reconcile operational policies; verify approval, JWT role, and auth method: policy
+      openbao-operator-backup: write: permission denied'
+  inputPath: testdata/degraded_policyReconciliationFailed.yaml
+- healthStatus:
+    status: Degraded
+    message: 'Rolling upgrade from 2.6.5 to 2.7.2 is paused. pod openbao-2 did not become ready after the update.
+      Next step: set spec.upgrade.requests.retry to a new non-empty value on this OpenBaoCluster to retry.'
+  inputPath: testdata/degraded_upgradeFailed.yaml
+- healthStatus:
+    status: Degraded
+    message: Cluster phase is Failed
+  inputPath: testdata/degraded_failedPhase.yaml

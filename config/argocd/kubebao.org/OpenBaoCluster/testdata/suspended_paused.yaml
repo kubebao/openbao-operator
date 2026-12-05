@@ -1,0 +1,38 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 3
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  paused: true
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 3
+  phase: Running
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  conditions:
+  - type: Available
+    status: "Unknown"
+    observedGeneration: 3
+    lastTransitionTime: "2026-12-01T09:00:00Z"
+    reason: Paused
+    message: Reconciliation is paused; availability is not being evaluated
+  - type: Degraded
+    status: "False"
+    observedGeneration: 3
+    lastTransitionTime: "2026-12-01T09:00:00Z"
+    reason: Paused
+    message: Cluster is paused; no new degradation has been evaluated
+  - type: TLSReady
+    status: "Unknown"
+    observedGeneration: 3
+    lastTransitionTime: "2026-12-01T09:00:00Z"
+    reason: Paused
+    message: TLS readiness is not being evaluated while reconciliation is paused

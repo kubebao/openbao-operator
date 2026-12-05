@@ -25,7 +25,9 @@ Argo CD creates no Helm release storage, so omit `release` from the migration co
    Determine whether an Application contains both operator and OpenBao resources.
 4. Prepare an inactive destination Git diff: chart and image/helper pins, converted OpenBao API versions, and
    custom RBAC/client changes. Check AppProject resource allow-lists, `ignoreDifferences`, health customizations
-   such as `openbao.org_OpenBaoCluster`, and scripts. An AppProject restricted to `openbao.org` refuses the new group.
+   such as `openbao.org_OpenBaoCluster`, and scripts. The destination health keys use `kubebao.org`; see
+   [Add Argo CD health checks](../../../configure/argocd-health/). An AppProject restricted to `openbao.org`
+   refuses the new group.
    Do not let Argo CD apply that destination during migration.
 
 ## Set the wait timeout
@@ -177,7 +179,8 @@ finalizers. After that point, resume `commit` if it stops.
    ./api-migration convert --write <files>
    ```
 
-   Review the diff, AppProject permissions, custom RBAC, health/ignore rules, and scripts. Documented labels,
+   Review the diff, AppProject permissions, custom RBAC, health/ignore rules, and scripts. For the health rules, see
+   [Add Argo CD health checks](../../../configure/argocd-health/). Documented labels,
    annotations, and finalizers retain their `openbao.org/` prefixes. Restore cleared Cluster-level backup pins
    with destination-compatible images before resuming those Clusters.
 4. Publish a staged Git revision that keeps child automatic sync disabled and ApplicationSet protection effective.
