@@ -54,6 +54,14 @@ tests:
 - healthStatus:
     status: Healthy
     message: All 3 replicas are ready
+  inputPath: testdata/healthy_buildMetadata.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for the cluster to report version 2.7.3+build.1; current version is 2.7.3-build.1
+  inputPath: testdata/progressing_buildMetadataFromLabel.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
   inputPath: testdata/healthy_backingUp.yaml
 - healthStatus:
     status: Healthy
