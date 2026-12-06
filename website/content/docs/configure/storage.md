@@ -178,8 +178,7 @@ spec:
         filePath: /openbao/audit/audit.jsonl
 {{< /command >}}
 
-Managed mode creates one dedicated, sensitive-labeled `ReadWriteMany` PVC. Size it for collector lag and replay, then
-ship records to an external log system or immutable archive for retention and search.
+Managed mode creates one dedicated, sensitive-labeled `ReadWriteMany` PVC.
 
 ### Mount a platform-owned audit PVC
 
@@ -194,9 +193,6 @@ spec:
 The claim must exist in the same namespace, be `Bound`, and include `ReadWriteMany`. The applying user needs delegated
 `use` permission on the PVC. `size` and `storageClassName` are valid only in `ManagedPVC` mode.
 
-Each OpenBao Pod writes through the same mount path but uses its own pod-name subdirectory on the shared claim. A
-collector can mount the claim read-only and read those per-Pod files.
-
 On standard Kubernetes, generated Pods default to UID `100`, GID `1000`, and `fsGroup: 1000`. OpenShift leaves those
 IDs unset for Security Context Constraints, and `spec.securityContext` can override them. Verify writable ownership
 against the rendered Pod security context and the CSI driver's `fsGroup` behavior.
@@ -205,6 +201,20 @@ against the rendered Pod security context and the CSI driver's `fsGroup` behavio
 Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStorageReady=False` reports
 `AuditFileStorageStatefulSetRecreateRequired`, recreate or replace the StatefulSet through a controlled maintenance
 workflow while preserving every data PVC.
+{{< /callout >}}
+
+### Plan audit file capacity
+
+Each OpenBao Pod writes through the same mount path to its own pod-name subdirectory on the shared claim. A read-only
+collector can read those files and ship records to an external log system or immutable archive for retention.
+Shipping records does not free space on the claim. The operator does not rotate or remove individual audit files.
+Manage rotation and removal separately from shipping.
+
+{{< callout type="warning" title="A full audit PVC can block requests" >}}
+If the claim fills and no configured audit device can record an audited request, OpenBao cannot complete that
+request. Monitor free space on the claim and alert before it fills. Size the claim for the combined audit write rate
+across all Pods and the time files stay on the claim. Allow enough space for collector lag and replay.
+See [Blocked audit devices](https://openbao.org/docs/audit/#blocked-audit-devices).
 {{< /callout >}}
 
 ## Verify storage
