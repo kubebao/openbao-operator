@@ -1,0 +1,207 @@
+<!doctype html><html lang=en-US><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=color-scheme content="dark light"><meta name=theme-color content="#08141d"><meta name=description content="Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores."><meta name=robots content="noindex,follow"><title>Add Argo CD health checks · Next · OpenBao Operator</title><link rel=canonical href=https://docs.kubebao.org/next/docs/configure/argocd-health/><link rel=icon type=image/png sizes=512x512 href=/img/brand/kubebao-github-avatar.png><link rel=stylesheet href=/css/site.min.f7a04349101d2c1df856c3f118daaaf56dfe552d2e86a56b32f8e3bd423a8fa5.css integrity="sha256-96BDSRAdLB34VsPxGNqq9W3+VS0uhqVrMvjjvUI6j6U="><script defer src=/js/site.min.efea255d53561b4cd10a556df8886d530a89621d5a853b7b6c7fb41114198335.js integrity="sha256-7+olXVNWG0zRClVt+IhtUwqJYh1ahTt7bH+0ERQZgzU="></script></head><body class="is-doc has-doc-sidebar"><a class=skip-link href=#main-content>Skip to content</a><header class=site-header><div class=header-inner><button class="icon-button nav-toggle" type=button aria-label="Open documentation navigation" aria-controls=site-sidebar aria-expanded=false data-nav-toggle>
+<span></span><span></span><span></span>
+</button>
+<a class=brand href=/next/ aria-label="OpenBao Operator documentation home"><span class=brand-logo aria-hidden=true><img src=/img/brand/kubebao-logo-dark.png alt width=1254 height=1254>
+</span><span class=brand-name>OpenBao <b>Operator</b></span></a><nav class=top-nav id=primary-navigation aria-label=Primary><a href=/next/docs/ aria-current=location>Docs</a>
+<a href=/releases/>Releases</a>
+<a href=/project/>Project</a>
+<a href=/contribute/>Contribute</a></nav><div class=header-actions><button class=search-trigger type=button aria-haspopup=dialog data-search-open>
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11A8 8 0 113 11a8 8 0 0116 0z"/></svg>
+<span>Search</span>
+<kbd>⌘ K</kbd></button><div class=github-actions><a class=github-link href=https://github.com/kubebao/openbao-operator aria-label="OpenBao Operator on GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2A10 10 0 008.84 21.49c.5.09.68-.22.68-.48v-1.87c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.64-1.34-2.22-.25-4.55-1.11-4.55-4.94.0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64.0.0.84-.27 2.75 1.02A9.58 9.58.0 0112 6.82c.85.0 1.7.12 2.5.34 1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68.0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0012 2z"/></svg>
+</a><a class=stargazers-link href=https://github.com/kubebao/openbao-operator aria-label="View OpenBao Operator stars on GitHub" data-stargazers data-endpoint=https://api.github.com/repos/kubebao/openbao-operator><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.78 5.63 6.22.9-4.5 4.39 1.06 6.2L12 17.2l-5.56 2.92 1.06-6.2L3 9.53l6.22-.9L12 3z"/></svg>
+<span class=stargazer-count data-stargazer-count hidden></span></a></div></div></div></header><button class=nav-scrim type=button aria-label="Close navigation" data-nav-close></button><div class=docs-shell><aside class=sidebar id=site-sidebar data-sidebar><div class=sidebar-head><p>Documentation</p><div class=sidebar-head-actions><details class=version-switcher><summary aria-label="Documentation version, currently Next"><span>Next</span>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class=version-menu><a href=/docs/configure/argocd-health/><span>0.7.x</span>
+<small>Stable</small>
+</a><a href=/0.6.x/docs/><span>0.6.x</span>
+<small>Previous stable</small>
+</a><a href=/next/docs/configure/argocd-health/ aria-current=page><span>Next</span>
+<small>Unreleased</small></a></div></details><button class=sidebar-collapse type=button aria-controls=site-sidebar aria-expanded=true title="Collapse sidebar" data-sidebar-collapse>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg>
+<span class=sr-only data-sidebar-collapse-label>Collapse sidebar</span></button></div></div><nav aria-label=Documentation><div class=nav-group><a class=nav-group-link href=/next/docs/get-started/><span>Get started</span></a></div><div class="nav-group is-active"><a class=nav-group-link href=/next/docs/configure/><span>Configure</span></a><div class=nav-children><a href=/next/docs/configure/>Overview</a><a href=/next/docs/configure/security-profile/>Choose a security profile</a><a href=/next/docs/configure/initialize/>Initialize the cluster</a><a href=/next/docs/configure/installation/>Customize the installation</a><a href=/next/docs/configure/operator-authentication/>Operator authentication</a><a href=/next/docs/configure/operator-authorization/>Operator authorization</a><a href=/next/docs/configure/unseal/>Configure unseal</a><a href=/next/docs/configure/storage/>Configure storage</a><a href=/next/docs/configure/server/>Configure the server runtime</a><a href=/next/docs/configure/expose/>Expose OpenBao</a><div class=nav-children><a href=/next/docs/configure/gateway/>Use Gateway API</a></div><a href=/next/docs/configure/network/>Configure network policy</a><a href=/next/docs/configure/monitor/>Monitor OpenBao</a><a class=is-current href=/next/docs/configure/argocd-health/ aria-current=page>Add Argo CD health checks</a><a href=/next/docs/configure/read-replicas/>Configure read replicas</a><a href=/next/docs/configure/air-gapped/>Use private registries</a></div></div><div class=nav-group><a class=nav-group-link href=/next/docs/operate/><span>Operate</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/security/><span>Security</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/reference/><span>Reference</span></a></div><div class=nav-divider></div><a class=nav-secondary href=/releases/>Releases</a><details class=nav-secondary-group><summary class=nav-secondary>Project</summary><div class=nav-children><a href=/project/>Project overview</a><a href=/project/roadmap/>Roadmap</a><a href=/project/claims-and-service-offerings/>Claims and Service Offerings</a></div></details><details class=nav-secondary-group><summary class=nav-secondary>Contribute</summary><div class=nav-children><a href=/contribute/>Contributor overview</a><a href=/contribute/setup/>Set up a workstation</a><a href=/contribute/standards/>Project standards</a><a href=/contribute/architecture/>Architecture</a><div class=nav-children><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></div><a href=/contribute/testing/>Testing</a><a href=/contribute/ci/>CI</a><a href=/contribute/supply-chain/>Supply chain</a><a href=/contribute/release/>Release management</a><a href=/contribute/incident-response/>Incident response</a></div></details></nav></aside><main class=doc-main id=main-content><nav class=breadcrumbs aria-label=Breadcrumb><a href=/next/>Home</a>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+<a href=/next/docs/>Documentation</a>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+<a href=/next/docs/configure/>Configure a cluster</a>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+<span aria-current=page>Add Argo CD health checks</span></nav><aside class="version-notice version-notice-next" aria-label="Documentation version notice"><strong>Next · Unreleased</strong>
+<span>Tracks unreleased behavior on main. Do not use it as a stable production contract.</span></aside><article class=doc-article><header class=article-header><h1>Add Argo CD health checks</h1><p class=article-lede>Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores.</p><p class=page-meta>Updated 7 December 2026 · 9 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#add-the-health-checks>Add the health checks</a></li><li><a href=#openbaocluster-health>OpenBaoCluster health</a></li><li><a href=#openbaorestore-health>OpenBaoRestore health</a></li><li><a href=#wait-for-openbao-before-dependent-resources>Wait for OpenBao before dependent resources</a></li></ul></nav></details><div class=article-content><p>Add the operator&rsquo;s Lua health checks to Argo CD so that an Application reports an <code>OpenBaoCluster</code> as Healthy only after
+the operator has observed its latest spec, every voter replica is ready, and the cluster runs <code>spec.version</code>, and
+reports a failed or uncertain <code>OpenBaoRestore</code> as Degraded. Argo CD has no built-in health check for the <code>kubebao.org</code>
+kinds, so without these checks an Application&rsquo;s health says nothing about OpenBao. With them, sync waves and
+<code>argocd app wait --health</code> can wait for the cluster before they apply resources that depend on it.</p><p>The scripts live in the repository under <code>config/argocd/kubebao.org/</code>, in the layout Argo CD uses for its built-in
+checks, with a test fixture for each health state.</p><h2 id=add-the-health-checks>Add the health checks</h2><p>You need permission to change the <code>argocd-cm</code> ConfigMap in the namespace where Argo CD runs.</p><ol><li><p>Add the following keys to <code>data</code> in <code>argocd-cm</code>, wherever you manage that ConfigMap, such as your Argo CD Helm
+values or a Kustomize patch. The block is a fragment: merge it into the existing ConfigMap, because replacing the
+ConfigMap removes your other Argo CD settings.</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-yaml data-lang=yaml><span class=line><span class=cl><span class=nt>data</span><span class=p>:</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>  </span><span class=nt>resource.customizations.health.kubebao.org_OpenBaoCluster</span><span class=p>:</span><span class=w> </span><span class=p>|</span><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local hs = {}
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    if obj.status == nil then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Progressing&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Waiting for the operator to report status&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local generation = obj.metadata.generation or 0
+</span></span></span><span class=line><span class=cl><span class=sd>    if (obj.status.observedGeneration or 0) &lt; generation then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Progressing&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Waiting for the operator to observe the latest spec&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local conditions = {}
+</span></span></span><span class=line><span class=cl><span class=sd>    for _, condition in ipairs(obj.status.conditions or {}) do
+</span></span></span><span class=line><span class=cl><span class=sd>      conditions[condition.type] = condition
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local available = conditions.Available
+</span></span></span><span class=line><span class=cl><span class=sd>    local availableCurrent = available ~= nil and
+</span></span></span><span class=line><span class=cl><span class=sd>      (available.observedGeneration == nil or available.observedGeneration == generation)
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    -- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
+</span></span></span><span class=line><span class=cl><span class=sd>    if availableCurrent and available.status == &#34;Unknown&#34; and available.reason == &#34;Paused&#34; then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Suspended&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = available.message or &#34;Reconciliation is paused&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    -- Degraded reasons that only warn: a cluster that is otherwise ready stays Healthy.
+</span></span></span><span class=line><span class=cl><span class=sd>    local warningReasons = { RootTokenStored = true }
+</span></span></span><span class=line><span class=cl><span class=sd>    local degraded = conditions.Degraded
+</span></span></span><span class=line><span class=cl><span class=sd>    local warning = nil
+</span></span></span><span class=line><span class=cl><span class=sd>    if degraded ~= nil and degraded.status == &#34;True&#34; then
+</span></span></span><span class=line><span class=cl><span class=sd>      if not warningReasons[degraded.reason] then
+</span></span></span><span class=line><span class=cl><span class=sd>        hs.status = &#34;Degraded&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>        hs.message = degraded.message
+</span></span></span><span class=line><span class=cl><span class=sd>        return hs
+</span></span></span><span class=line><span class=cl><span class=sd>      end
+</span></span></span><span class=line><span class=cl><span class=sd>      warning = degraded.message
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    if obj.status.phase == &#34;Failed&#34; then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Degraded&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Cluster phase is Failed&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    -- spec.version can start with &#34;v&#34;; the version read from the pods does not.
+</span></span></span><span class=line><span class=cl><span class=sd>    local desiredVersion = obj.spec.version
+</span></span></span><span class=line><span class=cl><span class=sd>    local currentVersion = obj.status.currentVersion
+</span></span></span><span class=line><span class=cl><span class=sd>    local versionReached = currentVersion ~= nil and (currentVersion == desiredVersion or
+</span></span></span><span class=line><span class=cl><span class=sd>      &#34;v&#34; .. currentVersion == desiredVersion or currentVersion == &#34;v&#34; .. desiredVersion)
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local readyPhases = { Running = true, BackingUp = true }
+</span></span></span><span class=line><span class=cl><span class=sd>    local availableNow = availableCurrent and available.status == &#34;True&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>    local ready = availableNow and readyPhases[obj.status.phase]
+</span></span></span><span class=line><span class=cl><span class=sd>    if ready and versionReached then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Healthy&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = available.message or &#34;Available&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      if warning ~= nil then
+</span></span></span><span class=line><span class=cl><span class=sd>        hs.message = hs.message .. &#34;. Warning: &#34; .. warning
+</span></span></span><span class=line><span class=cl><span class=sd>      end
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    hs.status = &#34;Progressing&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>    if ready then
+</span></span></span><span class=line><span class=cl><span class=sd>      -- The old voters stay ready until the upgrade starts, so readiness alone does not mean the new version runs.
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Waiting for the cluster to report version &#34; .. desiredVersion
+</span></span></span><span class=line><span class=cl><span class=sd>      if currentVersion ~= nil then
+</span></span></span><span class=line><span class=cl><span class=sd>        hs.message = hs.message .. &#34;; current version is &#34; .. currentVersion
+</span></span></span><span class=line><span class=cl><span class=sd>      end
+</span></span></span><span class=line><span class=cl><span class=sd>    elseif available ~= nil and available.status ~= &#34;True&#34; then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = available.message
+</span></span></span><span class=line><span class=cl><span class=sd>    elseif available ~= nil and not availableNow then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Waiting for the operator to observe the latest spec&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>    else
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Cluster phase is &#34; .. (obj.status.phase or &#34;not reported&#34;)
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>    return hs</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>  </span><span class=nt>resource.customizations.health.kubebao.org_OpenBaoRestore</span><span class=p>:</span><span class=w> </span><span class=p>|</span><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local healthByPhase = {
+</span></span></span><span class=line><span class=cl><span class=sd>      Pending = &#34;Progressing&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>      Validating = &#34;Progressing&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>      Running = &#34;Progressing&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>      Completed = &#34;Healthy&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>      Failed = &#34;Degraded&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>      -- The operator could not confirm the outcome, so an administrator must review the restore.
+</span></span></span><span class=line><span class=cl><span class=sd>      Unknown = &#34;Degraded&#34;,
+</span></span></span><span class=line><span class=cl><span class=sd>    }
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    local hs = {}
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    if obj.status == nil or obj.status.phase == nil then
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.status = &#34;Progressing&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      hs.message = &#34;Waiting for the operator to report status&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>      return hs
+</span></span></span><span class=line><span class=cl><span class=sd>    end
+</span></span></span><span class=line><span class=cl><span class=sd>
+</span></span></span><span class=line><span class=cl><span class=sd>    hs.status = healthByPhase[obj.status.phase] or &#34;Progressing&#34;
+</span></span></span><span class=line><span class=cl><span class=sd>    hs.message = obj.status.message or (&#34;Restore phase is &#34; .. obj.status.phase)
+</span></span></span><span class=line><span class=cl><span class=sd>    return hs</span><span class=w>
+</span></span></span></code></pre></div><p>The scripts use only Lua&rsquo;s base and table libraries, so they do not need <code>resource.customizations.useOpenLibs</code>.</p></li><li><p>Check the health that Argo CD reports. Replace <code>&lt;application></code> with the name of the Application that manages your
+OpenBao resources:</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-bash data-lang=bash><span class=line><span class=cl>argocd app get &lt;application&gt;
+</span></span></code></pre></div><p>The <code>OpenBaoCluster</code> and <code>OpenBaoRestore</code> rows show a health status. A row without one means Argo CD did not match
+the key; check that it is <code>kubebao.org_</code> followed by the kind.</p></li></ol><h2 id=openbaocluster-health>OpenBaoCluster health</h2><p>The check reports the health of the first row that matches:</p><table><thead><tr><th>Health</th><th>When</th></tr></thead><tbody><tr><td><code>Progressing</code></td><td>The operator has not reported status, or <code>status.observedGeneration</code> is older than <code>metadata.generation</code>.</td></tr><tr><td><code>Suspended</code></td><td>The <code>Available</code> condition is <code>Unknown</code> with reason <code>Paused</code> for the current generation.</td></tr><tr><td><code>Degraded</code></td><td>The <code>Degraded</code> condition is <code>True</code> with any reason except <code>RootTokenStored</code>, or <code>status.phase</code> is <code>Failed</code>.</td></tr><tr><td><code>Healthy</code></td><td>The <code>Available</code> condition is <code>True</code> for the current generation, <code>status.phase</code> is <code>Running</code> or <code>BackingUp</code>, and <code>status.currentVersion</code> equals <code>spec.version</code>.</td></tr><tr><td><code>Progressing</code></td><td>Any other state, such as the <code>Initializing</code> and <code>Upgrading</code> phases.</td></tr></tbody></table><p>Because generations come first, after you change the spec the cluster reports Progressing until the operator observes
+the change, even if the previous status was Degraded. The health message is the <code>Degraded</code> condition&rsquo;s message when
+the cluster is Degraded, and otherwise the <code>Available</code> condition&rsquo;s message, the version the check waits for, or the
+phase.</p><p>The operator sets <code>Available</code> to <code>Unknown</code> with reason <code>Paused</code> while <code>spec.paused</code> is <code>true</code>, because it does not
+evaluate availability during a pause. A paused cluster keeps its last phase, so a cluster paused after a failed upgrade
+reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a sync does not move past the wave that
+contains a paused cluster, and <code>argocd app wait --health</code> keeps waiting.</p><p>Healthy means that every voter replica in <code>spec.replicas</code> is Ready, as the <code>Available</code> condition reports, and that the
+operator has recorded <code>spec.version</code> in <code>status.currentVersion</code>. The health check ignores a leading <code>v</code> on either
+version, but the operator does not. Without <code>spec.image</code>, the operator uses <code>spec.version</code> as the image tag, and the
+official OpenBao images are tagged <code>2.7.3</code>, not <code>v2.7.3</code> like the GitHub releases. With a custom tag or an image
+override, a <code>v</code>-prefixed <code>spec.version</code> can make the operator repeat rolling upgrades; see
+<a href=https://github.com/kubebao/openbao-operator/issues/1015>#1015</a>.</p><p>After you change <code>spec.version</code>, the existing voters stay ready until the upgrade starts, so <code>Available</code> alone would
+let a later sync wave start before the upgrade. The cluster reports Progressing until the operator records the new
+version, and Degraded if the upgrade fails. This is the end state that
+<a href=../../operate/upgrades/#verify-the-result>Verify the result</a> describes for an upgrade.</p><p>Build metadata, such as <code>+build.1</code>, must match too. OpenBao writes its version to the <code>openbao-version</code> Pod label with
+<code>+</code> replaced by <code>-</code>, because label values cannot contain <code>+</code>, so a new cluster with <code>spec.version: 2.7.3+build.1</code> first
+reports <code>2.7.3-build.1</code>. The check does not treat the two as equal, because <code>2.7.3-build.1</code> is also a valid prerelease
+version. The operator compares the exact strings as well and treats the cluster as needing an upgrade. With the
+<code>RollingUpdate</code> strategy, the operator records <code>spec.version</code> exactly when that upgrade completes, and the cluster
+reports Progressing until then. With the <code>BlueGreen</code> strategy, the operator records the new version only when the Pod
+label matches <code>spec.version</code>, which a version with build metadata never does, so the cluster stays Progressing after
+the blue/green upgrade reaches <code>Idle</code>.</p><p><code>OpenBaoSealed</code> and <code>RaftMembershipReady</code> do not affect health. Healthy does not show that clients can reach OpenBao
+through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
+the other conditions the operator reports, see
+<a href=../../reference/status-and-events/#openbaocluster-status>OpenBaoCluster status</a>.</p><p>When <code>spec.selfInit.enabled</code> is not <code>true</code>, the operator stores the root token in a Secret and sets <code>Degraded=True</code>
+with reason <code>RootTokenStored</code>. The check treats that reason as a warning: a cluster that is otherwise ready reports
+Healthy, and the health message adds the warning after the <code>Available</code> message. The operator reports
+<code>RootTokenStored</code> only when no other degradation applies, so the warning does not hide another problem. To clear it,
+<a href=../initialize/#use-self-init-for-new-clusters>use self-init</a>.</p><h2 id=openbaorestore-health>OpenBaoRestore health</h2><table><thead><tr><th><code>status.phase</code></th><th>Health</th></tr></thead><tbody><tr><td><code>Pending</code>, <code>Validating</code>, <code>Running</code>, or not reported</td><td><code>Progressing</code></td></tr><tr><td><code>Completed</code></td><td><code>Healthy</code></td></tr><tr><td><code>Failed</code></td><td><code>Degraded</code></td></tr><tr><td><code>Unknown</code></td><td><code>Degraded</code></td></tr></tbody></table><p>The health message is <code>status.message</code>. <code>Unknown</code> means the operator cannot confirm whether it submitted the
+snapshot, or cannot confirm that OpenBao applied a submitted snapshot, and it does not retry. On an existing cluster,
+the operator can confirm only that OpenBao accepted the snapshot, so a restore into an existing cluster that submits its
+snapshot ends <code>Unknown</code>. Follow <a href=../../operate/restore/recover-uncertain/>Recover an uncertain restore</a> before you
+acknowledge the restore.</p><p>A restore into an existing cluster stays <code>Unknown</code> after <code>Resume</code> or <code>Abandon</code>, so Argo CD still reports it Degraded
+after management resumes. A retained fresh target whose snapshot application the operator confirmed becomes <code>Completed</code>
+after <code>Resume</code>, and Argo CD then reports it Healthy. To see whether
+recovery was released, read <code>status.message</code> and the <code>RecoveryReleased</code> condition, which is <code>True</code> with reason
+<code>Resumed</code> or <code>Abandoned</code> once management is handed back; see
+<a href=../../operate/restore/recover-uncertain/#monitor-recovery>Monitor recovery</a>. For the other restore conditions, see
+<a href=../../reference/status-and-events/#openbaorestore-status>OpenBaoRestore status</a>.</p><h2 id=wait-for-openbao-before-dependent-resources>Wait for OpenBao before dependent resources</h2><p>Argo CD applies a sync wave only after every resource in the earlier waves is Healthy. When one Application manages
+OpenBao and the resources that use it, put the <code>OpenBaoCluster</code> in a wave after its prerequisites and before the
+resources that need a serving OpenBao:</p><table><thead><tr><th>Wave</th><th>Resources</th></tr></thead><tbody><tr><td><code>0</code></td><td>Prerequisites: the operator&rsquo;s CRDs, the operator, and tenant prerequisites such as the <code>OpenBaoTenant</code>.</td></tr><tr><td><code>1</code></td><td>The <code>OpenBaoCluster</code>.</td></tr><tr><td><code>2</code></td><td>Resources that need a serving OpenBao, such as External Secrets stores.</td></tr></tbody></table><p>The cluster cannot become Healthy until its CRD exists and the operator runs, so a cluster in an earlier wave than its
+prerequisites stalls the first sync. Resources without the annotation are in wave <code>0</code>. For the tenant, see
+<a href=../../get-started/onboard-namespace/#apply-tenant-and-cluster-together>Apply tenant and cluster together</a>.</p><ol><li><p>Add this annotation fragment to the <code>OpenBaoCluster</code> metadata:</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-yaml data-lang=yaml><span class=line><span class=cl><span class=nt>metadata</span><span class=p>:</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>  </span><span class=nt>annotations</span><span class=p>:</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>    </span><span class=nt>argocd.argoproj.io/sync-wave</span><span class=p>:</span><span class=w> </span><span class=s2>&#34;1&#34;</span><span class=w>
+</span></span></span></code></pre></div></li><li><p>Add this annotation fragment to the metadata of each resource that needs a serving OpenBao:</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-yaml data-lang=yaml><span class=line><span class=cl><span class=nt>metadata</span><span class=p>:</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>  </span><span class=nt>annotations</span><span class=p>:</span><span class=w>
+</span></span></span><span class=line><span class=cl><span class=w>    </span><span class=nt>argocd.argoproj.io/sync-wave</span><span class=p>:</span><span class=w> </span><span class=s2>&#34;2&#34;</span><span class=w>
+</span></span></span></code></pre></div></li></ol><p>In a pipeline, sync the revision the pipeline pushed, then wait until the Application is both synced and Healthy
+before later steps run. Replace <code>&lt;application></code> with the Application name, <code>&lt;revision></code> with the Git revision to
+deploy, such as a commit SHA, and <code>&lt;seconds></code> with the longest time each command can wait:</p><div class=highlight><pre tabindex=0 class=chroma><code class=language-bash data-lang=bash><span class=line><span class=cl>argocd app sync &lt;application&gt; --revision &lt;revision&gt; --timeout &lt;seconds&gt;
+</span></span><span class=line><span class=cl>argocd app <span class=nb>wait</span> &lt;application&gt; --sync --health --timeout &lt;seconds&gt;
+</span></span></code></pre></div><p><code>--health</code> alone is not enough: until Argo CD applies the new revision, the Application can still report Healthy for
+the previous deployment, so the wait returns before the change lands. <code>--sync</code> also waits until the live resources
+match the revision. For an Application with automated sync, omit <code>--revision</code>: Argo CD refuses a revision other than
+the Application&rsquo;s target revision while automated sync is enabled.</p><p><code>argocd app wait</code> exits with an error if the Application is not synced and Healthy before the timeout. A dependent
+resource that needs more than ready replicas, such as a configured auth method or policy, needs its own readiness
+check.</p></div></article><footer class=site-footer><p>OpenBao Operator is an independent open source project.</p><div><a href=https://github.com/kubebao/openbao-operator>GitHub</a>
+<a href=/releases/>Releases</a>
+<a href=/contribute/>Contribute</a></div></footer></main><aside class=page-toc><p>On this page</p><nav id=TableOfContents><ul><li><a href=#add-the-health-checks>Add the health checks</a></li><li><a href=#openbaocluster-health>OpenBaoCluster health</a></li><li><a href=#openbaorestore-health>OpenBaoRestore health</a></li><li><a href=#wait-for-openbao-before-dependent-resources>Wait for OpenBao before dependent resources</a></li></ul></nav><a class=edit-link href=https://github.com/kubebao/openbao-operator/edit/main/website/content/docs/configure/argocd-health.md>Edit this page <span>↗</span></a></aside></div><dialog class=search-dialog aria-label="Search documentation" data-search-dialog data-search-index=/next/index.json><section class=search-panel><div class=search-box><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11A8 8 0 113 11a8 8 0 0116 0z"/></svg>
+<label class=sr-only for=site-search>Search documentation</label>
+<input id=site-search type=search autocomplete=off placeholder="Search the operator docs…" data-search-input>
+<button class=search-close type=button aria-label="Close search" data-search-close>Close <kbd>Esc</kbd></button></div><div class=search-state role=status aria-live=polite data-search-state><div><p id=search-title>Search the handbook</p><span>Try “install”, “threat model”, or “compatibility”.</span></div></div><ol class=search-results aria-label="Search results" data-search-results></ol><footer><span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span><span><kbd>↵</kbd> open</span></footer></section></dialog></body></html>
