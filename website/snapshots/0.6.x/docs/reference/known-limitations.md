@@ -21,7 +21,7 @@ Review these limits before you design an upgrade, recovery, storage, or lifecycl
 | External backup deletion | `DeleteAll` removes operator-owned PVCs but does not delete snapshots from object storage | Delete external backups explicitly during decommissioning |
 | etcd encryption | The operator cannot prove that the Kubernetes API server encrypts Secret data at rest | Verify etcd encryption with the cluster platform owner |
 | Helm CRD lifecycle | Helm does not upgrade or delete installed CRDs automatically | Apply the target release's `crds.yaml` before the chart upgrade |
-| Audit file storage | The audit PVC is a collector handoff and replay buffer, not an archive or collector | Ship records to retention-controlled storage and manage rotation there |
+| Audit file storage | Shipping records does not free space on the audit PVC. The operator does not rotate or remove individual audit files. | [Plan audit file capacity and monitor free space](../../configure/storage/#plan-audit-file-capacity) |
 | OpenBao 2.6 BlueGreen transition | Pre-2.6 and 2.6-or-newer peers cannot use the mixed-version Autopilot path | Switch an idle, healthy cluster to `RollingUpdate`, wait for acceptance, then upgrade |
 
 ## Switch the 2.6 upgrade strategy
