@@ -12,9 +12,9 @@ Notes:
 ## Summary
 
 - Files: `29`
-- Specs: `106`
-- Explicit case IDs: `106`
-- Coverage tags: `62`
+- Specs: `107`
+- Explicit case IDs: `107`
+- Coverage tags: `64`
 
 ## Suites
 
@@ -23,7 +23,7 @@ Notes:
 | [Cluster Lifecycle: Deletion Policy](suites/Cluster_DeletionPolicy_test.md) | 3 | 3 | 0 | `lifecycle`, `cluster`, `deletion` | `test/e2e/Cluster_DeletionPolicy_test.go` |
 | [Cluster Lifecycle](suites/Cluster_Lifecycle_test.md) | 9 | 9 | 0 | `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`, `critical`, `tenant`, `audit` | `test/e2e/Cluster_Lifecycle_test.go` |
 | [Cluster Networking](suites/Cluster_Networking_test.md) | 2 | 2 | 0 | `networking`, `critical`, `e2e-anchor` | `test/e2e/Cluster_Networking_test.go` |
-| [Hardened profile (External TLS + Transit auto-unseal + SelfInit)](suites/Cluster_Profile_Hardened_test.md) | 5 | 5 | 0 | `profile-hardened`, `security`, `cluster`, `upgrade`, `bluegreen`, `hardened`, `rolling` | `test/e2e/Cluster_Profile_Hardened_test.go` |
+| [Hardened profile (External TLS + Transit auto-unseal + SelfInit)](suites/Cluster_Profile_Hardened_test.md) | 6 | 6 | 0 | `profile-hardened`, `security`, `cluster`, `upgrade`, `bluegreen`, `hardened`, `rolling` | `test/e2e/Cluster_Profile_Hardened_test.go` |
 | [Cluster Runtime Controls](suites/Cluster_Runtime_Controls_test.md) | 4 | 4 | 0 | `lifecycle`, `cluster`, `runtime`, `slow` | `test/e2e/Cluster_Runtime_Controls_test.go` |
 | [Self-init Secret inputs](suites/Cluster_SelfInit_Secret_Inputs_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `self-init-inputs` | `test/e2e/Cluster_SelfInit_Secret_Inputs_test.go` |
 | [ACME TLS (OpenBao native ACME client)](suites/Cluster_TLS_ACME_test.md) | 2 | 2 | 0 | `tls`, `security`, `slow` | `test/e2e/Cluster_TLS_ACME_test.go` |
@@ -88,6 +88,7 @@ Notes:
 | `leader-election` | 1 |
 | `managed-resource-pause-on-policy-loss` | 1 |
 | `manager-metrics-endpoint` | 1 |
+| `ml-dsa-ca-rollover` | 1 |
 | `network-isolation` | 1 |
 | `plugin-auto-download` | 1 |
 | `plugin-directory` | 1 |
@@ -95,6 +96,7 @@ Notes:
 | `post-failover-reconcile` | 1 |
 | `post-outage-reconcile` | 1 |
 | `pvc-retention` | 1 |
+| `raft-rejoin` | 1 |
 | `recoverability-secret-retention` | 1 |
 | `restart-at` | 1 |
 | `restore-target-jwt-precedence` | 1 |
