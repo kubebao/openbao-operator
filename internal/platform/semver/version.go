@@ -67,6 +67,13 @@ func Parse(version string) (*Version, error) {
 	}, nil
 }
 
+// SameVersion reports whether a and b name the same version, ignoring a
+// leading "v" on either. Every other difference counts, including build
+// metadata, so it is stricter than comparing parsed versions.
+func SameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
+}
+
 // AtLeast reports whether version is greater than or equal to want.
 func AtLeast(version string, wantMajor, wantMinor, wantPatch int) (bool, error) {
 	parsed, err := Parse(version)
