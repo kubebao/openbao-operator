@@ -28,6 +28,7 @@ require (
 	github.com/sigstore/cosign/v3 v3.1.5
 	github.com/sigstore/sigstore-go v1.4.1
 	github.com/stretchr/testify v1.12.1
+	github.com/yuin/gopher-lua v1.1.2
 	github.com/zclconf/go-cty v1.20.0
 	gocloud.dev v0.49.0
 	golang.org/x/oauth2 v0.38.0
