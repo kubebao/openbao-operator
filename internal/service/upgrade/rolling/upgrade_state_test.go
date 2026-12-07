@@ -14,6 +14,7 @@ func TestDecideUpgrade(t *testing.T) {
 	failure := &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonUpgradeFailed}
 	tests := []struct {
 		name             string
+		specVersion      string
 		currentVersion   string
 		targetVersion    string
 		failure          *openbaov1alpha1.ControllerErrorStatus
@@ -27,6 +28,9 @@ func TestDecideUpgrade(t *testing.T) {
 		{name: "matching version", currentVersion: "2.5.0", wantAction: upgradeIdle},
 		{name: "new version", currentVersion: "2.4.0", wantAction: upgradeStart},
 		{name: "downgrade still needs validation", currentVersion: "2.6.0", wantAction: upgradeStart},
+		{name: "v prefix on spec only", specVersion: "v2.5.0", currentVersion: "2.5.0", wantAction: upgradeIdle},
+		{name: "v prefix on current only", currentVersion: "v2.5.0", wantAction: upgradeIdle},
+		{name: "v prefix with new version", specVersion: "v2.5.0", currentVersion: "2.4.0", wantAction: upgradeStart},
 		{name: "retry without observed version", retry: "retry-1", wantAction: upgradeIdle, wantIgnoredRetry: "retry-1"},
 		{name: "retry while idle", currentVersion: "2.5.0", retry: "retry-1", wantAction: upgradeIdle, wantIgnoredRetry: "retry-1"},
 		{name: "retry before start", currentVersion: "2.4.0", retry: "retry-1", wantAction: upgradeStart, wantIgnoredRetry: "retry-1"},
@@ -44,9 +48,13 @@ func TestDecideUpgrade(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			specVersion := tt.specVersion
+			if specVersion == "" {
+				specVersion = "2.5.0"
+			}
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.5.0",
+					Version: specVersion,
 					Upgrade: &openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: tt.retry}},
 				},
 				Status: openbaov1alpha1.OpenBaoClusterStatus{

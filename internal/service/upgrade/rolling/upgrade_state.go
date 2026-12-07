@@ -1,6 +1,8 @@
 package rolling
 
 import (
+	"strings"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -32,7 +34,7 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	switch {
 	case progress == nil:
 		decision.action = upgradeIdle
-		if cluster.Status.CurrentVersion != "" && cluster.Spec.Version != cluster.Status.CurrentVersion {
+		if cluster.Status.CurrentVersion != "" && !sameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion) {
 			decision.action = upgradeStart
 		}
 	case cluster.Spec.Version != progress.TargetVersion:
@@ -49,4 +51,11 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		decision.acknowledgements.Retry = upgrade.RetryRequestValue(cluster)
 	}
 	return decision
+}
+
+// sameVersion ignores a leading "v". OpenBao reports its version without one,
+// so a v-prefixed spec.version would otherwise start an upgrade after every
+// completed one.
+func sameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
 }
