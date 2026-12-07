@@ -1573,7 +1573,7 @@ func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, trans
 	waitForBundle(4, newRoot)
 	assertMLDSAServingChain(ctx, f.Namespace, name, 4, serverName, newRoot, newLeaf, oldRoot)
 
-	By("scaling down the fourth voter and removing its retired test claim")
+	By("waiting for scale-down to remove the fourth voter and its PVC")
 	victim := client.ObjectKey{Namespace: f.Namespace, Name: name + "-3"}
 	claimKey := client.ObjectKey{Namespace: f.Namespace, Name: "data-" + victim.Name}
 	oldClaim := &corev1.PersistentVolumeClaim{}
@@ -1582,19 +1582,13 @@ func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, trans
 	Eventually(func() bool {
 		return apierrors.IsNotFound(f.Client.Get(ctx, victim, &corev1.Pod{}))
 	}, 3*time.Minute, 5*time.Second).Should(BeTrue())
-	claim := &corev1.PersistentVolumeClaim{}
-	if err := f.Client.Get(ctx, claimKey, claim); !apierrors.IsNotFound(err) {
-		Expect(err).NotTo(HaveOccurred())
-		Expect(claim.UID).To(Equal(oldClaim.UID))
-		err = f.Client.Delete(ctx, claim, client.Preconditions{UID: &oldClaim.UID})
-		Expect(client.IgnoreNotFound(err)).To(Succeed())
-	}
 	Eventually(func() bool {
 		return apierrors.IsNotFound(f.Client.Get(ctx, claimKey, &corev1.PersistentVolumeClaim{}))
 	}, 3*time.Minute, 5*time.Second).Should(BeTrue())
 
 	By("replacing the fourth voter on a fresh claim with only the ML-DSA root")
 	resize(4)
+	claim := &corev1.PersistentVolumeClaim{}
 	Expect(f.Client.Get(ctx, claimKey, claim)).To(Succeed())
 	Expect(claim.UID).NotTo(Equal(oldClaim.UID))
 	waitForBundle(4, newRoot)
