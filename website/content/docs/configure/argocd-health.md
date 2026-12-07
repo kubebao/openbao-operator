@@ -178,7 +178,12 @@ reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a 
 contains a paused cluster, and `argocd app wait --health` keeps waiting.
 
 Healthy means that every voter replica in `spec.replicas` is Ready, as the `Available` condition reports, and that the
-operator has recorded `spec.version` in `status.currentVersion`. A leading `v` on either version does not matter.
+operator has recorded `spec.version` in `status.currentVersion`. The health check ignores a leading `v` on either
+version, but the operator does not. Without `spec.image`, the operator uses `spec.version` as the image tag, and the
+official OpenBao images are tagged `2.7.3`, not `v2.7.3` like the GitHub releases. With a custom tag or an image
+override, a `v`-prefixed `spec.version` can make the operator repeat rolling upgrades; see
+[#1015](https://github.com/kubebao/openbao-operator/issues/1015).
+
 After you change `spec.version`, the existing voters stay ready until the upgrade starts, so `Available` alone would
 let a later sync wave start before the upgrade. The cluster reports Progressing until the operator records the new
 version, and Degraded if the upgrade fails. This is the end state that
