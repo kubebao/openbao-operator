@@ -200,4 +200,7 @@ the keys from the Kubernetes API server. If bootstrap uses those keys as static 
 does not need to reach the external endpoint. Without a Kubernetes CA bundle, bootstrap uses the Kubernetes OIDC
 discovery URL. The workload must then reach both that URL and the JWKS endpoint advertised in its discovery document.
 
+When pending self-init needs fresh OIDC discovery, the operator waits for discovery to succeed before continuing.
+Clusters that have completed self-init no longer need discovery for bootstrap.
+
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).

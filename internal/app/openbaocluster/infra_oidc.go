@@ -6,16 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
-
-	"github.com/go-logr/logr"
-	appsv1 "k8s.io/api/apps/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -114,22 +108,6 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		return effective, nil
 	}
 
-	discovered, err := r.refreshOIDC(ctx)
-	if err != nil {
-		return nil, oidcRefreshError{err: err}
-	}
-	return discovered, nil
-}
-
-type oidcRefreshError struct {
-	err          error
-	requeueAfter time.Duration
-}
-
-func (e oidcRefreshError) Error() string { return e.err.Error() }
-func (e oidcRefreshError) Unwrap() error { return e.err }
-
-func (r *infraReconciler) refreshOIDC(ctx context.Context) (*OIDCConfig, error) {
 	if r.deps.OIDC.RestConfig == nil {
 		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery required but controller rest.Config is not available"))
 	}
@@ -152,35 +130,4 @@ func (r *infraReconciler) refreshOIDC(ctx context.Context) (*OIDCConfig, error) 
 	}
 
 	return discovered, nil
-}
-
-// Observe an existing self-init workload without rendering or applying new bootstrap inputs.
-func (r *infraReconciler) observeSelfInitOnOIDCError(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet,
-	discoveryErr error,
-) (recon.Result, error) {
-	var refreshErr oidcRefreshError
-	if !errors.As(discoveryErr, &refreshErr) || r.deps.InitManager == nil || cluster.Status.Initialized || !shouldBootstrapJWTAuth(cluster) ||
-		sts == nil || !sts.DeletionTimestamp.IsZero() ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
-		return recon.Result{}, discoveryErr
-	}
-
-	result, err := r.deps.InitManager.Reconcile(ctx, logger, cluster)
-	if err != nil {
-		logger.V(1).Info("OIDC refresh failed before self-init observation", "error", discoveryErr.Error())
-		return recon.Result{}, fmt.Errorf("observe self-init after OIDC discovery failed: %w", err)
-	}
-	if cluster.Status.SelfInitialized {
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if result.RequeueAfter > 0 {
-		// Keep observing an existing workload even when discovery reports a
-		// permanent error. Only a new workload is blocked on fresh inputs.
-		return recon.Result{}, oidcRefreshError{err: discoveryErr, requeueAfter: result.RequeueAfter}
-	}
-	return recon.Result{}, discoveryErr
 }

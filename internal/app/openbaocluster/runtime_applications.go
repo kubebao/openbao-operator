@@ -117,7 +117,6 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 				DiscoverOIDCConfig:  config.OIDC.Discover,
 				DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
 			},
-			InitManager:       config.OpenBao.InitManager,
 			ImageVerification: config.ImageVerification.Infra,
 			Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
 			Pods: InfraPodRuntime{

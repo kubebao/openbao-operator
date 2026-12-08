@@ -11,12 +11,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
@@ -139,95 +138,53 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
 }
 
-type selfInitObserverFunc func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
-
-func (f selfInitObserverFunc) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	return f(ctx, logger, cluster)
-}
-
-func TestObserveSelfInitOnOIDCError(t *testing.T) {
-	discoveryError := operatorerrors.WithReason(constants.ReasonOIDCBootstrapConfigurationInvalid,
-		operatorerrors.WrapPermanentConfig(errors.New("JWKS unavailable")))
-	completionError := errors.New("completion write failed")
-	for _, tt := range []struct {
-		name         string
-		owned        bool
-		ready        bool
-		missing      bool
-		refreshError bool
-		wantObserve  bool
-		writeFails   bool
-	}{
-		{name: "record completion", owned: true, ready: true, refreshError: true, wantObserve: true},
-		{name: "retry a transient completion write despite a permanent discovery error", owned: true, ready: true, refreshError: true, wantObserve: true, writeFails: true},
-		{name: "keep observing a workload that is not ready", owned: true, refreshError: true, wantObserve: true},
-		{name: "do not observe a missing workload", missing: true, refreshError: true},
-		{name: "do not observe a foreign workload", refreshError: true},
-		{name: "do not bypass completion marker errors", owned: true, ready: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "cluster-uid"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
-					},
-				},
-			}
-			var sts *appsv1.StatefulSet
-			if !tt.missing {
-				sts = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace}}
-				if tt.owned {
-					sts.OwnerReferences = []metav1.OwnerReference{
-						*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
-					}
-					require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
-				}
-			}
-			called := false
-			r := &infraReconciler{deps: InfraDependencies{
-				InitManager: selfInitObserverFunc(func(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-					called = true
-					if tt.writeFails {
-						return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(completionError)
-					}
-					cluster.Status.Initialized = tt.ready
-					cluster.Status.SelfInitialized = tt.ready
-					return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-				}),
-			}}
-			err := discoveryError
-			if tt.refreshError {
-				err = oidcRefreshError{err: err}
-			}
-
-			result, err := r.observeSelfInitOnOIDCError(t.Context(), logr.Discard(), cluster, sts, err)
-			require.Equal(t, tt.wantObserve, called)
-			switch {
-			case tt.writeFails:
-				require.ErrorIs(t, err, completionError)
-				require.NotErrorIs(t, err, discoveryError)
-				require.True(t, operatorerrors.IsTransient(err))
-				retry, handled := workloadResultForError(err, controllerErrorStatus(err), DefaultWorkloadResultPolicy())
-				require.True(t, handled)
-				require.Positive(t, retry.RequeueAfter)
-			case tt.wantObserve && tt.ready:
-				require.NoError(t, err)
-				require.True(t, cluster.Status.SelfInitialized)
-				require.Positive(t, result.RequeueAfter)
-			case tt.wantObserve:
-				require.ErrorIs(t, err, discoveryError)
-				require.False(t, cluster.Status.SelfInitialized)
-				require.Zero(t, result.RequeueAfter)
-				retry, handled := workloadResultForError(err, controllerErrorStatus(err), DefaultWorkloadResultPolicy())
-				require.True(t, handled)
-				require.Equal(t, constants.RequeueShort, retry.RequeueAfter)
-			default:
-				require.ErrorIs(t, err, discoveryError)
-				require.False(t, cluster.Status.SelfInitialized)
-				require.Zero(t, result.RequeueAfter)
-			}
-		})
+func TestInfraReconcileKeepsPendingBootstrapConfigWhenDiscoveryFails(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "cluster-uid"},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			Profile:  openbaov1alpha1.ProfileDevelopment,
+			Version:  "2.5.0",
+			Image:    "openbao/openbao:2.5.0",
+			Replicas: 1,
+			InitContainer: &openbaov1alpha1.InitContainerConfig{
+				Image: "openbao-init:test",
+			},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled: true,
+				OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+			},
+		},
 	}
+	owner := *metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
+	replicas := int32(1)
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, OwnerReferences: []metav1.OwnerReference{owner}},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas},
+	}
+	bootstrap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: resourceidentity.ConfigInitMapName(cluster), Namespace: cluster.Namespace, OwnerReferences: []metav1.OwnerReference{owner}},
+		Data:       map[string]string{constants.OpenBaoConfigFileName: "pending self-init configuration"},
+	}
+	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
+	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(bootstrap, cluster))
+	k8sClient := fake.NewClientBuilder().WithObjects(sts, bootstrap).Build()
+	discoveryErr := errors.New("JWKS unavailable")
+	r := &infraReconciler{deps: InfraDependencies{
+		Kubernetes: InfraKubernetesRuntime{Client: k8sClient},
+		OIDC: InfraOIDCRuntime{
+			RestConfig: &rest.Config{},
+			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				return nil, discoveryErr
+			},
+		},
+	}}
+
+	_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.ErrorIs(t, err, discoveryErr)
+	require.False(t, cluster.Status.Initialized)
+	require.False(t, cluster.Status.SelfInitialized)
+
+	got := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(bootstrap), got))
+	require.Equal(t, bootstrap.Data, got.Data)
 }

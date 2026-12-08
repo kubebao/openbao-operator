@@ -184,11 +184,6 @@ func workloadResultForError(
 	lastError *openbaov1alpha1.ControllerErrorStatus,
 	policy WorkloadResultPolicy,
 ) (recon.Result, bool) {
-	var refreshErr oidcRefreshError
-	if errors.As(err, &refreshErr) && refreshErr.requeueAfter > 0 {
-		return recon.Result{RequeueAfter: refreshErr.requeueAfter}, true
-	}
-
 	if lastError != nil {
 		switch lastError.Reason {
 		case policy.PrerequisitesMissingReason:
