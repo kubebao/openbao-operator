@@ -187,7 +187,7 @@ func TestDeferredTemplateCompletesBeforeRequestedVersionOrScale(t *testing.T) {
 			require.NoError(t, m.client.Update(t.Context(), sts))
 			cluster.Generation++
 			if change == "version" {
-				cluster.Spec.Version = "2.7.2"
+				cluster.Spec.Version = requestedVoterVersion
 			} else {
 				cluster.Spec.Replicas = 5
 			}

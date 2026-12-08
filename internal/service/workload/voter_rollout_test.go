@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	rolloutNewRevision = "new"
-	freshVoterContact  = "500us"
+	rolloutNewRevision    = "new"
+	freshVoterContact     = "500us"
+	requestedVoterVersion = "2.7.2"
 )
 
 type voterMembershipStub struct {
@@ -103,7 +104,7 @@ func TestVoterTemplateRolloutHoldsLaggingReadyPodAcrossControllerRestart(t *test
 
 func TestVoterTemplateRolloutFinishesBeforePublishingRequestedVersion(t *testing.T) {
 	m, cluster, sts, observer := voterTemplateFixture(t)
-	cluster.Spec.Version = "2.7.2"
+	cluster.Spec.Version = requestedVoterVersion
 	cluster.Generation++
 	_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
@@ -123,7 +124,7 @@ func TestVoterTemplateRolloutIgnoresVersionPrefix(t *testing.T) {
 		wantPartition int32
 	}{
 		{name: "configuration change with v-prefixed version rolls out", specVersion: func(current string) string { return "v" + current }, wantPartition: 1},
-		{name: "version change waits for AdminOps", specVersion: func(string) string { return "2.7.2" }, wantPartition: 2},
+		{name: "version change waits for AdminOps", specVersion: func(string) string { return requestedVoterVersion }, wantPartition: 2},
 		{name: "build metadata change waits for AdminOps", specVersion: func(current string) string { return current + "+build.1" }, wantPartition: 2},
 	}
 	for _, tt := range tests {

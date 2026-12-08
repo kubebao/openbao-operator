@@ -9,6 +9,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
+const testTargetVersion = "2.5.0"
+
 func TestDecideUpgrade(t *testing.T) {
 	t.Parallel()
 	failure := &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonUpgradeFailed}
@@ -50,7 +52,7 @@ func TestDecideUpgrade(t *testing.T) {
 			t.Parallel()
 			specVersion := tt.specVersion
 			if specVersion == "" {
-				specVersion = "2.5.0"
+				specVersion = testTargetVersion
 			}
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{
