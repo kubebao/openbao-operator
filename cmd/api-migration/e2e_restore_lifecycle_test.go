@@ -183,7 +183,7 @@ func (f *e2eFixture) repairRetainedControllerTrust() {
 	defer closeClient()
 	ctx := context.Background()
 	config, _ := f.restClient()
-	keys, err := adapterauth.FetchJWKSKeys(ctx, config, config.Host+"/openid/v1/jwks")
+	keys, err := adapterauth.FetchJWKSKeys(ctx, config, config.Host, config.Host+"/openid/v1/jwks")
 	require.NoError(f.t, err)
 	discovery := map[string]any{}
 	require.NoError(f.t, json.Unmarshal([]byte(f.kubectl(nil, "get", "--raw", "/.well-known/openid-configuration")), &discovery))

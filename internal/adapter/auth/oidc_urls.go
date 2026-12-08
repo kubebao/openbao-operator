@@ -28,9 +28,9 @@ func issuerJWKSRediscoveryURL(ctx context.Context, issuerURL string) (string, bo
 	wellKnownURL := strings.TrimRight(issuerURL, "/") + oidcWellKnownConfigurationPath
 	transport := cryptopolicy.NewHTTPTransport()
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
+	client := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout, CheckRedirect: checkPublicOIDCRedirect}
 	oidcConfig, err := fetchOIDCWellKnown(ctx, client, wellKnownURL)
-	if err != nil || oidcConfig == nil || oidcConfig.JWKSURI == "" {
+	if err != nil || oidcConfig == nil || oidcConfig.Issuer != issuerURL || oidcConfig.JWKSURI == "" {
 		return "", false
 	}
 
@@ -46,7 +46,7 @@ func clusterTransportJWKSConfig(cfg *rest.Config, jwksURL string) string {
 	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
 		return ""
 	}
-	if jwks.Scheme != "https" {
+	if jwks.Scheme != oidcHTTPSScheme {
 		return ""
 	}
 
@@ -64,35 +64,6 @@ func clusterTransportJWKSConfig(cfg *rest.Config, jwksURL string) string {
 		return ""
 	}
 	return string(caPEM)
-}
-
-func dynamicOIDCDiscoveryConfig(baseURL, issuerURL, jwksURL, caPEM string) (string, string) {
-	if caPEM != "" {
-		if discoveryURL := canonicalClusterDiscoveryURL(baseURL); discoveryURL != "" && isStandardKubernetesJWKSURL(jwksURL) {
-			return discoveryURL, caPEM
-		}
-	}
-	if canUseIssuerDiscoveryURL(issuerURL, jwksURL) {
-		return issuerURL, ""
-	}
-	return "", ""
-}
-
-func canUseIssuerDiscoveryURL(issuerURL, jwksURL string) bool {
-	if issuerURL == "" || jwksURL == "" {
-		return false
-	}
-
-	issuer, err := url.Parse(issuerURL)
-	if err != nil || issuer.Scheme == "" || issuer.Host == "" {
-		return false
-	}
-	jwks, err := url.Parse(jwksURL)
-	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
-		return false
-	}
-
-	return strings.EqualFold(issuer.Scheme, jwks.Scheme) && strings.EqualFold(issuer.Host, jwks.Host)
 }
 
 func canonicalClusterDiscoveryURL(baseURL string) string {

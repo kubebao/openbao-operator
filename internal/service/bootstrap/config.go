@@ -156,7 +156,7 @@ func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov
 func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cmName := resourceidentity.ConfigInitMapName(cluster)
 
-	if cluster.Status.SelfInitialized || (cluster.Status.Initialized && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled) {
+	if selfInitCompletedInStatus(cluster) {
 		logger.V(1).Info("Self-init already completed; reconciling inert self-init ConfigMap", "configmap", cmName)
 		return m.ensureConfigMapWithName(ctx, cluster, cmName, completedSelfInitConfig)
 	}
@@ -187,7 +187,7 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 
 	// Completion is written before status. Preserve that durable witness if the
 	// controller stops before it can persist status, so restarts need no inputs.
-	if completed, err := m.selfInitConfigCompleted(ctx, cluster, cmName); err != nil {
+	if completed, err := m.selfInitConfigCompleted(ctx, cluster); err != nil {
 		return err
 	} else if completed {
 		return nil
@@ -224,15 +224,16 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 		audience := portauth.OperatorJWTAudience(operatorAudience)
 
 		bootstrapConfig = &configbuilder.OperatorBootstrapConfig{
-			OIDCIssuerURL:      issuer,
-			OIDCDiscoveryURL:   m.oidcDiscoveryURL,
-			OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
-			OIDCJWKSURL:        m.oidcJWKSURL,
-			OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
-			JWTKeysPEM:         m.oidcJWTKeys,
-			OperatorNS:         operatorNS,
-			OperatorSA:         operatorSA,
-			JWTAuthAudience:    audience,
+			OIDCIssuerURL:          issuer,
+			OIDCDiscoveryURL:       m.oidcDiscoveryURL,
+			OIDCDiscoveryCAPEM:     m.oidcDiscoveryCAPEM,
+			OIDCJWKSURL:            m.oidcJWKSURL,
+			OIDCJWKSCAPEM:          m.oidcJWKSCAPEM,
+			OIDCJWKSUseSystemTrust: m.oidcJWKSUseSystemTrust,
+			JWTKeysPEM:             m.oidcJWTKeys,
+			OperatorNS:             operatorNS,
+			OperatorSA:             operatorSA,
+			JWTAuthAudience:        audience,
 		}
 	}
 
@@ -290,13 +291,26 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 	return nil
 }
 
-func (m *Manager) selfInitConfigCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (bool, error) {
+// SelfInitCompleted reports whether bootstrap inputs are no longer needed.
+// The owned ConfigMap records completion before the cluster status update.
+func (m *Manager) SelfInitCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if selfInitCompletedInStatus(cluster) {
+		return true, nil
+	}
+	return m.selfInitConfigCompleted(ctx, cluster)
+}
+
+func selfInitCompletedInStatus(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Status.SelfInitialized || (cluster.Status.Initialized && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled)
+}
+
+func (m *Manager) selfInitConfigCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	completed := &corev1.ConfigMap{}
 	reader := m.reader
 	if reader == nil {
 		reader = m.client
 	}
-	err := reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, completed)
+	err := reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster)}, completed)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}

@@ -108,7 +108,7 @@ func FuzzFetchJWKSKeys(f *testing.F) {
 		}))
 		defer server.Close()
 
-		keys, err := FetchJWKSKeys(context.Background(), &rest.Config{Host: server.URL}, server.URL+"/jwks")
+		keys, err := FetchJWKSKeys(context.Background(), &rest.Config{Host: server.URL}, server.URL, server.URL+"/jwks")
 		if statusCode != http.StatusOK {
 			if err == nil {
 				t.Fatalf("expected non-200 status to fail")

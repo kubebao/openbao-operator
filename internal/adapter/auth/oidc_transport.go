@@ -12,8 +12,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
 )
 
-func newKubernetesOIDCClient(cfg *rest.Config) (*http.Client, error) {
-	origin := parseOIDCOrigin(cfg.Host)
+const oidcHTTPSScheme = "https"
+
+func newKubernetesOIDCClient(cfg *rest.Config, apiServerURL string) (*http.Client, error) {
+	origin := parseOIDCOrigin(apiServerURL)
 	if origin == "" {
 		return nil, fmt.Errorf("invalid Kubernetes OIDC base URL: expected an HTTP or HTTPS origin without user information")
 	}
@@ -38,6 +40,17 @@ func (t kubernetesOIDCTransport) RoundTrip(req *http.Request) (*http.Response, e
 		return nil, fmt.Errorf("authenticated Kubernetes OIDC requests must stay on the API server origin")
 	}
 	return t.next.RoundTrip(req)
+}
+
+// Keep HTTPS validation in effect for all hops of a public OIDC request.
+func checkPublicOIDCRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 OIDC redirects")
+	}
+	if via[0].URL.Scheme == oidcHTTPSScheme && req.URL.Scheme != oidcHTTPSScheme {
+		return fmt.Errorf("HTTPS OIDC requests must not redirect to non-HTTPS URLs")
+	}
+	return nil
 }
 
 func sameOIDCOrigin(baseURL, targetURL string) bool {
@@ -65,7 +78,7 @@ func oidcOrigin(u *url.URL) string {
 
 	port := u.Port()
 	switch u.Scheme {
-	case "https":
+	case oidcHTTPSScheme:
 		if port == "" {
 			port = "443"
 		}

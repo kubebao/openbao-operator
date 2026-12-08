@@ -113,7 +113,7 @@ func TestFetchJWKSKeys(t *testing.T) {
 		Host: server.URL,
 	}
 
-	keys, err := FetchJWKSKeys(context.Background(), cfg, server.URL+legacyOIDCJWKSPath)
+	keys, err := FetchJWKSKeys(context.Background(), cfg, server.URL, server.URL+legacyOIDCJWKSPath)
 	if err != nil {
 		t.Fatalf("FetchJWKSKeys() error = %v", err)
 	}
@@ -296,7 +296,7 @@ func TestFetchJWKSKeys_InvalidDocumentReturnsContentError(t *testing.T) {
 	defer server.Close()
 
 	cfg := &rest.Config{Host: server.URL}
-	_, err := FetchJWKSKeys(context.Background(), cfg, server.URL+legacyOIDCJWKSPath)
+	_, err := FetchJWKSKeys(context.Background(), cfg, server.URL, server.URL+legacyOIDCJWKSPath)
 	if err == nil {
 		t.Fatal("FetchJWKSKeys() expected error, got nil")
 	}

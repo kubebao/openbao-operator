@@ -37,17 +37,17 @@ type jwkKey struct {
 }
 
 // FetchJWKSKeys fetches supported public keys as PEM. It uses Kubernetes
-// authentication only for the API server origin configured in cfg.Host.
-func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, jwksURL string) ([]string, error) {
+// authentication only for the specified API server origin.
+func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string) ([]string, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is required")
 	}
 
-	if cfg == nil || !sameOIDCOrigin(cfg.Host, jwksURL) {
+	if cfg == nil || !sameOIDCOrigin(apiServerURL, jwksURL) {
 		return fetchJWKSKeysPublic(ctx, jwksURL)
 	}
 
-	httpClient, err := newKubernetesOIDCClient(cfg)
+	httpClient, err := newKubernetesOIDCClient(cfg, apiServerURL)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, jwksURL string) ([]str
 func fetchJWKSKeysPublic(ctx context.Context, jwksURL string) ([]string, error) {
 	transport := cryptopolicy.NewHTTPTransport()
 	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
+	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout, CheckRedirect: checkPublicOIDCRedirect}
 	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL)
 }
 

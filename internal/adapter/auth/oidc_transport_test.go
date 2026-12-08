@@ -1,14 +1,18 @@
 package auth
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
@@ -17,17 +21,33 @@ func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
 	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
 
 	for _, tt := range []struct {
-		name          string
-		external      bool
-		fallbackToAPI bool
+		name            string
+		external        bool
+		publicIssuer    bool
+		publicDiscovery bool
+		fallbackToAPI   bool
 	}{
 		{name: "Kubernetes JWKS uses API authentication"},
 		{name: "external JWKS uses no API authentication", external: true},
+		{name: "JWKS-only issuer keeps static keys", external: true, publicIssuer: true},
+		{name: "matched issuer discovery remains dynamic", external: true, publicIssuer: true, publicDiscovery: true},
 		{name: "unavailable external JWKS falls back to the API", external: true, fallbackToAPI: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Empty(t, r.Header.Get("Authorization"))
+				if r.URL.Path == oidcWellKnownConfigurationPath {
+					if !tt.publicDiscovery {
+						http.NotFound(w, r)
+						return
+					}
+					issuer := "http://" + r.Host
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+						Issuer:  issuer,
+						JWKSURI: issuer + jwksPath,
+					}))
+					return
+				}
 				if tt.fallbackToAPI {
 					http.NotFound(w, r)
 					return
@@ -46,7 +66,7 @@ func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
 					if tt.external {
 						jwksURL = public.URL + jwksPath
 					}
-					if tt.fallbackToAPI {
+					if tt.fallbackToAPI || tt.publicIssuer {
 						issuer = public.URL
 					}
 					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: issuer, JWKSURI: jwksURL}))
@@ -67,6 +87,12 @@ func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
 			switch {
 			case tt.fallbackToAPI:
 				assert.Equal(t, api.URL, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+			case tt.publicDiscovery:
+				assert.Equal(t, public.URL, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+			case tt.publicIssuer:
+				assert.Empty(t, result.OIDCDiscoveryURL)
 				assert.Empty(t, result.JWKSURL)
 			case tt.external:
 				assert.Equal(t, public.URL+jwksPath, result.JWKSURL)
@@ -108,15 +134,109 @@ func TestKubernetesOIDCRedirects(t *testing.T) {
 	defer api.Close()
 
 	cfg := &rest.Config{Host: api.URL, BearerToken: token}
-	keys, err := FetchJWKSKeys(t.Context(), cfg, api.URL+sameOriginPath)
+	keys, err := FetchJWKSKeys(t.Context(), cfg, api.URL, api.URL+sameOriginPath)
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 
-	_, err = FetchJWKSKeys(t.Context(), cfg, api.URL+crossOriginPath)
+	_, err = FetchJWKSKeys(t.Context(), cfg, api.URL, api.URL+crossOriginPath)
 	require.ErrorContains(t, err, "must stay on the API server origin")
 
 	_, err = DiscoverConfig(t.Context(), cfg, api.URL)
 	require.ErrorContains(t, err, "must stay on the API server origin")
+}
+
+func TestDiscoverConfigKeepsExternalHTTPSJWKSForRotation(t *testing.T) {
+	const token = "test-kubernetes-token"
+	const jwksPath = "/custom/jwks"
+	public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Equal(t, jwksPath, r.URL.Path)
+		assert.NoError(t, json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}},
+		}))
+	}))
+	defer public.Close()
+
+	// The production client clones the default transport. Supply a test trust root
+	// there rather than adding the external certificate to the Kubernetes config.
+	originalTransport := http.DefaultTransport
+	transport := originalTransport.(*http.Transport).Clone()
+	roots := x509.NewCertPool()
+	roots.AddCert(public.Certificate())
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = originalTransport
+		transport.CloseIdleConnections()
+	})
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+			Issuer:  "https://issuer.example",
+			JWKSURI: public.URL + jwksPath,
+		}))
+	}))
+	defer api.Close()
+
+	result, err := DiscoverConfig(t.Context(), &rest.Config{Host: api.URL, BearerToken: token}, api.URL)
+	require.NoError(t, err)
+	require.Len(t, result.JWKSKeys, 1)
+	assert.Equal(t, public.URL+jwksPath, result.JWKSURL)
+	assert.True(t, result.JWKSUseSystemTrust)
+	assert.Empty(t, result.JWKSCAPEM)
+	assert.Empty(t, result.OIDCDiscoveryURL)
+}
+
+func TestPublicOIDCRedirectPreservesHTTPS(t *testing.T) {
+	initial := httptest.NewRequest(http.MethodGet, "https://issuer.example/keys", nil)
+	for _, tt := range []struct {
+		target    string
+		wantError bool
+	}{
+		{target: "https://keys.example/keys"},
+		{target: "http://keys.example/keys", wantError: true},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			err := checkPublicOIDCRedirect(httptest.NewRequest(http.MethodGet, tt.target, nil), []*http.Request{initial})
+			if tt.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestDiscoverConfigPreservesExecPluginClusterServer(t *testing.T) {
+	const kubeconfigServer = "https://configured-api.example"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: "https://issuer.example"}))
+	}))
+	defer api.Close()
+
+	var execServer string
+	cfg := &rest.Config{
+		Host:        kubeconfigServer,
+		BearerToken: "test-kubernetes-token",
+		ExecProvider: &clientcmdapi.ExecConfig{
+			Command:            "unused-test-exec-plugin",
+			APIVersion:         "client.authentication.k8s.io/v1",
+			InteractiveMode:    clientcmdapi.NeverExecInteractiveMode,
+			ProvideClusterInfo: true,
+		},
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			// Client-go resolves the proxy for the cluster metadata before authentication.
+			if r.URL.Path == "" {
+				execServer = r.URL.String()
+			}
+			return nil, nil
+		},
+	}
+	// The static bearer token keeps client-go from executing the test plugin.
+	_, err := DiscoverConfig(t.Context(), cfg, api.URL)
+	require.NoError(t, err)
+	assert.Equal(t, kubeconfigServer, execServer)
 }
 
 func TestSameOIDCOrigin(t *testing.T) {

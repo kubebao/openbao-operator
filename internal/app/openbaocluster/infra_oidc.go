@@ -21,6 +21,7 @@ type OIDCConfig struct {
 	OIDCDiscoveryCAPEM string
 	JWKSURL            string
 	JWKSCAPEM          string
+	JWKSUseSystemTrust bool
 	JWKSKeys           []string
 }
 
@@ -91,10 +92,19 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		OIDCDiscoveryCAPEM: r.deps.OIDC.OIDCDiscoveryCAPEM,
 		JWKSURL:            r.deps.OIDC.OIDCJWKSURL,
 		JWKSCAPEM:          r.deps.OIDC.OIDCJWKSCAPEM,
+		JWKSUseSystemTrust: r.deps.OIDC.OIDCJWKSUseSystemTrust,
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
 	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (strings.TrimSpace(effective.OIDCDiscoveryURL) != "" || strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0)) {
+		return effective, nil
+	}
+
+	completed, err := r.newBootstrapManager(nil).SelfInitCompleted(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	if completed {
 		return effective, nil
 	}
 

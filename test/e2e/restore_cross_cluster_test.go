@@ -290,7 +290,7 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			controller := controllerJWTPod(ctx, destinationClient)
 			audience, err := portauth.ControllerJWTAudience(target, "")
 			Expect(err).NotTo(HaveOccurred())
-			keys, err := adapterauth.FetchJWKSKeys(ctx, destinationConfig, destinationConfig.Host+"/openid/v1/jwks")
+			keys, err := adapterauth.FetchJWKSKeys(ctx, destinationConfig, destinationConfig.Host, destinationConfig.Host+"/openid/v1/jwks")
 			Expect(err).NotTo(HaveOccurred())
 			// Kind requires authentication to read JWKS. The administrator imports
 			// the destination public keys; the restored target needs no API token.

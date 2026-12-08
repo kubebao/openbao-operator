@@ -37,6 +37,7 @@ type RuntimeOIDCConfig struct {
 	DiscoveryCAPEM      string
 	JWKSURL             string
 	JWKSCAPEM           string
+	JWKSUseSystemTrust  bool
 	JWTKeys             []string
 	Discover            func(context.Context, *rest.Config) (*OIDCConfig, error)
 	DiscoveryStatusCode func(error) (int, bool)
@@ -107,15 +108,16 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 				Platform:          config.Kubernetes.Platform,
 			},
 			OIDC: InfraOIDCRuntime{
-				RestConfig:          config.Kubernetes.RestConfig,
-				OIDCIssuer:          config.OIDC.Issuer,
-				OIDCDiscoveryURL:    config.OIDC.DiscoveryURL,
-				OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
-				OIDCJWKSURL:         config.OIDC.JWKSURL,
-				OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
-				OIDCJWTKeys:         config.OIDC.JWTKeys,
-				DiscoverOIDCConfig:  config.OIDC.Discover,
-				DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
+				RestConfig:             config.Kubernetes.RestConfig,
+				OIDCIssuer:             config.OIDC.Issuer,
+				OIDCDiscoveryURL:       config.OIDC.DiscoveryURL,
+				OIDCDiscoveryCAPEM:     config.OIDC.DiscoveryCAPEM,
+				OIDCJWKSURL:            config.OIDC.JWKSURL,
+				OIDCJWKSCAPEM:          config.OIDC.JWKSCAPEM,
+				OIDCJWKSUseSystemTrust: config.OIDC.JWKSUseSystemTrust,
+				OIDCJWTKeys:            config.OIDC.JWTKeys,
+				DiscoverOIDCConfig:     config.OIDC.Discover,
+				DiscoveryStatusCode:    config.OIDC.DiscoveryStatusCode,
 			},
 			ImageVerification: config.ImageVerification.Infra,
 			Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},

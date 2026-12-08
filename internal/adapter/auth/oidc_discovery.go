@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"k8s.io/client-go/rest"
 
@@ -21,13 +22,9 @@ func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*por
 	if baseURL == "" {
 		baseURL = defaultKubernetesOIDCDiscoveryBaseURL
 	}
-	// Discovery can use the in-cluster API URL instead of cfg.Host. Use the
-	// same API origin for discovery and JWKS without changing the caller's config.
-	kubeConfig := rest.CopyConfig(cfg)
-	kubeConfig.Host = baseURL
 	wellKnownURL := baseURL + oidcWellKnownConfigurationPath
 
-	httpClient, err := newKubernetesOIDCClient(kubeConfig)
+	httpClient, err := newKubernetesOIDCClient(cfg, baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -39,37 +36,48 @@ func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*por
 		return nil, fmt.Errorf("%w: OIDC config missing issuer", portauth.ErrDiscoveryContentInvalid)
 	}
 
-	return buildDiscoveredOIDCConfig(ctx, kubeConfig, oidcConfig)
+	return buildDiscoveredOIDCConfig(ctx, cfg, baseURL, oidcConfig)
 }
 
 func buildDiscoveredOIDCConfig(
 	ctx context.Context,
 	cfg *rest.Config,
+	baseURL string,
 	oidcConfig *oidcWellKnownDocument,
 ) (*portauth.OIDCConfig, error) {
-	baseURL := cfg.Host
 	issuerURL := oidcConfig.Issuer
 	var (
-		jwksKeys       []string
-		effective      string
-		jwksCAPEM      string
-		discoveryURL   string
-		discoveryCAPEM string
+		jwksKeys           []string
+		effective          string
+		jwksCAPEM          string
+		jwksUseSystemTrust bool
+		discoveryURL       string
+		discoveryCAPEM     string
 	)
 
 	if oidcConfig.JWKSURI != "" {
 		jwksURL := oidcConfig.JWKSURI
-		keys, err := FetchJWKSKeys(ctx, cfg, jwksURL)
+		keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
 		if err == nil {
 			jwksKeys = keys
 			effective = jwksURL
-			if sameOIDCOrigin(baseURL, jwksURL) {
+			apiOrigin := sameOIDCOrigin(baseURL, jwksURL)
+			if apiOrigin {
 				jwksCAPEM = clusterTransportJWKSConfig(cfg, jwksURL)
 			}
-			discoveryURL, discoveryCAPEM = dynamicOIDCDiscoveryConfig(baseURL, issuerURL, jwksURL, jwksCAPEM)
-			if discoveryURL != "" {
-				effective = ""
-				jwksCAPEM = ""
+			switch {
+			case jwksCAPEM != "" && isStandardKubernetesJWKSURL(jwksURL):
+				discoveryURL = canonicalClusterDiscoveryURL(baseURL)
+				discoveryCAPEM = jwksCAPEM
+				effective, jwksCAPEM = "", ""
+			case sameOIDCOrigin(issuerURL, jwksURL):
+				if advertised, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok && advertised == jwksURL {
+					discoveryURL = issuerURL
+				}
+				// Keep the verified keys when the issuer does not offer matching discovery.
+				effective, jwksCAPEM = "", ""
+			default:
+				jwksUseSystemTrust = !apiOrigin && strings.HasPrefix(parseOIDCOrigin(jwksURL), oidcHTTPSScheme+"://")
 			}
 		}
 		if err != nil {
@@ -86,7 +94,7 @@ func buildDiscoveredOIDCConfig(
 		}
 		if err != nil {
 			if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, oidcConfig.JWKSURI); ok {
-				keys, err = FetchJWKSKeys(ctx, cfg, fallbackURL)
+				keys, err = FetchJWKSKeys(ctx, cfg, baseURL, fallbackURL)
 				if err == nil {
 					jwksKeys = keys
 					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
@@ -114,6 +122,7 @@ func buildDiscoveredOIDCConfig(
 		OIDCDiscoveryCAPEM: discoveryCAPEM,
 		JWKSURL:            effective,
 		JWKSCAPEM:          jwksCAPEM,
+		JWKSUseSystemTrust: jwksUseSystemTrust,
 		JWKSKeys:           jwksKeys,
 	}, nil
 }

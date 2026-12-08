@@ -24,16 +24,17 @@ const (
 
 // Manager reconciles bootstrap/configuration resources for an OpenBaoCluster.
 type Manager struct {
-	client             client.Client
-	reader             client.Reader
-	scheme             *runtime.Scheme
-	operatorNamespace  string
-	oidcIssuer         string
-	oidcDiscoveryURL   string
-	oidcDiscoveryCAPEM string
-	oidcJWKSURL        string
-	oidcJWKSCAPEM      string
-	oidcJWTKeys        []string
+	client                 client.Client
+	reader                 client.Reader
+	scheme                 *runtime.Scheme
+	operatorNamespace      string
+	oidcIssuer             string
+	oidcDiscoveryURL       string
+	oidcDiscoveryCAPEM     string
+	oidcJWKSURL            string
+	oidcJWKSCAPEM          string
+	oidcJWKSUseSystemTrust bool
+	oidcJWTKeys            []string
 }
 
 type RenderOptions = configurationservice.RenderOptions
@@ -76,6 +77,7 @@ func (m *Manager) SetOIDCConfig(config *portauth.OIDCConfig) {
 	m.oidcDiscoveryCAPEM = config.OIDCDiscoveryCAPEM
 	m.oidcJWKSURL = config.JWKSURL
 	m.oidcJWKSCAPEM = config.JWKSCAPEM
+	m.oidcJWKSUseSystemTrust = config.JWKSUseSystemTrust
 	m.oidcJWTKeys = append([]string(nil), config.JWKSKeys...)
 }
 

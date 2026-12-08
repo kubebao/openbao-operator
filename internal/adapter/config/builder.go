@@ -49,16 +49,17 @@ path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`
 
 // OperatorBootstrapConfig holds configuration for operator bootstrap.
 type OperatorBootstrapConfig struct {
-	OIDCIssuerURL         string
-	OIDCDiscoveryURL      string
-	OIDCDiscoveryCAPEM    string
-	OIDCJWKSURL           string
-	OIDCJWKSCAPEM         string
-	JWTKeysPEM            []string
-	OperatorNS            string
-	OperatorSA            string
-	JWTAuthAudience       string
-	ControllerJWTAudience string
+	OIDCIssuerURL          string
+	OIDCDiscoveryURL       string
+	OIDCDiscoveryCAPEM     string
+	OIDCJWKSURL            string
+	OIDCJWKSCAPEM          string
+	OIDCJWKSUseSystemTrust bool
+	JWTKeysPEM             []string
+	OperatorNS             string
+	OperatorSA             string
+	JWTAuthAudience        string
+	ControllerJWTAudience  string
 }
 
 func shouldUseDynamicOIDCDiscovery(config OperatorBootstrapConfig) bool {
@@ -78,7 +79,7 @@ func shouldUseDynamicJWKS(config OperatorBootstrapConfig) bool {
 	if jwksURL == "" {
 		return false
 	}
-	if strings.TrimSpace(config.OIDCJWKSCAPEM) != "" {
+	if config.OIDCJWKSUseSystemTrust || strings.TrimSpace(config.OIDCJWKSCAPEM) != "" {
 		return true
 	}
 

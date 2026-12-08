@@ -1168,6 +1168,30 @@ func TestRenderSelfInitHCL_PrefersJWKSURL(t *testing.T) {
 	}
 }
 
+func TestRenderSelfInitHCL_PrefersVerifiedExternalJWKSURL(t *testing.T) {
+	cluster := newMinimalCluster("hardened-cluster", "default")
+	config := OperatorBootstrapConfig{
+		OIDCIssuerURL:          "https://issuer.example",
+		OIDCJWKSURL:            "https://keys.example/custom/jwks",
+		OIDCJWKSUseSystemTrust: true,
+		JWTKeysPEM:             []string{"-----BEGIN PUBLIC KEY-----\ntest-public-key\n-----END PUBLIC KEY-----\n"},
+		OperatorNS:             "openbao-operator-system",
+		OperatorSA:             "openbao-operator-controller",
+	}
+
+	got, err := RenderSelfInitHCL(cluster, &config)
+	if err != nil {
+		t.Fatalf("RenderSelfInitHCL() error = %v", err)
+	}
+	rendered := string(got)
+	if !strings.Contains(rendered, config.OIDCJWKSURL) || !strings.Contains(rendered, "jwks_url") {
+		t.Fatalf("expected rendered bootstrap to keep the verified external JWKS URL, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "jwks_ca_pem") || strings.Contains(rendered, "jwt_validation_pubkeys") {
+		t.Fatalf("expected rendered bootstrap to use system trust and dynamic keys, got:\n%s", rendered)
+	}
+}
+
 func TestRenderSelfInitHCL_PrefersOIDCDiscoveryURL(t *testing.T) {
 	cluster := newMinimalCluster("hardened-cluster", "default")
 	config := OperatorBootstrapConfig{
