@@ -190,4 +190,8 @@ Check these values together:
 | Backup or restore auth fails while the controller works | Job-specific identity or role is missing | The Job's ServiceAccount and JWT role |
 | A custom namespace or prefix breaks auth | OpenBao still trusts the default subject | All rendered identity references and `bound_subject` |
 
+When Kubernetes discovery advertises a JWKS endpoint on a different origin, the operator fetches the public keys
+without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain to a root trusted by the operator's
+system trust store. The operator does not use the Kubernetes API server CA for that endpoint.
+
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).

@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/kubebao/openbao-operator/internal/platform/cryptopolicy"
-	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -37,18 +36,21 @@ type jwkKey struct {
 	X5c []string `json:"x5c,omitempty"`
 }
 
-// FetchJWKSKeys fetches the JWKS and returns its supported public keys as PEM.
+// FetchJWKSKeys fetches supported public keys as PEM. It uses Kubernetes
+// authentication only for the API server origin configured in cfg.Host.
 func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, jwksURL string) ([]string, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is required")
 	}
 
-	transport, err := rest.TransportFor(kubernetestls.WithPolicy(cfg))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create transport: %w", err)
+	if cfg == nil || !sameOIDCOrigin(cfg.Host, jwksURL) {
+		return fetchJWKSKeysPublic(ctx, jwksURL)
 	}
 
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
+	httpClient, err := newKubernetesOIDCClient(cfg)
+	if err != nil {
+		return nil, err
+	}
 	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL)
 }
 

@@ -106,29 +106,6 @@ func canonicalClusterDiscoveryURL(baseURL string) string {
 	return (&url.URL{Scheme: base.Scheme, Host: base.Host}).String()
 }
 
-func canonicalClusterJWKSURL(baseURL, jwksURL string) string {
-	if baseURL == "" || jwksURL == "" {
-		return jwksURL
-	}
-
-	base, err := url.Parse(baseURL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return jwksURL
-	}
-	jwks, err := url.Parse(jwksURL)
-	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
-		return jwksURL
-	}
-	if !isStandardKubernetesJWKSURL(jwksURL) {
-		return jwksURL
-	}
-
-	return base.ResolveReference(&url.URL{
-		Path:     jwks.Path,
-		RawQuery: jwks.RawQuery,
-	}).String()
-}
-
 func kubernetesJWKSFallbackURL(baseURL, jwksURL string) (string, bool) {
 	if baseURL == "" || jwksURL == "" {
 		return "", false
@@ -142,7 +119,7 @@ func kubernetesJWKSFallbackURL(baseURL, jwksURL string) (string, bool) {
 	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
 		return "", false
 	}
-	if jwks.Host == base.Host && jwks.Scheme == base.Scheme {
+	if sameOIDCOrigin(baseURL, jwksURL) {
 		return "", false
 	}
 	if !isStandardKubernetesJWKSURL(jwksURL) {

@@ -564,45 +564,6 @@ func TestDiscoverConfig_UsesClusterCAForHTTPSKubernetesFallbackJWKS(t *testing.T
 	}
 }
 
-func TestCanonicalClusterJWKSURL(t *testing.T) {
-	t.Helper()
-
-	tests := []struct {
-		name    string
-		baseURL string
-		jwksURL string
-		want    string
-	}{
-		{
-			name:    "canonicalizes standard kubernetes jwks path",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://192.168.147.2:6443/openid/v1/jwks",
-			want:    "https://kubernetes.default.svc/openid/v1/jwks",
-		},
-		{
-			name:    "preserves standard path query",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://internal.example/openid/v1/jwks?foo=bar",
-			want:    "https://kubernetes.default.svc/openid/v1/jwks?foo=bar",
-		},
-		{
-			name:    "leaves custom jwks path untouched",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://issuer.example/custom/jwks",
-			want:    "https://issuer.example/custom/jwks",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := canonicalClusterJWKSURL(tt.baseURL, tt.jwksURL)
-			if got != tt.want {
-				t.Fatalf("canonicalClusterJWKSURL() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestDiscoverConfig_DoesNotRewriteCustomJWKSPath(t *testing.T) {
 	t.Helper()
 

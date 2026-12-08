@@ -8,7 +8,6 @@ import (
 
 	"k8s.io/client-go/rest"
 
-	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -22,14 +21,16 @@ func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*por
 	if baseURL == "" {
 		baseURL = defaultKubernetesOIDCDiscoveryBaseURL
 	}
+	// Discovery can use the in-cluster API URL instead of cfg.Host. Use the
+	// same API origin for discovery and JWKS without changing the caller's config.
+	kubeConfig := rest.CopyConfig(cfg)
+	kubeConfig.Host = baseURL
 	wellKnownURL := baseURL + oidcWellKnownConfigurationPath
 
-	transport, err := rest.TransportFor(kubernetestls.WithPolicy(cfg))
+	httpClient, err := newKubernetesOIDCClient(kubeConfig)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create transport: %w", err)
+		return nil, err
 	}
-
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
 	oidcConfig, err := fetchOIDCWellKnown(ctx, httpClient, wellKnownURL)
 	if err != nil {
 		return nil, err
@@ -38,15 +39,15 @@ func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*por
 		return nil, fmt.Errorf("%w: OIDC config missing issuer", portauth.ErrDiscoveryContentInvalid)
 	}
 
-	return buildDiscoveredOIDCConfig(ctx, cfg, baseURL, oidcConfig)
+	return buildDiscoveredOIDCConfig(ctx, kubeConfig, oidcConfig)
 }
 
 func buildDiscoveredOIDCConfig(
 	ctx context.Context,
 	cfg *rest.Config,
-	baseURL string,
 	oidcConfig *oidcWellKnownDocument,
 ) (*portauth.OIDCConfig, error) {
+	baseURL := cfg.Host
 	issuerURL := oidcConfig.Issuer
 	var (
 		jwksKeys       []string
@@ -57,12 +58,15 @@ func buildDiscoveredOIDCConfig(
 	)
 
 	if oidcConfig.JWKSURI != "" {
-		keys, err := FetchJWKSKeys(ctx, cfg, oidcConfig.JWKSURI)
+		jwksURL := oidcConfig.JWKSURI
+		keys, err := FetchJWKSKeys(ctx, cfg, jwksURL)
 		if err == nil {
 			jwksKeys = keys
-			jwksCAPEM = clusterTransportJWKSConfig(cfg, oidcConfig.JWKSURI)
-			discoveryURL, discoveryCAPEM = dynamicOIDCDiscoveryConfig(baseURL, issuerURL, oidcConfig.JWKSURI, jwksCAPEM)
-			effective = canonicalClusterJWKSURL(baseURL, oidcConfig.JWKSURI)
+			effective = jwksURL
+			if sameOIDCOrigin(baseURL, jwksURL) {
+				jwksCAPEM = clusterTransportJWKSConfig(cfg, jwksURL)
+			}
+			discoveryURL, discoveryCAPEM = dynamicOIDCDiscoveryConfig(baseURL, issuerURL, jwksURL, jwksCAPEM)
 			if discoveryURL != "" {
 				effective = ""
 				jwksCAPEM = ""
