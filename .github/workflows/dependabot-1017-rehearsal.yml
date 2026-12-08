@@ -1,0 +1,211 @@
+name: Dependabot 1017 non-publishing rehearsal
+
+on:
+  push:
+    branches:
+      - chore/rehearse-dependabot-1017
+    paths:
+      - .github/workflows/dependabot-1017-rehearsal.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-1017-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  QUALIFIED_TREE: 4c1738f8b31e4941714f8eeb93092fb722324305
+
+jobs:
+  nix:
+    name: Nix and Devenv contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the rehearsal tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check that the parent matches the reviewed candidate
+        run: test "$(git rev-parse 'HEAD^1^{tree}')" = "$QUALIFIED_TREE"
+      - name: Install Nix with the candidate action
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Configure read-only binary caches
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: dc-tec-openbao-operator
+          extraPullNames: devenv
+          skipPush: true
+      - name: Exercise the base and editor Devenv profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(nix --version)"
+          [[ "$version" == 'nix (Nix) 2.36.0' ]]
+          nixpkgs_url="$(awk '/^  nixpkgs:/{getline; sub(/^    url: /, ""); print; exit}' devenv.yaml)"
+          nix profile add "${nixpkgs_url}#devenv"
+          devenv test
+          devenv --profile editor test
+          printf 'Nix: %s\nDevenv: %s\n' "$version" "$(devenv version)" >> "$GITHUB_STEP_SUMMARY"
+
+  cosign:
+    name: Cosign installer and local signature round trip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install and verify the candidate bootstrap release
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          install-dir: ${{ runner.temp }}/rehearsal-cosign-bootstrap
+      - name: Install the pinned production Cosign version
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.4
+          install-dir: ${{ runner.temp }}/rehearsal-cosign
+      - name: Verify the bootstrap and test the installed binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bootstrap="${RUNNER_TEMP}/rehearsal-cosign-bootstrap/cosign"
+          printf '%s  %s\n' '912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6' "$bootstrap" | sha256sum --check
+          "$bootstrap" version --json | jq -e '.gitVersion == "v3.1.5"'
+          cosign version --json | jq -e '.gitVersion == "v3.0.4"'
+          fixture="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture"' EXIT
+          cd "$fixture"
+          export COSIGN_PASSWORD
+          COSIGN_PASSWORD="$(openssl rand -hex 24)"
+          cosign generate-key-pair
+          printf 'openbao-operator rehearse #1017\n' > fixture.txt
+          cosign sign-blob --key cosign.key --tlog-upload=false --new-bundle-format=false --use-signing-config=false \
+            --output-signature fixture.sig --yes fixture.txt
+          cosign verify-blob --key cosign.pub --signature fixture.sig --new-bundle-format=false \
+            --insecure-ignore-tlog=true fixture.txt
+          printf 'tampered fixture\n' > tampered.txt
+          if cosign verify-blob --key cosign.pub --signature fixture.sig --new-bundle-format=false \
+            --insecure-ignore-tlog=true tampered.txt; then
+            echo 'Cosign accepted the altered fixture.' >&2
+            exit 1
+          fi
+          printf 'Verified the local signature and rejected the altered fixture.\n' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$bootstrap" "$(command -v cosign)" >> "$GITHUB_STEP_SUMMARY"
+
+  sbom:
+    name: SPDX SBOM from a local disposable image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Build a local fixture without a registry or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fixture/node_modules/openbao-rehearsal-fixture evidence
+          cat > fixture/node_modules/openbao-rehearsal-fixture/package.json <<'JSON'
+          {"name":"openbao-rehearsal-fixture","version":"1.0.0","license":"MIT"}
+          JSON
+          cat > fixture/Dockerfile <<'DOCKERFILE'
+          FROM scratch
+          COPY node_modules/ /app/node_modules/
+          DOCKERFILE
+          docker build --network=none --pull=false --tag openbao-rehearsal-1017:local fixture
+          docker image inspect openbao-rehearsal-1017:local --format '{{.Id}}' > evidence/local-image-id.txt
+      - name: Generate the SPDX document with the candidate action
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: docker:openbao-rehearsal-1017:local
+          format: spdx-json
+          output-file: evidence/sbom-fixture.spdx.json
+          dependency-snapshot: "false"
+          upload-artifact: "false"
+          upload-release-assets: "false"
+      - name: Check the package, license and generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e '
+            (.spdxVersion | startswith("SPDX-2.")) and
+            (.creationInfo.creators | any(contains("syft-1.57.2"))) and
+            (.packages | any(.name == "openbao-rehearsal-fixture" and .versionInfo == "1.0.0" and
+              (.licenseDeclared == "MIT" or .licenseConcluded == "MIT")))
+          ' evidence/sbom-fixture.spdx.json
+          (cd evidence && sha256sum sbom-fixture.spdx.json local-image-id.txt > SHA256SUMS)
+      - name: Retain the rehearsal SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-1017-sbom
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  sarif:
+    name: Scorecard and standalone SARIF upload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout the rehearsal tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check that the parent matches the reviewed candidate
+        run: test "$(git rev-parse 'HEAD^1^{tree}')" = "$QUALIFIED_TREE"
+      - name: Generate Scorecard SARIF without publishing
+        id: scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: false
+      - name: Validate SARIF and prepare a directory input
+        shell: bash
+        env:
+          PUBLISHED: ${{ steps.scorecard.outputs.results_published }}
+          PUBLICATION_STATUS: ${{ steps.scorecard.outputs.publication_status }}
+        run: |
+          set -euo pipefail
+          test "$PUBLISHED" = false
+          test "$PUBLICATION_STATUS" = skipped
+          jq -e '.version == "2.0.0" and (.runs | length > 0) and all(.runs[]; .tool.driver.name != "")' results.sarif
+          mkdir -p 'evidence/sarif input'
+          cp results.sarif 'evidence/sarif input/results.sarif'
+          printf 'Scorecard publication status: %s\n' "$PUBLICATION_STATUS" > evidence/publication.txt
+      - name: Upload the direct SARIF file to GitHub code scanning
+        id: sarif_file
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
+          category: dependabot-1017-rehearsal/file
+          wait-for-processing: true
+      - name: Upload the SARIF directory to GitHub code scanning
+        id: sarif_directory
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: evidence/sarif input
+          category: dependabot-1017-rehearsal/directory
+          wait-for-processing: true
+      - name: Record the two processed upload IDs and source identity
+        shell: bash
+        env:
+          DIRECT_ID: ${{ steps.sarif_file.outputs.sarif-id }}
+          DIRECTORY_ID: ${{ steps.sarif_directory.outputs.sarif-id }}
+        run: |
+          set -euo pipefail
+          test -n "$DIRECT_ID"
+          test -n "$DIRECTORY_ID"
+          test "$DIRECT_ID" != "$DIRECTORY_ID"
+          jq -n --arg ref "$GITHUB_REF" --arg commit "$GITHUB_SHA" --arg tree "$QUALIFIED_TREE" \
+            --arg direct "$DIRECT_ID" --arg directory "$DIRECTORY_ID" \
+            '{ref:$ref,commit:$commit,qualified_tree:$tree,sarif_file_id:$direct,sarif_directory_id:$directory}' > evidence/uploads.json
+          (cd evidence && sha256sum 'sarif input/results.sarif' publication.txt uploads.json > SHA256SUMS)
+      - name: Retain the rehearsal SARIF and processing evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-1017-sarif
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
