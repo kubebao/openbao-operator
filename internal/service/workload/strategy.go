@@ -11,6 +11,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -44,7 +45,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		return statefulSetStrategyDecision{}
 	}
 	pendingVersionUpgrade := rolling && cluster.Status.Initialized && cluster.Status.Upgrade == nil &&
-		cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion != cluster.Spec.Version
+		cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 	if pendingVersionUpgrade {
 		partition := cluster.Spec.Replicas
 		if current := existing.Spec.UpdateStrategy.RollingUpdate; current != nil &&

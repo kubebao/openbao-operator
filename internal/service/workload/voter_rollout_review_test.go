@@ -164,6 +164,21 @@ func TestVoterTemplateRepairPrioritizesUnavailablePodAndSurvivesRestart(t *testi
 	}
 }
 
+func TestVoterTemplateCorrectionIgnoresVersionPrefix(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Status().Update(t.Context(), pod))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Annotations = map[string]string{"example.com/correction": "B"}
+	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}, sts, desired),
+		"a v prefix alone must not defer a configuration correction")
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterTemplateRepair])
+}
+
 func TestDeferredTemplateCompletesBeforeRequestedVersionOrScale(t *testing.T) {
 	for _, change := range []string{"version", "replicas"} {
 		t.Run(change, func(t *testing.T) {
@@ -172,7 +187,7 @@ func TestDeferredTemplateCompletesBeforeRequestedVersionOrScale(t *testing.T) {
 			require.NoError(t, m.client.Update(t.Context(), sts))
 			cluster.Generation++
 			if change == "version" {
-				cluster.Spec.Version = "2.7.2"
+				cluster.Spec.Version = requestedVoterVersion
 			} else {
 				cluster.Spec.Replicas = 5
 			}

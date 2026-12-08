@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -23,8 +24,9 @@ import (
 )
 
 const (
-	rolloutNewRevision = "new"
-	freshVoterContact  = "500us"
+	rolloutNewRevision    = "new"
+	freshVoterContact     = "500us"
+	requestedVoterVersion = "2.7.2"
 )
 
 type voterMembershipStub struct {
@@ -102,7 +104,7 @@ func TestVoterTemplateRolloutHoldsLaggingReadyPodAcrossControllerRestart(t *test
 
 func TestVoterTemplateRolloutFinishesBeforePublishingRequestedVersion(t *testing.T) {
 	m, cluster, sts, observer := voterTemplateFixture(t)
-	cluster.Spec.Version = "2.7.2"
+	cluster.Spec.Version = requestedVoterVersion
 	cluster.Generation++
 	_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
@@ -113,6 +115,35 @@ func TestVoterTemplateRolloutFinishesBeforePublishingRequestedVersion(t *testing
 	require.NoError(t, err)
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "a pending version request must let the previous template finish")
+}
+
+func TestVoterTemplateRolloutIgnoresVersionPrefix(t *testing.T) {
+	tests := []struct {
+		name          string
+		specVersion   func(current string) string
+		wantPartition int32
+	}{
+		{name: "configuration change with v-prefixed version rolls out", specVersion: func(current string) string { return "v" + current }, wantPartition: 1},
+		{name: "version change waits for AdminOps", specVersion: func(string) string { return requestedVoterVersion }, wantPartition: 2},
+		{name: "build metadata change waits for AdminOps", specVersion: func(current string) string { return current + "+build.1" }, wantPartition: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, cluster, sts, observer := voterTemplateFixture(t)
+			cluster.Spec.Version = tt.specVersion(cluster.Status.CurrentVersion)
+			sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(cluster.Generation, 10)
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			peer := observer.state.Servers["bao-2"]
+			peer.LastContact = freshVoterContact
+			observer.state.Servers["bao-2"] = peer
+			_, err = m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			require.EqualValues(t, tt.wantPartition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
+	}
 }
 
 func TestPrepareVoterTemplateLocksBeforeChangingTemplate(t *testing.T) {

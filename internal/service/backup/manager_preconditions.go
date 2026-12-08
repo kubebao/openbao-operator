@@ -11,6 +11,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
@@ -73,6 +75,16 @@ func (m *Manager) hasInProgressRestore(ctx context.Context, logger logr.Logger, 
 	return false, nil
 }
 
+// versionChangePending reports whether spec.version asks the upgrade manager
+// for a version change. The rolling manager ignores a leading "v", so a
+// prefix-only difference never starts a rolling upgrade.
+func versionChangePending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return !semver.SameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion)
+	}
+	return cluster.Spec.Version != cluster.Status.CurrentVersion
+}
+
 // checkPreconditions verifies that backup can proceed.
 func (m *Manager) checkPreconditions(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Check cluster is initialized.
@@ -94,7 +106,7 @@ func (m *Manager) checkPreconditions(ctx context.Context, _ logr.Logger, cluster
 		// (upgrade manager also skips if not initialized).
 		if cluster.Status.CurrentVersion != "" {
 			// CurrentVersion is set - check if it differs from spec.
-			if cluster.Spec.Version != cluster.Status.CurrentVersion {
+			if versionChangePending(cluster) {
 				// Upgrade is about to start - check if pre-upgrade snapshot is enabled.
 				if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
 					// Pre-upgrade snapshot is enabled - skip regular backups.
