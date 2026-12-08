@@ -271,6 +271,7 @@ func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster",
 			Namespace: "default",
+			UID:       "cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			SelfInit: &openbaov1alpha1.SelfInitConfig{
@@ -309,8 +310,12 @@ func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
 	}
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      resourceidentity.ConfigInitMapName(cluster),
-			Namespace: cluster.Namespace,
+			Name:        resourceidentity.ConfigInitMapName(cluster),
+			Namespace:   cluster.Namespace,
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+			},
 		},
 		Data: map[string]string{
 			constants.OpenBaoConfigFileName: `initialize "bootstrap" {}`,
@@ -345,6 +350,7 @@ func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *t
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster",
 			Namespace: "default",
+			UID:       "cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			SelfInit: &openbaov1alpha1.SelfInitConfig{
@@ -383,8 +389,12 @@ func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *t
 	}
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      resourceidentity.ConfigInitMapName(cluster),
-			Namespace: cluster.Namespace,
+			Name:        resourceidentity.ConfigInitMapName(cluster),
+			Namespace:   cluster.Namespace,
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+			},
 		},
 		Data: map[string]string{
 			constants.OpenBaoConfigFileName: `initialize "bootstrap" {}`,
@@ -407,6 +417,30 @@ func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *t
 	}
 	if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 		t.Fatalf("status initialized=%t selfInitialized=%t, want both false", cluster.Status.Initialized, cluster.Status.SelfInitialized)
+	}
+}
+
+func TestReconcileCompletedSelfInitConfigMapPreservesForeignObject(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default", UID: "cluster-uid"},
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: resourceidentity.ConfigInitMapName(cluster), Namespace: cluster.Namespace},
+		Data:       map[string]string{constants.OpenBaoConfigFileName: "foreign bootstrap configuration"},
+	}
+	clientset := kubernetesfake.NewClientset(configMap)
+	manager := &Manager{clientset: clientset}
+
+	err := manager.reconcileCompletedSelfInitConfigMap(t.Context(), logr.Discard(), cluster)
+	if err == nil {
+		t.Fatal("completion succeeded for a foreign ConfigMap")
+	}
+	got, err := clientset.CoreV1().ConfigMaps(cluster.Namespace).Get(t.Context(), configMap.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get ConfigMap: %v", err)
+	}
+	if got.Data[constants.OpenBaoConfigFileName] != configMap.Data[constants.OpenBaoConfigFileName] {
+		t.Fatalf("completion changed foreign ConfigMap data: %v", got.Data)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
@@ -123,7 +124,9 @@ func (f selfInitObserverFunc) Reconcile(ctx context.Context, logger logr.Logger,
 }
 
 func TestObserveSelfInitOnOIDCError(t *testing.T) {
-	discoveryError := errors.New("JWKS unavailable")
+	discoveryError := operatorerrors.WithReason(constants.ReasonOIDCBootstrapConfigurationInvalid,
+		operatorerrors.WrapPermanentConfig(errors.New("JWKS unavailable")))
+	completionError := errors.New("completion write failed")
 	for _, tt := range []struct {
 		name         string
 		owned        bool
@@ -131,8 +134,10 @@ func TestObserveSelfInitOnOIDCError(t *testing.T) {
 		missing      bool
 		refreshError bool
 		wantObserve  bool
+		writeFails   bool
 	}{
 		{name: "record completion", owned: true, ready: true, refreshError: true, wantObserve: true},
+		{name: "retry a transient completion write despite a permanent discovery error", owned: true, ready: true, refreshError: true, wantObserve: true, writeFails: true},
 		{name: "keep observing a workload that is not ready", owned: true, refreshError: true, wantObserve: true},
 		{name: "do not observe a missing workload", missing: true, refreshError: true},
 		{name: "do not observe a foreign workload", refreshError: true},
@@ -162,6 +167,9 @@ func TestObserveSelfInitOnOIDCError(t *testing.T) {
 			r := &infraReconciler{deps: InfraDependencies{
 				InitManager: selfInitObserverFunc(func(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 					called = true
+					if tt.writeFails {
+						return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(completionError)
+					}
 					cluster.Status.Initialized = tt.ready
 					cluster.Status.SelfInitialized = tt.ready
 					return recon.Result{RequeueAfter: constants.RequeueShort}, nil
@@ -174,11 +182,23 @@ func TestObserveSelfInitOnOIDCError(t *testing.T) {
 
 			result, err := r.observeSelfInitOnOIDCError(t.Context(), logr.Discard(), cluster, sts, err)
 			require.Equal(t, tt.wantObserve, called)
-			if tt.wantObserve {
-				require.NoError(t, err)
+			switch {
+			case tt.writeFails:
+				require.ErrorIs(t, err, completionError)
+				require.NotErrorIs(t, err, discoveryError)
+				require.True(t, operatorerrors.IsTransient(err))
+				retry, handled := workloadResultForError(err, controllerErrorStatus(err), DefaultWorkloadResultPolicy())
+				require.True(t, handled)
+				require.Positive(t, retry.RequeueAfter)
+			case tt.wantObserve:
+				if tt.ready {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, discoveryError)
+				}
 				require.Equal(t, tt.ready, cluster.Status.SelfInitialized)
 				require.Positive(t, result.RequeueAfter)
-			} else {
+			default:
 				require.ErrorIs(t, err, discoveryError)
 				require.False(t, cluster.Status.SelfInitialized)
 				require.Zero(t, result.RequeueAfter)

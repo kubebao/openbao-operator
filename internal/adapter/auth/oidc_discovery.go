@@ -18,6 +18,9 @@ type oidcWellKnownDocument struct {
 
 // DiscoverConfig fetches the Kubernetes OIDC issuer configuration from the Kubernetes API server.
 func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*portauth.OIDCConfig, error) {
+	ctx, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+
 	if baseURL == "" {
 		baseURL = defaultKubernetesOIDCDiscoveryBaseURL
 	}
@@ -56,17 +59,7 @@ func buildDiscoveredOIDCConfig(
 	if oidcConfig.JWKSURI != "" {
 		jwksURL := oidcConfig.JWKSURI
 		kubeFallbackURL, hasKubeFallback := kubernetesJWKSFallbackURL(baseURL, jwksURL)
-		attempts := 1
-		if parseOIDCOrigin(issuerURL) != "" {
-			attempts++
-		}
-		if hasKubeFallback {
-			attempts++
-		}
-
-		advertisedCtx, cancelAdvertised := oidcAttemptContext(ctx, attempts)
-		keys, err := FetchJWKSKeys(advertisedCtx, cfg, baseURL, jwksURL)
-		cancelAdvertised()
+		keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
 		if err == nil {
 			jwksKeys = keys
 			// The controller can reach endpoints that the OpenBao workload cannot.
@@ -82,18 +75,12 @@ func buildDiscoveredOIDCConfig(
 			}
 		}
 		if err != nil {
-			issuerAttempts := 1
-			if hasKubeFallback {
-				issuerAttempts++
-			}
-			issuerCtx, cancelIssuer := oidcAttemptContext(ctx, issuerAttempts)
-			if fallbackURL, ok := issuerJWKSRediscoveryURL(issuerCtx, issuerURL); ok {
-				keys, err = fetchJWKSKeysPublic(issuerCtx, fallbackURL)
+			if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok {
+				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
 				if err == nil {
 					jwksKeys = keys
 				}
 			}
-			cancelIssuer()
 		}
 		if err != nil && hasKubeFallback {
 			keys, err = FetchJWKSKeys(ctx, cfg, baseURL, kubeFallbackURL)

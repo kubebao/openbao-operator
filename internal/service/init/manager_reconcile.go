@@ -15,6 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -224,6 +225,12 @@ func (m *Manager) reconcileCompletedSelfInitConfigMap(ctx context.Context, logge
 		return operatorerrors.WrapTransientKubernetesAPI(
 			fmt.Errorf("failed to get self-init ConfigMap %s/%s while completing self-init: %w", cluster.Namespace, cmName, err),
 		)
+	}
+
+	if err := resourceownership.RequireManagedControllerOwnerProof(
+		selfInitConfigMapUpdateReason, configMap, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
+	); err != nil {
+		return err
 	}
 
 	if configMap.Data != nil && configMap.Data[constants.OpenBaoConfigFileName] == constants.CompletedSelfInitConfig && len(configMap.Data) == 1 {

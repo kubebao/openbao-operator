@@ -13,15 +13,12 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/cryptopolicy"
 )
 
-const defaultOIDCHTTPTimeout = 10 * time.Second
-
-// Reserve part of a caller's remaining deadline for each fallback phase.
-func oidcAttemptContext(ctx context.Context, attempts int) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Deadline(); ok && attempts > 1 {
-		return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(attempts))
-	}
-	return context.WithCancel(ctx)
-}
+const (
+	defaultOIDCHTTPTimeout = 10 * time.Second
+	// An API discovery request, advertised JWKS, issuer discovery and JWKS, and
+	// the API fallback can each consume their individual request timeout.
+	oidcDiscoveryTimeout = 5 * defaultOIDCHTTPTimeout
+)
 
 func issuerJWKSRediscoveryURL(ctx context.Context, issuerURL string) (string, bool) {
 	if issuerURL == "" {

@@ -132,33 +132,43 @@ func TestKubernetesOIDCRedirects(t *testing.T) {
 	require.ErrorContains(t, err, "must stay on the API server origin")
 }
 
-func TestDiscoverConfigReservesTimeForJWKSEndpointFallbacks(t *testing.T) {
+func TestDiscoverConfigAllowsSlowJWKSAndBoundsStalledRequests(t *testing.T) {
 	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
-	advertised := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	defer advertised.Close()
-
 	for _, tt := range []struct {
 		name            string
 		slowIssuer      bool
 		advertisedOnAPI bool
+		slowSuccess     bool
 	}{
-		{name: "issuer rediscovery after slow advertised endpoint"},
-		{name: "issuer rediscovery after slow API JWKS", advertisedOnAPI: true},
-		{name: "API fallback after slow advertised endpoint and issuer", slowIssuer: true},
+		{name: "slow advertised endpoint can still succeed", slowSuccess: true},
+		{name: "issuer rediscovery after stalled advertised endpoint"},
+		{name: "issuer rediscovery after stalled API JWKS", advertisedOnAPI: true},
+		{name: "API fallback after stalled advertised endpoint and issuer", slowIssuer: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tt.slowIssuer {
+			advertised := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !tt.slowSuccess {
 					<-r.Context().Done()
 					return
 				}
-				switch r.URL.Path {
-				case oidcWellKnownConfigurationPath:
+				select {
+				case <-time.After(900 * time.Millisecond):
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				case <-r.Context().Done():
+				}
+			}))
+			defer advertised.Close()
+
+			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case tt.slowSuccess:
+					http.NotFound(w, r)
+				case tt.slowIssuer:
+					<-r.Context().Done()
+				case r.URL.Path == oidcWellKnownConfigurationPath:
 					base := "http://" + r.Host
 					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: base, JWKSURI: base + "/keys"}))
-				case "/keys":
+				case r.URL.Path == "/keys":
 					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
 				default:
 					http.NotFound(w, r)
@@ -182,6 +192,10 @@ func TestDiscoverConfigReservesTimeForJWKSEndpointFallbacks(t *testing.T) {
 						<-r.Context().Done()
 						return
 					}
+					if tt.slowSuccess {
+						http.NotFound(w, r)
+						return
+					}
 					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
 				default:
 					http.NotFound(w, r)
@@ -189,9 +203,22 @@ func TestDiscoverConfigReservesTimeForJWKSEndpointFallbacks(t *testing.T) {
 			}))
 			defer api.Close()
 
+			cfg := &rest.Config{Host: api.URL}
+			if !tt.slowSuccess {
+				// Let each stalled request reach its own timeout before the overall deadline.
+				original := http.DefaultTransport
+				transport := original.(*http.Transport).Clone()
+				transport.ResponseHeaderTimeout = 200 * time.Millisecond
+				http.DefaultTransport = transport
+				cfg.Transport = transport
+				t.Cleanup(func() {
+					http.DefaultTransport = original
+					transport.CloseIdleConnections()
+				})
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			result, err := DiscoverConfig(ctx, &rest.Config{Host: api.URL}, api.URL)
+			result, err := DiscoverConfig(ctx, cfg, api.URL)
 			require.NoError(t, err)
 			require.Len(t, result.JWKSKeys, 1)
 			if tt.slowIssuer {

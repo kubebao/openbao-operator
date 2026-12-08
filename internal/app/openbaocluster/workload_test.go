@@ -295,6 +295,29 @@ func (f workloadStepFunc) Reconcile(ctx context.Context, logger logr.Logger, clu
 	return f(ctx, logger, cluster)
 }
 
+func TestWorkloadStepsPreserveDiscoveryErrorWithTimedRetry(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
+	discoveryErr := operatorerrors.WithReason(constants.ReasonOIDCBootstrapConfigurationInvalid,
+		operatorerrors.WrapPermanentConfig(errors.New("JWKS unavailable")))
+	retry := recon.Result{RequeueAfter: time.Second}
+	steps := []SubReconciler{workloadStepFunc(func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+		return retry, discoveryErr
+	})}
+	var recorded error
+	result, err := runWorkloadSteps(t.Context(), logr.Discard(), cluster, steps,
+		func(err error) { recorded = err }, DefaultWorkloadResultPolicy())
+	require.NoError(t, err)
+	require.ErrorIs(t, recorded, discoveryErr)
+	require.Equal(t, retry, result)
+	require.NotNil(t, cluster.Status.Workload.LastError)
+	require.Equal(t, constants.ReasonOIDCBootstrapConfigurationInvalid, cluster.Status.Workload.LastError.Reason)
+
+	_, err = runWorkloadSteps(t.Context(), logr.Discard(), cluster, nil, nil, DefaultWorkloadResultPolicy())
+	require.NoError(t, err)
+	require.Nil(t, cluster.Status.Workload.LastError)
+}
+
 func TestPolicyCheckFollowsWorkloadAttempt(t *testing.T) {
 	const outcomeDisabled = "disabled"
 	const outcomeRequeue = "requeue"

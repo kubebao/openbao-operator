@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -138,10 +137,8 @@ func (r *infraReconciler) refreshOIDC(ctx context.Context) (*OIDCConfig, error) 
 		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
 	}
 
-	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	discovered, err := discover(discoveryCtx, r.deps.OIDC.RestConfig)
+	// The discovery adapter bounds the sequence and each request separately.
+	discovered, err := discover(ctx, r.deps.OIDC.RestConfig)
 	if err != nil {
 		return nil, r.oidcDiscoveryError(err)
 	}
@@ -172,7 +169,8 @@ func (r *infraReconciler) observeSelfInitOnOIDCError(
 
 	result, err := r.deps.InitManager.Reconcile(ctx, logger, cluster)
 	if err != nil {
-		return recon.Result{}, fmt.Errorf("observe self-init after OIDC discovery failed: %w", errors.Join(err, discoveryErr))
+		logger.V(1).Info("OIDC refresh failed before self-init observation", "error", discoveryErr.Error())
+		return recon.Result{}, fmt.Errorf("observe self-init after OIDC discovery failed: %w", err)
 	}
 	if cluster.Status.SelfInitialized {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
@@ -180,8 +178,7 @@ func (r *infraReconciler) observeSelfInitOnOIDCError(
 	if result.RequeueAfter > 0 {
 		// Keep observing an existing workload even when discovery reports a
 		// permanent error. Only a new workload is blocked on fresh inputs.
-		logger.V(1).Info("OIDC refresh failed while waiting for existing self-init workload", "error", discoveryErr.Error())
-		return result, nil
+		return result, discoveryErr
 	}
 	return recon.Result{}, discoveryErr
 }

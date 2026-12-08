@@ -165,6 +165,10 @@ func runWorkloadSteps(
 				recordError(err)
 			}
 			cluster.Status.Workload.LastError = controllerErrorStatus(err)
+			// A step can report a failure and still request a timed retry.
+			if result.RequeueAfter > 0 {
+				return result, nil
+			}
 			if handled, ok := workloadResultForError(err, cluster.Status.Workload.LastError, policy); ok {
 				return handled, nil
 			}
