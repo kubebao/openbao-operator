@@ -60,7 +60,9 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 			r := &infraReconciler{deps: InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{APIReader: builder.Build()},
 				OIDC: InfraOIDCRuntime{
-					RestConfig: &rest.Config{},
+					RestConfig:  &rest.Config{},
+					OIDCIssuer:  "https://issuer.example",
+					OIDCJWTKeys: []string{"startup-key"},
 					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
 						called = true
 						return nil, discoveryError
@@ -80,4 +82,32 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
+	const issuer = "https://issuer.example"
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-bao", Namespace: "tenant", UID: "new-cluster-uid"},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled: true,
+				OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+			},
+		},
+	}
+	r := &infraReconciler{deps: InfraDependencies{
+		Kubernetes: InfraKubernetesRuntime{APIReader: fake.NewClientBuilder().Build()},
+		OIDC: InfraOIDCRuntime{
+			RestConfig:  &rest.Config{},
+			OIDCIssuer:  issuer,
+			OIDCJWTKeys: []string{"startup-key"},
+			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"rotated-key"}}, nil
+			},
+		},
+	}}
+
+	oidc, err := r.resolveOIDC(t.Context(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
 }

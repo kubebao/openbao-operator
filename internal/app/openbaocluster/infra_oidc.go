@@ -94,7 +94,10 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (strings.TrimSpace(effective.OIDCDiscoveryURL) != "" || strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0)) {
+	// A static key set from controller startup may be stale when a new cluster bootstraps.
+	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
+	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
+	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL)) {
 		return effective, nil
 	}
 
