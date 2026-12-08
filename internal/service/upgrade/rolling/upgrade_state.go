@@ -2,6 +2,7 @@ package rolling
 
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -32,7 +33,7 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	switch {
 	case progress == nil:
 		decision.action = upgradeIdle
-		if cluster.Status.CurrentVersion != "" && cluster.Spec.Version != cluster.Status.CurrentVersion {
+		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion) {
 			decision.action = upgradeStart
 		}
 	case cluster.Spec.Version != progress.TargetVersion:

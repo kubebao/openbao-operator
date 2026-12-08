@@ -141,6 +141,33 @@ func TestCheckPreconditions(t *testing.T) {
 			exactErr: true,
 		},
 		{
+			name: "passes when rolling spec version differs only by a leading v",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+				return nil
+			},
+			expectNil: true,
+		},
+		{
+			name: "fails when rolling spec version differs in build metadata",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Spec.Version = cluster.Status.CurrentVersion + "+build.1"
+				return nil
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "fails when blue/green spec version differs only by a leading v",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+				return nil
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
 			name: "fails when upgrade already in progress",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
 				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
