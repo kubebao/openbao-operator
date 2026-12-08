@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,6 +130,78 @@ func TestKubernetesOIDCRedirects(t *testing.T) {
 
 	_, err = DiscoverConfig(t.Context(), cfg, api.URL)
 	require.ErrorContains(t, err, "must stay on the API server origin")
+}
+
+func TestDiscoverConfigReservesTimeForJWKSEndpointFallbacks(t *testing.T) {
+	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
+	advertised := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer advertised.Close()
+
+	for _, tt := range []struct {
+		name            string
+		slowIssuer      bool
+		advertisedOnAPI bool
+	}{
+		{name: "issuer rediscovery after slow advertised endpoint"},
+		{name: "issuer rediscovery after slow API JWKS", advertisedOnAPI: true},
+		{name: "API fallback after slow advertised endpoint and issuer", slowIssuer: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.slowIssuer {
+					<-r.Context().Done()
+					return
+				}
+				switch r.URL.Path {
+				case oidcWellKnownConfigurationPath:
+					base := "http://" + r.Host
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: base, JWKSURI: base + "/keys"}))
+				case "/keys":
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer issuer.Close()
+
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case oidcWellKnownConfigurationPath:
+					jwksBase := advertised.URL
+					if tt.advertisedOnAPI {
+						jwksBase = "http://" + r.Host
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+						Issuer:  issuer.URL,
+						JWKSURI: jwksBase + kubernetesOIDCJWKSPath,
+					}))
+				case kubernetesOIDCJWKSPath:
+					if tt.advertisedOnAPI {
+						<-r.Context().Done()
+						return
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result, err := DiscoverConfig(ctx, &rest.Config{Host: api.URL}, api.URL)
+			require.NoError(t, err)
+			require.Len(t, result.JWKSKeys, 1)
+			if tt.slowIssuer {
+				assert.Equal(t, api.URL, result.OIDCDiscoveryURL)
+			} else {
+				assert.Empty(t, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+			}
+		})
+	}
 }
 
 func TestDiscoverConfigPinsKeysFromExternalHTTPSJWKS(t *testing.T) {

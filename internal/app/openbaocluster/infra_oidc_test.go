@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -13,7 +15,9 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
@@ -110,4 +114,75 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 	oidc, err := r.resolveOIDC(t.Context(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
+}
+
+type selfInitObserverFunc func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+
+func (f selfInitObserverFunc) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return f(ctx, logger, cluster)
+}
+
+func TestObserveSelfInitOnOIDCError(t *testing.T) {
+	discoveryError := errors.New("JWKS unavailable")
+	for _, tt := range []struct {
+		name         string
+		owned        bool
+		ready        bool
+		missing      bool
+		refreshError bool
+		wantObserve  bool
+	}{
+		{name: "record completion", owned: true, ready: true, refreshError: true, wantObserve: true},
+		{name: "keep observing a workload that is not ready", owned: true, refreshError: true, wantObserve: true},
+		{name: "do not observe a missing workload", missing: true, refreshError: true},
+		{name: "do not observe a foreign workload", refreshError: true},
+		{name: "do not bypass completion marker errors", owned: true, ready: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "cluster-uid"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{
+					SelfInit: &openbaov1alpha1.SelfInitConfig{
+						Enabled: true,
+						OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+					},
+				},
+			}
+			var sts *appsv1.StatefulSet
+			if !tt.missing {
+				sts = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace}}
+				if tt.owned {
+					sts.OwnerReferences = []metav1.OwnerReference{
+						*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+					}
+					require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
+				}
+			}
+			called := false
+			r := &infraReconciler{deps: InfraDependencies{
+				InitManager: selfInitObserverFunc(func(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+					called = true
+					cluster.Status.Initialized = tt.ready
+					cluster.Status.SelfInitialized = tt.ready
+					return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+				}),
+			}}
+			err := discoveryError
+			if tt.refreshError {
+				err = oidcRefreshError{err: err}
+			}
+
+			result, err := r.observeSelfInitOnOIDCError(t.Context(), logr.Discard(), cluster, sts, err)
+			require.Equal(t, tt.wantObserve, called)
+			if tt.wantObserve {
+				require.NoError(t, err)
+				require.Equal(t, tt.ready, cluster.Status.SelfInitialized)
+				require.Positive(t, result.RequeueAfter)
+			} else {
+				require.ErrorIs(t, err, discoveryError)
+				require.False(t, cluster.Status.SelfInitialized)
+				require.Zero(t, result.RequeueAfter)
+			}
+		})
+	}
 }

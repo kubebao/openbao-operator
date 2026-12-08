@@ -55,7 +55,18 @@ func buildDiscoveredOIDCConfig(
 
 	if oidcConfig.JWKSURI != "" {
 		jwksURL := oidcConfig.JWKSURI
-		keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
+		kubeFallbackURL, hasKubeFallback := kubernetesJWKSFallbackURL(baseURL, jwksURL)
+		attempts := 1
+		if parseOIDCOrigin(issuerURL) != "" {
+			attempts++
+		}
+		if hasKubeFallback {
+			attempts++
+		}
+
+		advertisedCtx, cancelAdvertised := oidcAttemptContext(ctx, attempts)
+		keys, err := FetchJWKSKeys(advertisedCtx, cfg, baseURL, jwksURL)
+		cancelAdvertised()
 		if err == nil {
 			jwksKeys = keys
 			// The controller can reach endpoints that the OpenBao workload cannot.
@@ -71,23 +82,27 @@ func buildDiscoveredOIDCConfig(
 			}
 		}
 		if err != nil {
-			if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok {
-				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
+			issuerAttempts := 1
+			if hasKubeFallback {
+				issuerAttempts++
+			}
+			issuerCtx, cancelIssuer := oidcAttemptContext(ctx, issuerAttempts)
+			if fallbackURL, ok := issuerJWKSRediscoveryURL(issuerCtx, issuerURL); ok {
+				keys, err = fetchJWKSKeysPublic(issuerCtx, fallbackURL)
 				if err == nil {
 					jwksKeys = keys
 				}
 			}
+			cancelIssuer()
 		}
-		if err != nil {
-			if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, oidcConfig.JWKSURI); ok {
-				keys, err = FetchJWKSKeys(ctx, cfg, baseURL, fallbackURL)
-				if err == nil {
-					jwksKeys = keys
-					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
-					discoveryCAPEM = clusterTransportJWKSConfig(cfg, fallbackURL)
-					effective = ""
-					jwksCAPEM = ""
-				}
+		if err != nil && hasKubeFallback {
+			keys, err = FetchJWKSKeys(ctx, cfg, baseURL, kubeFallbackURL)
+			if err == nil {
+				jwksKeys = keys
+				discoveryURL = canonicalClusterDiscoveryURL(baseURL)
+				discoveryCAPEM = clusterTransportJWKSConfig(cfg, kubeFallbackURL)
+				effective = ""
+				jwksCAPEM = ""
 			}
 		}
 		if err != nil {
