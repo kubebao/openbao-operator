@@ -316,13 +316,7 @@ func (m *Manager) selfInitConfigCompleted(ctx context.Context, cluster *openbaov
 	if err != nil {
 		return false, fmt.Errorf("check self-init completion ConfigMap: %w", err)
 	}
-	if completed.Data[configFileName] != completedSelfInitConfig {
-		return false, nil
-	}
-	if err := resourceownership.RequireOwnerProof("preserve completed self-init configuration", completed, cluster); err != nil {
-		return false, err
-	}
-	return true, nil
+	return resourceownership.CheckSelfInitCompletionMarker("preserve completed self-init configuration", completed, cluster)
 }
 
 func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {

@@ -27,14 +27,27 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 		name            string
 		selfInitialized bool
 		initialized     bool
-		markerOwner     string
+		marker          bool
+		modifyMarker    func(*corev1.ConfigMap)
 		wantDiscovery   bool
 		wantOwnerError  bool
 	}{
 		{name: "self-init status records completion", selfInitialized: true},
 		{name: "initialized cluster with self-init enabled", initialized: true},
-		{name: "owned completion marker precedes status", markerOwner: "cluster-uid"},
-		{name: "foreign marker cannot skip bootstrap", markerOwner: "another-uid", wantOwnerError: true},
+		{name: "owned completion marker precedes status", marker: true},
+		{name: "owned legacy completion marker", marker: true, modifyMarker: func(cm *corev1.ConfigMap) {
+			cm.Annotations = nil
+		}},
+		{name: "foreign marker cannot skip bootstrap", marker: true, wantOwnerError: true, modifyMarker: func(cm *corev1.ConfigMap) {
+			cm.Annotations[constants.AnnotationOpenBaoOwnerUID] = "another-uid"
+		}},
+		{name: "controller reference alone is not completion proof", marker: true, wantOwnerError: true, modifyMarker: func(cm *corev1.ConfigMap) {
+			cm.Annotations = nil
+			cm.Labels = nil
+		}},
+		{name: "owner annotation alone is not completion proof", marker: true, wantOwnerError: true, modifyMarker: func(cm *corev1.ConfigMap) {
+			cm.OwnerReferences = nil
+		}},
 		{name: "pending bootstrap still requires discovery", wantDiscovery: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,15 +64,23 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 			cluster.Status.Initialized = tt.initialized
 
 			builder := fake.NewClientBuilder()
-			if tt.markerOwner != "" {
-				builder.WithObjects(&corev1.ConfigMap{
+			if tt.marker {
+				marker := &corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:        resourceidentity.ConfigInitMapName(cluster),
 						Namespace:   cluster.Namespace,
-						Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: tt.markerOwner},
+						Labels:      resourceidentity.Labels(cluster),
+						Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+						OwnerReferences: []metav1.OwnerReference{
+							*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+						},
 					},
 					Data: map[string]string{constants.OpenBaoConfigFileName: constants.CompletedSelfInitConfig},
-				})
+				}
+				if tt.modifyMarker != nil {
+					tt.modifyMarker(marker)
+				}
+				builder.WithObjects(marker)
 			}
 			called := false
 			r := &infraReconciler{deps: InfraDependencies{
@@ -75,11 +96,12 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 				},
 			}}
 
-			_, err := r.resolveOIDC(t.Context(), cluster)
+			oidc, err := r.resolveOIDC(t.Context(), cluster)
 			require.Equal(t, tt.wantDiscovery, called)
 			switch {
 			case tt.wantOwnerError:
-				require.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
+				require.ErrorContains(t, err, "requires managed controller owner")
+				require.Nil(t, oidc)
 			case tt.wantDiscovery:
 				require.ErrorIs(t, err, discoveryError)
 			default:
