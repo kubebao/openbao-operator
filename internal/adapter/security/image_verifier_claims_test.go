@@ -162,7 +162,7 @@ func TestImageVerifierVerifyLegacySignatureFromRegistry(t *testing.T) {
 			wantErrPart: "invalid or missing digest in claim",
 		},
 		{name: "signed claim without digest", payload: []byte("{}"), wantErrPart: "invalid or missing digest in claim"},
-		{name: "signed malformed claim", payload: []byte("{"), wantErrPart: "unexpected end of JSON input"},
+		{name: "signed malformed claim", payload: []byte("{"), wantErrPart: "jsontext: unexpected EOF"},
 		{
 			name: "matching digest with untrusted signer", payload: simpleImageClaim(digest.String()),
 			publicKey: otherPublicKey, wantErrPart: "invalid signature",
