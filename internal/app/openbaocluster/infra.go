@@ -61,16 +61,15 @@ type InfraKubernetesRuntime struct {
 
 // InfraOIDCRuntime groups OIDC discovery inputs and warmup state.
 type InfraOIDCRuntime struct {
-	RestConfig             *rest.Config
-	OIDCIssuer             string
-	OIDCDiscoveryURL       string
-	OIDCDiscoveryCAPEM     string
-	OIDCJWKSURL            string
-	OIDCJWKSCAPEM          string
-	OIDCJWKSUseSystemTrust bool
-	OIDCJWTKeys            []string
-	DiscoverOIDCConfig     discoverOIDCConfigFunc
-	DiscoveryStatusCode    oidcDiscoveryStatusCodeFunc
+	RestConfig          *rest.Config
+	OIDCIssuer          string
+	OIDCDiscoveryURL    string
+	OIDCDiscoveryCAPEM  string
+	OIDCJWKSURL         string
+	OIDCJWKSCAPEM       string
+	OIDCJWTKeys         []string
+	DiscoverOIDCConfig  discoverOIDCConfigFunc
+	DiscoveryStatusCode oidcDiscoveryStatusCodeFunc
 }
 
 // InfraImageVerificationRuntime groups image verification collaborators.

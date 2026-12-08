@@ -224,16 +224,15 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 		audience := portauth.OperatorJWTAudience(operatorAudience)
 
 		bootstrapConfig = &configbuilder.OperatorBootstrapConfig{
-			OIDCIssuerURL:          issuer,
-			OIDCDiscoveryURL:       m.oidcDiscoveryURL,
-			OIDCDiscoveryCAPEM:     m.oidcDiscoveryCAPEM,
-			OIDCJWKSURL:            m.oidcJWKSURL,
-			OIDCJWKSCAPEM:          m.oidcJWKSCAPEM,
-			OIDCJWKSUseSystemTrust: m.oidcJWKSUseSystemTrust,
-			JWTKeysPEM:             m.oidcJWTKeys,
-			OperatorNS:             operatorNS,
-			OperatorSA:             operatorSA,
-			JWTAuthAudience:        audience,
+			OIDCIssuerURL:      issuer,
+			OIDCDiscoveryURL:   m.oidcDiscoveryURL,
+			OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
+			OIDCJWKSURL:        m.oidcJWKSURL,
+			OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
+			JWTKeysPEM:         m.oidcJWTKeys,
+			OperatorNS:         operatorNS,
+			OperatorSA:         operatorSA,
+			JWTAuthAudience:    audience,
 		}
 	}
 

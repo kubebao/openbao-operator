@@ -192,8 +192,8 @@ Check these values together:
 
 When Kubernetes discovery advertises a JWKS endpoint on a different origin, the operator fetches the public keys
 without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain to a root trusted by the operator's
-system trust store. The operator does not use the Kubernetes API server CA for that request. OpenBao can use a
-verified HTTPS JWKS URL directly to follow key rotation when Kubernetes advertises it on a separate origin from the
-issuer. The endpoint must also be reachable from the OpenBao workload.
+system trust store. The operator does not use the Kubernetes API server CA for that request. Bootstrap uses the
+fetched keys as static validation material, so the OpenBao workload does not need to reach the external endpoint.
+These keys do not refresh automatically. Update the OpenBao JWT auth configuration when the signing keys rotate.
 
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).

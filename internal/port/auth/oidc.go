@@ -23,8 +23,6 @@ type OIDCConfig struct {
 	OIDCDiscoveryCAPEM string
 	JWKSURL            string
 	JWKSCAPEM          string
-	// JWKSUseSystemTrust marks a direct HTTPS JWKS fetched without Kubernetes authentication or CA.
-	JWKSUseSystemTrust bool
 	JWKSKeys           []string
 }
 

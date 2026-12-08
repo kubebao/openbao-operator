@@ -23,7 +23,6 @@ func oidcConfigForInfraManager(oidc *OIDCConfig) *portauth.OIDCConfig {
 		OIDCDiscoveryCAPEM: oidc.OIDCDiscoveryCAPEM,
 		JWKSURL:            oidc.JWKSURL,
 		JWKSCAPEM:          oidc.JWKSCAPEM,
-		JWKSUseSystemTrust: oidc.JWKSUseSystemTrust,
 		JWKSKeys:           oidc.JWKSKeys,
 	}
 }

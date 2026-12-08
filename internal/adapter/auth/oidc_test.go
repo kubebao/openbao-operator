@@ -414,6 +414,9 @@ func TestDiscoverConfig_RediscoversJWKSFromIssuerBeforeDiscoveryBaseFallback(t *
 	if config.JWKSKeys[0] != issuerKeys[0] {
 		t.Fatal("DiscoverConfig() used discovery-base fallback before issuer rediscovery")
 	}
+	if config.OIDCDiscoveryURL != "" || config.JWKSURL != "" {
+		t.Fatal("DiscoverConfig() should bootstrap with static keys from the external issuer")
+	}
 }
 
 func TestDiscoverConfig_FallsBackToDiscoveryBaseForStandardJWKSPathWhenIssuerRediscoveryFails(t *testing.T) {

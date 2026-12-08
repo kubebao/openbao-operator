@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"k8s.io/client-go/rest"
 
@@ -47,12 +46,11 @@ func buildDiscoveredOIDCConfig(
 ) (*portauth.OIDCConfig, error) {
 	issuerURL := oidcConfig.Issuer
 	var (
-		jwksKeys           []string
-		effective          string
-		jwksCAPEM          string
-		jwksUseSystemTrust bool
-		discoveryURL       string
-		discoveryCAPEM     string
+		jwksKeys       []string
+		effective      string
+		jwksCAPEM      string
+		discoveryURL   string
+		discoveryCAPEM string
 	)
 
 	if oidcConfig.JWKSURI != "" {
@@ -60,24 +58,16 @@ func buildDiscoveredOIDCConfig(
 		keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
 		if err == nil {
 			jwksKeys = keys
-			effective = jwksURL
-			apiOrigin := sameOIDCOrigin(baseURL, jwksURL)
-			if apiOrigin {
+			// The controller can reach endpoints that the OpenBao workload cannot.
+			// Use externally fetched keys directly instead of requiring Pod egress.
+			if sameOIDCOrigin(baseURL, jwksURL) {
+				effective = jwksURL
 				jwksCAPEM = clusterTransportJWKSConfig(cfg, jwksURL)
-			}
-			switch {
-			case jwksCAPEM != "" && isStandardKubernetesJWKSURL(jwksURL):
-				discoveryURL = canonicalClusterDiscoveryURL(baseURL)
-				discoveryCAPEM = jwksCAPEM
-				effective, jwksCAPEM = "", ""
-			case sameOIDCOrigin(issuerURL, jwksURL):
-				if advertised, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok && advertised == jwksURL {
-					discoveryURL = issuerURL
+				if jwksCAPEM != "" && isStandardKubernetesJWKSURL(jwksURL) {
+					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
+					discoveryCAPEM = jwksCAPEM
+					effective, jwksCAPEM = "", ""
 				}
-				// Keep the verified keys when the issuer does not offer matching discovery.
-				effective, jwksCAPEM = "", ""
-			default:
-				jwksUseSystemTrust = !apiOrigin && strings.HasPrefix(parseOIDCOrigin(jwksURL), oidcHTTPSScheme+"://")
 			}
 		}
 		if err != nil {
@@ -85,10 +75,6 @@ func buildDiscoveredOIDCConfig(
 				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
 				if err == nil {
 					jwksKeys = keys
-					discoveryURL = issuerURL
-					discoveryCAPEM = ""
-					effective = ""
-					jwksCAPEM = ""
 				}
 			}
 		}
@@ -122,7 +108,6 @@ func buildDiscoveredOIDCConfig(
 		OIDCDiscoveryCAPEM: discoveryCAPEM,
 		JWKSURL:            effective,
 		JWKSCAPEM:          jwksCAPEM,
-		JWKSUseSystemTrust: jwksUseSystemTrust,
 		JWKSKeys:           jwksKeys,
 	}, nil
 }

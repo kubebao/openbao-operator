@@ -21,31 +21,21 @@ func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
 	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
 
 	for _, tt := range []struct {
-		name            string
-		external        bool
-		publicIssuer    bool
-		publicDiscovery bool
-		fallbackToAPI   bool
+		name          string
+		external      bool
+		publicIssuer  bool
+		fallbackToAPI bool
 	}{
 		{name: "Kubernetes JWKS uses API authentication"},
 		{name: "external JWKS uses no API authentication", external: true},
 		{name: "JWKS-only issuer keeps static keys", external: true, publicIssuer: true},
-		{name: "matched issuer discovery remains dynamic", external: true, publicIssuer: true, publicDiscovery: true},
 		{name: "unavailable external JWKS falls back to the API", external: true, fallbackToAPI: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Empty(t, r.Header.Get("Authorization"))
 				if r.URL.Path == oidcWellKnownConfigurationPath {
-					if !tt.publicDiscovery {
-						http.NotFound(w, r)
-						return
-					}
-					issuer := "http://" + r.Host
-					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
-						Issuer:  issuer,
-						JWKSURI: issuer + jwksPath,
-					}))
+					http.NotFound(w, r)
 					return
 				}
 				if tt.fallbackToAPI {
@@ -88,14 +78,9 @@ func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
 			case tt.fallbackToAPI:
 				assert.Equal(t, api.URL, result.OIDCDiscoveryURL)
 				assert.Empty(t, result.JWKSURL)
-			case tt.publicDiscovery:
-				assert.Equal(t, public.URL, result.OIDCDiscoveryURL)
-				assert.Empty(t, result.JWKSURL)
-			case tt.publicIssuer:
+			case tt.external:
 				assert.Empty(t, result.OIDCDiscoveryURL)
 				assert.Empty(t, result.JWKSURL)
-			case tt.external:
-				assert.Equal(t, public.URL+jwksPath, result.JWKSURL)
 				assert.Empty(t, result.JWKSCAPEM)
 			default:
 				assert.Equal(t, api.URL+jwksPath, result.JWKSURL)
@@ -145,9 +130,9 @@ func TestKubernetesOIDCRedirects(t *testing.T) {
 	require.ErrorContains(t, err, "must stay on the API server origin")
 }
 
-func TestDiscoverConfigKeepsExternalHTTPSJWKSForRotation(t *testing.T) {
+func TestDiscoverConfigPinsKeysFromExternalHTTPSJWKS(t *testing.T) {
 	const token = "test-kubernetes-token"
-	const jwksPath = "/custom/jwks"
+	const jwksPath = kubernetesOIDCJWKSPath
 	public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"))
 		assert.Equal(t, jwksPath, r.URL.Path)
@@ -182,8 +167,7 @@ func TestDiscoverConfigKeepsExternalHTTPSJWKSForRotation(t *testing.T) {
 	result, err := DiscoverConfig(t.Context(), &rest.Config{Host: api.URL, BearerToken: token}, api.URL)
 	require.NoError(t, err)
 	require.Len(t, result.JWKSKeys, 1)
-	assert.Equal(t, public.URL+jwksPath, result.JWKSURL)
-	assert.True(t, result.JWKSUseSystemTrust)
+	assert.Empty(t, result.JWKSURL, "OpenBao bootstrap must not require egress to the external JWKS endpoint")
 	assert.Empty(t, result.JWKSCAPEM)
 	assert.Empty(t, result.OIDCDiscoveryURL)
 }

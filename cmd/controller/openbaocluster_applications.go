@@ -119,7 +119,6 @@ func openBaoClusterOIDCDiscoverer(discover portauth.DiscoverConfigFunc) func(
 			OIDCDiscoveryCAPEM: discovered.OIDCDiscoveryCAPEM,
 			JWKSURL:            discovered.JWKSURL,
 			JWKSCAPEM:          discovered.JWKSCAPEM,
-			JWKSUseSystemTrust: discovered.JWKSUseSystemTrust,
 			JWKSKeys:           discovered.JWKSKeys,
 		}, nil
 	}
