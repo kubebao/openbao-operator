@@ -1,0 +1,31 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 1
+spec:
+  version: "v2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 1
+  phase: Running
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  conditions:
+  - type: Available
+    status: "True"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReplicasReady
+    message: All 3 replicas are ready
+  - type: Degraded
+    status: "False"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: Reconciling
+    message: No degradation has been recorded by the controller

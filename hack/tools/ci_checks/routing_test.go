@@ -176,6 +176,11 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 			[]string{"operator_upgrade_e2e", "go_tests"}},
 		{"operator upgrade jwt helper", "", "hack/ci/operator-upgrade-jwt-migration.py", eventPullRequest,
 			[]string{"operator_upgrade_e2e"}},
+		{"manifest tests", "", "test/manifests/argocd/health_test.go", eventPullRequest, []string{"go_tests"}},
+		{"argocd health docs", "", "website/content/docs/configure/argocd-health.md", eventPullRequest,
+			[]string{"docs", "go_tests"}},
+		{"argocd health docs 0.7.x", "", "website/snapshots/0.7.x/docs/configure/argocd-health.md", eventPullRequest,
+			[]string{"docs", "go_tests"}},
 		{"initial push", "initial push", "", eventPush, []string{"docs"}},
 		{"existing base ignores failed fetch", "", "README.md", eventPullRequest, []string{"docs"}},
 	}

@@ -133,10 +133,15 @@ func EnsureInfraBao(ctx context.Context, restCfg *rest.Config, c client.Client, 
 		// Create ConfigMap with OpenBao config
 		// Always use production mode (never dev mode) with static seal for auto-initialization
 		// Static seal allows OpenBao to auto-initialize and auto-unseal without manual intervention
-		configContent := `ui = true
+		// Use Raft because OpenBao 2.7 removed the file storage backend.
+		host := fmt.Sprintf("%s.%s.svc", cfg.Name, cfg.Namespace)
+		configContent := fmt.Sprintf(`ui = true
+api_addr = %q
+cluster_addr = %q
 
-storage "file" {
+storage "raft" {
   path = "/bao/data"
+  node_id = %q
 }
 
 seal "static" {
@@ -150,7 +155,7 @@ listener "tcp" {
   tls_key_file  = "/etc/bao/tls/tls.key"
   tls_client_ca_file = "/etc/bao/tls/ca.crt"
 }
-`
+`, "https://"+host+":8200", "https://"+host+":8201", cfg.Name)
 
 		configMap = &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{

@@ -46,6 +46,8 @@ primary:
         url: docs/configure/network/
       - title: Monitor OpenBao
         url: docs/configure/monitor/
+      - title: Add Argo CD health checks
+        url: docs/configure/argocd-health/
       - title: Configure read replicas
         url: docs/configure/read-replicas/
       - title: Use private registries

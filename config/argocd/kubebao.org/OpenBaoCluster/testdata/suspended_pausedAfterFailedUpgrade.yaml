@@ -1,0 +1,39 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 4
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  paused: true
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 4
+  phase: Failed
+  readyReplicas: 2
+  currentVersion: "2.6.5"
+  conditions:
+  - type: Available
+    status: "Unknown"
+    observedGeneration: 4
+    lastTransitionTime: "2026-11-30T10:30:00Z"
+    reason: Paused
+    message: Reconciliation is paused; availability is not being evaluated
+  - type: Upgrading
+    status: "False"
+    observedGeneration: 3
+    lastTransitionTime: "2026-11-30T10:20:00Z"
+    reason: UpgradeFailed
+    message: 'Rolling upgrade from 2.6.5 to 2.7.2 is paused. pod openbao-2 did not become ready after the update.
+      Next step: set spec.upgrade.requests.retry to a new non-empty value on this OpenBaoCluster to retry.'
+  - type: Degraded
+    status: "False"
+    observedGeneration: 4
+    lastTransitionTime: "2026-11-30T10:30:00Z"
+    reason: Paused
+    message: Cluster is paused; no new degradation has been evaluated

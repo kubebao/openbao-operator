@@ -12,6 +12,7 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | `hardened-rolling-upgrade` | performs a hardened rolling upgrade | active | _none_ | `profile-hardened`, `security`, `cluster`, `upgrade`, `rolling`, `hardened` |
 | `hardened-self-init-auto-unseal` | creates a Hardened cluster that self-initializes and stays unsealed across restarts | active | _none_ | `profile-hardened`, `security`, `cluster` |
 | `cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2` | provisions tenant RBAC via OpenBaoTenant | active | _none_ | `profile-hardened`, `security`, `cluster` |
+| `hardened-external-ml-dsa-rollover` | rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter | active | `ml-dsa-ca-rollover`, `raft-rejoin` | `profile-hardened`, `security`, `cluster` |
 | `cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2` | verifies Raft Autopilot is configured with cleanup_dead_servers enabled | active | _none_ | `profile-hardened`, `security`, `cluster` |
 
 ## `hardened-bluegreen-upgrade`
@@ -102,6 +103,19 @@ Labels: `profile-hardened`, `security`, `cluster`
 
 Recorded checkpoints:
 - verifying OpenBaoTenant is provisioned
+
+
+## `hardened-external-ml-dsa-rollover`
+
+Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter`
+
+State: `active`
+
+Generated fallback ID: `cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-e591ea93`
+
+Covers: `ml-dsa-ca-rollover`, `raft-rejoin`
+
+Labels: `profile-hardened`, `security`, `cluster`
 
 
 ## `cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2`
