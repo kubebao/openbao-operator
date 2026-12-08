@@ -190,14 +190,17 @@ func TestObserveSelfInitOnOIDCError(t *testing.T) {
 				retry, handled := workloadResultForError(err, controllerErrorStatus(err), DefaultWorkloadResultPolicy())
 				require.True(t, handled)
 				require.Positive(t, retry.RequeueAfter)
-			case tt.wantObserve:
-				if tt.ready {
-					require.NoError(t, err)
-				} else {
-					require.ErrorIs(t, err, discoveryError)
-				}
-				require.Equal(t, tt.ready, cluster.Status.SelfInitialized)
+			case tt.wantObserve && tt.ready:
+				require.NoError(t, err)
+				require.True(t, cluster.Status.SelfInitialized)
 				require.Positive(t, result.RequeueAfter)
+			case tt.wantObserve:
+				require.ErrorIs(t, err, discoveryError)
+				require.False(t, cluster.Status.SelfInitialized)
+				require.Zero(t, result.RequeueAfter)
+				retry, handled := workloadResultForError(err, controllerErrorStatus(err), DefaultWorkloadResultPolicy())
+				require.True(t, handled)
+				require.Equal(t, constants.RequeueShort, retry.RequeueAfter)
 			default:
 				require.ErrorIs(t, err, discoveryError)
 				require.False(t, cluster.Status.SelfInitialized)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -121,7 +122,8 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 }
 
 type oidcRefreshError struct {
-	err error
+	err          error
+	requeueAfter time.Duration
 }
 
 func (e oidcRefreshError) Error() string { return e.err.Error() }
@@ -178,7 +180,7 @@ func (r *infraReconciler) observeSelfInitOnOIDCError(
 	if result.RequeueAfter > 0 {
 		// Keep observing an existing workload even when discovery reports a
 		// permanent error. Only a new workload is blocked on fresh inputs.
-		return result, discoveryErr
+		return recon.Result{}, oidcRefreshError{err: discoveryErr, requeueAfter: result.RequeueAfter}
 	}
 	return recon.Result{}, discoveryErr
 }

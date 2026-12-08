@@ -302,7 +302,7 @@ func TestWorkloadStepsPreserveDiscoveryErrorWithTimedRetry(t *testing.T) {
 		operatorerrors.WrapPermanentConfig(errors.New("JWKS unavailable")))
 	retry := recon.Result{RequeueAfter: time.Second}
 	steps := []SubReconciler{workloadStepFunc(func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-		return retry, discoveryErr
+		return recon.Result{}, oidcRefreshError{err: discoveryErr, requeueAfter: retry.RequeueAfter}
 	})}
 	var recorded error
 	result, err := runWorkloadSteps(t.Context(), logr.Discard(), cluster, steps,
