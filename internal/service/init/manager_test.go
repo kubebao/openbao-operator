@@ -444,6 +444,63 @@ func TestReconcileCompletedSelfInitConfigMapPreservesForeignObject(t *testing.T)
 	}
 }
 
+func TestMarkSelfInitCompleteRecoversOwnedLegacyMarkerWithoutWriting(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(*corev1.ConfigMap)
+	}{
+		{name: "owned legacy completion marker"},
+		{name: "foreign controller owner", mutate: func(cm *corev1.ConfigMap) {
+			cm.OwnerReferences[0].Name = "another-cluster"
+		}},
+		{name: "missing managed labels", mutate: func(cm *corev1.ConfigMap) {
+			delete(cm.Labels, constants.LabelAppManagedBy)
+		}},
+		{name: "conflicting owner annotation", mutate: func(cm *corev1.ConfigMap) {
+			cm.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: "another-uid"}
+		}},
+		{name: "unannotated active bootstrap config", mutate: func(cm *corev1.ConfigMap) {
+			cm.Data[constants.OpenBaoConfigFileName] = "pending bootstrap"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default", UID: "cluster-uid"},
+			}
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      resourceidentity.ConfigInitMapName(cluster),
+					Namespace: cluster.Namespace,
+					Labels:    resourceidentity.Labels(cluster),
+					OwnerReferences: []metav1.OwnerReference{
+						*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+					},
+				},
+				Data: map[string]string{constants.OpenBaoConfigFileName: constants.CompletedSelfInitConfig},
+			}
+			if tt.mutate != nil {
+				tt.mutate(configMap)
+			}
+			clientset := kubernetesfake.NewClientset(configMap)
+			manager := &Manager{clientset: clientset, raftRuntime: &initRaftRuntimeStub{}}
+			err := manager.markSelfInitComplete(t.Context(), logr.Discard(), cluster)
+			wantComplete := tt.mutate == nil
+			if (err == nil) != wantComplete {
+				t.Fatalf("markSelfInitComplete error = %v, want completion %t", err, wantComplete)
+			}
+			if cluster.Status.Initialized != wantComplete || cluster.Status.SelfInitialized != wantComplete {
+				t.Fatalf("unexpected completion status: initialized=%t selfInitialized=%t",
+					cluster.Status.Initialized, cluster.Status.SelfInitialized)
+			}
+			for _, action := range clientset.Actions() {
+				if action.Matches("update", "configmaps") || action.Matches("patch", "configmaps") {
+					t.Fatal("completion tried to modify an unannotated ConfigMap")
+				}
+			}
+		})
+	}
+}
+
 func TestReconcileOperatorInitFailure_EmitsInitFailedEvent(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{

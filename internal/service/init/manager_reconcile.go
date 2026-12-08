@@ -227,13 +227,17 @@ func (m *Manager) reconcileCompletedSelfInitConfigMap(ctx context.Context, logge
 		)
 	}
 
+	inert := len(configMap.Data) == 1 && configMap.Data[constants.OpenBaoConfigFileName] == constants.CompletedSelfInitConfig
 	if err := resourceownership.RequireManagedControllerOwnerProof(
 		selfInitConfigMapUpdateReason, configMap, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
 	); err != nil {
+		if inert && hasLegacySelfInitMarkerOwner(configMap, cluster) {
+			// Completion was already persisted. Record status without modifying the legacy ConfigMap.
+			return nil
+		}
 		return err
 	}
-
-	if configMap.Data != nil && configMap.Data[constants.OpenBaoConfigFileName] == constants.CompletedSelfInitConfig && len(configMap.Data) == 1 {
+	if inert {
 		return nil
 	}
 
@@ -249,6 +253,21 @@ func (m *Manager) reconcileCompletedSelfInitConfigMap(ctx context.Context, logge
 
 	logger.Info("Reconciled inert self-init ConfigMap after self-initialization completed", "configmap", cmName)
 	return nil
+}
+
+func hasLegacySelfInitMarkerOwner(configMap *corev1.ConfigMap, cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if _, hasOwnerUID := configMap.Annotations[constants.AnnotationOpenBaoOwnerUID]; hasOwnerUID {
+		return false
+	}
+	if !resourceownership.HasExactControllerOwnerReference(configMap, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return false
+	}
+	for key, value := range resourceidentity.Labels(cluster) {
+		if configMap.Labels[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) reconcileOperatorInit(
