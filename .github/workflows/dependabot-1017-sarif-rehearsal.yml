@@ -16,6 +16,7 @@ concurrency:
 
 env:
   QUALIFIED_TREE: 4c1738f8b31e4941714f8eeb93092fb722324305
+  CANDIDATE_COMMIT: 75c9fce085853baa8e127d894c274bce7f82e471
 
 jobs:
   sarif:
@@ -29,30 +30,36 @@ jobs:
       - name: Checkout the rehearsal tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      - name: Check that the parent matches the reviewed candidate
-        run: test "$(git rev-parse 'HEAD^1^{tree}')" = "$QUALIFIED_TREE"
-      - name: Generate Scorecard SARIF with the pinned CLI
+      - name: Check that only the rehearsal workflow differs from the candidate
         shell: bash
         run: |
           set -euo pipefail
-          # Scorecard Action v2.6.0 embeds this Scorecard release but rejects
-          # push events on non-default branches. Use its engine in local mode.
-          tmp="$(mktemp -d)"
-          trap 'rm -rf -- "$tmp"' EXIT
-          archive=scorecard_5.7.0_linux_amd64.tar.gz
-          curl --proto '=https' --fail --silent --show-error --location --retry 3 \
-            "https://github.com/ossf/scorecard/releases/download/v5.7.0/$archive" -o "$tmp/$archive"
-          printf '%s  %s\n' '3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3' "$tmp/$archive" | sha256sum --check
-          tar -xzf "$tmp/$archive" -C "$tmp" scorecard
-          "$tmp/scorecard" version
-          "$tmp/scorecard" --local . --format sarif --show-details \
-            --checks=Binary-Artifacts,Dangerous-Workflow,Pinned-Dependencies,Token-Permissions > results.sarif
-          jq -e '.version == "2.0.0" and (.runs | length > 0) and all(.runs[]; .tool.driver.name != "")' results.sarif
+          test "$(git rev-parse "${CANDIDATE_COMMIT}^{tree}")" = "$QUALIFIED_TREE"
+          git merge-base --is-ancestor "$CANDIDATE_COMMIT" HEAD
+          test "$(git diff --name-only "$CANDIDATE_COMMIT" HEAD)" = .github/workflows/dependabot-1017-sarif-rehearsal.yml
+      - name: Replay genuine Scorecard SARIF from the reviewed base
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          analysis="repos/${GITHUB_REPOSITORY}/code-scanning/analyses/2343754306"
           mkdir -p 'evidence/sarif input'
+          gh api "$analysis" > evidence/source-analysis.json
+          jq -e '
+            .ref == "refs/heads/main" and .commit_sha == "efeb84ef719a323208a8bbfbbec5ce1acba84bf6" and
+            .tool.name == "Scorecard" and .tool.version == "v5.7.0" and .results_count == 2
+          ' evidence/source-analysis.json
+          gh api -H 'Accept: application/sarif+json' "$analysis" | jq -cS . > evidence/source.sarif
+          printf '%s  %s\n' 'b07c79076a3103a180cc3b0158987e6a3ded372c5153d90cd960b2d05e24b0a7' evidence/source.sarif | sha256sum --check
+          jq -e '
+            select(.version == "2.1.0" and (.runs | length == 1) and .runs[0].tool.driver.name == "Scorecard") |
+            del(.runs[].automationDetails)
+          ' evidence/source.sarif > results.sarif
           cp results.sarif 'evidence/sarif input/results.sarif'
-          printf 'Scorecard CLI v5.7.0 in local mode. No Scorecard API publication.\n' > evidence/publication.txt
+          printf 'Replayed Scorecard v5.7.0 SARIF. No Scorecard workflow or API publication ran.\n' > evidence/publication.txt
       - name: Upload the direct SARIF file to GitHub code scanning
         id: sarif_file
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -80,7 +87,7 @@ jobs:
           jq -n --arg ref "$GITHUB_REF" --arg commit "$GITHUB_SHA" --arg tree "$QUALIFIED_TREE" \
             --arg direct "$DIRECT_ID" --arg directory "$DIRECTORY_ID" \
             '{ref:$ref,commit:$commit,qualified_tree:$tree,sarif_file_id:$direct,sarif_directory_id:$directory}' > evidence/uploads.json
-          (cd evidence && sha256sum 'sarif input/results.sarif' publication.txt uploads.json > SHA256SUMS)
+          (cd evidence && sha256sum 'sarif input/results.sarif' source-analysis.json source.sarif publication.txt uploads.json > SHA256SUMS)
       - name: Retain the rehearsal SARIF and processing evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
