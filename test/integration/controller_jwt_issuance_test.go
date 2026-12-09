@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,12 @@ func TestControllerJWT_OpenBaoCrossTargetReplay(t *testing.T) {
 
 func writeJWTTestAPI(t *testing.T, address, root, path string, payload map[string]any) {
 	t.Helper()
+	status, body := postJWTTestAPI(t, address, root, path, payload)
+	require.True(t, status >= 200 && status < 300, "configure %s: %d %s", path, status, body)
+}
+
+func postJWTTestAPI(t *testing.T, address, root, path string, payload map[string]any) (int, []byte) {
+	t.Helper()
 	data, err := json.Marshal(payload)
 	require.NoError(t, err)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address+"/v1/"+path, bytes.NewReader(data))
@@ -167,19 +174,22 @@ func writeJWTTestAPI(t *testing.T, address, root, path string, payload map[strin
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	response, err := httpClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
-	require.True(t, response.StatusCode >= 200 && response.StatusCode < 300, "configure %s: %d %s", path, response.StatusCode, body)
+	return response.StatusCode, body
 }
 
-func startControllerJWTTestServer(t *testing.T, image, root string) string {
+func startControllerJWTTestServer(t *testing.T, image, root string, dockerOptions ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, "docker", "run", "--rm", "-d", "-p", "127.0.0.1::8200",
-		"-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true", image,
-		"server", "-dev", "-dev-listen-address=0.0.0.0:8200")
+	args := slices.Concat(
+		[]string{"run", "--rm", "-d", "-p", "127.0.0.1::8200", "-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true"},
+		dockerOptions,
+		[]string{image, "server", "-dev", "-dev-listen-address=0.0.0.0:8200"},
+	)
+	command := exec.CommandContext(ctx, "docker", args...)
 	command.Env = append(os.Environ(), "BAO_DEV_ROOT_TOKEN_ID="+root)
 	output, err := command.Output()
 	require.NoError(t, err)
