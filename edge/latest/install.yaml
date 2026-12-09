@@ -10545,10 +10545,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-7e4918e56306
+          value: edge-1592c8aa11b8
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:4cabb8870ce0d58f56b5194d8fc7601f3c0cb5f857c36e5578e737d22e8e133c
+        image: ghcr.io/kubebao/openbao-operator@sha256:1b5b9b848ca9e5ea6089c944fff442351455801c5eda7c64a94779f68358e3b4
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10669,8 +10669,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-7e4918e56306
-        image: ghcr.io/kubebao/openbao-operator@sha256:4cabb8870ce0d58f56b5194d8fc7601f3c0cb5f857c36e5578e737d22e8e133c
+          value: edge-1592c8aa11b8
+        image: ghcr.io/kubebao/openbao-operator@sha256:1b5b9b848ca9e5ea6089c944fff442351455801c5eda7c64a94779f68358e3b4
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10920,7 +10920,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:66b5891df015eb6070db2b1a160f753d96f946f3f52bd23195cbc9a89eb8100e
+    openbao.org/admission-policy-fingerprint: sha256:c628984787908a59c5f97a92b915ae00f9549478d14e64f4dd503623178916d1
   name: openbao-operator-openbao-lock-managed-resource-mutations
 spec:
   failurePolicy: Fail
@@ -10942,6 +10942,14 @@ spec:
       - pods
       - endpoints
       - persistentvolumeclaims
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods/ephemeralcontainers
     - apiGroups:
       - discovery.k8s.io
       apiVersions:
