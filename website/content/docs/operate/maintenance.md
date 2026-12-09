@@ -129,7 +129,14 @@ The operator writes `openbao.org/maintenance=true` to managed voter and read-rep
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
 
-Disable maintenance mode as soon as the direct action is complete.
+Before adding an ephemeral debug container to a voter or read-replica Pod, wait for the operator to add the
+maintenance annotation to that Pod. The operator does not annotate managed backup Job Pods for maintenance,
+so enabling maintenance mode does not authorize ephemeral-container updates on those Pods.
+
+The operator does not add or remove maintenance annotations while reconciliation is paused. Disable maintenance
+mode as soon as the direct action is complete. If reconciliation is paused, resume it when safe. Before closing the
+maintenance window, verify that `openbao.org/maintenance` is absent from the cluster's voter and read-replica Pods
+and StatefulSets.
 
 ## Pause reconciliation for a bounded repair
 
