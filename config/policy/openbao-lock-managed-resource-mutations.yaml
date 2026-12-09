@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-managed-resource-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:c628984787908a59c5f97a92b915ae00f9549478d14e64f4dd503623178916d1
+    openbao.org/admission-policy-fingerprint: sha256:f46fe8b045fa3864f3000f3b41cbcb5a5356a8720de53ed2a30bec2e4d4eaf7b
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -24,6 +24,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["statefulsets"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["statefulsets/scale"]
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
@@ -112,6 +116,13 @@ spec:
     - name: is_managed
       expression: >-
         variables.is_openbao_managed_by_operator && variables.has_openbao_specific_label
+    # Scale omits the parent labels and annotations but carries its immutable Pod selector.
+    # The policy also evaluates StatefulSet objects, whose status has no selector field.
+    - name: statefulset_scale_selector
+      expression: >-
+        request.resource.group == "apps" && request.resource.resource == "statefulsets" &&
+        has(request.subResource) && request.subResource == "scale" &&
+        has(dyn(oldObject).status) && has(dyn(oldObject).status.selector) ? dyn(oldObject).status.selector : ""
     - name: is_operator_controller
       expression: >-
         request.userInfo.username == variables.controller_principal
@@ -641,6 +652,10 @@ spec:
             ["openbao-operator-tenant-rolebinding", "openbao-operator-tenant-secrets-reader-rolebinding",
               "openbao-operator-tenant-secrets-writer-rolebinding"]))
   validations:
+    - expression: >-
+        !(variables.statefulset_scale_selector.matches("(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)") &&
+          variables.statefulset_scale_selector.matches("(^|,)openbao[.]org/cluster=[^,]+(,|$)"))
+      message: Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead.
     - expression: >-
         !variables.is_provisioner_rbac_gc_delete
       message: Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it.

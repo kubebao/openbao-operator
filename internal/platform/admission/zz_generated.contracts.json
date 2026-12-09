@@ -389,6 +389,20 @@
           },
           {
             "operations": [
+              "UPDATE"
+            ],
+            "apiGroups": [
+              "apps"
+            ],
+            "apiVersions": [
+              "v1"
+            ],
+            "resources": [
+              "statefulsets/scale"
+            ]
+          },
+          {
+            "operations": [
               "CREATE",
               "UPDATE",
               "DELETE"
@@ -507,6 +521,10 @@
       },
       "validations": [
         {
+          "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+          "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
+        },
+        {
           "expression": "!variables.is_provisioner_rbac_gc_delete",
           "message": "Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it."
         },
@@ -572,6 +590,10 @@
         {
           "name": "is_managed",
           "expression": "variables.is_openbao_managed_by_operator \u0026\u0026 variables.has_openbao_specific_label"
+        },
+        {
+          "name": "statefulset_scale_selector",
+          "expression": "request.resource.group == \"apps\" \u0026\u0026 request.resource.resource == \"statefulsets\" \u0026\u0026 has(request.subResource) \u0026\u0026 request.subResource == \"scale\" \u0026\u0026 has(dyn(oldObject).status) \u0026\u0026 has(dyn(oldObject).status.selector) ? dyn(oldObject).status.selector : \"\""
         },
         {
           "name": "is_operator_controller",
@@ -875,6 +897,20 @@
             },
             {
               "operations": [
+                "UPDATE"
+              ],
+              "apiGroups": [
+                "apps"
+              ],
+              "apiVersions": [
+                "v1"
+              ],
+              "resources": [
+                "statefulsets/scale"
+              ]
+            },
+            {
+              "operations": [
                 "CREATE",
                 "UPDATE",
                 "DELETE"
@@ -993,6 +1029,10 @@
         },
         "validations": [
           {
+            "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+            "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
+          },
+          {
             "expression": "!variables.is_provisioner_rbac_gc_delete",
             "message": "Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it."
           },
@@ -1058,6 +1098,10 @@
           {
             "name": "is_managed",
             "expression": "variables.is_openbao_managed_by_operator \u0026\u0026 variables.has_openbao_specific_label"
+          },
+          {
+            "name": "statefulset_scale_selector",
+            "expression": "request.resource.group == \"apps\" \u0026\u0026 request.resource.resource == \"statefulsets\" \u0026\u0026 has(request.subResource) \u0026\u0026 request.subResource == \"scale\" \u0026\u0026 has(dyn(oldObject).status) \u0026\u0026 has(dyn(oldObject).status.selector) ? dyn(oldObject).status.selector : \"\""
           },
           {
             "name": "is_operator_controller",

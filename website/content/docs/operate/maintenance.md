@@ -52,9 +52,12 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 
 ## Scale with the parent resource
 
-Change `spec.replicas`, not the StatefulSet. During a voter scale-down, the operator removes the highest ordinal one
-step at a time, steps it down if it is the leader, removes its Raft peer, and waits for the StatefulSet to settle before
-the next decrement.
+Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. The
+managed-resource admission policy rejects updates to the `scale` subresource on operator-managed StatefulSets, even
+in maintenance mode.
+
+During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
+leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
 
 If peer removal succeeds but the replica update is interrupted, the removed process can remain Ready. If a
 separate disruption leaves the removed Pod terminating, the operator can finish that decrement after authenticated
