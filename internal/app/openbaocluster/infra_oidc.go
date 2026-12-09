@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -94,7 +93,18 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (strings.TrimSpace(effective.OIDCDiscoveryURL) != "" || strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0)) {
+	// A static key set from controller startup may be stale when a new cluster bootstraps.
+	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
+	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
+	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL)) {
+		return effective, nil
+	}
+
+	completed, err := r.newBootstrapManager(nil).SelfInitCompleted(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	if completed {
 		return effective, nil
 	}
 
@@ -107,10 +117,8 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
 	}
 
-	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	discovered, err := discover(discoveryCtx, r.deps.OIDC.RestConfig)
+	// The discovery adapter bounds the sequence and each request separately.
+	discovered, err := discover(ctx, r.deps.OIDC.RestConfig)
 	if err != nil {
 		return nil, r.oidcDiscoveryError(err)
 	}

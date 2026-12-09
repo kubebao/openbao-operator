@@ -518,6 +518,7 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 
 	var called int
 	r := &infraReconciler{deps: InfraDependencies{
+		Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 		OIDC: InfraOIDCRuntime{
 			RestConfig:  &rest.Config{Host: "https://kubernetes.default.svc"},
 			OIDCIssuer:  "",
@@ -1132,7 +1133,7 @@ func TestInfraReconciler_ResolveOIDC_MissingRestConfigReturnsBootstrapReason(t *
 		},
 	}
 
-	r := &infraReconciler{}
+	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()}}}
 
 	_, err := r.resolveOIDC(context.Background(), cluster)
 	if err == nil {
@@ -1163,6 +1164,7 @@ func TestInfraReconciler_ResolveOIDC_ForbiddenDiscoveryReturnsBootstrapReason(t 
 
 	r := &infraReconciler{
 		deps: InfraDependencies{
+			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 			OIDC: InfraOIDCRuntime{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
 				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
@@ -1205,6 +1207,7 @@ func TestInfraReconciler_ResolveOIDC_EmptyIssuerReturnsBootstrapReason(t *testin
 
 	r := &infraReconciler{
 		deps: InfraDependencies{
+			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 			OIDC: InfraOIDCRuntime{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
 				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
@@ -1234,6 +1237,7 @@ func TestInfraReconciler_ResolveOIDC_NoJWTValidationMaterialReturnsBootstrapReas
 
 	r := &infraReconciler{
 		deps: InfraDependencies{
+			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 			OIDC: InfraOIDCRuntime{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
 				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
@@ -1263,6 +1267,7 @@ func TestInfraReconciler_ResolveOIDC_MalformedJWKSReturnsBootstrapReason(t *test
 
 	r := &infraReconciler{
 		deps: InfraDependencies{
+			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 			OIDC: InfraOIDCRuntime{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
 				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
@@ -1292,6 +1297,7 @@ func TestInfraReconciler_ResolveOIDC_TransientJWKSFetchFailureStaysTransient(t *
 
 	r := &infraReconciler{
 		deps: InfraDependencies{
+			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
 			OIDC: InfraOIDCRuntime{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
 				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {

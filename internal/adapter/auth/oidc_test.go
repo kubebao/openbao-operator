@@ -113,7 +113,7 @@ func TestFetchJWKSKeys(t *testing.T) {
 		Host: server.URL,
 	}
 
-	keys, err := FetchJWKSKeys(context.Background(), cfg, server.URL+legacyOIDCJWKSPath)
+	keys, err := FetchJWKSKeys(context.Background(), cfg, server.URL, server.URL+legacyOIDCJWKSPath)
 	if err != nil {
 		t.Fatalf("FetchJWKSKeys() error = %v", err)
 	}
@@ -296,7 +296,7 @@ func TestFetchJWKSKeys_InvalidDocumentReturnsContentError(t *testing.T) {
 	defer server.Close()
 
 	cfg := &rest.Config{Host: server.URL}
-	_, err := FetchJWKSKeys(context.Background(), cfg, server.URL+legacyOIDCJWKSPath)
+	_, err := FetchJWKSKeys(context.Background(), cfg, server.URL, server.URL+legacyOIDCJWKSPath)
 	if err == nil {
 		t.Fatal("FetchJWKSKeys() expected error, got nil")
 	}
@@ -413,6 +413,9 @@ func TestDiscoverConfig_RediscoversJWKSFromIssuerBeforeDiscoveryBaseFallback(t *
 	}
 	if config.JWKSKeys[0] != issuerKeys[0] {
 		t.Fatal("DiscoverConfig() used discovery-base fallback before issuer rediscovery")
+	}
+	if config.OIDCDiscoveryURL != "" || config.JWKSURL != "" {
+		t.Fatal("DiscoverConfig() should bootstrap with static keys from the external issuer")
 	}
 }
 
@@ -561,45 +564,6 @@ func TestDiscoverConfig_UsesClusterCAForHTTPSKubernetesFallbackJWKS(t *testing.T
 	}
 	if config.OIDCDiscoveryCAPEM != string(caPEM) {
 		t.Fatalf("DiscoverConfig() OIDCDiscoveryCAPEM mismatch, got %q", config.OIDCDiscoveryCAPEM)
-	}
-}
-
-func TestCanonicalClusterJWKSURL(t *testing.T) {
-	t.Helper()
-
-	tests := []struct {
-		name    string
-		baseURL string
-		jwksURL string
-		want    string
-	}{
-		{
-			name:    "canonicalizes standard kubernetes jwks path",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://192.168.147.2:6443/openid/v1/jwks",
-			want:    "https://kubernetes.default.svc/openid/v1/jwks",
-		},
-		{
-			name:    "preserves standard path query",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://internal.example/openid/v1/jwks?foo=bar",
-			want:    "https://kubernetes.default.svc/openid/v1/jwks?foo=bar",
-		},
-		{
-			name:    "leaves custom jwks path untouched",
-			baseURL: "https://kubernetes.default.svc",
-			jwksURL: "https://issuer.example/custom/jwks",
-			want:    "https://issuer.example/custom/jwks",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := canonicalClusterJWKSURL(tt.baseURL, tt.jwksURL)
-			if got != tt.want {
-				t.Fatalf("canonicalClusterJWKSURL() = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 

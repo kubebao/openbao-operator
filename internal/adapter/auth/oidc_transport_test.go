@@ -1,0 +1,344 @@
+package auth
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+)
+
+func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
+	const token = "test-kubernetes-token"
+	const jwksPath = kubernetesOIDCJWKSPath + "?key=current"
+	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
+
+	for _, tt := range []struct {
+		name          string
+		external      bool
+		publicIssuer  bool
+		fallbackToAPI bool
+	}{
+		{name: "Kubernetes JWKS uses API authentication"},
+		{name: "external JWKS uses no API authentication", external: true},
+		{name: "JWKS-only issuer keeps static keys", external: true, publicIssuer: true},
+		{name: "unavailable external JWKS falls back to the API", external: true, fallbackToAPI: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Empty(t, r.Header.Get("Authorization"))
+				if r.URL.Path == oidcWellKnownConfigurationPath {
+					http.NotFound(w, r)
+					return
+				}
+				if tt.fallbackToAPI {
+					http.NotFound(w, r)
+					return
+				}
+				assert.Equal(t, jwksPath, r.URL.RequestURI())
+				assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+			}))
+			defer public.Close()
+
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+				switch r.URL.Path {
+				case oidcWellKnownConfigurationPath:
+					issuer := "https://issuer.example"
+					jwksURL := "http://" + r.Host + jwksPath
+					if tt.external {
+						jwksURL = public.URL + jwksPath
+					}
+					if tt.fallbackToAPI || tt.publicIssuer {
+						issuer = public.URL
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: issuer, JWKSURI: jwksURL}))
+				case kubernetesOIDCJWKSPath:
+					assert.Equal(t, jwksPath, r.URL.RequestURI())
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+
+			cfg := &rest.Config{Host: public.URL, BearerToken: token}
+			result, err := DiscoverConfig(t.Context(), cfg, api.URL)
+			require.NoError(t, err)
+			assert.Equal(t, public.URL, cfg.Host, "discovery must not mutate the caller's config")
+			require.Len(t, result.JWKSKeys, 1)
+			switch {
+			case tt.fallbackToAPI:
+				assert.Equal(t, api.URL, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+			case tt.external:
+				assert.Empty(t, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+				assert.Empty(t, result.JWKSCAPEM)
+			default:
+				assert.Equal(t, api.URL+jwksPath, result.JWKSURL)
+			}
+		})
+	}
+}
+
+func TestKubernetesOIDCRedirects(t *testing.T) {
+	const token = "test-kubernetes-token"
+	const sameOriginPath = "/same-origin"
+	const crossOriginPath = "/cross-origin"
+	const keysPath = "/keys"
+
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("authenticated Kubernetes OIDC client contacted another origin")
+		http.NotFound(w, r)
+	}))
+	defer external.Close()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case sameOriginPath:
+			http.Redirect(w, r, keysPath, http.StatusFound)
+		case crossOriginPath, oidcWellKnownConfigurationPath:
+			http.Redirect(w, r, external.URL+keysPath, http.StatusFound)
+		case keysPath:
+			assert.NoError(t, json.NewEncoder(w).Encode(jwksDocument{
+				Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}},
+			}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	cfg := &rest.Config{Host: api.URL, BearerToken: token}
+	keys, err := FetchJWKSKeys(t.Context(), cfg, api.URL, api.URL+sameOriginPath)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	_, err = FetchJWKSKeys(t.Context(), cfg, api.URL, api.URL+crossOriginPath)
+	require.ErrorContains(t, err, "must stay on the API server origin")
+
+	_, err = DiscoverConfig(t.Context(), cfg, api.URL)
+	require.ErrorContains(t, err, "must stay on the API server origin")
+}
+
+func TestDiscoverConfigAllowsSlowJWKSAndBoundsStalledRequests(t *testing.T) {
+	jwks := jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}}
+	for _, tt := range []struct {
+		name            string
+		slowIssuer      bool
+		advertisedOnAPI bool
+		slowSuccess     bool
+	}{
+		{name: "slow advertised endpoint can still succeed", slowSuccess: true},
+		{name: "issuer rediscovery after stalled advertised endpoint"},
+		{name: "issuer rediscovery after stalled API JWKS", advertisedOnAPI: true},
+		{name: "API fallback after stalled advertised endpoint and issuer", slowIssuer: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			advertised := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !tt.slowSuccess {
+					<-r.Context().Done()
+					return
+				}
+				select {
+				case <-time.After(900 * time.Millisecond):
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				case <-r.Context().Done():
+				}
+			}))
+			defer advertised.Close()
+
+			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case tt.slowSuccess:
+					http.NotFound(w, r)
+				case tt.slowIssuer:
+					<-r.Context().Done()
+				case r.URL.Path == oidcWellKnownConfigurationPath:
+					base := "http://" + r.Host
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: base, JWKSURI: base + "/keys"}))
+				case r.URL.Path == "/keys":
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer issuer.Close()
+
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case oidcWellKnownConfigurationPath:
+					jwksBase := advertised.URL
+					if tt.advertisedOnAPI {
+						jwksBase = "http://" + r.Host
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+						Issuer:  issuer.URL,
+						JWKSURI: jwksBase + kubernetesOIDCJWKSPath,
+					}))
+				case kubernetesOIDCJWKSPath:
+					if tt.advertisedOnAPI {
+						<-r.Context().Done()
+						return
+					}
+					if tt.slowSuccess {
+						http.NotFound(w, r)
+						return
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(jwks))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+
+			cfg := &rest.Config{Host: api.URL}
+			if !tt.slowSuccess {
+				// Let each stalled request reach its own timeout before the overall deadline.
+				original := http.DefaultTransport
+				transport := original.(*http.Transport).Clone()
+				transport.ResponseHeaderTimeout = 200 * time.Millisecond
+				http.DefaultTransport = transport
+				cfg.Transport = transport
+				t.Cleanup(func() {
+					http.DefaultTransport = original
+					transport.CloseIdleConnections()
+				})
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result, err := DiscoverConfig(ctx, cfg, api.URL)
+			require.NoError(t, err)
+			require.Len(t, result.JWKSKeys, 1)
+			if tt.slowIssuer {
+				assert.Equal(t, api.URL, result.OIDCDiscoveryURL)
+			} else {
+				assert.Empty(t, result.OIDCDiscoveryURL)
+				assert.Empty(t, result.JWKSURL)
+			}
+		})
+	}
+}
+
+func TestDiscoverConfigPinsKeysFromExternalHTTPSJWKS(t *testing.T) {
+	const token = "test-kubernetes-token"
+	const jwksPath = kubernetesOIDCJWKSPath
+	public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Equal(t, jwksPath, r.URL.Path)
+		assert.NoError(t, json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}},
+		}))
+	}))
+	defer public.Close()
+
+	// The production client clones the default transport. Supply a test trust root
+	// there rather than adding the external certificate to the Kubernetes config.
+	originalTransport := http.DefaultTransport
+	transport := originalTransport.(*http.Transport).Clone()
+	roots := x509.NewCertPool()
+	roots.AddCert(public.Certificate())
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = originalTransport
+		transport.CloseIdleConnections()
+	})
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+			Issuer:  "https://issuer.example",
+			JWKSURI: public.URL + jwksPath,
+		}))
+	}))
+	defer api.Close()
+
+	result, err := DiscoverConfig(t.Context(), &rest.Config{Host: api.URL, BearerToken: token}, api.URL)
+	require.NoError(t, err)
+	require.Len(t, result.JWKSKeys, 1)
+	assert.Empty(t, result.JWKSURL, "OpenBao bootstrap must not require egress to the external JWKS endpoint")
+	assert.Empty(t, result.JWKSCAPEM)
+	assert.Empty(t, result.OIDCDiscoveryURL)
+}
+
+func TestPublicOIDCRedirectPreservesHTTPS(t *testing.T) {
+	initial := httptest.NewRequest(http.MethodGet, "https://issuer.example/keys", nil)
+	for _, tt := range []struct {
+		target    string
+		wantError bool
+	}{
+		{target: "https://keys.example/keys"},
+		{target: "http://keys.example/keys", wantError: true},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			err := checkPublicOIDCRedirect(httptest.NewRequest(http.MethodGet, tt.target, nil), []*http.Request{initial})
+			if tt.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestDiscoverConfigPreservesExecPluginClusterServer(t *testing.T) {
+	const kubeconfigServer = "https://configured-api.example"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{Issuer: "https://issuer.example"}))
+	}))
+	defer api.Close()
+
+	var execServer string
+	cfg := &rest.Config{
+		Host:        kubeconfigServer,
+		BearerToken: "test-kubernetes-token",
+		ExecProvider: &clientcmdapi.ExecConfig{
+			Command:            "unused-test-exec-plugin",
+			APIVersion:         "client.authentication.k8s.io/v1",
+			InteractiveMode:    clientcmdapi.NeverExecInteractiveMode,
+			ProvideClusterInfo: true,
+		},
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			// Client-go resolves the proxy for the cluster metadata before authentication.
+			if r.URL.Path == "" {
+				execServer = r.URL.String()
+			}
+			return nil, nil
+		},
+	}
+	// The static bearer token keeps client-go from executing the test plugin.
+	_, err := DiscoverConfig(t.Context(), cfg, api.URL)
+	require.NoError(t, err)
+	assert.Equal(t, kubeconfigServer, execServer)
+}
+
+func TestSameOIDCOrigin(t *testing.T) {
+	const base = "https://kubernetes.default.svc"
+	for _, tt := range []struct {
+		target string
+		want   bool
+	}{
+		{target: "https://Kubernetes.default.svc:443/openid/v1/jwks", want: true},
+		{target: "https://kubernetes.default.svc:6443/openid/v1/jwks"},
+		{target: "http://kubernetes.default.svc:443/openid/v1/jwks"},
+		{target: "https://kubernetes.default.svc.example/openid/v1/jwks"},
+		{target: "https://user@kubernetes.default.svc/openid/v1/jwks"},
+		{target: "/openid/v1/jwks"},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			assert.Equal(t, tt.want, sameOIDCOrigin(base, tt.target))
+		})
+	}
+}

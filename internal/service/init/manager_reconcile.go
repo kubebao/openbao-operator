@@ -15,6 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -226,8 +227,17 @@ func (m *Manager) reconcileCompletedSelfInitConfigMap(ctx context.Context, logge
 		)
 	}
 
-	if configMap.Data != nil && configMap.Data[constants.OpenBaoConfigFileName] == constants.CompletedSelfInitConfig && len(configMap.Data) == 1 {
+	completed, err := resourceownership.CheckSelfInitCompletionMarker(selfInitConfigMapUpdateReason, configMap, cluster)
+	if err != nil {
+		return err
+	}
+	if completed {
 		return nil
+	}
+	if err := resourceownership.RequireManagedControllerOwnerProof(
+		selfInitConfigMapUpdateReason, configMap, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
+	); err != nil {
+		return err
 	}
 
 	updated := configMap.DeepCopy()

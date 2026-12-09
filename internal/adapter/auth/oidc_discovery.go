@@ -8,7 +8,6 @@ import (
 
 	"k8s.io/client-go/rest"
 
-	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -19,17 +18,18 @@ type oidcWellKnownDocument struct {
 
 // DiscoverConfig fetches the Kubernetes OIDC issuer configuration from the Kubernetes API server.
 func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*portauth.OIDCConfig, error) {
+	ctx, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+
 	if baseURL == "" {
 		baseURL = defaultKubernetesOIDCDiscoveryBaseURL
 	}
 	wellKnownURL := baseURL + oidcWellKnownConfigurationPath
 
-	transport, err := rest.TransportFor(kubernetestls.WithPolicy(cfg))
+	httpClient, err := newKubernetesOIDCClient(cfg, baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create transport: %w", err)
+		return nil, err
 	}
-
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
 	oidcConfig, err := fetchOIDCWellKnown(ctx, httpClient, wellKnownURL)
 	if err != nil {
 		return nil, err
@@ -57,15 +57,21 @@ func buildDiscoveredOIDCConfig(
 	)
 
 	if oidcConfig.JWKSURI != "" {
-		keys, err := FetchJWKSKeys(ctx, cfg, oidcConfig.JWKSURI)
+		jwksURL := oidcConfig.JWKSURI
+		kubeFallbackURL, hasKubeFallback := kubernetesJWKSFallbackURL(baseURL, jwksURL)
+		keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
 		if err == nil {
 			jwksKeys = keys
-			jwksCAPEM = clusterTransportJWKSConfig(cfg, oidcConfig.JWKSURI)
-			discoveryURL, discoveryCAPEM = dynamicOIDCDiscoveryConfig(baseURL, issuerURL, oidcConfig.JWKSURI, jwksCAPEM)
-			effective = canonicalClusterJWKSURL(baseURL, oidcConfig.JWKSURI)
-			if discoveryURL != "" {
-				effective = ""
-				jwksCAPEM = ""
+			// The controller can reach endpoints that the OpenBao workload cannot.
+			// Use externally fetched keys directly instead of requiring Pod egress.
+			if sameOIDCOrigin(baseURL, jwksURL) {
+				effective = jwksURL
+				jwksCAPEM = clusterTransportJWKSConfig(cfg, jwksURL)
+				if jwksCAPEM != "" && isStandardKubernetesJWKSURL(jwksURL) {
+					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
+					discoveryCAPEM = jwksCAPEM
+					effective, jwksCAPEM = "", ""
+				}
 			}
 		}
 		if err != nil {
@@ -73,23 +79,17 @@ func buildDiscoveredOIDCConfig(
 				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
 				if err == nil {
 					jwksKeys = keys
-					discoveryURL = issuerURL
-					discoveryCAPEM = ""
-					effective = ""
-					jwksCAPEM = ""
 				}
 			}
 		}
-		if err != nil {
-			if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, oidcConfig.JWKSURI); ok {
-				keys, err = FetchJWKSKeys(ctx, cfg, fallbackURL)
-				if err == nil {
-					jwksKeys = keys
-					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
-					discoveryCAPEM = clusterTransportJWKSConfig(cfg, fallbackURL)
-					effective = ""
-					jwksCAPEM = ""
-				}
+		if err != nil && hasKubeFallback {
+			keys, err = FetchJWKSKeys(ctx, cfg, baseURL, kubeFallbackURL)
+			if err == nil {
+				jwksKeys = keys
+				discoveryURL = canonicalClusterDiscoveryURL(baseURL)
+				discoveryCAPEM = clusterTransportJWKSConfig(cfg, kubeFallbackURL)
+				effective = ""
+				jwksCAPEM = ""
 			}
 		}
 		if err != nil {
