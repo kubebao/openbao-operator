@@ -83,10 +83,15 @@ mount in place so the operator and its Jobs keep using the same login path and r
 
 ## Switch the live mount
 
-Use a window with no active lifecycle Jobs or due or overdue backups. Do not submit new lifecycle operations
-until fresh authentication passes. If a scheduled backup can run during the window,
-[pause reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair) after applying any egress
-changes. Resume reconciliation only after validating the cutover or rollback.
+Choose a window that ends before the next backup can become due. Include time for verification and rollback.
+Check `status.backup.nextScheduledBackup` and confirm that no backup is due, overdue, or queued by a manual
+request. If necessary, [adjust the backup schedule](../backups/#configure-an-s3-backup) before the window and
+confirm the new deadline.
+
+Immediately before writing the mount configuration, check that `status.operationLock` is unset and no lifecycle
+Jobs are active. If either check fails, postpone the cutover until the work finishes.
+[Pausing reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair) does not stop a reconcile
+or Job that already started. Do not submit new lifecycle operations until fresh authentication passes.
 
 Write the candidate configuration to the existing mount using your independent administrator session. Do not
 disable or remount `jwt-operator` and do not rewrite its roles.
@@ -99,7 +104,7 @@ bao read auth/jwt-operator/config
 Confirm the live mount reports the approved `jwks_url`. Verify fresh login and expected access for the controller
 and each configured backup, restore, and upgrade JWT role that uses this mount. Test the authentication transports
 your installation uses. An existing OpenBao session can still work when new logins fail. Do not count it as a
-successful check. If a check fails, roll back before resuming scheduled Jobs.
+successful check. If a check fails, roll back before the next backup can start.
 
 When verification passes, disable only the temporary mount. If you manage the live configuration through GitOps,
 record the verified configuration there so reconciliation does not restore the former key source.
