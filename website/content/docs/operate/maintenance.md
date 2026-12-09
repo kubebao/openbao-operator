@@ -128,6 +128,7 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 The operator writes `openbao.org/maintenance=true` to managed voter and read-replica Pods and StatefulSets. Admission
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
+The same check applies when adding ephemeral debug containers to managed Pods.
 
 Disable maintenance mode as soon as the direct action is complete.
 
