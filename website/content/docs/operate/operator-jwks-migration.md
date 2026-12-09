@@ -41,6 +41,11 @@ mount in place so the operator and its Jobs keep using the same login path and r
    hostname and chain to a root trusted by OpenBao. Set `jwks_ca_pem` to the approved CA chain if it is not in the
    OpenBao workload's system trust store. Do not disable TLS validation or rely on controller connectivity.
 
+   If you add the first `spec.network.egressRules` entry to a Development cluster, it removes the default
+   HTTPS allowance for lifecycle Jobs. Add scoped rules for the storage and other destinations those Jobs already
+   need as well as for the JWKS endpoint. Apply and verify egress changes before the cutover. See
+   [Allow external dependencies](../../configure/network/#allow-external-dependencies).
+
 ## Prove the candidate
 
 1. Enable a temporary mount at an unused path.
@@ -66,11 +71,22 @@ mount in place so the operator and its Jobs keep using the same login path and r
    canary mount. A successful config write is not a login test. Verify that a JWT with an incorrect audience or
    subject is rejected. Handle test JWTs and returned OpenBao tokens as credentials. Do not print them, put them
    in command-line arguments, or retain them in logs. If a check fails, leave the live mount unchanged.
-5. In staging, rehearse signing-key rotation and a change of active OpenBao Pod. Verify that a fresh JWT signed
-   with the new key works without rewriting the mount. Rehearse restoring static verification while the JWKS
-   endpoint is unavailable.
+5. In staging, rehearse signing-key rotation and a change of active OpenBao Pod. Use the full key set the issuer
+   plans to publish, including any mixed key types, on the OpenBao version you deploy. OpenBao must read the full
+   set, even if your roles use only one signing algorithm. Keep static verification if the dynamic verifier cannot
+   load it. See [key-set compatibility](../restore/authentication/#rotate-static-jwt-signing-keys).
+6. Verify that a fresh JWT signed with the replacement key works without rewriting the mount. After removing the
+   old key from the endpoint, verify that every OpenBao endpoint that handles logins rejects a still-valid test JWT
+   signed with that key. Removing the key from JWKS does not immediately clear OpenBao's cache. If fresh login still
+   succeeds with the retired key, reapply the approved mount configuration and retest. Rehearse restoring static
+   verification while the JWKS endpoint is unavailable.
 
 ## Switch the live mount
+
+Use a window with no active lifecycle Jobs or due or overdue backups. Do not submit new lifecycle operations
+until fresh authentication passes. If a scheduled backup can run during the window,
+[pause reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair) after applying any egress
+changes. Resume reconciliation only after validating the cutover or rollback.
 
 Write the candidate configuration to the existing mount using your independent administrator session. Do not
 disable or remount `jwt-operator` and do not rewrite its roles.

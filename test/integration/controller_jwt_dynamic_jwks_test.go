@@ -115,7 +115,17 @@ func TestControllerJWT_OpenBaoDynamicJWKSRolloverAndRollback(t *testing.T) {
 
 	writeJWTTestAPI(t, address, root, liveConfig, staticConfig(readStaticKeys(1)))
 	writeJWTTestAPI(t, address, root, "auth/jwt-jwks-canary/config", dynamicConfig)
-	writeJWTTestAPI(t, address, "", "auth/jwt-jwks-canary/login", map[string]any{"role": "canary", "jwt": oldToken})
+	status, body := postJWTTestAPI(t, address, "", "auth/jwt-jwks-canary/login", map[string]any{
+		"role": "canary", "jwt": oldToken,
+	})
+	require.Equal(t, http.StatusOK, status, "canary login")
+	var result struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	require.NoError(t, json.Unmarshal(body, &result))
+	require.NotEmpty(t, result.Auth.ClientToken, "canary login did not issue an OpenBao token")
 	checkLiveLogin(oldToken, true)
 
 	writeJWTTestAPI(t, address, root, liveConfig, dynamicConfig)
@@ -124,8 +134,13 @@ func TestControllerJWT_OpenBaoDynamicJWKSRolloverAndRollback(t *testing.T) {
 	checkLiveLogin(newToken, true) // OpenBao must learn this key without a config write.
 	checkLiveLogin(oldToken, true)
 
-	// Prepare rollback after the issuer retires the bootstrap key. The next
-	// prepublished key is not yet in the live verifier's cache.
+	// Reapply the approved config after retirement to refresh the verifier.
+	publish(newKey)
+	writeJWTTestAPI(t, address, root, liveConfig, dynamicConfig)
+	checkLiveLogin(newToken, true)
+	checkLiveLogin(oldToken, false)
+
+	// The next prepublished key is not yet in the live verifier's cache.
 	publish(newKey, nextKey)
 	rollback := staticConfig(readStaticKeys(2))
 	published.Store([]byte(nil))

@@ -159,6 +159,12 @@ func TestControllerJWT_OpenBaoCrossTargetReplay(t *testing.T) {
 
 func writeJWTTestAPI(t *testing.T, address, root, path string, payload map[string]any) {
 	t.Helper()
+	status, body := postJWTTestAPI(t, address, root, path, payload)
+	require.True(t, status >= 200 && status < 300, "configure %s: %d %s", path, status, body)
+}
+
+func postJWTTestAPI(t *testing.T, address, root, path string, payload map[string]any) (int, []byte) {
+	t.Helper()
 	data, err := json.Marshal(payload)
 	require.NoError(t, err)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address+"/v1/"+path, bytes.NewReader(data))
@@ -168,10 +174,10 @@ func writeJWTTestAPI(t *testing.T, address, root, path string, payload map[strin
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	response, err := httpClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
-	require.True(t, response.StatusCode >= 200 && response.StatusCode < 300, "configure %s: %d %s", path, response.StatusCode, body)
+	return response.StatusCode, body
 }
 
 func startControllerJWTTestServer(t *testing.T, image, root string, dockerOptions ...string) string {
