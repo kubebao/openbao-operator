@@ -133,7 +133,10 @@ Before adding an ephemeral debug container to a voter or read-replica Pod, wait 
 maintenance annotation to that Pod. The operator does not annotate managed backup Job Pods for maintenance,
 so enabling maintenance mode does not authorize ephemeral-container updates on those Pods.
 
-Disable maintenance mode as soon as the direct action is complete.
+The operator does not add or remove maintenance annotations while reconciliation is paused. Disable maintenance
+mode as soon as the direct action is complete. If reconciliation is paused, resume it when safe. Before closing the
+maintenance window, verify that `openbao.org/maintenance` is absent from the cluster's voter and read-replica Pods
+and StatefulSets.
 
 ## Pause reconciliation for a bounded repair
 
