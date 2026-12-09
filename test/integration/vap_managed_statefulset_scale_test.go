@@ -38,7 +38,11 @@ func TestVAP_ManagedStatefulSetScaleUsesParent(t *testing.T) {
 		set.Annotations = map[string]string{constants.AnnotationMaintenance: "true"}
 		require.NoError(t, controller.Create(t.Context(), set))
 	}
-	unmanaged := newScaleAdmissionStatefulSet(namespace, "unrelated", map[string]string{"app": "example"})
+	unmanaged := newScaleAdmissionStatefulSet(namespace, "unrelated", map[string]string{
+		constants.LabelAppName:        "openbao-exporter",
+		constants.LabelAppManagedBy:   constants.LabelValueAppManagedByOpenBaoOperator,
+		constants.LabelOpenBaoCluster: cluster.Name,
+	})
 	require.NoError(t, k8sClient.Create(t.Context(), unmanaged))
 	grantNamespacedResourceVerbs(t, namespace, scaler, "statefulset-scale", "apps", "statefulsets/scale",
 		[]string{voters.Name, readReplicas.Name, revision.Name, unmanaged.Name}, "update")

@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:f46fe8b045fa3864f3000f3b41cbcb5a5356a8720de53ed2a30bec2e4d4eaf7b
+    openbao.org/admission-policy-fingerprint: sha256:8780e546bc522c5cb9ca8ec5fcc18d46732f01d4208ac93df8afa8bb16955264
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -507,7 +507,8 @@ spec:
               "openbao-operator-tenant-secrets-writer-rolebinding"]))
   validations:
     - expression: |-
-        !(variables.statefulset_scale_selector.matches("(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)") &&
+        !(variables.statefulset_scale_selector.matches("(^|,)app[.]kubernetes[.]io/name=openbao(,|$)") &&
+          variables.statefulset_scale_selector.matches("(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)") &&
           variables.statefulset_scale_selector.matches("(^|,)openbao[.]org/cluster=[^,]+(,|$)"))
       message: Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead.
     - expression: |-

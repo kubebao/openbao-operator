@@ -521,7 +521,7 @@
       },
       "validations": [
         {
-          "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+          "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/name=openbao(,|$)\") \u0026\u0026\n  variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
           "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
         },
         {
@@ -1029,7 +1029,7 @@
         },
         "validations": [
           {
-            "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+            "expression": "!(variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/name=openbao(,|$)\") \u0026\u0026\n\n  variables.statefulset_scale_selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.statefulset_scale_selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
             "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
           },
           {
