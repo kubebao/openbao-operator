@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,13 +174,16 @@ func writeJWTTestAPI(t *testing.T, address, root, path string, payload map[strin
 	require.True(t, response.StatusCode >= 200 && response.StatusCode < 300, "configure %s: %d %s", path, response.StatusCode, body)
 }
 
-func startControllerJWTTestServer(t *testing.T, image, root string) string {
+func startControllerJWTTestServer(t *testing.T, image, root string, dockerOptions ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, "docker", "run", "--rm", "-d", "-p", "127.0.0.1::8200",
-		"-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true", image,
-		"server", "-dev", "-dev-listen-address=0.0.0.0:8200")
+	args := slices.Concat(
+		[]string{"run", "--rm", "-d", "-p", "127.0.0.1::8200", "-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true"},
+		dockerOptions,
+		[]string{image, "server", "-dev", "-dev-listen-address=0.0.0.0:8200"},
+	)
+	command := exec.CommandContext(ctx, "docker", args...)
 	command.Env = append(os.Environ(), "BAO_DEV_ROOT_TOKEN_ID="+root)
 	output, err := command.Output()
 	require.NoError(t, err)

@@ -104,6 +104,8 @@ primary:
                 url: docs/operate/api-group-migration/argocd/
           - title: Migrate controller JWT authentication
             url: docs/operate/controller-jwt-migration/
+          - title: Migrate operator JWT verification to dynamic JWKS
+            url: docs/operate/operator-jwks-migration/
           - title: Upgrade OpenBao to 2.7
             url: docs/operate/openbao-270/
       - title: Incidents and recovery

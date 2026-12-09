@@ -195,6 +195,7 @@ without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain
 system trust store. The operator does not use the Kubernetes API server CA for that request. Bootstrap uses the
 fetched keys as static validation material, so the OpenBao workload does not need to reach the external endpoint.
 These keys do not refresh automatically. Update the OpenBao JWT auth configuration when the signing keys rotate.
+After self-init, you can [migrate to dynamic JWKS verification](../../operate/operator-jwks-migration/).
 If both external discovery attempts fail and Kubernetes advertises a standard JWKS path, the operator can fetch
 the keys from the Kubernetes API server. If bootstrap uses those keys as static validation material, the workload
 does not need to reach the external endpoint. Without a Kubernetes CA bundle, bootstrap uses the Kubernetes OIDC
