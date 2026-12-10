@@ -38,10 +38,10 @@ The required set covers these boundaries:
 
 - `OpenBaoCluster`, `OpenBaoRestore`, and `OpenBaoTenant` validation;
 - safe controller and provisioner RBAC, ServiceAccount, Secret, and namespace mutations;
-- StatefulSet and other managed-resource mutation locks; and
+- StatefulSet and other managed-resource mutation locks, including a separate workload Pod registration policy; and
 - digest enforcement for Hardened operator-managed StatefulSets and Jobs.
 
-Startup and periodic runtime checks compare all 13 required policies and their bindings with specifications embedded
+Startup and periodic runtime checks compare the required policies and their bindings with specifications embedded
 in the operator binary. The comparison includes Common Expression Language (CEL) expressions, identity variables, match conditions, resource rules,
 namespace and object selectors, parameter references, and validation actions. Policy annotations do not establish
 integrity. Repository tests keep the dependency inventory aligned with `config/policy`; do not install a hand-selected
@@ -89,6 +89,19 @@ reports the unsafe mode, and a Hardened cluster cannot report `ProductionReady=T
 
 Use unsafe mode only for isolated development where the risk is explicit. It is not a compatibility setting for a
 production cluster whose API server lacks the required admission capability.
+
+## Constrain Pod service registration
+
+OpenBao updates its own Pod's service registration labels with a Pod-bound ServiceAccount token. Admission checks
+the token's Pod UID against the live object and rejects changes to the Pod spec, ownership, or other labels.
+A replacement Pod registers with its own token.
+
+Install the matching admission policies and controller RBAC together. The controller adds the `register-pod`
+marker permission on the virtual `podregistrations.admission.kubebao.org` resource to each workload Role during
+reconciliation. It identifies the workload identity to admission without granting OpenBaoCluster access.
+The OpenBaoCluster admin Role does not include this permission. Resume paused clusters after upgrading so the
+controller can update their Roles. Check that the Roles include the marker before relying on enforcement against
+updates to unmanaged Pods.
 
 ## Understand protected intent
 

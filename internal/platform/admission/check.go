@@ -45,6 +45,8 @@ const (
 	dependencyOpenBaoValidateOpenBaoRestore             = "openbao-validate-openbaorestore"
 	dependencyOpenBaoLockControllerStatefulSetMutations = "openbao-lock-controller-statefulset-mutations"
 	dependencyOpenBaoLockManagedResourceMutations       = "openbao-lock-managed-resource-mutations"
+	dependencyRestrictWorkloadPodRegistration           = "openbao-restrict-workload-pod-registration"
+	dependencyBindingRestrictWorkloadPodRegistration    = "openbao-restrict-workload-pod-registration-binding"
 	dependencyOpenBaoLockManagedStatefulSetScale        = "openbao-lock-managed-statefulset-scale"
 	dependencyOpenBaoEnforceManagedImageDigests         = "openbao-enforce-managed-image-digests"
 	dependencyOpenBaoRestrictProvisionerRBAC            = "openbao-restrict-provisioner-rbac"
@@ -149,6 +151,8 @@ func DefaultDependencies() []Dependency {
 			PolicyName:  dependencyOpenBaoLockManagedResourceMutations,
 			BindingName: dependencyBindingLockManagedResourceMutations,
 		},
+		{Name: dependencyRestrictWorkloadPodRegistration, PolicyName: dependencyRestrictWorkloadPodRegistration,
+			BindingName: dependencyBindingRestrictWorkloadPodRegistration},
 		{
 			Name:        dependencyOpenBaoLockManagedStatefulSetScale,
 			PolicyName:  dependencyOpenBaoLockManagedStatefulSetScale,

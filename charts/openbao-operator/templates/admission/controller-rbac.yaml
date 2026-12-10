@@ -69,9 +69,18 @@ spec:
             ) ||
             (
               variables.component_label == "" &&
-              dyn(object).rules.size() == 2 &&
-              dyn(object).rules.all(r, r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null) &&
+              (
+                (dyn(object).rules.size() == 2 &&
+                  dyn(object).rules.all(r, r.apiGroups == [""] && r.resources == ["pods"])) ||
+                (dyn(object).rules.size() == 3 &&
+                  dyn(object).rules.exists(r,
+                    r.apiGroups == ["admission.kubebao.org"] && r.resources == ["podregistrations"] &&
+                    has(r.verbs) && r.verbs == ["register-pod"] &&
+                    has(r.resourceNames) && r.resourceNames != null && r.resourceNames.size() == 1 &&
+                    object.metadata.name == r.resourceNames[0] + "-role"))
+              ) &&
               dyn(object).rules.exists(r,
+                r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null &&
                 r.verbs.all(v, v in ["get", "list", "watch"]) &&
                 r.verbs.exists(v, v == "get") &&
                 r.verbs.exists(v, v == "list") &&
@@ -79,6 +88,7 @@ spec:
                 (!has(r.resourceNames) || r.resourceNames == null || r.resourceNames.size() == 0)
               ) &&
               dyn(object).rules.exists(r,
+                r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null &&
                 r.verbs.all(v, v in ["patch", "update"]) &&
                 (r.verbs.exists(v, v == "patch") || r.verbs.exists(v, v == "update")) &&
                 has(r.resourceNames) &&

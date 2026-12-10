@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1872,19 +1873,6 @@ var _ = Describe("Security Guardrails", Label("security", "critical"), Ordered, 
 				clusterSA = sts.Spec.Template.Spec.ServiceAccountName
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			clusterUser := fmt.Sprintf("system:serviceaccount:%s:%s", tenantNamespace, clusterSA)
-			impCfg := rest.CopyConfig(cfg)
-			impCfg.Impersonate = rest.ImpersonationConfig{
-				UserName: clusterUser,
-				Groups: []string{
-					"system:serviceaccounts",
-					fmt.Sprintf("system:serviceaccounts:%s", tenantNamespace),
-					"system:authenticated",
-				},
-			}
-			clientset, err := kubernetes.NewForConfig(impCfg)
-			Expect(err).NotTo(HaveOccurred())
-
 			By("creating a non-OpenBao pod in the tenant namespace")
 			otherPod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1931,7 +1919,7 @@ var _ = Describe("Security Guardrails", Label("security", "critical"), Ordered, 
 					},
 				},
 			}
-			err = admin.Create(ctx, otherPod)
+			err := admin.Create(ctx, otherPod)
 			if err != nil && !apierrors.IsAlreadyExists(err) {
 				Expect(err).NotTo(HaveOccurred())
 			}
@@ -1939,30 +1927,36 @@ var _ = Describe("Security Guardrails", Label("security", "critical"), Ordered, 
 				_ = admin.Delete(ctx, otherPod)
 			})
 
-			By("waiting for an OpenBao pod to exist")
-			openBaoPodName := ""
+			By("authenticating with a token bound to the OpenBao pod")
+			openBaoPod := &corev1.Pod{}
 			Eventually(func(g Gomega) {
-				podList := &corev1.PodList{}
-				g.Expect(admin.List(ctx, podList,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{"openbao.org/cluster": clusterName},
-				)).To(Succeed())
-				g.Expect(podList.Items).NotTo(BeEmpty())
-				openBaoPodName = podList.Items[0].Name
+				g.Expect(admin.Get(ctx, types.NamespacedName{Name: clusterName + "-0", Namespace: tenantNamespace}, openBaoPod)).To(Succeed())
+				g.Expect(openBaoPod.Spec.ServiceAccountName).To(Equal(clusterSA))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
+			tokenIssuer, err := kubernetes.NewForConfig(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			token, err := tokenIssuer.CoreV1().ServiceAccounts(tenantNamespace).CreateToken(ctx, clusterSA,
+				&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{
+					BoundObjectRef: &authenticationv1.BoundObjectReference{
+						APIVersion: "v1", Kind: "Pod", Name: openBaoPod.Name, UID: openBaoPod.UID,
+					},
+				}}, metav1.CreateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			workloadConfig := rest.AnonymousClientConfig(cfg)
+			workloadConfig.BearerToken = token.Status.Token
+			clientset, err := kubernetes.NewForConfig(workloadConfig)
+			Expect(err).NotTo(HaveOccurred())
+
 			patch := []byte(`{"metadata":{"labels":{"openbao-active":"true"}}}`)
-			_, err = clientset.CoreV1().Pods(tenantNamespace).Patch(
-				ctx,
-				openBaoPodName,
-				types.MergePatchType,
-				patch,
-				metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}},
-			)
-			Expect(err).NotTo(
-				HaveOccurred(),
-				"expected OpenBao pod ServiceAccount to be able to patch the OpenBao pod labels (dry-run)",
-			)
+			Eventually(func() error {
+				_, err := clientset.CoreV1().Pods(tenantNamespace).Patch(
+					ctx, openBaoPod.Name, types.MergePatchType, patch,
+					metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}},
+				)
+				return err
+			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed(),
+				"the Pod-bound token must permit a dry-run service registration update on its Pod")
 
 			_, err = clientset.CoreV1().Pods(tenantNamespace).Patch(
 				ctx,

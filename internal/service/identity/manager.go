@@ -106,6 +106,13 @@ func (m *Manager) ensureRBAC(ctx context.Context, _ logr.Logger, cluster *openba
 				ResourceNames: podResourceNames,
 				Verbs:         []string{"patch", "update"},
 			},
+			// Admission uses this marker to recognize the role even on an unmanaged target.
+			{
+				APIGroups:     []string{constants.PodRegistrationAPIGroup},
+				Resources:     []string{constants.PodRegistrationResource},
+				ResourceNames: []string{saName},
+				Verbs:         []string{constants.VerbRegisterPod},
+			},
 		},
 	}
 

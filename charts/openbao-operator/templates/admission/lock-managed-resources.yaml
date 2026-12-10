@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:d17f31931e7cb7eafa3d3988dbd4026c93fbe2c267c2fa8bf3828f6a60cceb83
+    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -233,17 +233,39 @@ spec:
         request.userInfo.username.startsWith("system:node:")
     - name: pod_cluster_name
       expression: |-
-        object != null && has(object.metadata) && has(object.metadata.labels) && ("openbao.org/cluster" in object.metadata.labels) ?
-          object.metadata.labels["openbao.org/cluster"] :
-          (object != null && has(object.metadata) && has(object.metadata.labels) && ("app.kubernetes.io/instance" in object.metadata.labels) ?
-            object.metadata.labels["app.kubernetes.io/instance"] : "")
+        oldObject != null && has(oldObject.metadata.labels) && "openbao.org/cluster" in oldObject.metadata.labels ?
+          oldObject.metadata.labels["openbao.org/cluster"] :
+          (oldObject != null && has(oldObject.metadata.labels) && "app.kubernetes.io/instance" in oldObject.metadata.labels ?
+            oldObject.metadata.labels["app.kubernetes.io/instance"] : "")
+    - name: pod_update
+      expression: |-
+        variables.is_pod_request && request.operation == "UPDATE" && (!has(request.subResource) || request.subResource == "")
+    - name: serviceaccount_prefix
+      expression: |-
+        "system:serviceaccount:" + request.namespace + ":"
+    - name: workload_principal_name
+      expression: |-
+        variables.pod_update && request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?
+          request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : ""
+    - name: is_registration_principal
+      # Use the delegated marker without capturing privileged administrators whose
+      # wildcard permissions also authorize it.
+      expression: |-
+        variables.workload_principal_name != "" && !variables.is_operator_controller && !variables.is_operator_provisioner && authorizer.group("admission.kubebao.org").resource("podregistrations").namespace(request.namespace).
+          name(variables.workload_principal_name).check("register-pod").allowed() &&
+        !authorizer.group("rbac.authorization.k8s.io").resource("roles").namespace(request.namespace).
+          check("escalate").allowed()
     - name: is_cluster_serviceaccount
       expression: |-
-        variables.pod_cluster_name != "" && request.userInfo.username ==
-          ("system:serviceaccount:" + request.namespace + ":" + variables.pod_cluster_name + "-serviceaccount")
+        variables.pod_cluster_name != "" && variables.workload_principal_name != "" && oldObject.spec.serviceAccountName == variables.workload_principal_name && (variables.is_registration_principal || variables.workload_principal_name == variables.pod_cluster_name + "-serviceaccount")
     - name: is_service_registration_label_update
       expression: |-
-        variables.is_pod_request && request.operation == "UPDATE" && variables.is_cluster_serviceaccount && object.spec == oldObject.spec && (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+        variables.pod_update && variables.is_managed && variables.is_cluster_serviceaccount && has(request.userInfo.extra) && "authentication.kubernetes.io/pod-uid" in request.userInfo.extra && request.userInfo.extra["authentication.kubernetes.io/pod-uid"] == [oldObject.metadata.uid] && has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(ref,
+          ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+          has(ref.controller) && ref.controller &&
+          (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + "-")) &&
+          oldObject.metadata.name.startsWith(ref.name + "-")) &&
+        object.spec == oldObject.spec && (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
           (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) &&
         (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
           (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences)) &&

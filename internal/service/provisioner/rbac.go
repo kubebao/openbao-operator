@@ -64,6 +64,11 @@ func GenerateTenantRole(namespace string) *rbacv1.Role {
 			Verbs:     cloneStrings(verbsClusterDelegation),
 		},
 		{
+			APIGroups: []string{constants.PodRegistrationAPIGroup},
+			Resources: []string{constants.PodRegistrationResource},
+			Verbs:     []string{constants.VerbRegisterPod},
+		},
+		{
 			APIGroups: []string{"kubebao.org"},
 			Resources: []string{"openbaorestores", "openbaorestores/status", "openbaorestores/finalizers"},
 			Verbs:     cloneStrings(verbsManage),
