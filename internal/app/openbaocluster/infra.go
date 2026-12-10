@@ -121,19 +121,6 @@ func NewInfraReconciler(deps InfraDependencies) SubReconciler {
 
 // Reconcile implements the controller's sub-reconciler contract for infrastructure reconciliation.
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	result, err := r.reconcile(ctx, logger, cluster)
-	if errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
-		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate) {
-		// A rejected template must not prevent granting or revoking maintenance access
-		// on existing workloads. Keep the validation error and change only annotations.
-		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while audit file storage is blocked: %w", syncErr))
-		}
-	}
-	return result, err
-}
-
-func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
@@ -143,6 +130,27 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 
+	maintenanceEnabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
+	if !maintenanceEnabled {
+		// Omission from the workload apply does not remove grants made by a metadata patch.
+		// Revoke them even when the error that triggered the grant has cleared.
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("failed to revoke workload maintenance authorization: %w", err)
+		}
+	}
+
+	result, err := r.reconcile(ctx, logger, cluster)
+	if maintenanceEnabled && (errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
+		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate)) {
+		// Allow maintenance on existing workloads without applying the rejected template.
+		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while audit file storage is blocked: %w", syncErr))
+		}
+	}
+	return result, err
+}
+
+func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	resolvedImages, err := r.resolveVerifiedImages(ctx, logger, cluster)
 	if err != nil {
 		return recon.Result{}, err

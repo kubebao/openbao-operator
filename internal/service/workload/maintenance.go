@@ -20,7 +20,7 @@ import (
 
 const maintenanceAnnotationEnabledValue = "true"
 
-// ReconcileOwnedMaintenance updates maintenance authorization while workload reconciliation is held.
+// ReconcileOwnedMaintenance updates maintenance authorization independently of workload templates.
 // It does not update Pod templates or grant access to resources based only on labels.
 func (m *Manager) ReconcileOwnedMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	enabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled

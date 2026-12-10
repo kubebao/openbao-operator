@@ -220,15 +220,22 @@ Keep an audit device available throughout the migration:
 
 1. Configure another audit device that can record requests before and after the mount changes. Verify that it works
    on all OpenBao nodes that can become active.
-2. With the old mount still available, remove the old device from `spec.audit`. Apply the configuration and verify
-   that OpenBao no longer lists the old device and still records requests through the other device.
-3. Set `spec.auditFileStorage.mountPath` to `/openbao/audit` or a subdirectory. Replace the affected StatefulSets
+2. With the old mount still available, retire the old audit device.
+   - For a declarative device, remove its entry from `spec.audit` and apply the configuration.
+   - For a device created through self-init, wait for `status.selfInitialized: true`, then remove the obsolete audit
+     request from `spec.selfInit.requests`. Removing the request does not disable the device. Have an authorized
+     OpenBao administrator [disable the device through the API](https://openbao.org/docs/api/system/audit/#disable-audit-device).
+   - Verify that OpenBao no longer lists the old device and still records requests through the other device.
+3. [Authorize direct maintenance](../../operate/maintenance/#authorize-direct-maintenance-only-when-required)
+   before changing the mount. Keep reconciliation running and confirm that each affected StatefulSet has
+   the `openbao.org/maintenance=true` annotation.
+4. Set `spec.auditFileStorage.mountPath` to `/openbao/audit` or a subdirectory. Replace the affected StatefulSets
    through a controlled maintenance procedure that preserves the audit claim and every data PVC. The operator does
    not move an existing mount or recreate a StatefulSet automatically. Removing `spec.auditFileStorage` does not
    remove a locked mount from an existing template.
-4. After the replacement Pods use the new mount, declare the replacement device with a `fileOptions.filePath` under
-   that mount. Verify that requests produce records in the expected files and that the collector receives them before
-   removing any temporary audit device.
+5. After the replacement Pods use the new mount, configure the replacement device with a file path under that
+   mount. Verify that requests produce records in the expected files and that the collector receives them before
+   removing any temporary audit device. Disable maintenance mode and verify that the annotation is gone.
 
 ### Plan audit file capacity
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -15,7 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
@@ -180,6 +183,57 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 	if *updated.Spec.UpdateStrategy.RollingUpdate.Partition != 1 {
 		t.Fatal("unchanged template reset rollout progress")
 	}
+}
+
+func TestInfraRevokesMaintenanceAfterAuditMountErrorClears(t *testing.T) {
+	namespace := newTestNamespace(t)
+	cluster := createMinimalCluster(t, namespace, "audit-maintenance")
+	createTLSSecret(t, namespace, cluster.Name)
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.Initialized = true
+	})
+	controlClient := newControllerClient(t)
+	infra := appopenbaocluster.NewInfraReconciler(appopenbaocluster.InfraDependencies{
+		Kubernetes: appopenbaocluster.InfraKubernetesRuntime{
+			Client: controlClient, APIReader: controlClient, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
+		},
+		OIDC: appopenbaocluster.InfraOIDCRuntime{
+			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
+		},
+	})
+	clusterKey := client.ObjectKeyFromObject(cluster)
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
+	_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+
+	set := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
+	before := set.DeepCopy()
+	require.NotContains(t, before.Annotations, constants.AnnotationMaintenance)
+
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
+	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+		Mode: openbaov1alpha1.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
+		MountPath: "/var/log/openbao/audit",
+	}
+	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorIs(t, err, portopenbao.ErrAuditFileStorageMountBoundary)
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
+	require.Equal(t, before.UID, set.UID)
+	require.Equal(t, before.Spec.Template, set.Spec.Template)
+	require.Equal(t, "true", set.Annotations[constants.AnnotationMaintenance])
+
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
+	cluster.Spec.AuditFileStorage = nil
+	cluster.Spec.Maintenance = nil
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
+	require.Equal(t, before.UID, set.UID)
+	require.NotContains(t, set.Annotations, constants.AnnotationMaintenance)
 }
 
 func hasManagedFieldManager(obj metav1.Object, manager string) bool {
