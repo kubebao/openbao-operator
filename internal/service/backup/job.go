@@ -344,6 +344,10 @@ func (m *Manager) processBackupJob(
 			return backupJobProcessResult{}, err
 		}
 		cluster.Status.Backup.LatestSnapshot = summary
+		cluster.Status.Backup.LastBackupSize = 0
+		if summary != nil {
+			cluster.Status.Backup.LastBackupSize = summary.Size
+		}
 		cluster.Status.Backup.SuccessfulBackups++
 		now := metav1.Now()
 		cluster.Status.Backup.LastBackupTime = &now

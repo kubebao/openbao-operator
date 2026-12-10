@@ -719,10 +719,15 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			By("waiting for the original cron deadline without sending a manual trigger")
 			job := waitForBackupJobCreated(ctx, admin, scheduledBackup)
 			waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, job)
+			reportedSize, err := backupExecutorReportedSize(ctx, admin, job)
+			Expect(err).NotTo(HaveOccurred())
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
 				g.Expect(validateScheduledBackupAttempt(updated, scheduledDeadline)).To(Succeed())
+				g.Expect(updated.Status.Backup.LatestSnapshot).NotTo(BeNil())
+				g.Expect(updated.Status.Backup.LastBackupSize).To(Equal(reportedSize))
+				g.Expect(updated.Status.Backup.LatestSnapshot.Size).To(Equal(reportedSize))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("moving the persisted cron deadline later without a manual backup")

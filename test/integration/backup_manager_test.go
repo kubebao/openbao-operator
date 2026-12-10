@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
@@ -488,7 +489,29 @@ func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *t
 	// Sleep long enough to ensure second-level timestamp ordering under envtest.
 	time.Sleep(1100 * time.Millisecond)
 
-	createCompletedBackupJobForCluster(t, namespace, cluster.Name, "backup-success-job", "recovery-key", 1, 0)
+	successJob := createCompletedBackupJobForCluster(t, namespace, cluster.Name, "backup-success-job", "recovery-key", 1, 0)
+	executor := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "backup-success-executor",
+			Namespace:       namespace,
+			Labels:          map[string]string{batchv1.JobNameLabel: successJob.Name},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(successJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers:    []corev1.Container{{Name: backup.ComponentBackup, Image: "busybox:1.36"}},
+		},
+	}
+	require.NoError(t, k8sClient.Create(ctx, executor))
+	executor.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: backup.ComponentBackup,
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{
+				Message: fmt.Sprintf(`{"clusterID":"source-id","version":"2.7.0","size":4096,"digest":"sha256:%s"}`, strings.Repeat("a", 64)),
+			},
+		},
+	}}
+	require.NoError(t, k8sClient.Status().Update(ctx, executor))
 
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &latest); err != nil {
 		t.Fatalf("get cluster before recovery reconcile: %v", err)
@@ -534,13 +557,58 @@ func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *t
 	if afterRecovery.Status.Backup.LastBackupName != "recovery-key" {
 		t.Fatalf("expected lastBackupName to be updated to recovery-key, got %q", afterRecovery.Status.Backup.LastBackupName)
 	}
+	require.NotNil(t, afterRecovery.Status.Backup.LatestSnapshot)
+	require.EqualValues(t, 4096, afterRecovery.Status.Backup.LastBackupSize)
+	require.Equal(t, afterRecovery.Status.Backup.LatestSnapshot.Size, afterRecovery.Status.Backup.LastBackupSize)
+}
+
+func TestBackupManager_UnreportedSizeClearsPreviousResult(t *testing.T) {
+	namespace := newTestNamespace(t)
+	cluster := newMinimalClusterObj(namespace, "backup-no-size")
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		Schedule:    "0 0 * * *",
+		JWTAuthRole: "backup",
+		Target:      openbaov1alpha1.BackupTarget{Endpoint: "https://minio.example", Bucket: testBackupBucket},
+	}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.Initialized = true
+		status.Phase = openbaov1alpha1.ClusterPhaseRunning
+		status.CurrentVersion = cluster.Spec.Version
+	})
+	mutate := adminopsstatus.NewMutator(k8sClient, k8sClient)
+	require.NoError(t, mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		next := metav1.NewTime(time.Now().Add(time.Hour))
+		obj.Status.Backup = &openbaov1alpha1.BackupStatus{
+			LastBackupName:      "previous-key",
+			LastBackupSize:      8192,
+			NextScheduledBackup: &next,
+			LatestSnapshot: &openbaov1alpha1.BackupSnapshotSummary{
+				ClusterID: "source-id",
+				Version:   "2.7.0",
+				Size:      8192,
+				Digest:    "sha256:" + strings.Repeat("a", 64),
+			},
+		}
+		return nil
+	}, adminops.ForceOwnershipOnConflict))
+	createCompletedBackupJobForCluster(t, namespace, cluster.Name, "backup-no-report", "new-key", 1, 0)
+
+	_, err := newIntegrationBackupManager(t).Reconcile(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+
+	var stored openbaov1alpha1.OpenBaoCluster
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &stored))
+	require.Equal(t, "new-key", stored.Status.Backup.LastBackupName)
+	require.Zero(t, stored.Status.Backup.LastBackupSize)
+	require.Nil(t, stored.Status.Backup.LatestSnapshot)
 }
 
 func createCompletedBackupJobForCluster(
 	t *testing.T,
 	namespace, clusterName, jobName, backupKey string,
 	succeeded, failed int32,
-) {
+) *batchv1.Job {
 	t.Helper()
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: clusterName}, cluster); err != nil {
@@ -604,4 +672,5 @@ func createCompletedBackupJobForCluster(
 	if err := controllerClient.Status().Update(ctx, &latest); err != nil {
 		t.Fatalf("update backup job status %q: %v", jobName, err)
 	}
+	return &latest
 }

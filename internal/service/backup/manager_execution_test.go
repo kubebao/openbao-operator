@@ -8,21 +8,17 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/storage"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
 func TestApplyFinalizeBackup_FailedCurrentJobSkipsRetention(t *testing.T) {
 	cluster := newTestClusterWithBackup("retention-cluster", "default")
 	cluster.Spec.Backup.Retention = &openbaov1alpha1.BackupRetention{MaxCount: 1}
-	cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "backup-creds"}
 
 	scheduledTime := time.Date(2025, 1, 2, 3, 0, 0, 0, time.UTC)
 	lastBackupTime := metav1.NewTime(scheduledTime.Add(-24 * time.Hour))
@@ -38,27 +34,8 @@ func TestApplyFinalizeBackup_FailedCurrentJobSkipsRetention(t *testing.T) {
 	failedJob := newBackupJobForCluster(cluster, jobName, scheduledTime)
 	failedJob.Annotations["openbao.org/backup-key"] = "backups/default/retention-cluster/2025-01-02T03-00-00Z-partial.snap"
 	failedJob.Status = batchv1.JobStatus{Failed: 1}
-	credentials := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "backup-creds", Namespace: cluster.Namespace},
-		Data: map[string][]byte{
-			blobstore.SecretKeyAccessKeyID:     []byte("test-ak"),
-			blobstore.SecretKeySecretAccessKey: []byte("test-sk"),
-		},
-	}
-
-	k8sClient := newTestClient(t, cluster, failedJob, credentials)
+	k8sClient := newTestClient(t, cluster, failedJob)
 	manager := newBackupManager(k8sClient)
-	store := &fakeBlobStore{objects: []blobstore.ObjectInfo{
-		{Key: cluster.Status.Backup.LastBackupName, LastModified: lastBackupTime.Time},
-		{Key: failedJob.Annotations["openbao.org/backup-key"], LastModified: scheduledTime},
-	}}
-	openCalls := 0
-	originalOpenBlobStoreFn := openBlobStoreFn
-	openBlobStoreFn = func(context.Context, storage.Config) (blobstore.BlobStore, error) {
-		openCalls++
-		return store, nil
-	}
-	defer func() { openBlobStoreFn = originalOpenBlobStoreFn }()
 
 	observation := backupObservation{
 		configured:    true,
@@ -83,11 +60,12 @@ func TestApplyFinalizeBackup_FailedCurrentJobSkipsRetention(t *testing.T) {
 	if result.RequeueAfter != constants.RequeueShort {
 		t.Fatalf("RequeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueShort)
 	}
-	if openCalls != 0 {
-		t.Fatalf("retention storage open calls = %d, want 0", openCalls)
+	var stored openbaov1alpha1.OpenBaoCluster
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored); err != nil {
+		t.Fatal(err)
 	}
-	if len(store.deleted) != 0 {
-		t.Fatalf("retention deleted objects after failed Job: %v", store.deleted)
+	if stored.Status.Backup.Retention != nil {
+		t.Fatalf("retention was reserved after a failed Job: %#v", stored.Status.Backup.Retention)
 	}
 }
 

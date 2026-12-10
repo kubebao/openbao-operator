@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,10 +12,11 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-func (m *Manager) syncBackupMetrics(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) error {
+func (m *Manager) syncBackupMetrics(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) error {
 	if metrics == nil {
 		return nil
 	}
@@ -29,11 +29,7 @@ func (m *Manager) syncBackupMetrics(ctx context.Context, logger logr.Logger, clu
 	}
 	m.applyBackupJobSnapshotToMetrics(cluster, metrics, snapshot)
 
-	if err := m.backfillBackupGaugesFromLatestSuccess(ctx, logger, cluster, metrics, snapshot.newestSucceeded); err != nil {
-		return err
-	}
-
-	return nil
+	return m.backfillBackupGaugesFromLatestSuccess(ctx, cluster, metrics, snapshot.newestSucceeded)
 }
 
 type backupJobMetricsSnapshot struct {
@@ -58,9 +54,7 @@ func (m *Manager) syncBackupStatusMetrics(cluster *openbaov1alpha1.OpenBaoCluste
 		metrics.SetLastSuccessTimestamp(float64(cluster.Status.Backup.LastBackupTime.Unix()))
 	}
 
-	if cluster.Status.Backup.LastBackupSize > 0 {
-		metrics.SetLastSize(cluster.Status.Backup.LastBackupSize)
-	}
+	metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
 
 	if cluster.Status.Backup.LastBackupDuration != "" {
 		if d, err := time.ParseDuration(cluster.Status.Backup.LastBackupDuration); err == nil {
@@ -198,44 +192,58 @@ func latestBackupOutcome(snapshot backupJobMetricsSnapshot) (outcome float64, at
 	return outcome, at, ok
 }
 
-func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
-	if metrics == nil || newestSucceeded == nil || cluster == nil || cluster.Status.Backup == nil {
+func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
+	if metrics == nil || cluster == nil || cluster.Status.Backup == nil {
 		return nil
 	}
 
-	statusChanged := false
-
-	if cluster.Status.Backup.LastBackupTime == nil {
+	observed := cluster.Status.Backup
+	if newestSucceeded != nil && observed.LastBackupTime == nil {
 		metrics.SetLastSuccessTimestamp(float64(backupJobTimestamp(newestSucceeded).Unix()))
 	}
 
-	if duration, ok := jobDuration(newestSucceeded); ok {
+	duration, hasDuration := jobDuration(newestSucceeded)
+	if hasDuration {
 		metrics.SetLastDuration(duration.Seconds())
-		if cluster.Status.Backup.LastBackupDuration == "" {
-			cluster.Status.Backup.LastBackupDuration = duration.String()
-			statusChanged = true
-		}
 	}
 
-	if key := backupJobKey(newestSucceeded); key != "" && shouldReadBackupSizeFromObjectStorage(cluster) {
-		size, err := m.readBackupSizeFromObjectStorage(ctx, cluster, key)
-		if err != nil {
-			logger.V(1).Info("Failed to read backup size from object storage", "backupKey", key, "error", err.Error())
-		} else if size > 0 {
-			metrics.SetLastSize(size)
-			if cluster.Status.Backup.LastBackupSize == 0 {
-				cluster.Status.Backup.LastBackupSize = size
-				statusChanged = true
-			}
-		}
+	backfillDuration := hasDuration && observed.LastBackupDuration == ""
+	report := observed.LatestSnapshot
+	backfillSize := report != nil && report.Size > 0 && observed.LastBackupSize != report.Size
+	if !backfillDuration && !backfillSize {
+		return nil
+	}
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
 	}
 
-	if statusChanged {
-		if err := m.patchStatusSSA(ctx, cluster); err != nil {
-			return fmt.Errorf("failed to patch backup status after metrics backfill: %w", err)
+	uid := cluster.UID
+	backupName := observed.LastBackupName
+	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != uid {
+			return fmt.Errorf("cluster identity changed while backfilling backup metrics")
 		}
+		current := obj.Status.Backup
+		if current == nil {
+			return nil
+		}
+		if backfillDuration && current.LastBackupName == backupName && current.LastBackupDuration == "" {
+			current.LastBackupDuration = duration.String()
+		}
+		// Copy the live report's size. An older observation might refer to a
+		// different snapshot, even when the Cluster UID is unchanged.
+		if backfillSize && current.LatestSnapshot != nil && current.LatestSnapshot.Size > 0 {
+			current.LastBackupSize = current.LatestSnapshot.Size
+		}
+		return nil
+	}, adminops.ForceOwnershipOnConflict)
+	if err != nil {
+		return fmt.Errorf("failed to patch backup status after metrics backfill: %w", err)
 	}
 
+	if cluster.Status.Backup != nil {
+		metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
+	}
 	return nil
 }
 
@@ -248,40 +256,4 @@ func jobDuration(job *batchv1.Job) (time.Duration, bool) {
 		return 0, false
 	}
 	return duration, true
-}
-
-func backupJobKey(job *batchv1.Job) string {
-	if job == nil || job.Annotations == nil {
-		return ""
-	}
-	return job.Annotations["openbao.org/backup-key"]
-}
-
-func shouldReadBackupSizeFromObjectStorage(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil &&
-		cluster.Spec.Backup != nil &&
-		cluster.Spec.Backup.Target.EffectiveS3RoleARN() == "" &&
-		cluster.Spec.Backup.Target.CredentialsSecretRef != nil &&
-		cluster.Spec.Backup.Target.CredentialsSecretRef.Name != ""
-}
-
-func (m *Manager) readBackupSizeFromObjectStorage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, backupKey string) (int64, error) {
-	if cluster == nil || cluster.Spec.Backup == nil || backupKey == "" {
-		return 0, nil
-	}
-
-	storageClient, err := m.openBackupStorageClient(ctx, cluster, false)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create storage client: %w", err)
-	}
-	defer func() { _ = storageClient.Close() }()
-
-	info, err := storageClient.Head(ctx, backupKey)
-	if err != nil {
-		return 0, fmt.Errorf("failed to head object %q: %w", backupKey, err)
-	}
-	if info == nil {
-		return 0, nil
-	}
-	return info.Size, nil
 }

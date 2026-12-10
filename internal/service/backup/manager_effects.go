@@ -44,7 +44,7 @@ func (m *Manager) applyBackupDecision(
 	case backupDecisionObserve:
 		return m.applyObserveBackup(ctx, logger, cluster, metrics, observation)
 	case backupDecisionFinalize:
-		return m.applyFinalizeBackup(ctx, logger, cluster, observation)
+		return m.applyFinalizeBackup(ctx, logger, cluster, metrics, observation)
 	default:
 		return recon.Result{}, fmt.Errorf("unsupported backup decision %d", decision.kind)
 	}
@@ -255,6 +255,7 @@ func (m *Manager) applyFinalizeBackup(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	metrics *Metrics,
 	observation backupObservation,
 ) (recon.Result, error) {
 	job := observation.jobs.mostRecentTerminal
@@ -304,6 +305,10 @@ func (m *Manager) applyFinalizeBackup(
 	// Snapshot status can survive a lost read-back or a controller restart before
 	// retention is reserved. The source Job identity, not statusUpdated, deduplicates cleanup.
 	if jobResult.successfulCompletion && job != nil {
+		if jobResult.statusUpdated && metrics != nil {
+			// Retention-only reconciles can skip metrics sync until cleanup ends.
+			metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
+		}
 		if err := m.reserveRetention(ctx, cluster, job, observation.now); err != nil {
 			return retentionPollResult(), err
 		}
