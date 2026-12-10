@@ -605,7 +605,7 @@ func TestComputeStatefulSetSpec_BlueGreenCleanupRetainsStatefulSetName(t *testin
 	assert.Equal(t, "bluegreen-cluster-blue123", spec.Name)
 }
 
-func TestInfraReconciler_ResolveTargetMainImage_BlueGreenPrefersActivePods(t *testing.T) {
+func TestInfraReconciler_ResolveTargetMainImage_BlueGreenRecoversOwnedTemplate(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -614,6 +614,7 @@ func TestInfraReconciler_ResolveTargetMainImage_BlueGreenPrefersActivePods(t *te
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
 			Namespace: "default",
+			UID:       "cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.4.4",
@@ -636,10 +637,30 @@ func TestInfraReconciler_ResolveTargetMainImage_BlueGreenPrefersActivePods(t *te
 		},
 	}
 
+	const activeImage = "registry.example.test/openbao:2.4.3"
+	set := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "test-cluster-rev-old",
+			Namespace:       cluster.Namespace,
+			UID:             "active-set-uid",
+			Labels:          resourceidentity.Labels(cluster),
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: ptr.To(int32(1)),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, "rev-old")},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: activeImage}}},
+			},
+		},
+	}
 	activePod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster-rev-old-0",
 			Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set,
+				appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
 			Labels: map[string]string{
 				"app.kubernetes.io/name":       "openbao",
 				"app.kubernetes.io/instance":   "test-cluster",
@@ -663,7 +684,7 @@ func TestInfraReconciler_ResolveTargetMainImage_BlueGreenPrefersActivePods(t *te
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(cluster, activePod).
+		WithObjects(cluster, set, activePod).
 		Build()
 
 	r := &infraReconciler{deps: InfraDependencies{
@@ -674,8 +695,8 @@ func TestInfraReconciler_ResolveTargetMainImage_BlueGreenPrefersActivePods(t *te
 	}}
 
 	got := r.resolveTargetMainImage(context.Background(), logr.Discard(), cluster)
-	assert.Equal(t, "openbao/openbao:2.4.3", got)
-	assert.Equal(t, "openbao/openbao:2.4.3", cluster.Status.BlueGreen.BlueImage)
+	assert.Equal(t, activeImage, got)
+	assert.Equal(t, activeImage, cluster.Status.BlueGreen.BlueImage)
 }
 
 func TestInfraReconciler_Reconcile_BlocksInvalidVersionSelection(t *testing.T) {
