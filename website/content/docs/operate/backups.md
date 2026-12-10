@@ -129,9 +129,13 @@ backup Job. Bind the generated backup ServiceAccount or supply storage credentia
 
 ## Verify HTTPS for Hardened Azure Blob jobs
 
-The bundled executor requires verified HTTPS for Azure Blob Storage in new Hardened backup, pre-upgrade snapshot,
-and restore Jobs. Retention Jobs inherit this requirement from their source backup Job. Development still supports
-HTTP endpoints for emulators.
+The bundled executor requires verified HTTPS for Azure Blob Storage in new backup and pre-upgrade snapshot Jobs
+on Hardened clusters and in new restore Jobs targeting Hardened clusters. Development still supports HTTP endpoints
+for emulators.
+
+Retention Jobs inherit the source backup Job's executor and connection settings. The operator skips submitting
+retention for a Hardened Azure backup Job created before HTTPS enforcement was enabled. The successful snapshot
+remains available, and the next compliant backup can run retention.
 
 Before upgrading a Hardened installation or creating an Azure restore request:
 

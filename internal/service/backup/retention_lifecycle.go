@@ -136,6 +136,13 @@ func (m *Manager) submitRetention(ctx context.Context, logger logr.Logger, clust
 		return retentionPollResult(), m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "UnsupportedExecutor",
 			"Retention needs a supported backup executor template; update the backup executor before the next backup", nil, now)
 	}
+	if retentionMissingAzureHTTPS(cluster.Spec.Profile, job.Spec.Template.Spec.Containers[0].Env) {
+		if err := m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "SourceAzureHTTPSRequired",
+			"Retention skipped because the source backup Job does not enforce HTTPS for Azure Blob Storage. The next compliant backup can run retention.", nil, now); err != nil {
+			return retentionPollResult(), err
+		}
+		return retentionPollResult(), m.releaseRetentionLock(ctx, cluster, run.SourceJobName)
+	}
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
 		return retentionPollResult(), err
 	}
