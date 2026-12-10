@@ -64,6 +64,15 @@ func AuditFileStorageMountPath(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return path.Clean(mountPath)
 }
 
+// ValidateAuditFileStorageMountPath confines a resolved workload mount to the audit directory.
+func ValidateAuditFileStorageMountPath(mountPath string) error {
+	if mountPath == path.Clean(mountPath) &&
+		(mountPath == AuditFileStorageDefaultMountPath || strings.HasPrefix(mountPath, AuditFileStorageDefaultMountPath+"/")) {
+		return nil
+	}
+	return fmt.Errorf("auditFileStorage.mountPath %q must be %q or a subdirectory", mountPath, AuditFileStorageDefaultMountPath)
+}
+
 // PathUnderAuditFileStorage reports whether filePath is under the effective audit storage mount path.
 func PathUnderAuditFileStorage(cluster *openbaov1alpha1.OpenBaoCluster, filePath string) bool {
 	mountPath := AuditFileStorageMountPath(cluster)

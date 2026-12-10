@@ -163,6 +163,10 @@ budget, and node headroom with the rendered voter and read-replica StatefulSets.
 Use `spec.auditFileStorage` when file audit devices need a shared collector handoff. It is separate from the Raft data
 path and is not the authoritative retention archive.
 
+For both PVC modes, omit `mountPath` to use `/openbao/audit`, or set it to that directory or one of its subdirectories.
+The operator rejects other mount paths and `PATH` overrides in containers that mount audit storage. OpenBao uses
+the executable search path provided by its image.
+
 ### Let the operator create the audit PVC
 
 {{< command label="configure" title="Create a managed audit PVC" >}}
@@ -202,6 +206,18 @@ Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStor
 `AuditFileStorageStatefulSetRecreateRequired`, recreate or replace the StatefulSet through a controlled maintenance
 workflow while preserving every data PVC.
 {{< /callout >}}
+
+### Migrate a custom audit mount
+
+Before upgrading to a release that enforces the audit directory boundary, check the existing StatefulSet mounts and
+the configured file audit device paths. If a mount is outside `/openbao/audit`, plan a maintenance window to move
+it to the supported directory and update the audit device paths. Remove any PKCS#11 runtime `PATH` override from
+OpenBao containers that mount audit storage.
+
+The operator does not move an existing mount or recreate a StatefulSet automatically. Removing
+`spec.auditFileStorage` does not remove a locked mount from an existing template. Replace the affected StatefulSets
+through a controlled maintenance procedure that preserves the audit claim and every data PVC. Verify that audit
+records reach the expected files and the collector after the change.
 
 ### Plan audit file capacity
 

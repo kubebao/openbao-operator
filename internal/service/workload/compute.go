@@ -182,6 +182,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		// when we only intend to upgrade images. Preserve the locked fields from the
 		// existing StatefulSet so the UPDATE passes admission.
 		preserveLockedStatefulSetTemplateFields(desired, existingSTS)
+		if err := validateAuditFileStoragePodMounts(&desired.Spec.Template.Spec); err != nil {
+			return fmt.Errorf("cannot reuse audit file storage on StatefulSet %s/%s: %w", cluster.Namespace, name, err)
+		}
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}

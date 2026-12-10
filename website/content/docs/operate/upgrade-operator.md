@@ -39,6 +39,9 @@ If the target release requires explicit CSI provisioner trust,
 [configure the affected ServiceAccounts](../../security/admission/#trust-csi-provisioner-serviceaccounts)
 in your Helm values before upgrading.
 
+If the target release restricts audit file storage mounts, check any custom mount paths and follow
+[the audit mount migration guidance](../../configure/storage/#migrate-a-custom-audit-mount) before upgrading.
+
 1. Replace `X.Y.Z` with the exact target release.
 2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD is too large for the client-side
    `last-applied-configuration` annotation.

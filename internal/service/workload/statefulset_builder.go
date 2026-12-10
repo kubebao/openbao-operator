@@ -133,6 +133,9 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 	addSelfInitSecretInputs(&statefulSet.Spec.Template.Spec, secretInputs)
 	security.AddManagedWorkloadSecurityLabels(statefulSet.Labels, cluster)
 
+	if err := validateAuditFileStoragePodMounts(&statefulSet.Spec.Template.Spec); err != nil {
+		return nil, err
+	}
 	return statefulSet, nil
 }
 
