@@ -227,6 +227,9 @@ Keep an audit device available throughout the migration:
      request is the only entry, replace it in the same update with a required bootstrap request, such as one that
      [sets up human access](../initialize/#define-access-before-self-init). In Target mode, keep
      `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` set to `true`.
+     If any request uses `dataFrom`, the identity editing the list must have Kubernetes `get` permission on every
+     referenced Secret, even if the Secret references do not change. Keep existing `dataFrom` mappings and their
+     request names unchanged.
      Editing bootstrap requests does not change live OpenBao configuration. Have an authorized OpenBao administrator
      [disable the old device through the API](https://openbao.org/docs/api/system/audit/#disable-audit-device).
    - Verify that OpenBao no longer lists the old device and still records requests through the other device.

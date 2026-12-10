@@ -9,7 +9,8 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-func validateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
+// ValidateAuditFileStorageConfiguration checks the audit mount and configured file paths without rendering HCL.
+func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !portopenbao.HasAuditFileStorage(cluster) {
 		return nil
 	}

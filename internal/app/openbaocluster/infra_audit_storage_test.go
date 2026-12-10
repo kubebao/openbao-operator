@@ -1,6 +1,7 @@
 package openbaocluster
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -30,10 +31,14 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 		mountPath   string
 		wantErr     error
 		wantContext string
+		scalePool   string
 	}{
-		{"legacy spec", legacyMountPath, portopenbao.ErrAuditFileStorageMountBoundary, "failed to render config.hcl"},
-		{"retained mount", "", portopenbao.ErrAuditFileStorageMountBoundary, "cannot reuse audit file storage"},
-		{"requested replacement", "/openbao/audit", workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate, "does not include the requested audit file storage"},
+		{"legacy spec", legacyMountPath, portopenbao.ErrAuditFileStorageMountBoundary, "failed to render config.hcl", ""},
+		{"retained mount", "", portopenbao.ErrAuditFileStorageMountBoundary, "cannot reuse audit file storage", ""},
+		{"requested replacement", "/openbao/audit", workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate, "does not include the requested audit file storage", ""},
+		{"voter scale down with legacy spec", legacyMountPath, portopenbao.ErrAuditFileStorageMountBoundary, "cannot prepare scale down", constants.LabelValueOpenBaoWorkloadPoolVoter},
+		{"voter scale down with retained mount", "", portopenbao.ErrAuditFileStorageMountBoundary, "cannot prepare scale down", constants.LabelValueOpenBaoWorkloadPoolVoter},
+		{"read scale down with retained mount", "", portopenbao.ErrAuditFileStorageMountBoundary, "cannot prepare scale down", constants.LabelValueOpenBaoWorkloadPoolReadReplica},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -92,6 +97,14 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 					}},
 				},
 			}
+			if tt.scalePool != "" {
+				set.Spec.Replicas = ptr.To(int32(2))
+				set.Status = appsv1.StatefulSetStatus{Replicas: 2, CurrentReplicas: 2, ReadyReplicas: 2}
+			}
+			if tt.scalePool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+				cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+				set.Name = resourceidentity.ReadReplicaStatefulSetName(cluster)
+			}
 			pod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "audit-0", Namespace: cluster.Namespace, Labels: resourceidentity.Labels(cluster),
@@ -107,13 +120,21 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 			otherPod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(unprovenSet, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields().
 				WithObjects(cluster, set, pod, unprovenSet, otherPod).Build()
-			r := NewInfraReconciler(InfraDependencies{Kubernetes: InfraKubernetesRuntime{
-				Client: k8sClient, Scheme: scheme, OperatorNamespace: "openbao-operator-system",
-			}})
+			scaleDownCalls := 0
+			recordScaleDown := func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
+				scaleDownCalls++
+				return nil
+			}
+			scaleDownRuntime := scaleDownRuntimeStub{prepareFunc: recordScaleDown, readPrepareFunc: recordScaleDown}
+			r := NewInfraReconciler(InfraDependencies{
+				Kubernetes: InfraKubernetesRuntime{Client: k8sClient, Scheme: scheme, OperatorNamespace: "openbao-operator-system"},
+				ScaleDown:  InfraScaleDownRuntime{Runtime: scaleDownRuntime, ReadReplicaRuntime: scaleDownRuntime},
+			})
 
 			for _, enabled := range []bool{true, false} {
 				cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: enabled}
 				_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
+				require.Zero(t, scaleDownCalls, "audit validation must precede scale-down preparation")
 				require.ErrorIs(t, err, tt.wantErr)
 				require.ErrorContains(t, err, tt.wantContext)
 
