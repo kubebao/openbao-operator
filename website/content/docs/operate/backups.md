@@ -11,6 +11,7 @@ verifiedBy:
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_observation.go
   - internal/service/backup/storage_endpoint_guard.go
+  - internal/adapter/storage/credential_http.go
   - internal/adapter/storage/endpoint_request_guard.go
   - test/integration/backup_manager_test.go
   - internal/service/backup/manager_trigger.go
@@ -103,6 +104,13 @@ roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify`
 
 The Secret can contain only `caCert` when authentication uses workload identity or the provider credential chain.
 Adding storage trust does not select static credentials; retain the required role or workload-identity configuration.
+For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
+HTTPS requests to credential providers verify certificates against the system trust store.
+
+Before upgrading to a release that separates storage and credential trust, check that each HTTPS credential endpoint
+serves a valid certificate for its hostname. If the endpoint uses a private CA, add that CA to the system trust store
+of each backup, restore, or retention Job container that contacts it. Update the controller's trust store if it also
+contacts that endpoint. Changing the controller's trust store does not update the Job containers.
 
 For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
 and controller-side storage operations. An absent or blank entry uses the configured target region, then `us-east-1`
