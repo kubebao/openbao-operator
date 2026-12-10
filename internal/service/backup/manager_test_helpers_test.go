@@ -1,8 +1,6 @@
 package backup
 
 import (
-	"context"
-	"io"
 	"sync"
 	"time"
 
@@ -14,35 +12,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
-
-type metricsBlobStore struct {
-	headInfo   *blobstore.ObjectInfo
-	headErr    error
-	closeCount int
-}
-
-func (m *metricsBlobStore) Upload(context.Context, string, io.Reader) error { return nil }
-
-func (m *metricsBlobStore) Download(context.Context, string) (io.ReadCloser, error) { return nil, nil }
-
-func (m *metricsBlobStore) Delete(context.Context, string) error { return nil }
-
-func (m *metricsBlobStore) DeleteBatch(context.Context, []string) error { return nil }
-
-func (m *metricsBlobStore) List(context.Context, string) ([]blobstore.ObjectInfo, error) {
-	return nil, nil
-}
-
-func (m *metricsBlobStore) Head(context.Context, string) (*blobstore.ObjectInfo, error) {
-	return m.headInfo, m.headErr
-}
-
-func (m *metricsBlobStore) Close() error {
-	m.closeCount++
-	return nil
-}
 
 func resetBackupTestState(namespace, name string) {
 	NewMetrics(namespace, name).Clear()

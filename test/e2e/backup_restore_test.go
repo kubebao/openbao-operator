@@ -723,6 +723,9 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
 				g.Expect(validateScheduledBackupAttempt(updated, scheduledDeadline)).To(Succeed())
+				g.Expect(updated.Status.Backup.LatestSnapshot).NotTo(BeNil())
+				g.Expect(updated.Status.Backup.LastBackupSize).To(BeNumerically(">", 0))
+				g.Expect(updated.Status.Backup.LastBackupSize).To(Equal(updated.Status.Backup.LatestSnapshot.Size))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("moving the persisted cron deadline later without a manual backup")

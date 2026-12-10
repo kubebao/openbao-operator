@@ -173,6 +173,10 @@ func (m *Metrics) SetLastSize(sizeBytes int64) {
 	backupLastSizeBytes.WithLabelValues(m.namespace, m.name).Set(float64(sizeBytes))
 }
 
+func (m *Metrics) clearLastSize() {
+	backupLastSizeBytes.DeleteLabelValues(m.namespace, m.name)
+}
+
 // IncrementSuccessTotal increments the total successful backups counter.
 func (m *Metrics) IncrementSuccessTotal() {
 	backupSuccessTotal.WithLabelValues(m.namespace, m.name).Inc()
@@ -229,7 +233,7 @@ func (m *Metrics) Clear() {
 	backupLastAttemptTimestamp.DeleteLabelValues(m.namespace, m.name)
 	backupLastSuccessTimestamp.DeleteLabelValues(m.namespace, m.name)
 	backupLastDurationSeconds.DeleteLabelValues(m.namespace, m.name)
-	backupLastSizeBytes.DeleteLabelValues(m.namespace, m.name)
+	m.clearLastSize()
 	backupSuccessTotal.DeleteLabelValues(m.namespace, m.name)
 	backupFailureTotal.DeleteLabelValues(m.namespace, m.name)
 	backupConsecutiveFailures.DeleteLabelValues(m.namespace, m.name)

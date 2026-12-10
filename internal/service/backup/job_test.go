@@ -11,6 +11,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -969,6 +970,67 @@ func TestProcessBackupJobResult_JobSucceeded(t *testing.T) {
 	}
 	if cluster.Status.Backup.LastFailureTime != nil {
 		t.Errorf("processBackupJobResult() LastFailureTime = %#v, want nil", cluster.Status.Backup.LastFailureTime)
+	}
+}
+
+func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
+	report := `{"clusterID":"source-id","version":"2.7.0","size":4096,"digest":"sha256:` + strings.Repeat("a", 64) + `"}`
+	for _, tt := range []struct {
+		name    string
+		message string
+		size    int64
+	}{
+		{name: "validated report", message: report, size: 4096},
+		{name: "legacy Job without report"},
+		{name: "invalid report", message: "no snapshot report"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("backup-report", "default")
+			job := newBackupJobForCluster(cluster, testBackupJobName, time.Now())
+			job.Annotations["openbao.org/backup-key"] = "new.snap"
+			job.Status.Succeeded = 1
+			objects := []client.Object{cluster, job}
+			if tt.message != "" {
+				objects = append(objects, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            "executor",
+						Namespace:       job.Namespace,
+						Labels:          map[string]string{batchv1.JobNameLabel: job.Name},
+						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
+					},
+					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+						Name: ComponentBackup,
+						State: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{Message: tt.message},
+						},
+					}}},
+				})
+			}
+			c := newTestClient(t, objects...)
+			manager := newBackupManager(c)
+			// Seed the previous result through the same status field manager.
+			cluster.Status.Backup.LastBackupName = "previous.snap"
+			cluster.Status.Backup.LastBackupSize = 8192
+			cluster.Status.Backup.LatestSnapshot = &openbaov1alpha1.BackupSnapshotSummary{
+				ClusterID: "source-id",
+				Version:   "2.7.0",
+				Size:      8192,
+				Digest:    "sha256:" + strings.Repeat("b", 64),
+			}
+			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
+
+			result, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, job.Name)
+			require.NoError(t, err)
+			require.True(t, result.successfulCompletion)
+
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+			require.Equal(t, "new.snap", stored.Status.Backup.LastBackupName)
+			require.Equal(t, tt.size, stored.Status.Backup.LastBackupSize)
+			if tt.size == 0 {
+				require.Nil(t, stored.Status.Backup.LatestSnapshot)
+			}
+		})
 	}
 }
 

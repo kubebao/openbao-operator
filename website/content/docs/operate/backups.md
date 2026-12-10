@@ -10,6 +10,7 @@ verifiedBy:
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_observation.go
+  - internal/service/backup/snapshot_summary.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/credential_http.go
   - internal/adapter/storage/endpoint_request_guard.go
@@ -109,13 +110,12 @@ HTTPS requests to credential providers verify certificates against the system tr
 
 Before upgrading to a release that separates storage and credential trust, check that each HTTPS credential endpoint
 serves a valid certificate for its hostname. If the endpoint uses a private CA, add that CA to the system trust store
-of each backup, restore, or retention Job container that contacts it. Update the controller's trust store if it also
-contacts that endpoint. Changing the controller's trust store does not update the Job containers.
+of each backup, restore, or retention Job container that contacts it. Changing the controller's trust store does not
+update the Job containers.
 
 For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
-and controller-side storage operations. An absent or blank entry uses the configured target region, then `us-east-1`
-when no region is configured. A region-only Secret does not select static authentication; the provider credential
-chain still applies.
+and retention Jobs. An absent or blank entry uses the configured target region, then `us-east-1` when no region is
+configured. A region-only Secret does not select static authentication. The provider credential chain still applies.
 
 For platform workload identity, set `target.workloadIdentity.serviceAccountAnnotations` and, when required,
 `target.workloadIdentity.podLabels`. For S3 web identity, the effective `target.s3.roleArn` or compatibility
@@ -197,9 +197,12 @@ kubectl -n <namespace> get job <job-name-from-operation-lock>
 kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
-A successful run advances `lastBackupTime`, `lastBackupName`, `lastBackupSize`, and `lastBackupDuration`. Failure
-details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object independently in
-storage before relying on it.
+A successful run advances `lastBackupTime` and `lastBackupName`. The operator records the duration and size when it has
+that information. It takes `lastBackupSize` from the validated backup Job report and leaves it unset if that report
+is missing or invalid. The controller does not query object storage for the size.
+
+Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
+independently in storage before relying on it.
 
 If the snapshot stream fails during upload, the executor aborts the write, so the failed snapshot creates no object.
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they

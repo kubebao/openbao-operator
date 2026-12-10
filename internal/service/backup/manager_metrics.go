@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,7 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-func (m *Manager) syncBackupMetrics(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) error {
+func (m *Manager) syncBackupMetrics(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) error {
 	if metrics == nil {
 		return nil
 	}
@@ -29,11 +28,7 @@ func (m *Manager) syncBackupMetrics(ctx context.Context, logger logr.Logger, clu
 	}
 	m.applyBackupJobSnapshotToMetrics(cluster, metrics, snapshot)
 
-	if err := m.backfillBackupGaugesFromLatestSuccess(ctx, logger, cluster, metrics, snapshot.newestSucceeded); err != nil {
-		return err
-	}
-
-	return nil
+	return m.backfillBackupGaugesFromLatestSuccess(ctx, cluster, metrics, snapshot.newestSucceeded)
 }
 
 type backupJobMetricsSnapshot struct {
@@ -60,6 +55,8 @@ func (m *Manager) syncBackupStatusMetrics(cluster *openbaov1alpha1.OpenBaoCluste
 
 	if cluster.Status.Backup.LastBackupSize > 0 {
 		metrics.SetLastSize(cluster.Status.Backup.LastBackupSize)
+	} else {
+		metrics.clearLastSize()
 	}
 
 	if cluster.Status.Backup.LastBackupDuration != "" {
@@ -198,14 +195,14 @@ func latestBackupOutcome(snapshot backupJobMetricsSnapshot) (outcome float64, at
 	return outcome, at, ok
 }
 
-func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
-	if metrics == nil || newestSucceeded == nil || cluster == nil || cluster.Status.Backup == nil {
+func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
+	if metrics == nil || cluster == nil || cluster.Status.Backup == nil {
 		return nil
 	}
 
 	statusChanged := false
 
-	if cluster.Status.Backup.LastBackupTime == nil {
+	if newestSucceeded != nil && cluster.Status.Backup.LastBackupTime == nil {
 		metrics.SetLastSuccessTimestamp(float64(backupJobTimestamp(newestSucceeded).Unix()))
 	}
 
@@ -217,17 +214,13 @@ func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, log
 		}
 	}
 
-	if key := backupJobKey(newestSucceeded); key != "" && shouldReadBackupSizeFromObjectStorage(cluster) {
-		size, err := m.readBackupSizeFromObjectStorage(ctx, cluster, key)
-		if err != nil {
-			logger.V(1).Info("Failed to read backup size from object storage", "backupKey", key, "error", err.Error())
-		} else if size > 0 {
-			metrics.SetLastSize(size)
-			if cluster.Status.Backup.LastBackupSize == 0 {
-				cluster.Status.Backup.LastBackupSize = size
-				statusChanged = true
-			}
-		}
+	// Older controllers persisted the validated executor report without copying
+	// its size into LastBackupSize. The report remains usable after Job cleanup.
+	if snapshot := cluster.Status.Backup.LatestSnapshot; snapshot != nil && snapshot.Size > 0 &&
+		cluster.Status.Backup.LastBackupSize != snapshot.Size {
+		cluster.Status.Backup.LastBackupSize = snapshot.Size
+		metrics.SetLastSize(snapshot.Size)
+		statusChanged = true
 	}
 
 	if statusChanged {
@@ -248,40 +241,4 @@ func jobDuration(job *batchv1.Job) (time.Duration, bool) {
 		return 0, false
 	}
 	return duration, true
-}
-
-func backupJobKey(job *batchv1.Job) string {
-	if job == nil || job.Annotations == nil {
-		return ""
-	}
-	return job.Annotations["openbao.org/backup-key"]
-}
-
-func shouldReadBackupSizeFromObjectStorage(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil &&
-		cluster.Spec.Backup != nil &&
-		cluster.Spec.Backup.Target.EffectiveS3RoleARN() == "" &&
-		cluster.Spec.Backup.Target.CredentialsSecretRef != nil &&
-		cluster.Spec.Backup.Target.CredentialsSecretRef.Name != ""
-}
-
-func (m *Manager) readBackupSizeFromObjectStorage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, backupKey string) (int64, error) {
-	if cluster == nil || cluster.Spec.Backup == nil || backupKey == "" {
-		return 0, nil
-	}
-
-	storageClient, err := m.openBackupStorageClient(ctx, cluster, false)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create storage client: %w", err)
-	}
-	defer func() { _ = storageClient.Close() }()
-
-	info, err := storageClient.Head(ctx, backupKey)
-	if err != nil {
-		return 0, fmt.Errorf("failed to head object %q: %w", backupKey, err)
-	}
-	if info == nil {
-		return 0, nil
-	}
-	return info.Size, nil
 }
