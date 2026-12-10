@@ -113,6 +113,9 @@ must be unique and paths can contain at most 256 characters.
 
 Supported operations are `create`, `read`, `update`, `patch`, `delete`, and `list`.
 
+Use valid HCL identifiers, such as `default_role`, for top-level `data` keys. Nested object keys remain strings.
+The operator rejects file-backed profile values in `data` and `when`. Use `dataFrom` to supply values from Secrets.
+
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
 
