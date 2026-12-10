@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -155,6 +156,17 @@ func TestVAP_WorkloadPodRegistrationLeavesOtherServiceAccountsUnchanged(t *testi
 		}}
 		return c.Create(ctx, review) == nil && review.Status.Allowed
 	}, 5*time.Second, 50*time.Millisecond, "wait for the OpenBaoCluster wildcard grant")
+
+	// Run an update the same caller cannot make once the policy is active.
+	managed := newMetadataSyncPod(namespace, "managed-0")
+	managed.Spec.ServiceAccountName = name
+	require.NoError(t, newControllerClient(t).Create(ctx, managed))
+	managed.Labels["example.com/status"] = "ready"
+	require.EventuallyWithT(t, func(capture *assert.CollectT) {
+		err := c.Update(ctx, managed.DeepCopy(), client.DryRunAll)
+		require.ErrorContains(capture, err, "denied request: Direct modification of OpenBao-managed resources is prohibited")
+	}, 5*time.Second, 50*time.Millisecond, "wait for the managed resource policy to deny the control update")
+
 	pod.Labels = map[string]string{"example.com/status": "ready"}
 	require.Eventually(t, func() bool {
 		return c.Update(ctx, pod.DeepCopy(), client.DryRunAll) == nil
