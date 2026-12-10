@@ -90,15 +90,12 @@ func TestEnsureBlueGreenStatus_PrefersCurrentVersionImageDuringUpgrade(t *testin
 	}
 }
 
-func TestEnsureBlueGreenStatus_UsesPodInference(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
+func TestEnsureBlueGreenStatus_RecoversFromOwnedStatefulSet(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
 			Namespace: "default",
+			UID:       "cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
@@ -110,35 +107,12 @@ func TestEnsureBlueGreenStatus_UsesPodInference(t *testing.T) {
 		},
 	}
 
-	activePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-blue-0",
-			Namespace: "default",
-			Labels: map[string]string{
-				constants.LabelAppName:         constants.LabelValueAppNameOpenBao,
-				constants.LabelAppInstance:     "test",
-				constants.LabelAppManagedBy:    constants.LabelValueAppManagedByOpenBaoOperator,
-				constants.LabelOpenBaoCluster:  "test",
-				constants.LabelOpenBaoRevision: "blue-rev",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{
-				{Name: "openbao", Image: inferredBlueImage},
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithRuntimeObjects(cluster, activePod).
-		Build()
+	set := newRevisionInferenceStatefulSet(cluster, "blue-rev", inferredBlueImage, 1)
+	activePod := newRevisionInferencePod(set, 0, true)
+	// Recovery uses the current StatefulSet template rather than a Pod's older values.
+	activePod.Labels[constants.LabelOpenBaoRevision] = "stale-rev"
+	activePod.Spec.Containers[0].Image = "openbao/openbao:2.4.3"
+	c := revisionInferenceTestClient(t, cluster, set, activePod)
 
 	EnsureBlueGreenStatus(context.Background(), logr.Discard(), c, cluster)
 
