@@ -2005,7 +2005,7 @@
     "steps": [
       "waiting for the cluster StatefulSet to exist and expose the Pod service account",
       "creating a non-OpenBao pod in the tenant namespace",
-      "waiting for an OpenBao pod to exist"
+      "authenticating with a token bound to the OpenBao pod"
     ],
     "focused": false,
     "pending": false,
