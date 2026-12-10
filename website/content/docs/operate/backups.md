@@ -103,6 +103,8 @@ roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify`
 
 The Secret can contain only `caCert` when authentication uses workload identity or the provider credential chain.
 Adding storage trust does not select static credentials; retain the required role or workload-identity configuration.
+For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
+HTTPS requests to credential providers verify certificates against the system trust store.
 
 For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
 and controller-side storage operations. An absent or blank entry uses the configured target region, then `us-east-1`
