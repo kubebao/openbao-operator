@@ -53,6 +53,7 @@ rules:
       - openbaoclusters
     verbs:
       - publishnetworking
+      - register-pod
       - restore
       - usecloudidentities
       - usecustomexecutables

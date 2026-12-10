@@ -90,6 +90,18 @@ reports the unsafe mode, and a Hardened cluster cannot report `ProductionReady=T
 Use unsafe mode only for isolated development where the risk is explicit. It is not a compatibility setting for a
 production cluster whose API server lacks the required admission capability.
 
+## Constrain Pod service registration
+
+OpenBao updates its own Pod's service registration labels with a Pod-bound ServiceAccount token. Admission checks
+the token's Pod UID against the live object and rejects changes to the Pod spec, ownership, or other labels.
+A replacement Pod registers with its own token.
+
+Install the matching admission policies and controller RBAC together. The controller adds the `register-pod`
+marker permission to each workload Role during reconciliation. This permission identifies the workload identity
+to admission and does not grant access to change the OpenBaoCluster. Resume paused clusters after upgrading so the
+controller can update their Roles. Check that the Roles include the marker before relying on enforcement against
+updates to unmanaged Pods.
+
 ## Understand protected intent
 
 An identity that can edit `OpenBaoCluster` still needs explicit authority for high-impact choices. Admission checks

@@ -106,7 +106,7 @@ spec:
               rule.resources.size() == 1 &&
               rule.resources[0] == 'openbaoclusters' &&
               rule.verbs != null &&
-              rule.verbs.all(v, v in ['publishnetworking', 'restore', 'usecloudidentities', 'usecustomexecutables', 'useimagetrustroots'])
+              rule.verbs.all(v, v in ['publishnetworking', 'register-pod', 'restore', 'usecloudidentities', 'usecustomexecutables', 'useimagetrustroots'])
             ) ||
             (
               rule.apiGroups.size() == 1 &&
