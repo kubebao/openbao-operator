@@ -10545,10 +10545,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-1592c8aa11b8
+          value: edge-056d902491d1
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:1b5b9b848ca9e5ea6089c944fff442351455801c5eda7c64a94779f68358e3b4
+        image: ghcr.io/kubebao/openbao-operator@sha256:a7c4c7fffdb48c776b0724befaf44c96bccaddafac01862a5f5d2b2ddd0a2b47
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10669,8 +10669,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-1592c8aa11b8
-        image: ghcr.io/kubebao/openbao-operator@sha256:1b5b9b848ca9e5ea6089c944fff442351455801c5eda7c64a94779f68358e3b4
+          value: edge-056d902491d1
+        image: ghcr.io/kubebao/openbao-operator@sha256:a7c4c7fffdb48c776b0724befaf44c96bccaddafac01862a5f5d2b2ddd0a2b47
         livenessProbe:
           httpGet:
             path: /healthz
@@ -11581,6 +11581,37 @@ spec:
           ["openbao-operator-tenant-rolebinding", "openbao-operator-tenant-secrets-reader-rolebinding",
             "openbao-operator-tenant-secrets-writer-rolebinding"]))
     name: is_provisioner_rbac_gc_delete
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  annotations:
+    openbao.org/admission-policy-fingerprint: sha256:384bb6c886d8223bea445102ad791d302d08c342befd8f55d37b0c8ddb5b2c62
+  name: openbao-operator-openbao-lock-managed-statefulset-scale
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - apps
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - statefulsets/scale
+  validations:
+  - expression: |-
+      !(variables.selector.matches("(^|,)app[.]kubernetes[.]io/name=openbao(,|$)") &&
+
+        variables.selector.matches("(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)") &&
+        variables.selector.matches("(^|,)openbao[.]org/cluster=[^,]+(,|$)"))
+    message: Direct scaling of OpenBao-managed StatefulSets is prohibited. Change
+      replicas on the parent OpenBaoCluster instead.
+  variables:
+  - expression: 'has(oldObject.status) && has(oldObject.status.selector) ? oldObject.status.selector
+      : ""'
+    name: selector
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -14226,6 +14257,15 @@ metadata:
   name: openbao-operator-openbao-lock-managed-resource-mutations-binding
 spec:
   policyName: openbao-operator-openbao-lock-managed-resource-mutations
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-operator-openbao-lock-managed-statefulset-scale-binding
+spec:
+  policyName: openbao-operator-openbao-lock-managed-statefulset-scale
   validationActions:
   - Deny
 ---
