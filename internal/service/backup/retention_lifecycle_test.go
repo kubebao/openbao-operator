@@ -233,7 +233,11 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			}
 			cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "storage-only"}
 			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"azure.workload.identity/use": "true"}}
-			cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
+			if provider == constants.StorageProviderAzure {
+				cluster.Spec.Profile = api.ProfileHardened
+			} else {
+				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
+			}
 			_, source := newRetentionSource(t)
 			job, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: source.Annotations["openbao.org/backup-key"], VerifiedExecutorDigest: "registry/executor@sha256:verified"})
 			require.NoError(t, err)
@@ -243,8 +247,17 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			require.Equal(t, "registry/executor@sha256:verified", worker.Spec.Template.Spec.Containers[0].Image)
 			require.Equal(t, "true", worker.Spec.Template.Labels["azure.workload.identity/use"])
 			require.Equal(t, ComponentBackup, worker.Spec.Template.Labels[constants.LabelOpenBaoComponent])
+			var requireHTTPS string
 			for _, env := range worker.Spec.Template.Spec.Containers[0].Env {
 				require.NotContains(t, []string{constants.EnvBackupAuthMethod, constants.EnvBackupJWTAuthRole, constants.EnvBackupTokenPath}, env.Name)
+				if env.Name == constants.EnvBackupAzureRequireHTTPS {
+					requireHTTPS = env.Value
+				}
+			}
+			if provider == constants.StorageProviderAzure {
+				require.Equal(t, "true", requireHTTPS)
+			} else {
+				require.Empty(t, requireHTTPS)
 			}
 			for _, volume := range worker.Spec.Template.Spec.Volumes {
 				require.True(t, retentionStorageVolume(volume.Name), "%s", volume.Name)

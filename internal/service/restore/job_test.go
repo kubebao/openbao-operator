@@ -623,6 +623,7 @@ func TestBuildRestoreEnvVars_Azure_NoContainer(t *testing.T) {
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Replicas: 1,
+			Profile:  openbaov1alpha1.ProfileHardened,
 		},
 	}
 
@@ -636,6 +637,7 @@ func TestBuildRestoreEnvVars_Azure_NoContainer(t *testing.T) {
 	// Azure container should not be set when not specified
 	assert.Equal(t, "myaccount", envMap[constants.EnvBackupAzureStorageAccount])
 	assert.Empty(t, envMap[constants.EnvBackupAzureContainer])
+	assert.Equal(t, "true", envMap[constants.EnvBackupAzureRequireHTTPS])
 	assert.Equal(t, constants.StorageProviderAzure, envMap[constants.EnvBackupProvider])
 }
 

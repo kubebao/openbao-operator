@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,6 +105,58 @@ func TestOpenAzureContainer_Validation(t *testing.T) {
 	}
 }
 
+func TestOpenAzureContainer_RequiresHTTPSForEffectiveEndpoint(t *testing.T) {
+	const connectionCredentials = "AccountName=test;AccountKey=U29tZUtleQ==;"
+	for _, tt := range []struct {
+		name             string
+		endpoint         string
+		connectionString string
+		reject           bool
+	}{
+		{name: "default service endpoint"},
+		{name: "explicit HTTPS endpoint", endpoint: "https://blob.example.test"},
+		{name: "explicit HTTP endpoint", endpoint: "http://blob.example.test", reject: true},
+		{
+			name:             "connection string supplies HTTPS",
+			connectionString: connectionCredentials + "BlobEndpoint=https://blob.example.test",
+		},
+		{
+			name:             "connection string takes precedence over configured HTTPS",
+			endpoint:         "https://blob.example.test",
+			connectionString: connectionCredentials + "BlobEndpoint=http://blob.example.test",
+			reject:           true,
+		},
+		{
+			name:             "connection string derives HTTPS endpoint",
+			connectionString: connectionCredentials + "DefaultEndpointsProtocol=https",
+		},
+		{
+			name:             "connection string derives HTTP endpoint",
+			connectionString: connectionCredentials + "DefaultEndpointsProtocol=http",
+			reject:           true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Client construction does not contact the endpoint.
+			store, err := OpenAzureContainer(t.Context(), AzureClientConfig{
+				StorageAccount:   "test",
+				Container:        "snapshots",
+				AccountKey:       "U29tZUtleQ==",
+				Endpoint:         tt.endpoint,
+				ConnectionString: tt.connectionString,
+				RequireHTTPS:     true,
+			})
+			if tt.reject {
+				require.ErrorIs(t, err, errAzureHTTPSRequired)
+				require.Nil(t, store)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+		})
+	}
+}
+
 func TestBuildAzureHTTPClient(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -119,6 +172,14 @@ func TestBuildAzureHTTPClient(t *testing.T) {
 			config: AzureClientConfig{
 				InsecureSkipVerify: true,
 			},
+		},
+		{
+			name: "HTTPS policy requires certificate verification",
+			config: AzureClientConfig{
+				RequireHTTPS:       true,
+				InsecureSkipVerify: true,
+			},
+			wantErr: true,
 		},
 		{
 			name: "Invalid CA Cert",
@@ -141,4 +202,18 @@ func TestBuildAzureHTTPClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAzureHTTPClient_RejectsHTTPAtRequestTime(t *testing.T) {
+	client, err := buildAzureHTTPClient(AzureClientConfig{RequireHTTPS: true})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://blob.example.test", nil)
+	require.NoError(t, err)
+	// Each request, including a redirect hop, must pass through this transport.
+	resp, err := client.Transport.RoundTrip(req)
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	require.ErrorIs(t, err, errAzureHTTPSRequired)
+	require.Nil(t, resp)
 }

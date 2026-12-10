@@ -79,6 +79,7 @@ func buildStorageConfig(cfg *backupconfig.ExecutorConfig) (storage.Config, error
 			AccountKey:         cfg.AzureAccountKey,
 			ConnectionString:   cfg.AzureConnectionString,
 			UseManagedIdentity: cfg.AzureAccountKey == "" && cfg.AzureConnectionString == "",
+			RequireHTTPS:       cfg.AzureRequireHTTPS,
 			InsecureSkipVerify: cfg.InsecureSkipVerify,
 			CACert:             cfg.StorageCACert,
 		}

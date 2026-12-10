@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -39,6 +40,8 @@ type AzureClientConfig struct {
 	UseManagedIdentity bool
 	// ManagedIdentityClientID optionally selects a user-assigned managed identity.
 	ManagedIdentityClientID string
+	// RequireHTTPS requires verified HTTPS for all Blob requests.
+	RequireHTTPS bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
 	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
@@ -140,6 +143,14 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		return nil, fmt.Errorf("azure credentials not provided")
 	}
 
+	// Check the SDK's effective URL, including URLs resolved from the connection string.
+	if cfg.RequireHTTPS {
+		endpoint, err := url.Parse(containerClient.URL())
+		if err != nil || !isAzureHTTPSEndpoint(endpoint) {
+			return nil, errAzureHTTPSRequired
+		}
+	}
+
 	// Open container using Go CDK azureblob driver
 	bucket, err := azureblob.OpenBucket(ctx, containerClient, nil)
 	if err != nil {
@@ -159,6 +170,9 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 }
 
 func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
+	if cfg.RequireHTTPS && cfg.InsecureSkipVerify {
+		return nil, fmt.Errorf("cannot disable Azure Blob certificate verification in the Hardened profile")
+	}
 	transport := newProviderHTTPTransport()
 
 	certPool, err := x509.SystemCertPool()
@@ -187,7 +201,28 @@ func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 		Timeout:   DefaultUploadTimeout,
 	}
 	applyStorageEndpointRequestGuard(client, transport, cfg.ValidateEndpointRequests)
+	if cfg.RequireHTTPS {
+		client.Transport = azureHTTPSOnlyTransport{transport}
+	}
 	return client, nil
+}
+
+var errAzureHTTPSRequired = errors.New("the Hardened profile requires an HTTPS Azure Blob endpoint")
+
+func isAzureHTTPSEndpoint(endpoint *url.URL) bool {
+	return endpoint != nil && endpoint.Scheme == "https" && endpoint.Hostname() != ""
+}
+
+type azureHTTPSOnlyTransport struct {
+	*http.Transport
+}
+
+func (t azureHTTPSOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// net/http invokes the transport again for each redirect.
+	if !isAzureHTTPSEndpoint(req.URL) {
+		return nil, errAzureHTTPSRequired
+	}
+	return t.Transport.RoundTrip(req)
 }
 
 func ensureAzureContainer(ctx context.Context, c *container.Client) error {

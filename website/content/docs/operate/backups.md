@@ -99,6 +99,13 @@ that hostname to a private endpoint. For Azurite, include the account path, for 
 `http://azurite.azure.svc.cluster.local:10000/devstoreaccount1`. A credential Secret's `connectionString` supplies
 its own endpoint and takes precedence over `target.endpoint`.
 
+The bundled executor requires verified HTTPS for Azure Blob Storage in new Hardened backup, pre-upgrade snapshot,
+and restore jobs. Retention jobs inherit this requirement from their source backup job. The requirement applies to
+endpoints from connection strings and to redirects.
+Before upgrading a Hardened installation, check that each Azure Blob endpoint supports HTTPS with a trusted
+certificate. If you use a custom executor image, update it to a build that enforces this requirement.
+The Development profile still supports HTTP endpoints for emulators.
+
 For a storage endpoint signed by a private certificate authority, add its PEM certificate bundle under `caCert` in
 the referenced storage Secret. S3, GCS, and Azure backup and restore executors add this bundle to the system trust
 roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.

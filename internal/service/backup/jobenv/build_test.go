@@ -216,6 +216,7 @@ func TestBuildEnvVars_ProviderSpecificBranches(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "azure", Namespace: "ns"},
 			Spec: openbaov1alpha1.OpenBaoClusterSpec{
 				Replicas: 1,
+				Profile:  openbaov1alpha1.ProfileHardened,
 				Backup: &openbaov1alpha1.BackupSchedule{
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: constants.StorageProviderAzure,
@@ -240,6 +241,9 @@ func TestBuildEnvVars_ProviderSpecificBranches(t *testing.T) {
 		}
 		if got[constants.EnvBackupBucket] != "container-a" {
 			t.Fatalf("bucket=%q, want effective container-a", got[constants.EnvBackupBucket])
+		}
+		if got[constants.EnvBackupAzureRequireHTTPS] != "true" {
+			t.Fatal("Hardened Azure backup must require HTTPS")
 		}
 	})
 }

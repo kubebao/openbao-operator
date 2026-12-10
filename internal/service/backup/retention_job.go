@@ -77,6 +77,7 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 			constants.EnvBackupPathPrefix, constants.EnvBackupRegion, constants.EnvBackupUsePathStyle,
 			constants.EnvBackupInsecureSkipVerify, constants.EnvBackupGCSProject,
 			constants.EnvBackupAzureStorageAccount, constants.EnvBackupAzureContainer,
+			constants.EnvBackupAzureRequireHTTPS,
 			constants.EnvBackupCredentialsPath, constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile:
 			env = append(env, value)
 		}

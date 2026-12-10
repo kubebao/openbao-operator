@@ -30,7 +30,7 @@ func TestProviderEnvVars_NestedS3Options(t *testing.T) {
 			if wantRegion == "" {
 				wantRegion = constants.DefaultS3Region
 			}
-			backup := envMap(AppendProviderEnvVars(nil, target))
+			backup := envMap(AppendProviderEnvVars(nil, target, openbaov1alpha1.ProfileDevelopment))
 			restore := envMap(AppendRestoreProviderEnvVars(nil, target))
 			if backup[constants.EnvBackupRegion] != wantRegion || restore[constants.EnvRestoreRegion] != wantRegion {
 				t.Fatalf("backup/restore regions = %q/%q, want %q", backup[constants.EnvBackupRegion],
@@ -63,7 +63,7 @@ func TestAppendProviderEnvVars_S3(t *testing.T) {
 		InsecureSkipVerify: true,
 	}
 
-	env := envMap(AppendProviderEnvVars(nil, target))
+	env := envMap(AppendProviderEnvVars(nil, target, openbaov1alpha1.ProfileHardened))
 	if env[constants.EnvBackupRegion] != constants.DefaultS3Region {
 		t.Fatalf("BACKUP_REGION = %q, want %q", env[constants.EnvBackupRegion], constants.DefaultS3Region)
 	}
@@ -73,13 +73,16 @@ func TestAppendProviderEnvVars_S3(t *testing.T) {
 	if env[constants.EnvBackupInsecureSkipVerify] != boolTrueString {
 		t.Fatalf("BACKUP_INSECURE_SKIP_VERIFY = %q, want true", env[constants.EnvBackupInsecureSkipVerify])
 	}
+	if _, exists := env[constants.EnvBackupAzureRequireHTTPS]; exists {
+		t.Fatal("did not expect an Azure HTTPS requirement for S3")
+	}
 }
 
 func TestAppendProviderEnvVars_GCSAzure(t *testing.T) {
 	gcsEnv := envMap(AppendProviderEnvVars(nil, openbaov1alpha1.BackupTarget{
 		Provider: constants.StorageProviderGCS,
 		GCS:      &openbaov1alpha1.GCSTargetConfig{Project: "test-project"},
-	}))
+	}, openbaov1alpha1.ProfileDevelopment))
 	if gcsEnv[constants.EnvBackupGCSProject] != "test-project" {
 		t.Fatalf("BACKUP_GCS_PROJECT = %q, want test-project", gcsEnv[constants.EnvBackupGCSProject])
 	}
@@ -90,12 +93,15 @@ func TestAppendProviderEnvVars_GCSAzure(t *testing.T) {
 			StorageAccount: "acct",
 			Container:      "container",
 		},
-	}))
+	}, openbaov1alpha1.ProfileDevelopment))
 	if azureEnv[constants.EnvBackupAzureStorageAccount] != "acct" {
 		t.Fatalf("BACKUP_AZURE_STORAGE_ACCOUNT = %q, want acct", azureEnv[constants.EnvBackupAzureStorageAccount])
 	}
 	if azureEnv[constants.EnvBackupAzureContainer] != "container" {
 		t.Fatalf("BACKUP_AZURE_CONTAINER = %q, want container", azureEnv[constants.EnvBackupAzureContainer])
+	}
+	if _, exists := azureEnv[constants.EnvBackupAzureRequireHTTPS]; exists {
+		t.Fatal("Development must allow Azure HTTP emulators")
 	}
 }
 
