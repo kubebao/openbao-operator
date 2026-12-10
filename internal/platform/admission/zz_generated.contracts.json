@@ -1289,6 +1289,88 @@
       }
     }
   },
+  "openbao-lock-managed-statefulset-scale": {
+    "policy": {
+      "matchConstraints": {
+        "resourceRules": [
+          {
+            "operations": [
+              "UPDATE"
+            ],
+            "apiGroups": [
+              "apps"
+            ],
+            "apiVersions": [
+              "v1"
+            ],
+            "resources": [
+              "statefulsets/scale"
+            ]
+          }
+        ]
+      },
+      "validations": [
+        {
+          "expression": "!(variables.selector.matches(\"(^|,)app[.]kubernetes[.]io/name=openbao(,|$)\") \u0026\u0026\n  variables.selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+          "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
+        }
+      ],
+      "failurePolicy": "Fail",
+      "variables": [
+        {
+          "name": "selector",
+          "expression": "has(oldObject.status) \u0026\u0026 has(oldObject.status.selector) ? oldObject.status.selector : \"\""
+        }
+      ]
+    },
+    "binding": {
+      "policyName": "openbao-lock-managed-statefulset-scale",
+      "validationActions": [
+        "Deny"
+      ]
+    },
+    "kustomize": {
+      "policy": {
+        "matchConstraints": {
+          "resourceRules": [
+            {
+              "operations": [
+                "UPDATE"
+              ],
+              "apiGroups": [
+                "apps"
+              ],
+              "apiVersions": [
+                "v1"
+              ],
+              "resources": [
+                "statefulsets/scale"
+              ]
+            }
+          ]
+        },
+        "validations": [
+          {
+            "expression": "!(variables.selector.matches(\"(^|,)app[.]kubernetes[.]io/name=openbao(,|$)\") \u0026\u0026\n\n  variables.selector.matches(\"(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)\") \u0026\u0026\n  variables.selector.matches(\"(^|,)openbao[.]org/cluster=[^,]+(,|$)\"))",
+            "message": "Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead."
+          }
+        ],
+        "failurePolicy": "Fail",
+        "variables": [
+          {
+            "name": "selector",
+            "expression": "has(oldObject.status) \u0026\u0026 has(oldObject.status.selector) ? oldObject.status.selector : \"\""
+          }
+        ]
+      },
+      "binding": {
+        "policyName": "openbao-lock-managed-statefulset-scale",
+        "validationActions": [
+          "Deny"
+        ]
+      }
+    }
+  },
   "openbao-protect-restore-execution": {
     "policy": {
       "matchConstraints": {

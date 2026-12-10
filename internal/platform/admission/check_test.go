@@ -77,6 +77,11 @@ func TestDefaultDependencies(t *testing.T) {
 			BindingName: dependencyBindingLockManagedResourceMutations,
 		},
 		{
+			Name:        dependencyOpenBaoLockManagedStatefulSetScale,
+			PolicyName:  dependencyOpenBaoLockManagedStatefulSetScale,
+			BindingName: dependencyBindingLockManagedStatefulSetScale,
+		},
+		{
 			Name:        dependencyOpenBaoEnforceManagedImageDigests,
 			PolicyName:  dependencyOpenBaoEnforceManagedImageDigests,
 			BindingName: dependencyBindingEnforceManagedImageDigests,

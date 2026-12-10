@@ -1,0 +1,41 @@
+{{- if .Values.admissionPolicies.enabled }}
+# Keep scale validation separate from the managed-resource lock that API migration edits.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "openbao-operator.fullname" . }}-openbao-lock-managed-statefulset-scale
+  labels:
+    {{- include "openbao-operator.labels" . | nindent 4 }}
+  annotations:
+    openbao.org/admission-policy-fingerprint: sha256:384bb6c886d8223bea445102ad791d302d08c342befd8f55d37b0c8ddb5b2c62
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["statefulsets/scale"]
+  variables:
+    # Scale omits the parent labels and annotations but carries its immutable Pod selector.
+    - name: selector
+      expression: |-
+        has(oldObject.status) && has(oldObject.status.selector) ? oldObject.status.selector : ""
+  validations:
+    - expression: |-
+        !(variables.selector.matches("(^|,)app[.]kubernetes[.]io/name=openbao(,|$)") &&
+          variables.selector.matches("(^|,)app[.]kubernetes[.]io/managed-by=openbao-operator(,|$)") &&
+          variables.selector.matches("(^|,)openbao[.]org/cluster=[^,]+(,|$)"))
+      message: Direct scaling of OpenBao-managed StatefulSets is prohibited. Change replicas on the parent OpenBaoCluster instead.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "openbao-operator.fullname" . }}-openbao-lock-managed-statefulset-scale-binding
+  labels:
+    {{- include "openbao-operator.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "openbao-operator.fullname" . }}-openbao-lock-managed-statefulset-scale
+  validationActions:
+    - Deny
+{{- end }}
