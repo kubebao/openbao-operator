@@ -114,7 +114,14 @@ must be unique and paths can contain at most 256 characters.
 Supported operations are `create`, `read`, `update`, `patch`, `delete`, and `list`.
 
 Use valid HCL identifiers, such as `default_role`, for top-level `data` keys. Nested object keys remain strings.
-The operator rejects file-backed profile values in `data` and `when`. Use `dataFrom` to supply values from Secrets.
+The operator rejects file-backed profile values in `data` and `when`. On OpenBao 2.6.0 or later, use `dataFrom`
+to supply request data from Secrets. It does not supply conditions. On earlier versions, the operator has no
+equivalent Secret-backed self-init input.
+
+Before upgrading the operator, check clusters that still have file-backed values or invalid top-level keys in
+their bootstrap requests. If a cluster is finishing bootstrap, wait for `status.selfInitialized: true`. OpenBao
+readiness alone does not confirm that the operator recorded completion. If bootstrap cannot finish on the current
+configuration, revise the bootstrap plan before upgrading. You cannot add `dataFrom` mappings to an existing cluster.
 
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
