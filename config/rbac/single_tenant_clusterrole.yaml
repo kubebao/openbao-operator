@@ -53,11 +53,16 @@ rules:
       - openbaoclusters
     verbs:
       - publishnetworking
-      - register-pod
       - restore
       - usecloudidentities
       - usecustomexecutables
       - useimagetrustroots
+  - apiGroups:
+      - admission.kubebao.org
+    resources:
+      - podregistrations
+    verbs:
+      - register-pod
   - apiGroups:
       - kubebao.org
     resources:

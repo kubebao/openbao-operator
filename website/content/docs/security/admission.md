@@ -97,8 +97,9 @@ the token's Pod UID against the live object and rejects changes to the Pod spec,
 A replacement Pod registers with its own token.
 
 Install the matching admission policies and controller RBAC together. The controller adds the `register-pod`
-marker permission to each workload Role during reconciliation. This permission identifies the workload identity
-to admission and does not grant access to change the OpenBaoCluster. Resume paused clusters after upgrading so the
+marker permission on the virtual `podregistrations.admission.kubebao.org` resource to each workload Role during
+reconciliation. It identifies the workload identity to admission without granting OpenBaoCluster access.
+The OpenBaoCluster admin Role does not include this permission. Resume paused clusters after upgrading so the
 controller can update their Roles. Check that the Roles include the marker before relying on enforcement against
 updates to unmanaged Pods.
 

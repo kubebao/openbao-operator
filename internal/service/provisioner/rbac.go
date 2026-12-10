@@ -10,7 +10,7 @@ import (
 var (
 	verbsReadOnly             = []string{"get", "list", "watch"}
 	verbsManage               = []string{"create", "delete", "get", "list", "patch", "update", "watch"}
-	verbsClusterDelegation    = []string{"publishnetworking", constants.VerbRegisterPod, "restore", "usecloudidentities", "usecustomexecutables", "useimagetrustroots"}
+	verbsClusterDelegation    = []string{"publishnetworking", "restore", "usecloudidentities", "usecustomexecutables", "useimagetrustroots"}
 	verbsEventWrite           = []string{"create", "patch"}
 	verbsPodManage            = []string{"delete", "get", "list", "patch", "update", "watch"}
 	verbsOptionalPolicyManage = []string{"create", "delete", "get", "patch"}
@@ -62,6 +62,11 @@ func GenerateTenantRole(namespace string) *rbacv1.Role {
 			APIGroups: []string{"kubebao.org"},
 			Resources: []string{"openbaoclusters"},
 			Verbs:     cloneStrings(verbsClusterDelegation),
+		},
+		{
+			APIGroups: []string{constants.PodRegistrationAPIGroup},
+			Resources: []string{constants.PodRegistrationResource},
+			Verbs:     []string{constants.VerbRegisterPod},
 		},
 		{
 			APIGroups: []string{"kubebao.org"},

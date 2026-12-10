@@ -74,7 +74,7 @@ spec:
                   dyn(object).rules.all(r, r.apiGroups == [""] && r.resources == ["pods"])) ||
                 (dyn(object).rules.size() == 3 &&
                   dyn(object).rules.exists(r,
-                    r.apiGroups == ["kubebao.org"] && r.resources == ["openbaoclusters"] &&
+                    r.apiGroups == ["admission.kubebao.org"] && r.resources == ["podregistrations"] &&
                     has(r.verbs) && r.verbs == ["register-pod"] &&
                     has(r.resourceNames) && r.resourceNames != null && r.resourceNames.size() == 1 &&
                     object.metadata.name == r.resourceNames[0] + "-role"))

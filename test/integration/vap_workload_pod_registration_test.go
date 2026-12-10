@@ -3,18 +3,22 @@
 package integration
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -126,13 +130,33 @@ func TestVAP_WorkloadPodRegistrationLeavesOtherServiceAccountsUnchanged(t *testi
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
 	}
 	require.NoError(t, k8sClient.Create(ctx, binding))
+
+	// OpenBaoCluster administration must not enroll a ServiceAccount in Pod registration.
+	adminManifest, err := os.ReadFile(filepath.Join("..", "..", "config", "rbac", "openbaocluster_admin_role.yaml"))
+	require.NoError(t, err)
+	adminRole := &rbacv1.ClusterRole{}
+	require.NoError(t, yaml.Unmarshal(adminManifest, adminRole))
+	require.NoError(t, client.IgnoreAlreadyExists(k8sClient.Create(ctx, adminRole)))
+	adminBinding := binding.DeepCopy()
+	adminBinding.ObjectMeta = metav1.ObjectMeta{Name: name + "-cluster-admin", Namespace: namespace}
+	adminBinding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole.Name}
+	require.NoError(t, k8sClient.Create(ctx, adminBinding))
+
 	pod := newMetadataSyncPod(namespace, "application-0")
 	pod.Labels, pod.OwnerReferences = nil, nil
 	pod.Spec.ServiceAccountName = name
 	require.NoError(t, k8sClient.Create(ctx, pod))
 	c := newImpersonatedClient(t, "system:serviceaccount:"+namespace+":"+name)
+	require.Eventually(t, func() bool {
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group: "kubebao.org", Resource: "openbaoclusters", Namespace: namespace, Name: name, Verb: "register-pod",
+			},
+		}}
+		return c.Create(ctx, review) == nil && review.Status.Allowed
+	}, 5*time.Second, 50*time.Millisecond, "wait for the OpenBaoCluster wildcard grant")
 	pod.Labels = map[string]string{"example.com/status": "ready"}
 	require.Eventually(t, func() bool {
 		return c.Update(ctx, pod.DeepCopy(), client.DryRunAll) == nil
-	}, 5*time.Second, 50*time.Millisecond, "a different ServiceAccount must not be restricted by name alone")
+	}, 5*time.Second, 50*time.Millisecond, "the OpenBaoCluster admin Role must not enroll a ServiceAccount")
 }

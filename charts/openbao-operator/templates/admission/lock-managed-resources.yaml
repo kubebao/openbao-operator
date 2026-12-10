@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:fcd7f94c6c258369ffc65a1efb8d5187857d5d6ecb8eb32b57634523749e8f40
+    openbao.org/admission-policy-fingerprint: sha256:9214157737327ae7e5c8c38808054bba1b259181b3a425ee83738b53e00f1a07
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -251,7 +251,7 @@ spec:
       # Use the delegated marker without capturing privileged administrators whose
       # wildcard permissions also authorize it.
       expression: |-
-        variables.workload_principal_name != "" && !variables.is_operator_controller && !variables.is_operator_provisioner && authorizer.group("kubebao.org").resource("openbaoclusters").namespace(request.namespace).
+        variables.workload_principal_name != "" && !variables.is_operator_controller && !variables.is_operator_provisioner && authorizer.group("admission.kubebao.org").resource("podregistrations").namespace(request.namespace).
           name(variables.workload_principal_name).check("register-pod").allowed() &&
         !authorizer.group("rbac.authorization.k8s.io").resource("roles").namespace(request.namespace).
           check("escalate").allowed()
