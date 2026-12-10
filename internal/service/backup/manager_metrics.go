@@ -12,6 +12,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -53,11 +54,7 @@ func (m *Manager) syncBackupStatusMetrics(cluster *openbaov1alpha1.OpenBaoCluste
 		metrics.SetLastSuccessTimestamp(float64(cluster.Status.Backup.LastBackupTime.Unix()))
 	}
 
-	if cluster.Status.Backup.LastBackupSize > 0 {
-		metrics.SetLastSize(cluster.Status.Backup.LastBackupSize)
-	} else {
-		metrics.clearLastSize()
-	}
+	metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
 
 	if cluster.Status.Backup.LastBackupDuration != "" {
 		if d, err := time.ParseDuration(cluster.Status.Backup.LastBackupDuration); err == nil {
@@ -200,35 +197,53 @@ func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, clu
 		return nil
 	}
 
-	statusChanged := false
-
-	if newestSucceeded != nil && cluster.Status.Backup.LastBackupTime == nil {
+	observed := cluster.Status.Backup
+	if newestSucceeded != nil && observed.LastBackupTime == nil {
 		metrics.SetLastSuccessTimestamp(float64(backupJobTimestamp(newestSucceeded).Unix()))
 	}
 
-	if duration, ok := jobDuration(newestSucceeded); ok {
+	duration, hasDuration := jobDuration(newestSucceeded)
+	if hasDuration {
 		metrics.SetLastDuration(duration.Seconds())
-		if cluster.Status.Backup.LastBackupDuration == "" {
-			cluster.Status.Backup.LastBackupDuration = duration.String()
-			statusChanged = true
+	}
+
+	backfillDuration := hasDuration && observed.LastBackupDuration == ""
+	report := observed.LatestSnapshot
+	backfillSize := report != nil && report.Size > 0 && observed.LastBackupSize != report.Size
+	if !backfillDuration && !backfillSize {
+		return nil
+	}
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
+
+	uid := cluster.UID
+	backupName := observed.LastBackupName
+	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != uid {
+			return fmt.Errorf("cluster identity changed while backfilling backup metrics")
 		}
-	}
-
-	// Older controllers persisted the validated executor report without copying
-	// its size into LastBackupSize. The report remains usable after Job cleanup.
-	if snapshot := cluster.Status.Backup.LatestSnapshot; snapshot != nil && snapshot.Size > 0 &&
-		cluster.Status.Backup.LastBackupSize != snapshot.Size {
-		cluster.Status.Backup.LastBackupSize = snapshot.Size
-		metrics.SetLastSize(snapshot.Size)
-		statusChanged = true
-	}
-
-	if statusChanged {
-		if err := m.patchStatusSSA(ctx, cluster); err != nil {
-			return fmt.Errorf("failed to patch backup status after metrics backfill: %w", err)
+		current := obj.Status.Backup
+		if current == nil {
+			return nil
 		}
+		if backfillDuration && current.LastBackupName == backupName && current.LastBackupDuration == "" {
+			current.LastBackupDuration = duration.String()
+		}
+		// Copy the live report's size. An older observation might refer to a
+		// different snapshot, even when the Cluster UID is unchanged.
+		if backfillSize && current.LatestSnapshot != nil && current.LatestSnapshot.Size > 0 {
+			current.LastBackupSize = current.LatestSnapshot.Size
+		}
+		return nil
+	}, adminops.ForceOwnershipOnConflict)
+	if err != nil {
+		return fmt.Errorf("failed to patch backup status after metrics backfill: %w", err)
 	}
 
+	if cluster.Status.Backup != nil {
+		metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
+	}
 	return nil
 }
 

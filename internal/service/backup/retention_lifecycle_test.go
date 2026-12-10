@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -316,13 +317,68 @@ func TestAlreadyRecordedSnapshotStillStartsRetentionAfterRestart(t *testing.T) {
 	m := newBackupManager(c)
 	observation := backupObservation{ownsLock: true, now: time.Now().UTC(),
 		jobs: backupJobObservation{operationJob: source, mostRecentTerminal: source}}
-	_, err := m.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, observation)
+	_, err := m.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, nil, observation)
 	require.NoError(t, err)
 	require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
 	require.Equal(t, source.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName)
 	jobs := &batchv1.JobList{}
 	require.NoError(t, c.List(t.Context(), jobs, client.MatchingLabels{constants.LabelOpenBaoBackupType: retentionType}))
 	require.Len(t, jobs.Items, 1)
+}
+
+func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		size int64
+	}{
+		{name: "validated size", size: 4096},
+		{name: "unreported size"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Status.Backup.LastBackupName = "previous.snap"
+			objects := []client.Object{cluster, source}
+			if tt.size > 0 {
+				report, err := json.Marshal(api.BackupSnapshotSummary{
+					ClusterID: "source-id",
+					Version:   "2.7.0",
+					Size:      tt.size,
+					Digest:    "sha256:" + strings.Repeat("a", 64),
+				})
+				require.NoError(t, err)
+				objects = append(objects, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            "backup-executor",
+						Namespace:       source.Namespace,
+						Labels:          map[string]string{batchv1.JobNameLabel: source.Name},
+						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(source, batchv1.SchemeGroupVersion.WithKind("Job"))},
+					},
+					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+						Name:  ComponentBackup,
+						State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(report)}},
+					}}},
+				})
+			}
+			manager := newBackupManager(newTestClient(t, objects...))
+			cluster.Status.Backup.LastBackupSize = 8192
+			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			manager.syncBackupStatusMetrics(cluster, metrics)
+			observation := backupObservation{ownsLock: true, now: time.Now().UTC(),
+				jobs: backupJobObservation{operationJob: source, mostRecentTerminal: source}}
+
+			_, err := manager.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, metrics, observation)
+			require.NoError(t, err)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
+			require.Equal(t, tt.size, cluster.Status.Backup.LastBackupSize)
+			if tt.size == 0 {
+				require.False(t, backupLastSizeBytes.DeleteLabelValues(cluster.Namespace, cluster.Name), "the previous size metric must be cleared")
+			} else {
+				assertBackupGaugeValue(t, backupLastSizeBytes, cluster, float64(tt.size))
+			}
+		})
+	}
 }
 
 func TestRetentionWorkerDoesNotReuseSourceJobIdentityLabels(t *testing.T) {

@@ -173,6 +173,14 @@ func (m *Metrics) SetLastSize(sizeBytes int64) {
 	backupLastSizeBytes.WithLabelValues(m.namespace, m.name).Set(float64(sizeBytes))
 }
 
+func (m *Metrics) syncLastSize(sizeBytes int64) {
+	if sizeBytes > 0 {
+		m.SetLastSize(sizeBytes)
+	} else {
+		m.clearLastSize()
+	}
+}
+
 func (m *Metrics) clearLastSize() {
 	backupLastSizeBytes.DeleteLabelValues(m.namespace, m.name)
 }

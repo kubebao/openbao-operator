@@ -4,10 +4,12 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -105,6 +107,38 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 		return fmt.Errorf("backup or retention operation has not released the source")
 	}
 	return nil
+}
+
+func backupExecutorReportedSize(ctx context.Context, c client.Reader, job *batchv1.Job) (int64, error) {
+	var pods corev1.PodList
+	if err := c.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
+		return 0, fmt.Errorf("list backup executor Pods: %w", err)
+	}
+	var size int64
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if !metav1.IsControlledBy(pod, job) {
+			continue
+		}
+		for _, status := range pod.Status.ContainerStatuses {
+			terminated := status.State.Terminated
+			if status.Name != constants.ComponentBackup || terminated == nil || terminated.ExitCode != 0 {
+				continue
+			}
+			var report api.BackupSnapshotSummary
+			if err := json.Unmarshal([]byte(terminated.Message), &report); err != nil {
+				return 0, fmt.Errorf("decode backup executor report: %w", err)
+			}
+			if report.Size <= 0 || (size != 0 && size != report.Size) {
+				return 0, fmt.Errorf("backup Job %s/%s reported invalid or conflicting sizes", job.Namespace, job.Name)
+			}
+			size = report.Size
+		}
+	}
+	if size == 0 {
+		return 0, fmt.Errorf("no successful executor report for backup Job %s/%s", job.Namespace, job.Name)
+	}
+	return size, nil
 }
 
 func newScheduledBackupCluster(source *api.OpenBaoCluster, now time.Time) (*api.OpenBaoCluster, time.Time) {

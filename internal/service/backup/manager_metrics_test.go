@@ -489,3 +489,40 @@ func TestSyncBackupMetricsLeavesUnreportedSizeUnknown(t *testing.T) {
 	require.Zero(t, cluster.Status.Backup.LastBackupSize)
 	require.False(t, backupLastSizeBytes.DeleteLabelValues(cluster.Namespace, cluster.Name), "the previous size metric must be cleared")
 }
+
+func TestBackupSizeBackfillUsesLiveClusterAndReport(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		name := "new report on same cluster"
+		if replaced {
+			name = "same name replacement cluster"
+		}
+		t.Run(name, func(t *testing.T) {
+			observed := newTestClusterWithBackup("backfill-live", "backup-ns")
+			observed.Status.Backup.LastBackupName = "observed.snap"
+			observed.Status.Backup.LatestSnapshot = &openbaov1alpha1.BackupSnapshotSummary{Size: 4096}
+			current := observed.DeepCopy()
+			current.Status.Backup.LastBackupName = "current.snap"
+			current.Status.Backup.LatestSnapshot.Size = 8192
+			if replaced {
+				current.UID = "replacement-backup-metrics-uid"
+			}
+
+			c := newTestClient(t, current)
+			metrics := NewMetrics(observed.Namespace, observed.Name)
+			t.Cleanup(metrics.Clear)
+			err := newBackupManager(c).backfillBackupGaugesFromLatestSuccess(t.Context(), observed, metrics, nil)
+
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(current), &stored))
+			require.Equal(t, "current.snap", stored.Status.Backup.LastBackupName)
+			if replaced {
+				require.ErrorContains(t, err, "cluster identity changed")
+				require.Equal(t, current.Status.Backup, stored.Status.Backup)
+			} else {
+				require.NoError(t, err)
+				require.EqualValues(t, 8192, stored.Status.Backup.LastBackupSize)
+				assertBackupGaugeValue(t, backupLastSizeBytes, current, 8192)
+			}
+		})
+	}
+}
