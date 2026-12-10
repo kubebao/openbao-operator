@@ -312,9 +312,10 @@ func TestKustomizeDefault_LockManagedPolicyRequiresOpenBaoLabels(t *testing.T) {
 		!strings.Contains(isKubeSchedulerExpression, "system:serviceaccount:kube-system:kube-scheduler") {
 		t.Fatalf("is_kube_scheduler expression does not recognize scheduler identities: %q", isKubeSchedulerExpression)
 	}
-	if !strings.Contains(isStorageProvisionerServiceAccountExpression, "system:serviceaccount:") ||
-		!strings.Contains(isStorageProvisionerServiceAccountExpression, "csi|provisioner") {
-		t.Fatalf("is_storage_provisioner_serviceaccount expression does not recognize CSI/provisioner identities: %q", isStorageProvisionerServiceAccountExpression)
+	const wantStorageIdentity = "request.userInfo.username in variables.storage_provisioner_serviceaccounts"
+	if isStorageProvisionerServiceAccountExpression != wantStorageIdentity {
+		t.Fatalf("expected exact configured storage provisioner identities, got %q",
+			isStorageProvisionerServiceAccountExpression)
 	}
 	if !strings.Contains(isPersistentVolumeBinderExpression, "system:serviceaccount:kube-system:persistent-volume-binder") {
 		t.Fatalf("is_persistent_volume_binder expression does not recognize the PV binder identity: %q", isPersistentVolumeBinderExpression)

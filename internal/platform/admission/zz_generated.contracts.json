@@ -534,6 +534,10 @@
       "failurePolicy": "Fail",
       "variables": [
         {
+          "name": "storage_provisioner_serviceaccounts",
+          "expression": "[]"
+        },
+        {
           "name": "pvc_binding_sync_callers",
           "expression": "{}"
         },
@@ -595,7 +599,7 @@
         },
         {
           "name": "is_storage_provisioner_serviceaccount",
-          "expression": "request.userInfo.username.matches(\"^system:serviceaccount:[^:]+:.*(csi|provisioner).*$\")"
+          "expression": "request.userInfo.username in variables.storage_provisioner_serviceaccounts"
         },
         {
           "name": "is_persistent_volume_binder",
@@ -1020,6 +1024,10 @@
         "failurePolicy": "Fail",
         "variables": [
           {
+            "name": "storage_provisioner_serviceaccounts",
+            "expression": "[]"
+          },
+          {
             "name": "pvc_binding_sync_callers",
             "expression": "{}"
           },
@@ -1081,7 +1089,7 @@
           },
           {
             "name": "is_storage_provisioner_serviceaccount",
-            "expression": "request.userInfo.username.matches(\"^system:serviceaccount:[^:]+:.*(csi|provisioner).*$\")"
+            "expression": "request.userInfo.username in variables.storage_provisioner_serviceaccounts"
           },
           {
             "name": "is_persistent_volume_binder",

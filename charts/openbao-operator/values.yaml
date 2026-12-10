@@ -288,6 +288,12 @@ admissionPolicies:
   # -- `OPENBAO_UNSAFE_ADMISSION_DISABLED=true` so the operator can start without
   # -- admission guardrails. Intended only for development/break-glass scenarios.
   enabled: true
+  # -- Exact, platform-managed ServiceAccounts trusted for constrained CSI PVC updates.
+  # -- Configure drivers that update managed PVCs. Empty by default.
+  storageProvisioners:
+    allowedServiceAccounts: []
+    # - namespace: storage-system
+    #   name: example-controller
   # -- Allow only constrained PVC binding updates from exact caller/namespace pairs.
   # -- Empty by default. This does not grant access to other managed resources.
   pvcBindingSync:

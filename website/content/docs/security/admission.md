@@ -103,6 +103,34 @@ silently.
 Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 
+## Trust CSI provisioner ServiceAccounts
+
+The managed-resource mutation policy does not infer a storage controller's identity from its ServiceAccount name.
+Before installing or upgrading, identify any Container Storage Interface (CSI) provisioner that updates OpenBao-managed
+PersistentVolumeClaims (PVCs). Use the exact ServiceAccount namespace and name from the driver deployment or from
+Kubernetes API audit logs. Add those accounts to your Helm values:
+
+```yaml
+admissionPolicies:
+  storageProvisioners:
+    allowedServiceAccounts:
+      - namespace: storage-system
+        name: example-controller
+```
+
+The list is empty by default. Configure only ServiceAccounts that the platform controls and prevents tenants from
+using. Kubernetes RBAC still controls which PVCs an account can update. Admission permits only the constrained PVC
+updates in the storage-controller exception, including CSI finalizer changes. It does not grant PVC creation, deletion,
+or resize. The existing Kubernetes and Azure Kubernetes Service (AKS) control-plane exceptions are unchanged.
+
+Without Helm, [render the chart](../../configure/installation/#render-the-chart-without-helm) using the same values.
+If you maintain a Kustomize overlay, set the policy's `storage_provisioner_serviceaccounts` variable to a JSON array
+of full ServiceAccount usernames. Set `OPENBAO_ADMISSION_STORAGE_PROVISIONER_SERVICE_ACCOUNTS` to the same array in both
+the controller and provisioner Deployments. The operator checks that the installed policy matches its configuration.
+
+After applying the configuration, provision a test claim with each affected driver in staging. Verify that it becomes
+`Bound` and that the driver can finish PVC finalizer cleanup.
+
 ## Allow scoped PVC binding synchronization
 
 Some virtual Kubernetes clusters copy a host PVC binding into the virtual PVC through the main resource endpoint.

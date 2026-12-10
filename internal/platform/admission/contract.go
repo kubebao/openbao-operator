@@ -34,12 +34,13 @@ type policyContract struct {
 const externalPodSecurityMode = "external"
 
 type installation struct {
-	namespace       string
-	controller      string
-	provisioner     string
-	podSecurityMode string
-	pvcSyncCallers  string
-	podSyncCallers  string
+	namespace                         string
+	controller                        string
+	provisioner                       string
+	podSecurityMode                   string
+	pvcSyncCallers                    string
+	podSyncCallers                    string
+	storageProvisionerServiceAccounts string
 }
 
 func installationFromEnvironment() (installation, error) {
@@ -58,6 +59,12 @@ func installationFromEnvironment() (installation, error) {
 		return installation{}, fmt.Errorf("admission contract namespace Pod Security label mode must be enforce or external")
 	}
 	var err error
+	result.storageProvisionerServiceAccounts, err = canonicalStorageProvisionerServiceAccounts(
+		firstNonempty(os.Getenv(storageProvisionerServiceAccountsEnv), "[]"),
+	)
+	if err != nil {
+		return installation{}, fmt.Errorf("invalid %s: %w", storageProvisionerServiceAccountsEnv, err)
+	}
 	result.pvcSyncCallers, err = canonicalPVCBindingSyncCallers(firstNonempty(os.Getenv(pvcBindingSyncCallersEnv), "{}"))
 	if err != nil {
 		return installation{}, fmt.Errorf("invalid %s: %w", pvcBindingSyncCallersEnv, err)
@@ -89,9 +96,9 @@ func expectedContracts(settings installation) (map[string]policyContract, error)
 			substituteIdentities(&item.Kustomize.Policy, settings)
 		}
 		if name == dependencyOpenBaoLockManagedResourceMutations {
-			substituteSyncCallers(&item.Policy, settings)
+			substituteManagedResourceCallers(&item.Policy, settings)
 			if item.Kustomize != nil {
-				substituteSyncCallers(&item.Kustomize.Policy, settings)
+				substituteManagedResourceCallers(&item.Kustomize.Policy, settings)
 			}
 		}
 		if name == dependencyOpenBaoRestrictProvisionerNamespace && settings.podSecurityMode == externalPodSecurityMode {
@@ -138,8 +145,8 @@ func verifyReleaseContract(dep Dependency, policy *admissionv1.ValidatingAdmissi
 	actualPolicy := policy.Spec.DeepCopy()
 	actualBinding := binding.Spec.DeepCopy()
 	if dep.PolicyName == dependencyOpenBaoLockManagedResourceMutations {
-		if err := canonicalizeSyncCallers(actualPolicy); err != nil {
-			return fmt.Errorf("policy %q specification differs from the release admission contract: invalid sync callers: %w", policy.Name, err)
+		if err := canonicalizeManagedResourceCallers(actualPolicy); err != nil {
+			return fmt.Errorf("policy %q specification differs from the release admission contract: invalid managed-resource callers: %w", policy.Name, err)
 		}
 	}
 	normalizePolicy(actualPolicy)

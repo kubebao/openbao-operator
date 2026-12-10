@@ -4,11 +4,15 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -737,10 +741,8 @@ func TestVAP_LockManagedRBAC_AllowsStatefulSetControllerManagedPVC(t *testing.T)
 		t.Fatalf("get managed PVC after denied AKS control plane label update: %v", err)
 	}
 
-	storageProvisionerClient := newPrivilegedImpersonatedClient(
-		t,
-		"system:serviceaccount:storage-system:example-csi-provisioner",
-	)
+	const trustedStorageDriver = "system:serviceaccount:storage-system:example-driver"
+	storageProvisionerClient := newPrivilegedImpersonatedClient(t, trustedStorageDriver)
 	if err := storageProvisionerClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: managedPVC.Name}, managedPVC); err != nil {
 		t.Fatalf("get managed PVC before storage provisioner update: %v", err)
 	}
@@ -752,11 +754,23 @@ func TestVAP_LockManagedRBAC_AllowsStatefulSetControllerManagedPVC(t *testing.T)
 		managedPVC.Finalizers,
 		"external-provisioner.volume.kubernetes.io/finalizer",
 	)
-	if err := storageProvisionerClient.Update(ctx, managedPVC); err != nil {
-		t.Fatalf("expected CSI provisioner managed PVC metadata update to succeed, got: %v", err)
+	requireAdmissionDenied(t, storageProvisionerClient.Update(ctx, managedPVC.DeepCopy(), client.DryRunAll))
+	configureStorageProvisionerServiceAccounts(t, trustedStorageDriver)
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		require.NoError(collect, storageProvisionerClient.Update(ctx, managedPVC))
+	}, 5*time.Second, 100*time.Millisecond)
+
+	const leakProtectionFinalizer = "example.csi.test/csi-leak-protection"
+	for _, caller := range []string{
+		"system:serviceaccount:other-storage:example-driver",
+		"system:serviceaccount:storage-system:unconfigured-provisioner",
+	} {
+		untrusted := newPrivilegedImpersonatedClient(t, caller)
+		candidate := managedPVC.DeepCopy()
+		candidate.Finalizers = append(candidate.Finalizers, leakProtectionFinalizer)
+		requireAdmissionDenied(t, untrusted.Update(ctx, candidate, client.DryRunAll))
 	}
 
-	leakProtectionFinalizer := "example.csi.test/csi-leak-protection"
 	if err := schedulerClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: managedPVC.Name}, managedPVC); err != nil {
 		t.Fatalf("get managed PVC before scheduler leak-protection finalizer update: %v", err)
 	}
@@ -799,6 +813,31 @@ func TestVAP_LockManagedRBAC_AllowsStatefulSetControllerManagedPVC(t *testing.T)
 	if err := pvcProtectionClient.Update(ctx, managedPVC); err != nil {
 		t.Fatalf("expected pvc-protection-controller managed PVC finalizer update to succeed, got: %v", err)
 	}
+}
+
+func configureStorageProvisionerServiceAccounts(t *testing.T, usernames ...string) {
+	t.Helper()
+	value, err := json.Marshal(usernames)
+	require.NoError(t, err)
+	policy := &admissionv1.ValidatingAdmissionPolicy{}
+	key := client.ObjectKey{Name: pvcSyncPolicyName}
+	require.NoError(t, k8sClient.Get(ctx, key, policy))
+	original := policy.DeepCopy()
+	for i := range policy.Spec.Variables {
+		if policy.Spec.Variables[i].Name != "storage_provisioner_serviceaccounts" {
+			continue
+		}
+		policy.Spec.Variables[i].Expression = string(value)
+		require.NoError(t, k8sClient.Patch(ctx, policy, client.MergeFrom(original)))
+		t.Cleanup(func() {
+			require.NoError(t, k8sClient.Get(ctx, key, policy))
+			current := policy.DeepCopy()
+			policy.Spec.Variables[i].Expression = original.Spec.Variables[i].Expression
+			require.NoError(t, k8sClient.Patch(ctx, policy, client.MergeFrom(current)))
+		})
+		return
+	}
+	t.Fatal("storage provisioner ServiceAccount variable is missing")
 }
 
 func TestVAP_LockManagedRBAC_DeniesDirectMutationOfControllerManagedRole(t *testing.T) {

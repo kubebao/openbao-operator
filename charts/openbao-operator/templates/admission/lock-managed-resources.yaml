@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:c628984787908a59c5f97a92b915ae00f9549478d14e64f4dd503623178916d1
+    openbao.org/admission-policy-fingerprint: sha256:d291f97f081b6a81cbc2d91ce8fdf6d173ebe9f509bb1f0a4670d6598ffbe651
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -56,6 +56,9 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["ciliumnetworkpolicies"]
   variables:
+    # Exact ServiceAccount usernames. An empty list grants no CSI exception.
+    - name: storage_provisioner_serviceaccounts
+      expression: {{ include "openbao-operator.storageProvisionerServiceAccounts" . | quote }}
     # Platform-managed exact usernames and namespaces; empty disables PVC binding synchronization.
     - name: pvc_binding_sync_callers
       expression: {{ include "openbao-operator.pvcBindingSyncCallers" . | quote }}
@@ -133,7 +136,7 @@ spec:
         request.userInfo.username == "aksService"
     - name: is_storage_provisioner_serviceaccount
       expression: |-
-        request.userInfo.username.matches("^system:serviceaccount:[^:]+:.*(csi|provisioner).*$")
+        request.userInfo.username in variables.storage_provisioner_serviceaccounts
     - name: is_persistent_volume_binder
       expression: |-
         request.userInfo.username == "system:serviceaccount:kube-system:persistent-volume-binder"

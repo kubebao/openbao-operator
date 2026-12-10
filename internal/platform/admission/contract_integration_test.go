@@ -31,6 +31,7 @@ func TestAdmissionContractDriftAndRepairWithAPIServer(t *testing.T) {
 	}
 	t.Setenv(pvcBindingSyncCallersEnv, `{"syncer":["contract-tenant"]}`)
 	t.Setenv(podMetadataSyncCallersEnv, `{"syncer":{"contract-tenant":["example.com/host-id"]}}`)
+	t.Setenv(storageProvisionerServiceAccountsEnv, `["system:serviceaccount:storage-system:driver"]`)
 	settings, err := installationFromEnvironment()
 	require.NoError(t, err)
 	environment := &envtest.Environment{}
@@ -55,7 +56,7 @@ func TestAdmissionContractDriftAndRepairWithAPIServer(t *testing.T) {
 			require.NoError(t, yaml.UnmarshalStrict(data, fixture.object))
 			if policy, ok := fixture.object.(*admissionv1.ValidatingAdmissionPolicy); ok &&
 				policy.Name == dependencyOpenBaoLockManagedResourceMutations {
-				substituteSyncCallers(&policy.Spec, settings)
+				substituteManagedResourceCallers(&policy.Spec, settings)
 			}
 			require.NoError(t, kube.Create(ctx, fixture.object))
 		}
@@ -153,6 +154,7 @@ func TestAdmissionContractDriftAndRepairWithAPIServer(t *testing.T) {
 	require.NoError(t, kube.Get(ctx, client.ObjectKey{Name: dependencyOpenBaoLockManagedResourceMutations}, policy))
 	originalSync := policy.Spec.DeepCopy()
 	for _, tt := range []struct{ name, variable, expression string }{
+		{"unapproved storage provisioner", storageProvisionerServiceAccountsVariable, `["system:serviceaccount:storage-system:driver","system:serviceaccount:other:driver"]`},
 		{"PVC widened scope", pvcSyncVariable, `{"syncer":["contract-tenant","unapproved"]}`},
 		{"Pod widened scope", podSyncVariable, `{"syncer":{"contract-tenant":["example.com/host-id","example.com/other"]}}`},
 	} {

@@ -268,6 +268,10 @@ func syncPolicies(opts options) error {
 				}
 			}
 			if inputFile == "openbao-lock-managed-resource-mutations.yaml" {
+				transformed, err = addStorageProvisionerServiceAccounts(transformed)
+				if err != nil {
+					return fmt.Errorf("add storage provisioner ServiceAccounts to %q: %w", inputFile, err)
+				}
 				transformed, err = addPVCBindingSyncCallers(transformed)
 				if err != nil {
 					return fmt.Errorf("add PVC binding sync callers to %q: %w", inputFile, err)
@@ -359,6 +363,16 @@ func transformPolicyToHelm(content string) string {
 		`'{{ include "openbao-operator.provisionerServiceAccountName" . }}'`)
 
 	return content
+}
+
+func addStorageProvisionerServiceAccounts(content string) (string, error) {
+	const marker = "    - name: storage_provisioner_serviceaccounts\n      expression: >-\n        []"
+	if strings.Count(content, marker) != 1 {
+		return "", fmt.Errorf("expected exactly one default storage provisioner ServiceAccount variable")
+	}
+	const replacement = "    - name: storage_provisioner_serviceaccounts\n" +
+		"      expression: {{ include \"openbao-operator.storageProvisionerServiceAccounts\" . | quote }}"
+	return strings.Replace(content, marker, replacement, 1), nil
 }
 
 func addPVCBindingSyncCallers(content string) (string, error) {
