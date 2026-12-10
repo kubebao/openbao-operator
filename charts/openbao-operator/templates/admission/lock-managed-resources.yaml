@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:d291f97f081b6a81cbc2d91ce8fdf6d173ebe9f509bb1f0a4670d6598ffbe651
+    openbao.org/admission-policy-fingerprint: sha256:d17f31931e7cb7eafa3d3988dbd4026c93fbe2c267c2fa8bf3828f6a60cceb83
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -353,6 +353,9 @@ spec:
           (!has(object.spec.dataSource) || object.spec.dataSource == oldObject.spec.dataSource)) &&
         (has(object.spec.dataSourceRef) == has(oldObject.spec.dataSourceRef) &&
           (!has(object.spec.dataSourceRef) || object.spec.dataSourceRef == oldObject.spec.dataSourceRef)) &&
+        (has(object.spec.volumeAttributesClassName) == has(oldObject.spec.volumeAttributesClassName) &&
+          (!has(object.spec.volumeAttributesClassName) ||
+            object.spec.volumeAttributesClassName == oldObject.spec.volumeAttributesClassName)) &&
         (
           (!has(object.spec.volumeName) && !has(oldObject.spec.volumeName)) ||
           (has(object.spec.volumeName) && has(oldObject.spec.volumeName) && object.spec.volumeName == oldObject.spec.volumeName) ||

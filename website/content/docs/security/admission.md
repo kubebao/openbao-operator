@@ -121,15 +121,17 @@ admissionPolicies:
 The list is empty by default. Configure only ServiceAccounts that the platform controls and prevents tenants from
 using. Kubernetes RBAC still controls which PVCs an account can update. Admission permits only the constrained PVC
 updates in the storage-controller exception, including CSI finalizer changes. It does not grant PVC creation, deletion,
-or resize. The existing Kubernetes and Azure Kubernetes Service (AKS) control-plane exceptions are unchanged.
+resize, or changes to the volume attributes class. The existing Kubernetes and Azure Kubernetes Service (AKS)
+control-plane identities remain authorized for binding.
 
 Without Helm, [render the chart](../../configure/installation/#render-the-chart-without-helm) using the same values.
 If you maintain a Kustomize overlay, set the policy's `storage_provisioner_serviceaccounts` variable to a JSON array
 of full ServiceAccount usernames. Set `OPENBAO_ADMISSION_STORAGE_PROVISIONER_SERVICE_ACCOUNTS` to the same array in both
 the controller and provisioner Deployments. The operator checks that the installed policy matches its configuration.
 
-After applying the configuration, provision a test claim with each affected driver in staging. Verify that it becomes
-`Bound` and that the driver can finish PVC finalizer cleanup.
+After applying the configuration, create a staging OpenBaoCluster that uses a StorageClass for each affected driver.
+Verify that its OpenBao-managed PVC becomes `Bound` and that the driver can finish PVC finalizer cleanup during
+normal teardown. A standalone PVC does not test the managed-resource exception.
 
 ## Allow scoped PVC binding synchronization
 

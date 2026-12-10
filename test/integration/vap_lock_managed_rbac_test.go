@@ -801,6 +801,15 @@ func TestVAP_LockManagedRBAC_AllowsStatefulSetControllerManagedPVC(t *testing.T)
 	if err := persistentVolumeBinderClient.Update(ctx, managedPVC); err != nil {
 		t.Fatalf("expected persistent-volume-binder managed PVC bind update to succeed, got: %v", err)
 	}
+	managedPVC.Status.Phase = corev1.ClaimBound
+	require.NoError(t, persistentVolumeBinderClient.Status().Update(ctx, managedPVC))
+
+	attributesUpdate := managedPVC.DeepCopy()
+	attributesClass := "other-volume-attributes"
+	attributesUpdate.Spec.VolumeAttributesClassName = &attributesClass
+	err = storageProvisionerClient.Update(ctx, attributesUpdate, client.DryRunAll)
+	requireAdmissionDenied(t, err)
+	require.Contains(t, err.Error(), "Direct modification of OpenBao-managed resources is prohibited")
 
 	pvcProtectionClient := newPrivilegedImpersonatedClient(
 		t,
