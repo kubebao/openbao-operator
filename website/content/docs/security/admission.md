@@ -129,9 +129,11 @@ If you maintain a Kustomize overlay, set the policy's `storage_provisioner_servi
 of full ServiceAccount usernames. Set `OPENBAO_ADMISSION_STORAGE_PROVISIONER_SERVICE_ACCOUNTS` to the same array in both
 the controller and provisioner Deployments. The operator checks that the installed policy matches its configuration.
 
-After applying the configuration, create a staging OpenBaoCluster that uses a StorageClass for each affected driver.
-Verify that its OpenBao-managed PVC becomes `Bound` and that the driver can finish PVC finalizer cleanup during
-normal teardown. A standalone PVC does not test the managed-resource exception.
+After applying the configuration, create a disposable OpenBaoCluster in staging for each affected driver. Use a
+StorageClass for that driver and set `spec.deletionPolicy: DeletePVCs` on the test cluster. Verify that its managed
+PVC becomes `Bound`. Delete the test OpenBaoCluster and verify that the PVC is removed. If the driver adds a PVC
+finalizer, verify that it clears without an admission denial. The default `Retain` policy leaves the claim in place,
+and a standalone PVC does not exercise the managed-resource exception.
 
 ## Allow scoped PVC binding synchronization
 
