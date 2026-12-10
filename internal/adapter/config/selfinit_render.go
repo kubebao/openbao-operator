@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -252,6 +253,9 @@ func renderSelfInitStanzas(body *hclwrite.Body, requests []openbaov1alpha1.SelfI
 			if err != nil {
 				return err
 			}
+			if err := validateSelfInitProfileValue(whenVal); err != nil {
+				return fmt.Errorf("self-init request %q when: %w", req.Name, err)
+			}
 			if whenVal != cty.NilVal {
 				requestBody.SetAttributeValue("when", whenVal)
 			}
@@ -270,6 +274,10 @@ func renderSelfInitStanzas(body *hclwrite.Body, requests []openbaov1alpha1.SelfI
 			dataVal = ctyVal
 		}
 
+		// Check the caller's payload before adding operator-generated file values.
+		if err := validateSelfInitProfileValue(dataVal); err != nil {
+			return fmt.Errorf("self-init request %q data: %w", req.Name, err)
+		}
 		if len(req.DataFrom) > 0 {
 			data := map[string]cty.Value{}
 			if dataVal != cty.NilVal {
@@ -288,8 +296,8 @@ func renderSelfInitStanzas(body *hclwrite.Body, requests []openbaov1alpha1.SelfI
 			}
 			dataVal = cty.ObjectVal(data)
 		}
-		if dataVal != cty.NilVal {
-			setSelfInitRequestData(requestBody, dataVal)
+		if err := setSelfInitRequestData(requestBody, dataVal); err != nil {
+			return fmt.Errorf("self-init request %q data: %w", req.Name, err)
 		}
 
 		initBody.AppendBlock(requestBlock)
@@ -330,9 +338,24 @@ func selfInitHeadersToCty(headers map[string][]string) (cty.Value, error) {
 	return cty.ObjectVal(rendered), nil
 }
 
-func setSelfInitRequestData(requestBody *hclwrite.Body, dataVal cty.Value) {
+func validateSelfInitProfileValue(value cty.Value) error {
+	if value == cty.NilVal {
+		return nil
+	}
+	// JSON and the structured request builders represent objects as cty objects.
+	// OpenBao also evaluates profile values nested inside objects and lists.
+	for _, field := range cty.DeepValues(value) {
+		if !field.IsNull() && field.Type().IsObjectType() && field.Type().HasAttribute("eval_source") &&
+			field.GetAttr("eval_source").RawEquals(cty.StringVal("file")) {
+			return fmt.Errorf("file-backed profile values are not allowed outside dataFrom")
+		}
+	}
+	return nil
+}
+
+func setSelfInitRequestData(requestBody *hclwrite.Body, dataVal cty.Value) error {
 	if dataVal == cty.NilVal {
-		return
+		return nil
 	}
 
 	// Prefer "data { ... }" blocks which match OpenBao self-init docs and the
@@ -348,10 +371,14 @@ func setSelfInitRequestData(requestBody *hclwrite.Body, dataVal cty.Value) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
+			if !hclsyntax.ValidIdentifier(k) {
+				return fmt.Errorf("top-level data field names must be valid HCL identifiers")
+			}
 			dataBody.SetAttributeValue(k, dataMap[k])
 		}
-		return
+		return nil
 	}
 
 	requestBody.SetAttributeValue("data", dataVal)
+	return nil
 }
