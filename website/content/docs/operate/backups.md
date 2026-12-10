@@ -99,13 +99,6 @@ that hostname to a private endpoint. For Azurite, include the account path, for 
 `http://azurite.azure.svc.cluster.local:10000/devstoreaccount1`. A credential Secret's `connectionString` supplies
 its own endpoint and takes precedence over `target.endpoint`.
 
-The bundled executor requires verified HTTPS for Azure Blob Storage in new Hardened backup, pre-upgrade snapshot,
-and restore jobs. Retention jobs inherit this requirement from their source backup job. The requirement applies to
-endpoints from connection strings and to redirects.
-Before upgrading a Hardened installation, check that each Azure Blob endpoint supports HTTPS with a trusted
-certificate. If you use a custom executor image, update it to a build that enforces this requirement.
-The Development profile still supports HTTP endpoints for emulators.
-
 For a storage endpoint signed by a private certificate authority, add its PEM certificate bundle under `caCert` in
 the referenced storage Secret. S3, GCS, and Azure backup and restore executors add this bundle to the system trust
 roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
@@ -133,6 +126,22 @@ Job explicitly.
 Backup Jobs use their own ServiceAccount. A cloud identity attached to the OpenBao workload is not inherited by the
 backup Job. Bind the generated backup ServiceAccount or supply storage credentials deliberately.
 {{< /callout >}}
+
+## Verify HTTPS for Hardened Azure Blob jobs
+
+The bundled executor requires verified HTTPS for Azure Blob Storage in new Hardened backup, pre-upgrade snapshot,
+and restore Jobs. Retention Jobs inherit this requirement from their source backup Job. Development still supports
+HTTP endpoints for emulators.
+
+Before upgrading a Hardened installation or creating an Azure restore request:
+
+1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
+   derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
+   connection string or target if it selects HTTP.
+2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
+   HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
+   Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
+3. If you use a custom executor image, update it to a build that enforces this requirement.
 
 ## Use a static OpenBao token only when needed
 

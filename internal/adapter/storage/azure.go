@@ -14,6 +14,7 @@ import (
 	"net/url"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
@@ -73,6 +74,9 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		ClientOptions: azcore.ClientOptions{
 			Transport: httpClient,
 		},
+	}
+	if cfg.RequireHTTPS {
+		clientOpts.Transport = azureHTTPSOnlyClient{httpClient}
 	}
 
 	var containerClient *container.Client
@@ -202,7 +206,20 @@ func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 	}
 	applyStorageEndpointRequestGuard(client, transport, cfg.ValidateEndpointRequests)
 	if cfg.RequireHTTPS {
-		client.Transport = azureHTTPSOnlyTransport{transport}
+		checkAddress := client.CheckRedirect
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			// Reject non-HTTPS redirects before the address guard resolves their hosts.
+			if !isAzureHTTPSEndpoint(req.URL) {
+				return errAzureHTTPSRequired
+			}
+			if checkAddress != nil {
+				return checkAddress(req, via)
+			}
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return nil
+		}
 	}
 	return client, nil
 }
@@ -213,16 +230,24 @@ func isAzureHTTPSEndpoint(endpoint *url.URL) bool {
 	return endpoint != nil && endpoint.Scheme == "https" && endpoint.Hostname() != ""
 }
 
-type azureHTTPSOnlyTransport struct {
-	*http.Transport
+type azureHTTPSOnlyClient struct {
+	policy.Transporter
 }
 
-func (t azureHTTPSOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// net/http invokes the transport again for each redirect.
+func (c azureHTTPSOnlyClient) Do(req *http.Request) (*http.Response, error) {
 	if !isAzureHTTPSEndpoint(req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, errAzureHTTPSRequired
 	}
-	return t.Transport.RoundTrip(req)
+	resp, err := c.Transporter.Do(req)
+	if errors.Is(err, errAzureHTTPSRequired) {
+		// http.Client attaches the redirect URL to CheckRedirect errors. Do not
+		// pass that URL, which can contain a SAS, to the SDK or executor logs.
+		return nil, errAzureHTTPSRequired
+	}
+	return resp, err
 }
 
 func ensureAzureContainer(ctx context.Context, c *container.Client) error {
