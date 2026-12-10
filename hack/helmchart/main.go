@@ -177,6 +177,8 @@ func ensureHelmKeepAnnotation(lines []string) ([]string, error) {
 var policyFileMapping = map[string]string{
 	"openbao-lock-managed-resource-mutations.yaml":                  "lock-managed-resources.yaml",
 	"openbao-lock-managed-resource-mutations-binding.yaml":          "lock-managed-resources.yaml", // merged
+	"openbao-lock-managed-statefulset-scale.yaml":                   "lock-managed-statefulset-scale.yaml",
+	"openbao-lock-managed-statefulset-scale-binding.yaml":           "lock-managed-statefulset-scale.yaml", // merged
 	"openbao-enforce-managed-image-digests.yaml":                    "enforce-managed-image-digests.yaml",
 	"openbao-enforce-managed-image-digests-binding.yaml":            "enforce-managed-image-digests.yaml", // merged
 	"openbao-lock-controller-statefulset-mutations.yaml":            "validating-policies.yaml",

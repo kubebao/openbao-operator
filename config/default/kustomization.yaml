@@ -87,6 +87,18 @@ patchesJson6902:
       group: admissionregistration.k8s.io
       version: v1
       kind: ValidatingAdmissionPolicy
+      name: openbao-operator-openbao-lock-managed-statefulset-scale
+    path: policy_strip_namespace_patch.yaml
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicyBinding
+      name: openbao-operator-openbao-lock-managed-statefulset-scale-binding
+    path: policy_strip_namespace_patch.yaml
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicy
       name: openbao-operator-openbao-enforce-managed-image-digests
     path: policy_strip_namespace_patch.yaml
   - target:
@@ -562,6 +574,20 @@ replacements:
           version: v1
           kind: ValidatingAdmissionPolicyBinding
           name: openbao-operator-openbao-lock-managed-resource-mutations-binding
+        fieldPaths:
+          - spec.policyName
+  - source:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicy
+      name: openbao-operator-openbao-lock-managed-statefulset-scale
+      fieldPath: metadata.name
+    targets:
+      - select:
+          group: admissionregistration.k8s.io
+          version: v1
+          kind: ValidatingAdmissionPolicyBinding
+          name: openbao-operator-openbao-lock-managed-statefulset-scale-binding
         fieldPaths:
           - spec.policyName
   - source:

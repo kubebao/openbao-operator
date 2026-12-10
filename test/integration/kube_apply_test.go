@@ -63,6 +63,7 @@ func isDefaultIntegrationPolicyNameAllowed(policyName string) bool {
 		"openbao-validate-openbaorestore",
 		"openbao-validate-openbao-tenant",
 		"openbao-lock-managed-resource-mutations",
+		"openbao-lock-managed-statefulset-scale",
 		"openbao-restrict-provisioner-rbac",
 		"openbao-restrict-provisioner-tenant-governance",
 		"openbao-restrict-controller-serviceaccounts",
