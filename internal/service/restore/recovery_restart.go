@@ -233,7 +233,8 @@ func checkRecoveryPods(pods []corev1.Pod, restart *api.RestoreRestartStatus) (bo
 
 // recoveryLeaderForTarget checks health, restored operator access, and membership.
 func (m *Manager) recoveryLeaderForTarget(ctx context.Context, cluster *api.OpenBaoCluster, pods []corev1.Pod) (string, error) {
-	if _, err := m.targetHealth(ctx, cluster); err != nil {
+	active, err := m.targetHealth(ctx, cluster)
+	if err != nil {
 		return "", &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
 			message: "Cannot confirm every voter is initialized, unsealed, and healthy; inspect voter health and TLS trust", cause: err}
 	}
@@ -242,20 +243,24 @@ func (m *Manager) recoveryLeaderForTarget(ctx context.Context, cluster *api.Open
 		return "", recoveryBlocked("authenticated restore recovery client is required")
 	}
 
-	// Read through a voter to verify restored operator access and current membership.
-	bao, err := m.recoveryClientFor(ctx, cluster, pods[0].Name)
+	// A standby can still serve pre-restore auth or membership data.
+	bao, err := m.recoveryClientFor(ctx, cluster, active.podName)
 	if err != nil {
 		return "", &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
-			message: "Cannot authenticate to voter " + pods[0].Name + "; repair restored operator JWT and TLS trust", cause: err}
+			message: "Cannot authenticate to active voter " + active.podName + "; repair restored operator JWT and TLS trust", cause: err}
 	}
 	membership, err := bao.ReadRaftConfiguration(ctx)
 	if err != nil {
 		return "", &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
-			message: "Cannot read Raft membership through voter " + pods[0].Name + "; check operator authentication, permissions, and connectivity", cause: err}
+			message: "Cannot read Raft membership through active voter " + active.podName + "; check operator authentication, permissions, and connectivity", cause: err}
 	}
 	leader, err := recoveryLeader(cluster, pods, membership)
 	if err != nil {
 		return "", &recoveryIssue{reason: ReasonRecoveryMembershipChanged, message: err.Error() + "; inspect Raft membership before continuing"}
+	}
+	if leader != active.podName {
+		return "", &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
+			message: fmt.Sprintf("Health identified %s as active, but Raft reported %s as leader. Waiting to recheck voter health and operator access", active.podName, leader)}
 	}
 
 	return leader, nil

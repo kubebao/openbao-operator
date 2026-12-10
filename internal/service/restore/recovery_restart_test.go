@@ -105,6 +105,53 @@ func restartManager(f *restoreRecoveryFixture, bao *restartClient) *Manager {
 	return m
 }
 
+func TestResumeUsesActiveVoterForOperatorAccess(t *testing.T) {
+	for _, election := range []bool{false, true} {
+		t.Run(fmt.Sprintf("electionDuringCheck=%t", election), func(t *testing.T) {
+			f, bao, pods := restartFixture(t)
+			peers := bao.membership.Config.Servers
+			peers[0].Leader = false
+			peers[1].Leader = true
+			m := restartManager(f, bao)
+			var connected []string
+			m.recoveryClientFor = func(_ context.Context, _ *api.OpenBaoCluster, pod string) (RecoveryClient, error) {
+				connected = append(connected, pod)
+				for i := range peers {
+					if peers[i].NodeID == pod && peers[i].Leader {
+						if election && len(connected) == 1 {
+							peers[1].Leader = false
+							peers[2].Leader = true
+						}
+						return bao, nil
+					}
+				}
+				return nil, errors.New("restored operator role is unavailable on the standby")
+			}
+
+			result, err := m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
+			require.Equal(t, []string{pods[1].Name}, connected)
+			require.NoError(t, err)
+			if election {
+				require.Equal(t, restoreRequeueJobCheck, result.RequeueAfter)
+				request := f.restore(t)
+				require.Nil(t, request.Status.Restart)
+				condition := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+				require.NotNil(t, condition)
+				require.Equal(t, metav1.ConditionFalse, condition.Status)
+				require.Equal(t, ReasonRecoveryHealthUnavailable, condition.Reason)
+				require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+				f.requireLockHeld(t)
+				_, err = m.Reconcile(t.Context(), logr.Discard(), request)
+				require.NoError(t, err)
+				require.Equal(t, []string{pods[1].Name, pods[2].Name}, connected)
+			}
+			require.NotNil(t, f.restore(t).Status.Restart)
+			require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			f.requireLockHeld(t)
+		})
+	}
+}
+
 func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 	for _, lostAt := range []string{"intent", "delete", "completion", "release", "disposition"} {
 		t.Run(lostAt, func(t *testing.T) {
