@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/identity"
 	"github.com/kubebao/openbao-operator/internal/service/provisioner"
@@ -96,9 +97,9 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	require.Eventually(t, func() bool {
 		return patchLabel(firstClient, first, "openbao-active") == nil
 	}, 5*time.Second, 50*time.Millisecond, "a Pod-bound token must support registration on its Pod")
-	requirePVCSyncDenied(t, patchLabel(firstClient, first, "example.com/other"))
-	requirePVCSyncDenied(t, patchLabel(firstClient, second, "openbao-active"))
-	requirePVCSyncDenied(t, patchLabel(credential(nil), first, "openbao-active"))
+	require.ErrorContains(t, patchLabel(firstClient, first, "example.com/other"), "denied request:")
+	require.ErrorContains(t, patchLabel(firstClient, second, "openbao-active"), "denied request:")
+	require.ErrorContains(t, patchLabel(credential(nil), first, "openbao-active"), "denied request:")
 
 	require.NoError(t, controller.Delete(ctx, second, client.GracePeriodSeconds(0)))
 	replacement := newPod(second.Name)
@@ -110,8 +111,8 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	unrelated := newPod(second.Name)
 	unrelated.OwnerReferences, unrelated.Labels = nil, nil
 	require.NoError(t, controller.Create(ctx, unrelated))
-	requirePVCSyncDenied(t, patchLabel(firstClient, unrelated, "openbao-active"))
-	requirePVCSyncDenied(t, patchLabel(credential(unrelated), unrelated, "openbao-active"))
+	require.ErrorContains(t, patchLabel(firstClient, unrelated, "openbao-active"), "only change service registration labels")
+	require.ErrorContains(t, patchLabel(credential(unrelated), unrelated, "openbao-active"), "only change service registration labels")
 }
 
 func TestVAP_WorkloadPodRegistrationLeavesOtherServiceAccountsUnchanged(t *testing.T) {
@@ -157,17 +158,20 @@ func TestVAP_WorkloadPodRegistrationLeavesOtherServiceAccountsUnchanged(t *testi
 		return c.Create(ctx, review) == nil && review.Status.Allowed
 	}, 5*time.Second, 50*time.Millisecond, "wait for the OpenBaoCluster wildcard grant")
 
-	// Run an update the same caller cannot make once the policy is active.
-	managed := newMetadataSyncPod(namespace, "managed-0")
-	managed.Spec.ServiceAccountName = name
-	require.NoError(t, newControllerClient(t).Create(ctx, managed))
-	managed.Labels["example.com/status"] = "ready"
-	require.EventuallyWithT(t, func(capture *assert.CollectT) {
-		err := c.Update(ctx, managed.DeepCopy(), client.DryRunAll)
-		require.ErrorContains(capture, err, "denied request: Direct modification of OpenBao-managed resources is prohibited")
-	}, 5*time.Second, 50*time.Millisecond, "wait for the managed resource policy to deny the control update")
-
+	// Verify the registration policy is active by temporarily enrolling this test account.
+	enrolled := role.DeepCopy()
+	enrolled.Rules = append(enrolled.Rules, rbacv1.PolicyRule{
+		APIGroups: []string{constants.PodRegistrationAPIGroup}, Resources: []string{constants.PodRegistrationResource},
+		Verbs: []string{constants.VerbRegisterPod}, ResourceNames: []string{name},
+	})
+	require.NoError(t, k8sClient.Update(ctx, enrolled))
 	pod.Labels = map[string]string{"example.com/status": "ready"}
+	require.EventuallyWithT(t, func(capture *assert.CollectT) {
+		require.ErrorContains(capture, c.Update(ctx, pod.DeepCopy(), client.DryRunAll), "only change service registration labels")
+	}, 5*time.Second, 50*time.Millisecond, "wait for the registration policy to deny the control update")
+
+	role.ResourceVersion = enrolled.ResourceVersion
+	require.NoError(t, k8sClient.Update(ctx, role))
 	require.Eventually(t, func() bool {
 		return c.Update(ctx, pod.DeepCopy(), client.DryRunAll) == nil
 	}, 5*time.Second, 50*time.Millisecond, "the OpenBaoCluster admin Role must not enroll a ServiceAccount")

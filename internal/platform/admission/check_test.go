@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"testing"
 
@@ -19,78 +18,33 @@ const policyFingerprintAnnotation = "openbao.org/admission-policy-fingerprint"
 func TestDefaultDependencies(t *testing.T) {
 	t.Parallel()
 
-	expected := []Dependency{
-		{
-			Name:        dependencyOpenBaoValidateOpenBaoCluster,
-			PolicyName:  dependencyOpenBaoValidateOpenBaoCluster,
-			BindingName: dependencyBindingValidateOpenBaoCluster,
-		},
-		{
-			Name:        dependencyOpenBaoValidateOpenBaoTenant,
-			PolicyName:  dependencyOpenBaoValidateOpenBaoTenant,
-			BindingName: dependencyBindingValidateOpenBaoTenant,
-		},
-		{
-			Name:        dependencyOpenBaoValidateOpenBaoRestore,
-			PolicyName:  dependencyOpenBaoValidateOpenBaoRestore,
-			BindingName: dependencyBindingValidateOpenBaoRestore,
-		},
-		{Name: dependencyProtectRestoreExecution, PolicyName: dependencyProtectRestoreExecution, BindingName: dependencyProtectRestoreExecutionBinding},
-		{
-			Name:        dependencyOpenBaoLockControllerStatefulSetMutations,
-			PolicyName:  dependencyOpenBaoLockControllerStatefulSetMutations,
-			BindingName: dependencyBindingLockControllerStatefulSetMutations,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictProvisionerRBAC,
-			PolicyName:  dependencyOpenBaoRestrictProvisionerRBAC,
-			BindingName: dependencyBindingRestrictProvisionerRBAC,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictProvisionerNamespace,
-			PolicyName:  dependencyOpenBaoRestrictProvisionerNamespace,
-			BindingName: dependencyBindingRestrictProvisionerNamespace,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictProvisionerTenantGuardrail,
-			PolicyName:  dependencyOpenBaoRestrictProvisionerTenantGuardrail,
-			BindingName: dependencyBindingRestrictProvisionerTenantGuardrail,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictControllerRBAC,
-			PolicyName:  dependencyOpenBaoRestrictControllerRBAC,
-			BindingName: dependencyBindingRestrictControllerRBAC,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictControllerServiceAccounts,
-			PolicyName:  dependencyOpenBaoRestrictControllerServiceAccounts,
-			BindingName: dependencyBindingRestrictControllerServiceAccounts,
-		},
-		{
-			Name:        dependencyOpenBaoRestrictControllerSecretWrites,
-			PolicyName:  dependencyOpenBaoRestrictControllerSecretWrites,
-			BindingName: dependencyBindingRestrictControllerSecretWrites,
-		},
-		{
-			Name:        dependencyOpenBaoLockManagedResourceMutations,
-			PolicyName:  dependencyOpenBaoLockManagedResourceMutations,
-			BindingName: dependencyBindingLockManagedResourceMutations,
-		},
-		{
-			Name:        dependencyOpenBaoLockManagedStatefulSetScale,
-			PolicyName:  dependencyOpenBaoLockManagedStatefulSetScale,
-			BindingName: dependencyBindingLockManagedStatefulSetScale,
-		},
-		{
-			Name:        dependencyOpenBaoEnforceManagedImageDigests,
-			PolicyName:  dependencyOpenBaoEnforceManagedImageDigests,
-			BindingName: dependencyBindingEnforceManagedImageDigests,
-		},
+	expected := []string{
+		dependencyOpenBaoValidateOpenBaoCluster,
+		dependencyOpenBaoValidateOpenBaoTenant,
+		dependencyOpenBaoValidateOpenBaoRestore,
+		dependencyProtectRestoreExecution,
+		dependencyOpenBaoLockControllerStatefulSetMutations,
+		dependencyOpenBaoRestrictProvisionerRBAC,
+		dependencyOpenBaoRestrictProvisionerNamespace,
+		dependencyOpenBaoRestrictProvisionerTenantGuardrail,
+		dependencyOpenBaoRestrictControllerRBAC,
+		dependencyOpenBaoRestrictControllerServiceAccounts,
+		dependencyOpenBaoRestrictControllerSecretWrites,
+		dependencyOpenBaoLockManagedResourceMutations,
+		dependencyRestrictWorkloadPodRegistration,
+		dependencyOpenBaoLockManagedStatefulSetScale,
+		dependencyOpenBaoEnforceManagedImageDigests,
 	}
 
 	got := DefaultDependencies()
-	if !reflect.DeepEqual(expected, got) {
-		t.Fatalf("DefaultDependencies() mismatch\nwant: %#v\ngot:  %#v", expected, got)
+	if len(got) != len(expected) {
+		t.Fatalf("DefaultDependencies() has %d entries, want %d", len(got), len(expected))
+	}
+	for i, name := range expected {
+		want := Dependency{Name: name, PolicyName: name, BindingName: name + "-binding"}
+		if got[i] != want {
+			t.Errorf("DefaultDependencies()[%d] = %#v, want %#v", i, got[i], want)
+		}
 	}
 
 	seen := map[string]struct{}{}

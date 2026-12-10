@@ -529,10 +529,6 @@
         {
           "expression": "!variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
           "message": "Direct modification of OpenBao-managed resources is prohibited; modify the parent OpenBaoCluster/OpenBaoTenant instead."
-        },
-        {
-          "expression": "!variables.is_registration_principal || variables.is_service_registration_label_update",
-          "message": "An OpenBao workload identity may only change service registration labels on its own managed Pod."
         }
       ],
       "failurePolicy": "Fail",
@@ -1039,10 +1035,6 @@
           {
             "expression": "!variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
             "message": "Direct modification of OpenBao-managed resources is prohibited; modify the parent OpenBaoCluster/OpenBaoTenant instead."
-          },
-          {
-            "expression": "!variables.is_registration_principal || variables.is_service_registration_label_update",
-            "message": "An OpenBao workload identity may only change service registration labels on its own managed Pod."
           }
         ],
         "failurePolicy": "Fail",
@@ -3059,6 +3051,144 @@
             }
           ]
         },
+        "validationActions": [
+          "Deny"
+        ]
+      }
+    }
+  },
+  "openbao-restrict-workload-pod-registration": {
+    "policy": {
+      "matchConstraints": {
+        "resourceRules": [
+          {
+            "operations": [
+              "UPDATE"
+            ],
+            "apiGroups": [
+              ""
+            ],
+            "apiVersions": [
+              "v1"
+            ],
+            "resources": [
+              "pods"
+            ]
+          }
+        ]
+      },
+      "validations": [
+        {
+          "expression": "!variables.is_registration_principal || (\n  oldObject != null \u0026\u0026 object != null \u0026\u0026\n  variables.pod_cluster_name != \"\" \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  oldObject.spec.serviceAccountName == variables.workload_principal_name \u0026\u0026\n  has(request.userInfo.extra) \u0026\u0026 \"authentication.kubernetes.io/pod-uid\" in request.userInfo.extra \u0026\u0026\n  request.userInfo.extra[\"authentication.kubernetes.io/pod-uid\"] == [oldObject.metadata.uid] \u0026\u0026\n  has(oldObject.metadata.ownerReferences) \u0026\u0026 oldObject.metadata.ownerReferences.exists(ref,\n    ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n    has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026\n    (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + \"-\")) \u0026\u0026\n    oldObject.metadata.name.startsWith(ref.name + \"-\")) \u0026\u0026\n  object.spec == oldObject.spec \u0026\u0026\n  (has(object.metadata.annotations) == has(oldObject.metadata.annotations) \u0026\u0026\n    (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) \u0026\u0026\n  object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026\n  (has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) \u0026\u0026\n    (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)) \u0026\u0026\n  has(object.metadata.labels) \u0026\u0026\n  object.metadata.labels.all(k, v, k in variables.registration_labels ||\n    (k in oldObject.metadata.labels \u0026\u0026 oldObject.metadata.labels[k] == v)) \u0026\u0026\n  oldObject.metadata.labels.all(k, v, k in variables.registration_labels ||\n    (k in object.metadata.labels \u0026\u0026 object.metadata.labels[k] == v))\n)",
+          "message": "An OpenBao workload identity may only change service registration labels on its own managed Pod."
+        }
+      ],
+      "failurePolicy": "Fail",
+      "variables": [
+        {
+          "name": "operator_namespace",
+          "expression": "'openbao-operator-system'"
+        },
+        {
+          "name": "controller_serviceaccount_name",
+          "expression": "'openbao-operator-controller'"
+        },
+        {
+          "name": "provisioner_serviceaccount_name",
+          "expression": "'openbao-operator-provisioner'"
+        },
+        {
+          "name": "serviceaccount_prefix",
+          "expression": "\"system:serviceaccount:\" + request.namespace + \":\""
+        },
+        {
+          "name": "workload_principal_name",
+          "expression": "request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?\n  request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : \"\""
+        },
+        {
+          "name": "is_registration_principal",
+          "expression": "variables.workload_principal_name != \"\" \u0026\u0026 request.userInfo.username !=\n  \"system:serviceaccount:\" + variables.operator_namespace + \":\" + variables.controller_serviceaccount_name \u0026\u0026\nrequest.userInfo.username !=\n  \"system:serviceaccount:\" + variables.operator_namespace + \":\" + variables.provisioner_serviceaccount_name \u0026\u0026\nauthorizer.group(\"admission.kubebao.org\").resource(\"podregistrations\").namespace(request.namespace).\n  name(variables.workload_principal_name).check(\"register-pod\").allowed() \u0026\u0026\n!authorizer.group(\"rbac.authorization.k8s.io\").resource(\"roles\").namespace(request.namespace).\n  check(\"escalate\").allowed()"
+        },
+        {
+          "name": "pod_cluster_name",
+          "expression": "oldObject != null \u0026\u0026 has(oldObject.metadata.labels) \u0026\u0026 \"openbao.org/cluster\" in oldObject.metadata.labels ?\n  oldObject.metadata.labels[\"openbao.org/cluster\"] : \"\""
+        },
+        {
+          "name": "registration_labels",
+          "expression": "[\"openbao-active\", \"openbao-initialized\", \"openbao-sealed\", \"openbao-perf-standby\", \"openbao-version\"]"
+        }
+      ]
+    },
+    "binding": {
+      "policyName": "openbao-restrict-workload-pod-registration",
+      "validationActions": [
+        "Deny"
+      ]
+    },
+    "kustomize": {
+      "policy": {
+        "matchConstraints": {
+          "resourceRules": [
+            {
+              "operations": [
+                "UPDATE"
+              ],
+              "apiGroups": [
+                ""
+              ],
+              "apiVersions": [
+                "v1"
+              ],
+              "resources": [
+                "pods"
+              ]
+            }
+          ]
+        },
+        "validations": [
+          {
+            "expression": "!variables.is_registration_principal || (\n\n  oldObject != null \u0026\u0026 object != null \u0026\u0026\n  variables.pod_cluster_name != \"\" \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  oldObject.spec.serviceAccountName == variables.workload_principal_name \u0026\u0026\n  has(request.userInfo.extra) \u0026\u0026 \"authentication.kubernetes.io/pod-uid\" in request.userInfo.extra \u0026\u0026\n  request.userInfo.extra[\"authentication.kubernetes.io/pod-uid\"] == [oldObject.metadata.uid] \u0026\u0026\n  has(oldObject.metadata.ownerReferences) \u0026\u0026 oldObject.metadata.ownerReferences.exists(ref,\n    ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n    has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026\n    (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + \"-\")) \u0026\u0026\n    oldObject.metadata.name.startsWith(ref.name + \"-\")) \u0026\u0026\n  object.spec == oldObject.spec \u0026\u0026\n  (has(object.metadata.annotations) == has(oldObject.metadata.annotations) \u0026\u0026\n    (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) \u0026\u0026\n  object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026\n  (has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) \u0026\u0026\n    (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)) \u0026\u0026\n  has(object.metadata.labels) \u0026\u0026\n  object.metadata.labels.all(k, v, k in variables.registration_labels ||\n    (k in oldObject.metadata.labels \u0026\u0026 oldObject.metadata.labels[k] == v)) \u0026\u0026\n  oldObject.metadata.labels.all(k, v, k in variables.registration_labels ||\n    (k in object.metadata.labels \u0026\u0026 object.metadata.labels[k] == v))\n)",
+            "message": "An OpenBao workload identity may only change service registration labels on its own managed Pod."
+          }
+        ],
+        "failurePolicy": "Fail",
+        "variables": [
+          {
+            "name": "operator_namespace",
+            "expression": "'openbao-operator-system'"
+          },
+          {
+            "name": "controller_serviceaccount_name",
+            "expression": "'openbao-operator-controller'"
+          },
+          {
+            "name": "provisioner_serviceaccount_name",
+            "expression": "'openbao-operator-provisioner'"
+          },
+          {
+            "name": "serviceaccount_prefix",
+            "expression": "\"system:serviceaccount:\" + request.namespace + \":\""
+          },
+          {
+            "name": "workload_principal_name",
+            "expression": "request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?\n\n  request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : \"\""
+          },
+          {
+            "name": "is_registration_principal",
+            "expression": "variables.workload_principal_name != \"\" \u0026\u0026 request.userInfo.username !=\n\n  \"system:serviceaccount:\" + variables.operator_namespace + \":\" + variables.controller_serviceaccount_name \u0026\u0026\nrequest.userInfo.username !=\n\n  \"system:serviceaccount:\" + variables.operator_namespace + \":\" + variables.provisioner_serviceaccount_name \u0026\u0026\nauthorizer.group(\"admission.kubebao.org\").resource(\"podregistrations\").namespace(request.namespace).\n\n  name(variables.workload_principal_name).check(\"register-pod\").allowed() \u0026\u0026\n!authorizer.group(\"rbac.authorization.k8s.io\").resource(\"roles\").namespace(request.namespace).\n\n  check(\"escalate\").allowed()"
+          },
+          {
+            "name": "pod_cluster_name",
+            "expression": "oldObject != null \u0026\u0026 has(oldObject.metadata.labels) \u0026\u0026 \"openbao.org/cluster\" in oldObject.metadata.labels ?\n\n  oldObject.metadata.labels[\"openbao.org/cluster\"] : \"\""
+          },
+          {
+            "name": "registration_labels",
+            "expression": "[\"openbao-active\", \"openbao-initialized\", \"openbao-sealed\", \"openbao-perf-standby\", \"openbao-version\"]"
+          }
+        ]
+      },
+      "binding": {
+        "policyName": "openbao-restrict-workload-pod-registration",
         "validationActions": [
           "Deny"
         ]

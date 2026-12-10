@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-managed-resource-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:9214157737327ae7e5c8c38808054bba1b259181b3a425ee83738b53e00f1a07
+    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -740,6 +740,3 @@ spec:
         variables.is_kube_system_job_finalizer_update ||
         variables.maintenance_authorized
       message: Direct modification of OpenBao-managed resources is prohibited; modify the parent OpenBaoCluster/OpenBaoTenant instead.
-    - expression: >-
-        !variables.is_registration_principal || variables.is_service_registration_label_update
-      message: An OpenBao workload identity may only change service registration labels on its own managed Pod.

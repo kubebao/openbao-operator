@@ -38,10 +38,10 @@ The required set covers these boundaries:
 
 - `OpenBaoCluster`, `OpenBaoRestore`, and `OpenBaoTenant` validation;
 - safe controller and provisioner RBAC, ServiceAccount, Secret, and namespace mutations;
-- StatefulSet and other managed-resource mutation locks; and
+- StatefulSet and other managed-resource mutation locks, including a separate workload Pod registration policy; and
 - digest enforcement for Hardened operator-managed StatefulSets and Jobs.
 
-Startup and periodic runtime checks compare all 13 required policies and their bindings with specifications embedded
+Startup and periodic runtime checks compare the required policies and their bindings with specifications embedded
 in the operator binary. The comparison includes Common Expression Language (CEL) expressions, identity variables, match conditions, resource rules,
 namespace and object selectors, parameter references, and validation actions. Policy annotations do not establish
 integrity. Repository tests keep the dependency inventory aligned with `config/policy`; do not install a hand-selected
