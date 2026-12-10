@@ -507,6 +507,36 @@
           "description": "Enable ValidatingAdmissionPolicies for resource protection. Setting this to false is treated as UNSAFE MODE (operator runs without admission guardrails).",
           "default": true
         },
+        "storageProvisioners": {
+          "type": "object",
+          "description": "Explicit CSI provisioner ServiceAccounts for constrained PVC updates",
+          "additionalProperties": false,
+          "required": ["allowedServiceAccounts"],
+          "properties": {
+            "allowedServiceAccounts": {
+              "type": "array",
+              "default": [],
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["namespace", "name"],
+                "properties": {
+                  "namespace": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                  }
+                }
+              }
+            }
+          }
+        },
         "pvcBindingSync": {
           "type": "object",
           "description": "Platform-managed allowance for constrained PVC binding synchronization",

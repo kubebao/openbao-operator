@@ -111,8 +111,10 @@ func readClusterPolicySpec(t *testing.T, path string) admissionv1.ValidatingAdmi
 	// Resolve the identity helper before parsing the unrendered policy YAML.
 	spec = strings.ReplaceAll(spec,
 		`{{ include "openbao-operator.controllerServiceAccountName" . }}`, "openbao-operator-controller")
-	// Caller-map Helm helpers are unrelated to the CEL rules evaluated here.
-	// Substitute an empty map so the unrendered template remains valid YAML.
+	// Caller Helm helpers are unrelated to the CEL rules evaluated here.
+	// Substitute their defaults so the unrendered template remains valid YAML.
+	spec = strings.ReplaceAll(spec,
+		`{{ include "openbao-operator.storageProvisionerServiceAccounts" . | quote }}`, `'[]'`)
 	for _, helper := range []string{"pvcBindingSyncCallers", "podMetadataSyncCallers"} {
 		spec = strings.ReplaceAll(spec, `{{ include "openbao-operator.`+helper+`" . | quote }}`, `'{}'`)
 	}

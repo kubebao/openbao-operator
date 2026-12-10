@@ -35,6 +35,10 @@ Take and verify a current backup for every managed production cluster. An operat
 
 ## Upgrade a Helm installation
 
+If the target release requires explicit CSI provisioner trust,
+[configure the affected ServiceAccounts](../../security/admission/#trust-csi-provisioner-serviceaccounts)
+in your Helm values before upgrading.
+
 1. Replace `X.Y.Z` with the exact target release.
 2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD is too large for the client-side
    `last-applied-configuration` annotation.
@@ -50,13 +54,16 @@ Take and verify a current backup for every managed production cluster. An operat
 
    Confirm that all three CRDs apply successfully before upgrading the chart.
 
-3. Upgrade the chart.
+3. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each values file you
+   use for this installation, including the CSI provisioner allowlist when required. Omit `--values` if you
+   use the chart defaults.
 
    ```bash
    helm upgrade openbao-operator \
      oci://ghcr.io/kubebao/charts/openbao-operator \
      --version X.Y.Z \
-     --namespace openbao-operator-system
+     --namespace openbao-operator-system \
+     --values operator-values.yaml
    ```
 
 Helm does not upgrade CRDs stored in a chart's `crds/` directory. Applying the release bundle first prevents the new

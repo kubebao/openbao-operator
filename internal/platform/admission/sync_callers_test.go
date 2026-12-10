@@ -11,6 +11,10 @@ func TestSyncCallerSettingsRejectInvalidConfiguration(t *testing.T) {
 	for _, tt := range []struct {
 		name, key, value string
 	}{
+		{"storage provisioner null", storageProvisionerServiceAccountsEnv, `null`},
+		{"storage provisioner CEL", storageProvisionerServiceAccountsEnv, `true`},
+		{"storage provisioner wildcard", storageProvisionerServiceAccountsEnv, `["system:serviceaccount:storage-system:*"]`},
+		{"storage provisioner malformed username", storageProvisionerServiceAccountsEnv, `["system:serviceaccount:storage-system:driver:other"]`},
 		{"pvc CEL", pvcBindingSyncCallersEnv, `true`},
 		{"pvc null", pvcBindingSyncCallersEnv, `null`},
 		{"pvc list", pvcBindingSyncCallersEnv, `[]`},
@@ -33,6 +37,7 @@ func TestSyncCallerSettingsRejectInvalidConfiguration(t *testing.T) {
 		{"pod k8s annotation", podMetadataSyncCallersEnv, `{"syncer":{"tenant":["k8s.io/key"]}}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(storageProvisionerServiceAccountsEnv, "")
 			t.Setenv(pvcBindingSyncCallersEnv, "")
 			t.Setenv(podMetadataSyncCallersEnv, "")
 			t.Setenv(tt.key, tt.value)
@@ -43,6 +48,7 @@ func TestSyncCallerSettingsRejectInvalidConfiguration(t *testing.T) {
 }
 
 func TestSyncCallerContractsRequireTrustedScope(t *testing.T) {
+	t.Setenv(storageProvisionerServiceAccountsEnv, `["system:serviceaccount:storage-system:driver-z","system:serviceaccount:storage-system:driver-a"]`)
 	t.Setenv(pvcBindingSyncCallersEnv, `{"syncer":["tenant-a"]}`)
 	t.Setenv(podMetadataSyncCallersEnv, `{"syncer":{"tenant-a":["example.com/host-id"],"tenant-b":["example.com/zone"]}}`)
 	var dep Dependency
@@ -56,6 +62,9 @@ func TestSyncCallerContractsRequireTrustedScope(t *testing.T) {
 		name, variable, expression string
 		allowed                    bool
 	}{
+		{"storage provisioners match trusted identities regardless of order", storageProvisionerServiceAccountsVariable, `[ "system:serviceaccount:storage-system:driver-a", "system:serviceaccount:storage-system:driver-z" ]`, true},
+		{"storage provisioner from another namespace", storageProvisionerServiceAccountsVariable, `["system:serviceaccount:other:driver-z","system:serviceaccount:storage-system:driver-a"]`, false},
+		{"missing storage provisioner allowances", storageProvisionerServiceAccountsVariable, `[]`, false},
 		{"PVC trusted", pvcSyncVariable, ` { "syncer" : [ "tenant-a" ] } `, true},
 		{"Pod trusted", podSyncVariable, ` {"syncer": {"tenant-b":["example.com/zone"], "tenant-a":["example.com/host-id"]}}`, true},
 		{"PVC extra caller", pvcSyncVariable, `{"syncer":["tenant-a"],"unapproved":["tenant-a"]}`, false},

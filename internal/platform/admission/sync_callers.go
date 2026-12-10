@@ -3,6 +3,7 @@ package admission
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -10,15 +11,19 @@ import (
 )
 
 const (
-	pvcBindingSyncCallersEnv  = "OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS"
-	podMetadataSyncCallersEnv = "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS"
-	pvcSyncVariable           = "pvc_binding_sync_callers"
-	podSyncVariable           = "pod_metadata_sync_callers"
+	pvcBindingSyncCallersEnv                  = "OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS"
+	podMetadataSyncCallersEnv                 = "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS"
+	pvcSyncVariable                           = "pvc_binding_sync_callers"
+	podSyncVariable                           = "pod_metadata_sync_callers"
+	storageProvisionerServiceAccountsEnv      = "OPENBAO_ADMISSION_STORAGE_PROVISIONER_SERVICE_ACCOUNTS"
+	storageProvisionerServiceAccountsVariable = "storage_provisioner_serviceaccounts"
 )
 
-func substituteSyncCallers(spec *admissionv1.ValidatingAdmissionPolicySpec, settings installation) {
+func substituteManagedResourceCallers(spec *admissionv1.ValidatingAdmissionPolicySpec, settings installation) {
 	for i := range spec.Variables {
 		switch spec.Variables[i].Name {
+		case storageProvisionerServiceAccountsVariable:
+			spec.Variables[i].Expression = firstNonempty(settings.storageProvisionerServiceAccounts, "[]")
 		case pvcSyncVariable:
 			spec.Variables[i].Expression = settings.pvcSyncCallers
 		case podSyncVariable:
@@ -27,13 +32,15 @@ func substituteSyncCallers(spec *admissionv1.ValidatingAdmissionPolicySpec, sett
 	}
 }
 
-// Canonicalize only the two supported JSON parameters. Installed values still
+// Canonicalize only the supported caller JSON parameters. Installed values still
 // must equal the trusted settings; no other CEL expression is normalized.
-func canonicalizeSyncCallers(spec *admissionv1.ValidatingAdmissionPolicySpec) error {
+func canonicalizeManagedResourceCallers(spec *admissionv1.ValidatingAdmissionPolicySpec) error {
 	for i := range spec.Variables {
 		variable := &spec.Variables[i]
 		var err error
 		switch variable.Name {
+		case storageProvisionerServiceAccountsVariable:
+			variable.Expression, err = canonicalStorageProvisionerServiceAccounts(variable.Expression)
 		case pvcSyncVariable:
 			variable.Expression, err = canonicalPVCBindingSyncCallers(variable.Expression)
 		case podSyncVariable:
@@ -44,6 +51,30 @@ func canonicalizeSyncCallers(spec *admissionv1.ValidatingAdmissionPolicySpec) er
 		}
 	}
 	return nil
+}
+
+func canonicalStorageProvisionerServiceAccounts(value string) (string, error) {
+	var accounts []string
+	if err := json.Unmarshal([]byte(value), &accounts); err != nil {
+		return "", fmt.Errorf("decode storage provisioner ServiceAccounts: %w", err)
+	}
+	if accounts == nil {
+		return "", fmt.Errorf("storage provisioner ServiceAccounts must be a JSON array")
+	}
+	for _, username := range accounts {
+		identity, isServiceAccount := strings.CutPrefix(username, "system:serviceaccount:")
+		namespace, name, separated := strings.Cut(identity, ":")
+		if !isServiceAccount || !separated || len(validation.IsDNS1123Label(namespace)) != 0 ||
+			len(validation.IsDNS1123Subdomain(name)) != 0 {
+			return "", fmt.Errorf("storage provisioner ServiceAccounts require exact Kubernetes ServiceAccount usernames")
+		}
+	}
+	slices.Sort(accounts)
+	data, err := json.Marshal(slices.Compact(accounts))
+	if err != nil {
+		return "", fmt.Errorf("encode storage provisioner ServiceAccounts: %w", err)
+	}
+	return string(data), nil
 }
 
 func canonicalPVCBindingSyncCallers(value string) (string, error) {

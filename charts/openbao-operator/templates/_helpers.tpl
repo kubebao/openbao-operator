@@ -151,6 +151,16 @@ The release namespace is always included. Users may extend the deny set via:
 {{- join " ||\n" $clauses -}}
 {{- end -}}
 
+{{/* Use the same exact ServiceAccount identities in the policy and startup contract. */}}
+{{- define "openbao-operator.storageProvisionerServiceAccounts" -}}
+{{- $accounts := list -}}
+{{- $provisioners := .Values.admissionPolicies.storageProvisioners | default dict -}}
+{{- range $provisioners.allowedServiceAccounts -}}
+{{- $accounts = append $accounts (printf "system:serviceaccount:%s:%s" .namespace .name) -}}
+{{- end -}}
+{{- toJson ($accounts | sortAlpha) -}}
+{{- end -}}
+
 {{/* Exact virtual-API usernames mapped to their approved PVC namespaces. */}}
 {{- define "openbao-operator.pvcBindingSyncCallers" -}}
 {{- $callers := dict -}}

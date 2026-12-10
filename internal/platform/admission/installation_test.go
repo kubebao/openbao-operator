@@ -33,6 +33,7 @@ func installerTool(t *testing.T, name string) string {
 }
 
 func TestHelmInstallationsMatchReleaseContracts(t *testing.T) {
+	storageAccounts := `admissionPolicies.storageProvisioners.allowedServiceAccounts=[{"namespace":"storage-system","name":"driver-z"},{"namespace":"storage-system","name":"driver-a"}]`
 	pvcCallers := `admissionPolicies.pvcBindingSync.allowedCallers=[{"username":"syncer","namespaces":["tenant-a","tenant-b"]}]`
 	podCallers := `admissionPolicies.podMetadataSync.allowedCallers=[{"username":"syncer","namespaces":["tenant-a"],"annotationKeys":["example.com/host-id"]},{"username":"syncer","namespaces":["tenant-b"],"annotationKeys":["example.com/zone"]}]`
 	for _, tt := range []struct {
@@ -46,6 +47,7 @@ func TestHelmInstallationsMatchReleaseContracts(t *testing.T) {
 		{name: "pvc-sync", args: []string{"--set-json", pvcCallers}},
 		{name: "pod-sync", args: []string{"--set-json", podCallers}},
 		{name: "both-sync", args: []string{"--set-json", pvcCallers, "--set-json", podCallers}},
+		{name: "storage-provisioners", args: []string{"--set-json", storageAccounts}},
 		{name: "literal-usernames", args: []string{"--set-json",
 			`admissionPolicies.pvcBindingSync.allowedCallers=[{"username":"syncer$(POD_NAMESPACE)","namespaces":["tenant-a"]}]`,
 		}},
@@ -60,6 +62,22 @@ func TestHelmInstallationsMatchReleaseContracts(t *testing.T) {
 			rendered, err := exec.Command(installerTool(t, "helm"), args...).CombinedOutput()
 			require.NoError(t, err, "%s", rendered)
 			checkRenderedInstallation(t, rendered)
+		})
+	}
+}
+
+func TestHelmRejectsInvalidStorageProvisionerServiceAccounts(t *testing.T) {
+	for _, accounts := range []string{
+		`[{"namespace":"*","name":"driver"}]`,
+		`[{"namespace":"storage-system","name":"driver*"}]`,
+		`[{"namespace":"storage-system","name":"driver","group":"system:masters"}]`,
+	} {
+		t.Run(accounts, func(t *testing.T) {
+			out, err := exec.Command(installerTool(t, "helm"), "template", "sample",
+				filepath.Join("..", "..", "..", "charts", "openbao-operator"), "--set-json",
+				"admissionPolicies.storageProvisioners.allowedServiceAccounts="+accounts).CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "allowedServiceAccounts")
 		})
 	}
 }
@@ -116,6 +134,7 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 				"POD_NAMESPACE", "OPERATOR_NAMESPACE", "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME",
 				"OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE",
 				"OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS", "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS",
+				storageProvisionerServiceAccountsEnv,
 			} {
 				t.Setenv(key, "")
 			}
@@ -123,7 +142,8 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
 				switch env.Name {
 				case "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME", "OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE",
-					"OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS", "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS":
+					"OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS", "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS",
+					storageProvisionerServiceAccountsEnv:
 					value := env.Value
 					if env.ValueFrom != nil {
 						ref := env.ValueFrom.ConfigMapKeyRef
