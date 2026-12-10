@@ -58,8 +58,15 @@ kubectl -n <namespace> get secret <name>-unseal-key -o json | \
   jq '{name: .metadata.name, immutable: .immutable, keys: (.data | keys)}'
 {{< /command >}}
 
-If the Secret is missing, pause the cluster and restore the original Secret with the ownership metadata required by
-the target `OpenBaoCluster`. If that material is lost, a Raft snapshot alone does not recreate the missing seal key.
+If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
+ownership, leave the original key in place while you verify its origin. Recovery in the same `OpenBaoCluster` requires
+the original key bytes, an exact controller reference to that cluster, and a matching `openbao.org/owner-uid`
+annotation. Use a platform recovery process authorized to restore the reserved metadata. The `maintenance` verb and
+Secret write permission do not authorize changing that annotation when admission is enabled. See
+[Generated Secret ownership](../../security/secrets/#know-the-generated-secrets).
+
+If no authorized in-place path exists, [restore the snapshot into a new cluster](../restore/) with the original
+unseal material. If the key is lost, a Raft snapshot alone does not recreate it.
 
 ## Verify recovery
 

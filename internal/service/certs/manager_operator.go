@@ -38,7 +38,7 @@ func (m *Manager) reconcileOperatorManagedTLS(ctx context.Context, logger logr.L
 	}
 	if !found {
 		logger.Info("Server TLS Secret not found; generating new server certificate", "secret", serverSecretName)
-		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecretName, now, additionalDNSNames, "issue server certificate"); err != nil {
+		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, nil, now, additionalDNSNames, "issue server certificate"); err != nil {
 			return recon.Result{}, err
 		}
 
@@ -51,7 +51,7 @@ func (m *Manager) reconcileOperatorManagedTLS(ctx context.Context, logger logr.L
 		return recon.Result{}, err
 	}
 
-	return m.reconcileExistingOperatorManagedServerSecret(ctx, logger, cluster, metrics, ca, serverSecret, serverSecretName, now, additionalDNSNames)
+	return m.reconcileExistingOperatorManagedServerSecret(ctx, logger, cluster, metrics, ca, serverSecret, now, additionalDNSNames)
 }
 
 func (m *Manager) loadOrCreateCA(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, now time.Time) (caMaterial, error) {
@@ -70,7 +70,7 @@ func (m *Manager) loadOrCreateCA(ctx context.Context, logger logr.Logger, cluste
 		}
 
 		caSecret = buildCASecret(cluster, caSecretName, caCertPEM, caKeyPEM)
-		if err := m.applyOwnedSecret(ctx, cluster, caSecret, "CA Secret"); err != nil {
+		if err := m.writeOwnedSecret(ctx, cluster, caSecret, nil, "CA Secret"); err != nil {
 			return caMaterial{}, err
 		}
 	} else {
@@ -98,14 +98,13 @@ func (m *Manager) reconcileExistingOperatorManagedServerSecret(
 	metrics *tlsMetrics,
 	ca caMaterial,
 	serverSecret *corev1.Secret,
-	serverSecretName string,
 	now time.Time,
 	additionalDNSNames []string,
 ) (recon.Result, error) {
 	serverCert, certErr := parseServerCertificateFromSecret(serverSecret)
 	if certErr != nil {
-		logger.Info("Existing server certificate could not be parsed; reissuing", "secret", serverSecretName)
-		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecretName, now, additionalDNSNames, "reissue server certificate"); err != nil {
+		logger.Info("Existing server certificate could not be parsed; reissuing", "secret", serverSecret.Name)
+		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecret, now, additionalDNSNames, "reissue server certificate"); err != nil {
 			return recon.Result{}, err
 		}
 
@@ -120,8 +119,8 @@ func (m *Manager) reconcileExistingOperatorManagedServerSecret(
 		return recon.Result{}, fmt.Errorf("failed to compute expected server certificate SANs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, sansErr)
 	}
 	if !certSANsMatch(serverCert, expectedDNS, expectedIPs) {
-		logServerSANMismatch(logger, serverSecretName, serverCert, expectedIPs)
-		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecretName, now, additionalDNSNames, "reissue server certificate"); err != nil {
+		logServerSANMismatch(logger, serverSecret.Name, serverCert, expectedIPs)
+		if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecret, now, additionalDNSNames, "reissue server certificate"); err != nil {
 			return recon.Result{}, err
 		}
 		return recon.Result{}, nil
@@ -129,7 +128,7 @@ func (m *Manager) reconcileExistingOperatorManagedServerSecret(
 
 	rotate, rotateErr := shouldRotateServerCert(serverCert, now, cluster.Spec.TLS.RotationPeriod)
 	if rotateErr != nil {
-		return recon.Result{}, fmt.Errorf("failed to evaluate rotation for server certificate %s/%s: %w", cluster.Namespace, serverSecretName, rotateErr)
+		return recon.Result{}, fmt.Errorf("failed to evaluate rotation for server certificate %s/%s: %w", cluster.Namespace, serverSecret.Name, rotateErr)
 	}
 
 	if !rotate {
@@ -137,8 +136,8 @@ func (m *Manager) reconcileExistingOperatorManagedServerSecret(
 		return recon.Result{}, nil
 	}
 
-	logger.Info("Server certificate is within rotation window; reissuing", "secret", serverSecretName)
-	if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecretName, now, additionalDNSNames, "rotate server certificate"); err != nil {
+	logger.Info("Server certificate is within rotation window; reissuing", "secret", serverSecret.Name)
+	if err := m.issueAndApplyServerSecret(ctx, logger, cluster, ca, serverSecret, now, additionalDNSNames, "rotate server certificate"); err != nil {
 		return recon.Result{}, err
 	}
 
@@ -152,7 +151,7 @@ func (m *Manager) issueAndApplyServerSecret(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	ca caMaterial,
-	serverSecretName string,
+	observed *corev1.Secret,
 	now time.Time,
 	additionalDNSNames []string,
 	action string,
@@ -167,8 +166,8 @@ func (m *Manager) issueAndApplyServerSecret(
 		return fmt.Errorf("failed to %s for OpenBaoCluster %s/%s: %w", action, cluster.Namespace, cluster.Name, err)
 	}
 
-	serverSecret := buildServerSecret(cluster, serverSecretName, serverCertPEM, serverKeyPEM, ca.certPEM)
-	if err := m.applyOwnedSecret(ctx, cluster, serverSecret, "server TLS Secret"); err != nil {
+	serverSecret := buildServerSecret(cluster, serverSecretName(cluster), serverCertPEM, serverKeyPEM, ca.certPEM)
+	if err := m.writeOwnedSecret(ctx, cluster, serverSecret, observed, "server TLS Secret"); err != nil {
 		return err
 	}
 	if err := m.signalReloadIfNeeded(ctx, logger, cluster, serverCertPEM); err != nil {

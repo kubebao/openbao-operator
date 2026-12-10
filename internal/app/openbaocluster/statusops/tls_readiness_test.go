@@ -42,6 +42,20 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 	readFailure := errors.New("injected read failure")
 	serverWithoutCA := validServerSecret.DeepCopy()
 	delete(serverWithoutCA.Data, "ca.crt")
+	owner := newOpenBaoClusterStatusTestObject()
+	owner.UID = "cluster-uid"
+	ownerGVK := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
+	managedCA, managedServer := validCASecret.DeepCopy(), validServerSecret.DeepCopy()
+	for _, secret := range []*corev1.Secret{managedCA, managedServer} {
+		secret.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(owner, ownerGVK)}
+		secret.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(owner.UID)}
+	}
+	invalidCA, invalidServer := managedCA.DeepCopy(), managedServer.DeepCopy()
+	invalidCA.Data = map[string][]byte{"ca.crt": []byte("not a certificate")}
+	invalidServer.Data = map[string][]byte{"tls.crt": []byte("not a certificate")}
+	unprovenCA, unprovenServer := managedCA.DeepCopy(), managedServer.DeepCopy()
+	unprovenCA.Annotations = nil
+	unprovenServer.Annotations = nil
 
 	tests := []struct {
 		name       string
@@ -83,15 +97,23 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			wantReads: []types.NamespacedName{caKey},
 		},
 		{
-			name: "invalid ca secret",
-			objects: []client.Object{&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: caKey.Name, Namespace: caKey.Namespace},
-				Data:       map[string][]byte{"ca.crt": []byte("not a certificate")},
-			}},
+			name:    "invalid ca secret",
+			objects: []client.Object{invalidCA},
 			want: ConditionResult{
 				Status:  metav1.ConditionFalse,
 				Reason:  reasonTLSSecretInvalid,
 				Message: "CA TLS Secret is invalid: ca.crt is not valid PEM certificate data",
+			},
+			wantReads: []types.NamespacedName{caKey},
+		},
+		{
+			name:    "managed ca secret lacks owner uid proof",
+			objects: []client.Object{unprovenCA, managedServer.DeepCopy()},
+			want: ConditionResult{
+				Status: metav1.ConditionFalse,
+				Reason: reasonTLSSecretInvalid,
+				Message: "Operator-managed TLS Secret example-tls-ca requires a matching OpenBaoCluster controller " +
+					"reference and openbao.org/owner-uid annotation",
 			},
 			wantReads: []types.NamespacedName{caKey},
 		},
@@ -107,7 +129,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 		},
 		{
 			name:    "missing server secret",
-			objects: []client.Object{validCASecret.DeepCopy()},
+			objects: []client.Object{managedCA.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionFalse,
 				Reason:  reasonTLSSecretMissing,
@@ -116,14 +138,8 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			wantReads: []types.NamespacedName{caKey, serverKey},
 		},
 		{
-			name: "invalid server secret",
-			objects: []client.Object{
-				validCASecret.DeepCopy(),
-				&corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: serverKey.Name, Namespace: serverKey.Namespace},
-					Data:       map[string][]byte{"tls.crt": []byte("not a certificate")},
-				},
-			},
+			name:    "invalid server secret",
+			objects: []client.Object{managedCA.DeepCopy(), invalidServer},
 			want: ConditionResult{
 				Status:  metav1.ConditionFalse,
 				Reason:  reasonTLSSecretInvalid,
@@ -132,8 +148,19 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			wantReads: []types.NamespacedName{caKey, serverKey},
 		},
 		{
+			name:    "managed server secret lacks owner uid proof",
+			objects: []client.Object{managedCA.DeepCopy(), unprovenServer},
+			want: ConditionResult{
+				Status: metav1.ConditionFalse,
+				Reason: reasonTLSSecretInvalid,
+				Message: "Operator-managed TLS Secret example-tls-server requires a matching OpenBaoCluster controller " +
+					"reference and openbao.org/owner-uid annotation",
+			},
+			wantReads: []types.NamespacedName{caKey, serverKey},
+		},
+		{
 			name:       "server secret read error",
-			objects:    []client.Object{validCASecret.DeepCopy()},
+			objects:    []client.Object{managedCA.DeepCopy()},
 			readErrors: map[types.NamespacedName]error{serverKey: readFailure},
 			want: ConditionResult{
 				Status:  metav1.ConditionUnknown,
@@ -147,7 +174,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
 				cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
 			},
-			objects: []client.Object{validCASecret.DeepCopy(), validServerSecret.DeepCopy()},
+			objects: []client.Object{managedCA.DeepCopy(), managedServer.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionTrue,
 				Reason:  reasonReady,
@@ -157,7 +184,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 		},
 		{
 			name:    "empty mode defaults to operator-managed",
-			objects: []client.Object{validCASecret.DeepCopy(), validServerSecret.DeepCopy()},
+			objects: []client.Object{managedCA.DeepCopy(), managedServer.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionTrue,
 				Reason:  reasonReady,
@@ -170,7 +197,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
 				cluster.Spec.TLS.Mode = openbaov1alpha1.TLSMode("FutureMode")
 			},
-			objects: []client.Object{validCASecret.DeepCopy(), validServerSecret.DeepCopy()},
+			objects: []client.Object{managedCA.DeepCopy(), managedServer.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionTrue,
 				Reason:  reasonReady,
@@ -184,7 +211,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 				cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
 				cluster.Spec.TLS.ExtraSANs = []string{"extra.example"}
 			},
-			objects: []client.Object{validCASecret.DeepCopy(), validServerSecret.DeepCopy()},
+			objects: []client.Object{managedCA.DeepCopy(), managedServer.DeepCopy()},
 			want: ConditionResult{
 				Status:  metav1.ConditionTrue,
 				Reason:  reasonReady,
@@ -242,7 +269,7 @@ func TestEvaluateTLSReadiness(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			cluster := newOpenBaoClusterStatusTestObject()
+			cluster := owner.DeepCopy()
 			if tt.configure != nil {
 				tt.configure(cluster)
 			}

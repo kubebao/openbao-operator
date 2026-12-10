@@ -7,6 +7,7 @@ verifiedBy:
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/service/bootstrap/config.go
   - internal/service/certs/manager.go
+  - internal/service/certs/manager_secrets.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_root_token.go
   - internal/service/provisioner/manager_secret_rbac.go
@@ -23,6 +24,23 @@ and keep credentials out of manifests, logs, events, and status.
 | `<cluster>-unseal-key` | Static unseal is selected or defaulted | Immutable; operator-owned; contains a 32-byte static seal key |
 | `<cluster>-root-token` | Standard initialization is used | Immutable; written only after a dry-run storage preflight |
 | `<cluster>-tls-ca` and `<cluster>-tls-server` | TLS is `OperatorManaged` | Issued and rotated by the operator |
+
+Before reusing an existing generated unseal, CA, or server TLS Secret, the operator requires an exact controller
+reference to the current `OpenBaoCluster` and a matching `openbao.org/owner-uid` annotation. If either is missing or
+does not match, reconciliation reports an ownership error and leaves the Secret unchanged. For an `OperatorManaged`
+TLS Secret, the ownership error also sets `TLSReady=False` with reason `TLSSecretInvalid`.
+
+When managed-resource admission is enabled, only the operator and the Kubernetes control-plane identities recognized
+by the policy can add or change `openbao.org/owner-uid`. Secret write permission and the custom `maintenance` verb do
+not grant that authority. The operator does not adopt an unproven Secret or provide an in-place ownership repair
+command.
+
+For recovery in the same `OpenBaoCluster`, verify the origin of the Secret and use a platform recovery process
+authorized to restore its original contents and the ownership metadata for the current cluster UID. Do not delete
+or regenerate a static unseal key to clear an ownership error. See
+[Recover the static-seal Secret](../../operate/recover-sealed/#recover-the-static-seal-secret). If no authorized
+in-place path is available and you have a snapshot, use a supported [restore method](../../operate/restore/) for a
+new cluster. You still need the original unseal material to decrypt the snapshot.
 
 Self-init revokes its bootstrap root token and does not create `<cluster>-root-token`. A non-static unseal provider
 moves the unseal root of trust to that provider; the Kubernetes credentials used to reach it still need their own

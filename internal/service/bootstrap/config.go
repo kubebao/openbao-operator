@@ -102,7 +102,8 @@ func (m *Manager) requireExistingSecretOwnerProof(ctx context.Context, cluster *
 	if err := m.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: secretName}, metadata); err != nil {
 		return fmt.Errorf("failed to verify existing Secret %s/%s owner proof: %w", cluster.Namespace, secretName, err)
 	}
-	return resourceownership.RequireOwnerProof(action, metadata, cluster)
+	return resourceownership.RequireManagedControllerOwnerProof(action, metadata, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 // generateUnsealKey generates a 32-byte random key for the static unseal Secret.
