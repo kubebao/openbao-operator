@@ -1,14 +1,14 @@
 {
   "channel": "nightly",
   "checksums": {
-    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:8243f3fe0444a439e39fd357fa3e119b88ce7b6587c3f70266015c60fce77c2e",
-    "digest": "sha256:8243f3fe0444a439e39fd357fa3e119b88ce7b6587c3f70266015c60fce77c2e",
+    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:716a1095740210bf40f80988e2849c7e5f0b5247abd8ce51df0183241b21bf16",
+    "digest": "sha256:716a1095740210bf40f80988e2849c7e5f0b5247abd8ce51df0183241b21bf16",
     "path": "../dist/checksums.txt",
-    "signature_bundle_digest": "sha256:32f48449fdd649b0b6a47b967c6bfe5ab7b0db2853228bcb6abd72b1a108de13",
+    "signature_bundle_digest": "sha256:90ac04f4b0b7b73303a2d1fcc44aac62a92c5d5c6b261292ccb86f0a6b84fa69",
     "signature_bundle_path": "../dist/checksums.txt.bundle"
   },
-  "commit": "f5a75afcbdceec7f8f1e8fffa397fa5c3d7f2086",
-  "generated_at_utc": "2026-12-07T10:45:56+00:00",
+  "commit": "51894ca02729bab25d29a554114afc0708ceab10",
+  "generated_at_utc": "2026-12-10T16:12:47+00:00",
   "identity_constraints": {
     "checksums_signer_workflow": "kubebao/openbao-operator/.github/workflows/publish-nightly.yml",
     "deny_self_hosted_runners": true,
@@ -17,38 +17,38 @@
   },
   "images": [
     {
-      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:60543e76f5585d888f4db1c16202e29dc8cc139d3ebba21b2aa4616e32ac7cdc",
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:c2893b51b79fa899384c01445dca152a89893abc3ea67815ec792569faa456f8",
       "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
-      "digest": "sha256:60543e76f5585d888f4db1c16202e29dc8cc139d3ebba21b2aa4616e32ac7cdc",
+      "digest": "sha256:c2893b51b79fa899384c01445dca152a89893abc3ea67815ec792569faa456f8",
       "name": "openbao-operator",
-      "oci_subject": "ghcr.io/kubebao/openbao-operator@sha256:60543e76f5585d888f4db1c16202e29dc8cc139d3ebba21b2aa4616e32ac7cdc",
+      "oci_subject": "ghcr.io/kubebao/openbao-operator@sha256:c2893b51b79fa899384c01445dca152a89893abc3ea67815ec792569faa456f8",
       "ref": "ghcr.io/kubebao/openbao-operator",
       "source_ref": "refs/heads/main"
     },
     {
-      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:719ccc89af5c66506f21f826ba8bb495bf794e9a3121796dda74593847a3328c",
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:6d3bdad3c535bfd361342c389e754d71f5302b409394994d2badb642b582d5e6",
       "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
-      "digest": "sha256:719ccc89af5c66506f21f826ba8bb495bf794e9a3121796dda74593847a3328c",
+      "digest": "sha256:6d3bdad3c535bfd361342c389e754d71f5302b409394994d2badb642b582d5e6",
       "name": "openbao-init",
-      "oci_subject": "ghcr.io/kubebao/openbao-init@sha256:719ccc89af5c66506f21f826ba8bb495bf794e9a3121796dda74593847a3328c",
+      "oci_subject": "ghcr.io/kubebao/openbao-init@sha256:6d3bdad3c535bfd361342c389e754d71f5302b409394994d2badb642b582d5e6",
       "ref": "ghcr.io/kubebao/openbao-init",
       "source_ref": "refs/heads/main"
     },
     {
-      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:4aeee3950c713c52f19a5afa765708de9e14cbc28cb28a7fff45e946544e1cf6",
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:c5a8ffc5df1a1a27fb11c7064feb076562e82022c026a0a13fc2b64b1007a573",
       "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
-      "digest": "sha256:4aeee3950c713c52f19a5afa765708de9e14cbc28cb28a7fff45e946544e1cf6",
+      "digest": "sha256:c5a8ffc5df1a1a27fb11c7064feb076562e82022c026a0a13fc2b64b1007a573",
       "name": "openbao-backup",
-      "oci_subject": "ghcr.io/kubebao/openbao-backup@sha256:4aeee3950c713c52f19a5afa765708de9e14cbc28cb28a7fff45e946544e1cf6",
+      "oci_subject": "ghcr.io/kubebao/openbao-backup@sha256:c5a8ffc5df1a1a27fb11c7064feb076562e82022c026a0a13fc2b64b1007a573",
       "ref": "ghcr.io/kubebao/openbao-backup",
       "source_ref": "refs/heads/main"
     },
     {
-      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:6c8fcb12e9ab7595bbc327c55ec77609d9c367bb6c91ecb5a73a9770c5d8248c",
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:d39f2c6398304b9f09c1c4621edce205dd65d5690377297246ad0ca35a790d62",
       "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
-      "digest": "sha256:6c8fcb12e9ab7595bbc327c55ec77609d9c367bb6c91ecb5a73a9770c5d8248c",
+      "digest": "sha256:d39f2c6398304b9f09c1c4621edce205dd65d5690377297246ad0ca35a790d62",
       "name": "openbao-upgrade",
-      "oci_subject": "ghcr.io/kubebao/openbao-upgrade@sha256:6c8fcb12e9ab7595bbc327c55ec77609d9c367bb6c91ecb5a73a9770c5d8248c",
+      "oci_subject": "ghcr.io/kubebao/openbao-upgrade@sha256:d39f2c6398304b9f09c1c4621edce205dd65d5690377297246ad0ca35a790d62",
       "ref": "ghcr.io/kubebao/openbao-upgrade",
       "source_ref": "refs/heads/main"
     }
@@ -59,7 +59,7 @@
       "path": "../dist/crds.yaml"
     },
     "install_yaml": {
-      "digest": "sha256:1efab83c6cedb92cd563c862e4ac76cae0baccadae8d1f8b9516b9c78be78b19",
+      "digest": "sha256:65ad10f235c153e53040dd719969d8ecb7c6afcf6a0c036f6ea4886aee75fecd",
       "path": "../dist/install.yaml"
     }
   },
@@ -67,9 +67,9 @@
   "repository": "kubebao/openbao-operator",
   "run": {
     "attempt": "1",
-    "id": "47824548697"
+    "id": "48611372543"
   },
   "schema_version": "v1alpha1",
   "source_ref": "refs/heads/main",
-  "version": "nightly-20261207-f5a75afcbdce"
+  "version": "nightly-20261210-51894ca02729"
 }
