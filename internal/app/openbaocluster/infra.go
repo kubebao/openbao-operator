@@ -123,20 +123,20 @@ func NewInfraReconciler(deps InfraDependencies) SubReconciler {
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
+	maintenanceEnabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
+	if !maintenanceEnabled {
+		// Revoke access before validating workload changes. Omission from the workload
+		// apply does not remove grants made by a metadata patch.
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("failed to revoke workload maintenance authorization: %w", err)
+		}
+	}
+
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}
 	if err := upgrade.ValidateImageRefMatchesVersion(cluster.Spec.Version, cluster.Spec.Image); err != nil {
 		return recon.Result{}, err
-	}
-
-	maintenanceEnabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
-	if !maintenanceEnabled {
-		// Omission from the workload apply does not remove grants made by a metadata patch.
-		// Revoke them even when the error that triggered the grant has cleared.
-		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("failed to revoke workload maintenance authorization: %w", err)
-		}
 	}
 
 	result, err := r.reconcile(ctx, logger, cluster)

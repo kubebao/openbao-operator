@@ -18,7 +18,9 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
@@ -185,7 +187,7 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestInfraRevokesMaintenanceAfterAuditMountErrorClears(t *testing.T) {
+func TestInfraRevokesMaintenanceGrantedDuringAuditMountError(t *testing.T) {
 	namespace := newTestNamespace(t)
 	cluster := createMinimalCluster(t, namespace, "audit-maintenance")
 	createTLSSecret(t, namespace, cluster.Name)
@@ -211,29 +213,49 @@ func TestInfraRevokesMaintenanceAfterAuditMountErrorClears(t *testing.T) {
 	before := set.DeepCopy()
 	require.NotContains(t, before.Annotations, constants.AnnotationMaintenance)
 
-	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
-	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
-		Mode: openbaov1alpha1.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
-		MountPath: "/var/log/openbao/audit",
-	}
-	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
-	require.NoError(t, k8sClient.Update(ctx, cluster))
-	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
-	require.ErrorIs(t, err, portopenbao.ErrAuditFileStorageMountBoundary)
-	require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
-	require.Equal(t, before.UID, set.UID)
-	require.Equal(t, before.Spec.Template, set.Spec.Template)
-	require.Equal(t, "true", set.Annotations[constants.AnnotationMaintenance])
+	originalImage := cluster.Spec.Image
+	for _, tt := range []struct {
+		name       string
+		image      string
+		wantReason string
+	}{
+		{name: "audit error clears", image: originalImage},
+		{name: "invalid image blocks workload", image: "openbao/openbao:2.5.0", wantReason: upgrade.ReasonImageVersionMismatch},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
+			cluster.Spec.Image = originalImage
+			cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+				Mode: openbaov1alpha1.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
+				MountPath: "/var/log/openbao/audit",
+			}
+			cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+			require.ErrorIs(t, err, portopenbao.ErrAuditFileStorageMountBoundary)
+			require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
+			require.Equal(t, before.UID, set.UID)
+			require.Equal(t, before.Spec.Template, set.Spec.Template)
+			require.Equal(t, "true", set.Annotations[constants.AnnotationMaintenance])
 
-	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
-	cluster.Spec.AuditFileStorage = nil
-	cluster.Spec.Maintenance = nil
-	require.NoError(t, k8sClient.Update(ctx, cluster))
-	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
-	require.Equal(t, before.UID, set.UID)
-	require.NotContains(t, set.Annotations, constants.AnnotationMaintenance)
+			require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))
+			cluster.Spec.AuditFileStorage = nil
+			cluster.Spec.Maintenance = nil
+			cluster.Spec.Image = tt.image
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
+			if tt.wantReason == "" {
+				require.NoError(t, err)
+			} else {
+				reason, ok := operatorerrors.Reason(err)
+				require.True(t, ok, "expected reasoned error, got %v", err)
+				require.Equal(t, tt.wantReason, reason)
+			}
+			require.NoError(t, k8sClient.Get(ctx, clusterKey, set))
+			require.Equal(t, before.UID, set.UID)
+			require.NotContains(t, set.Annotations, constants.AnnotationMaintenance)
+		})
+	}
 }
 
 func hasManagedFieldManager(obj metav1.Object, manager string) bool {

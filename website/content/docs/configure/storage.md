@@ -223,8 +223,12 @@ Keep an audit device available throughout the migration:
 2. With the old mount still available, retire the old audit device.
    - For a declarative device, remove its entry from `spec.audit` and apply the configuration.
    - For a device created through self-init, wait for `status.selfInitialized: true`, then remove the obsolete audit
-     request from `spec.selfInit.requests`. Removing the request does not disable the device. Have an authorized
-     OpenBao administrator [disable the device through the API](https://openbao.org/docs/api/system/audit/#disable-audit-device).
+     request from `spec.selfInit.requests`. Keep the request list non-empty while self-init is enabled. If the audit
+     request is the only entry, replace it in the same update with a required bootstrap request, such as one that
+     [sets up human access](../initialize/#define-access-before-self-init). In Target mode, keep
+     `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` set to `true`.
+     Editing bootstrap requests does not change live OpenBao configuration. Have an authorized OpenBao administrator
+     [disable the old device through the API](https://openbao.org/docs/api/system/audit/#disable-audit-device).
    - Verify that OpenBao no longer lists the old device and still records requests through the other device.
 3. [Authorize direct maintenance](../../operate/maintenance/#authorize-direct-maintenance-only-when-required)
    before changing the mount. Keep reconciliation running and confirm that each affected StatefulSet has

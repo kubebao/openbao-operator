@@ -23,6 +23,9 @@ const maintenanceAnnotationEnabledValue = "true"
 // ReconcileOwnedMaintenance updates maintenance authorization independently of workload templates.
 // It does not update Pod templates or grant access to resources based only on labels.
 func (m *Manager) ReconcileOwnedMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if cluster.UID == "" {
+		return nil // No workload can be verified as owned by a cluster without a UID.
+	}
 	enabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
 	namespace := client.InNamespace(cluster.Namespace)
 	labels := client.MatchingLabels(resourceidentity.Labels(cluster))
