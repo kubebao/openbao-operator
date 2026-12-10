@@ -169,19 +169,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if existingFound {
 		desired.Spec.VolumeClaimTemplates = existingSTS.Spec.VolumeClaimTemplates
 
-		if statefulSetAuditFileStorageRequiresRecreate(desired, existingSTS) {
-			return fmt.Errorf("%w: StatefulSet %s/%s does not include the requested audit file storage volume and mount; recreate the StatefulSet or create a new workload revision so the locked pod-template fields can be applied", ErrAuditFileStorageStatefulSetRequiresRecreate, cluster.Namespace, name)
+		if err := preserveAndValidateStatefulSetTemplate(desired, existingSTS); err != nil {
+			return err
 		}
-
-		// POLICY COMPLIANCE: The operator ships an ValidatingAdmissionPolicy
-		// (e.g. openbao-operator-openbao-lock-controller-statefulset-mutations) that forbid
-		// the OpenBao controller from mutating specific StatefulSet pod-template fields
-		// (volumes/volumeMounts/securityContext/command/args/automountServiceAccountToken).
-		//
-		// SSA would otherwise attempt to apply our desired values and can be denied even
-		// when we only intend to upgrade images. Preserve the locked fields from the
-		// existing StatefulSet so the UPDATE passes admission.
-		preserveLockedStatefulSetTemplateFields(desired, existingSTS)
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}

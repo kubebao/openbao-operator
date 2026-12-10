@@ -163,6 +163,10 @@ budget, and node headroom with the rendered voter and read-replica StatefulSets.
 Use `spec.auditFileStorage` when file audit devices need a shared collector handoff. It is separate from the Raft data
 path and is not the authoritative retention archive.
 
+For both PVC modes, omit `mountPath` to use `/openbao/audit`, or set it to that directory or one of its subdirectories.
+The operator rejects other mount paths and `PATH` overrides in containers that mount audit storage. OpenBao uses
+the executable search path provided by its image.
+
 ### Let the operator create the audit PVC
 
 {{< command label="configure" title="Create a managed audit PVC" >}}
@@ -202,6 +206,43 @@ Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStor
 `AuditFileStorageStatefulSetRecreateRequired`, recreate or replace the StatefulSet through a controlled maintenance
 workflow while preserving every data PVC.
 {{< /callout >}}
+
+### Migrate a custom audit mount
+
+Before upgrading to a release that enforces the audit directory boundary, check the existing StatefulSet mounts and
+the configured file audit device paths. Remove any PKCS#11 runtime `PATH` override from OpenBao containers that
+mount audit storage. If a mount is outside `/openbao/audit`, schedule a maintenance window to migrate it before the
+upgrade.
+
+OpenBao does not update the options of an existing [declarative audit device](https://openbao.org/docs/configuration/audit/)
+in place. Changing `fileOptions.filePath` under the same `spec.audit[].path` can prevent OpenBao from unsealing.
+Keep an audit device available throughout the migration:
+
+1. Configure another audit device that can record requests before and after the mount changes. Verify that it works
+   on all OpenBao nodes that can become active.
+2. With the old mount still available, retire the old audit device.
+   - For a declarative device, remove its entry from `spec.audit` and apply the configuration.
+   - For a device created through self-init, wait for `status.selfInitialized: true`, then remove the obsolete audit
+     request from `spec.selfInit.requests`. Keep the request list non-empty while self-init is enabled. If the audit
+     request is the only entry, replace it in the same update with a required bootstrap request, such as one that
+     [sets up human access](../initialize/#define-access-before-self-init). In Target mode, keep
+     `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` set to `true`.
+     If any request uses `dataFrom`, the identity editing the list must have Kubernetes `get` permission on every
+     referenced Secret, even if the Secret references do not change. Keep existing `dataFrom` mappings and their
+     request names unchanged.
+     Editing bootstrap requests does not change live OpenBao configuration. Have an authorized OpenBao administrator
+     [disable the old device through the API](https://openbao.org/docs/api/system/audit/#disable-audit-device).
+   - Verify that OpenBao no longer lists the old device and still records requests through the other device.
+3. [Authorize direct maintenance](../../operate/maintenance/#authorize-direct-maintenance-only-when-required)
+   before changing the mount. Keep reconciliation running and confirm that each affected StatefulSet has
+   the `openbao.org/maintenance=true` annotation.
+4. Set `spec.auditFileStorage.mountPath` to `/openbao/audit` or a subdirectory. Replace the affected StatefulSets
+   through a controlled maintenance procedure that preserves the audit claim and every data PVC. The operator does
+   not move an existing mount or recreate a StatefulSet automatically. Removing `spec.auditFileStorage` does not
+   remove a locked mount from an existing template.
+5. After the replacement Pods use the new mount, configure the replacement device with a file path under that
+   mount. Verify that requests produce records in the expected files and that the collector receives them before
+   removing any temporary audit device. Disable maintenance mode and verify that the annotation is gone.
 
 ### Plan audit file capacity
 

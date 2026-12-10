@@ -32,7 +32,7 @@ func RenderSelfInitHCL(cluster *openbaov1alpha1.OpenBaoCluster, bootstrapConfig 
 	file := hclwrite.NewEmptyFile()
 	body := file.Body()
 
-	if err := validateAuditFileStorageConfiguration(cluster); err != nil {
+	if err := ValidateAuditFileStorageConfiguration(cluster); err != nil {
 		return nil, err
 	}
 	if err := validateInitialRecoveryKeysConfiguration(cluster); err != nil {

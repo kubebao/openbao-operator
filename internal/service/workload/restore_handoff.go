@@ -41,6 +41,9 @@ func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBa
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas != 1 {
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires the recorded target StatefulSet"}
 	}
+	if err := validateAuditFileStoragePodMounts(&sts.Spec.Template.Spec); err != nil {
+		return "", &RestoreHandoffBlockedError{Message: err.Error()}
+	}
 
 	// Freeze automatic rollouts before changing the configuration. Config is
 	// rendered only at Pod initialization; the running Pod keeps its old config.

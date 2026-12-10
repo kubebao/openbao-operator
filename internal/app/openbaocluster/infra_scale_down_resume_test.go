@@ -186,6 +186,29 @@ func TestResumeRemovedPeerScaleDown(t *testing.T) {
 	}
 }
 
+func TestInfraAuditValidationDoesNotBlockFinishingScaleDown(t *testing.T) {
+	t.Setenv(constants.EnvOperatorVersion, "1.2.3")
+	f := newScaleDownResumeFixture(t, false, -1)
+	f.cluster.Spec.Image = "openbao/openbao:2.6.4"
+	f.cluster.Spec.InitContainer = &openbaov1alpha1.InitContainerConfig{Image: "openbao-init:test"}
+	f.cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+		Mode: openbaov1alpha1.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
+		MountPath: "/var/log/openbao/audit",
+	}
+	c := f.client(t, interceptor.Funcs{})
+	r := NewInfraReconciler(InfraDependencies{
+		Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c, Scheme: c.Scheme()},
+		ScaleDown:  InfraScaleDownRuntime{Membership: f.membership},
+	})
+	result, err := r.Reconcile(t.Context(), logr.Discard(), f.cluster)
+	require.NoError(t, err)
+	require.Equal(t, infraRequeueShort, result.RequeueAfter)
+	updated := &appsv1.StatefulSet{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(f.sts), updated))
+	require.Equal(t, *f.sts.Spec.Replicas-1, *updated.Spec.Replicas)
+	require.Equal(t, f.sts.Spec.Template, updated.Spec.Template)
+}
+
 func TestScaleDownResumeRejectsUncertainState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

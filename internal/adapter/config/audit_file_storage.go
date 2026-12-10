@@ -6,21 +6,18 @@ import (
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-func validateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
+// ValidateAuditFileStorageConfiguration checks the audit mount and configured file paths without rendering HCL.
+func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !portopenbao.HasAuditFileStorage(cluster) {
 		return nil
 	}
 
 	mountPath := portopenbao.AuditFileStorageMountPath(cluster)
-	if !path.IsAbs(mountPath) || path.Clean(mountPath) == "/" {
-		return fmt.Errorf("auditFileStorage.mountPath must be an absolute path and must not be /")
-	}
-	if auditFileStorageMountPathForbidden(mountPath) {
-		return fmt.Errorf("auditFileStorage.mountPath %q must not be /tmp or under OpenBao's data path %q", mountPath, constants.PathData)
+	if err := portopenbao.ValidateAuditFileStorageMountPath(mountPath); err != nil {
+		return err
 	}
 
 	for index, device := range cluster.Spec.Audit {
@@ -109,15 +106,4 @@ func auditFilePathIsSpecial(filePath string) bool {
 	default:
 		return false
 	}
-}
-
-func auditFileStorageMountPathForbidden(mountPath string) bool {
-	cleanMount := path.Clean(strings.TrimSpace(mountPath))
-	for _, forbidden := range []string{"/tmp", constants.PathData} {
-		cleanForbidden := path.Clean(forbidden)
-		if cleanMount == cleanForbidden || strings.HasPrefix(cleanMount, cleanForbidden+"/") {
-			return true
-		}
-	}
-	return false
 }

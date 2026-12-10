@@ -88,7 +88,7 @@ func TestRenderHCLWithAuditFileStorageRejectsForbiddenMountPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("RenderHCL() expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), `auditFileStorage.mountPath "/bao/data/audit" must not be /tmp`) {
+	if !strings.Contains(err.Error(), `auditFileStorage.mountPath "/bao/data/audit" must be "/openbao/audit" or a subdirectory`) {
 		t.Fatalf("RenderHCL() error = %q, want forbidden mount path error", err.Error())
 	}
 }

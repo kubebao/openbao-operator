@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -12,7 +13,32 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
 )
+
+// guardAuditFileStorageScaleDown checks both templates before either pool can remove a new peer.
+// The interrupted-decrement path does not apply templates and runs before this guard.
+func (r *infraReconciler) guardAuditFileStorageScaleDown(cluster *openbaov1alpha1.OpenBaoCluster, sets ...guardedStatefulSet) error {
+	if !slices.ContainsFunc(sets, func(s guardedStatefulSet) bool {
+		return s.found && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
+	}) {
+		return nil
+	}
+	if err := configuration.ValidateAuditFileStorage(cluster); err != nil {
+		return fmt.Errorf("cannot prepare scale down with invalid audit file storage: %w", err)
+	}
+	manager := r.newWorkloadManager()
+	for _, s := range sets {
+		if s.spec.SkipReconciliation {
+			// A draining read pool changes only the replica count and never applies a template.
+			continue
+		}
+		if err := manager.ValidateAuditFileStorageTemplate(cluster, s.spec, s.sts); err != nil {
+			return fmt.Errorf("cannot prepare scale down for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+		}
+	}
+	return nil
+}
 
 func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
 	if currentSTS.Spec.Replicas == nil {

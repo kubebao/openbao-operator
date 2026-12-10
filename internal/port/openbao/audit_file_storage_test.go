@@ -49,7 +49,7 @@ func TestAuditFileStorageExistingClaim(t *testing.T) {
 			AuditFileStorage: &openbaov1alpha1.AuditFileStorageConfig{
 				Mode:              openbaov1alpha1.AuditFileStorageModeExistingPVC,
 				ExistingClaimName: "audit-rwx",
-				MountPath:         "/var/log/openbao/audit/../audit",
+				MountPath:         "/openbao/audit/collector/../records",
 			},
 		},
 	}
@@ -60,7 +60,32 @@ func TestAuditFileStorageExistingClaim(t *testing.T) {
 	if got, want := AuditFileStorageClaimName(cluster), "audit-rwx"; got != want {
 		t.Fatalf("AuditFileStorageClaimName() = %q, want %q", got, want)
 	}
-	if got, want := AuditFileStorageMountPath(cluster), "/var/log/openbao/audit"; got != want {
+	if got, want := AuditFileStorageMountPath(cluster), "/openbao/audit/records"; got != want {
 		t.Fatalf("AuditFileStorageMountPath() = %q, want %q", got, want)
+	}
+}
+
+func TestValidateAuditFileStorageMountPath(t *testing.T) {
+	tests := []struct {
+		path  string
+		valid bool
+	}{
+		{path: AuditFileStorageDefaultMountPath, valid: true},
+		{path: "/openbao/audit/collector/records", valid: true},
+		{path: "/openbao/audit-archive"},
+		{path: "/openbao/audit "},
+		{path: "/openbao/audit/../records"},
+		{path: "/openbao"},
+		{path: "/var/log/openbao/audit"},
+		{path: "openbao/audit"},
+		{path: "/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			err := ValidateAuditFileStorageMountPath(tt.path)
+			if (err == nil) != tt.valid {
+				t.Fatalf("ValidateAuditFileStorageMountPath(%q) error = %v, want valid = %t", tt.path, err, tt.valid)
+			}
+		})
 	}
 }

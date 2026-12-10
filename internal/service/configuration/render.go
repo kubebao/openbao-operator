@@ -16,6 +16,11 @@ type RenderOptions struct {
 	RetryJoinAsNonVoter    bool
 }
 
+// ValidateAuditFileStorage checks the same audit storage configuration as Render without publishing configuration.
+func ValidateAuditFileStorage(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return configbuilder.ValidateAuditFileStorageConfiguration(cluster)
+}
+
 // Render renders the operator-managed config.hcl for an OpenBaoCluster.
 func Render(cluster *openbaov1alpha1.OpenBaoCluster, opts RenderOptions) (string, error) {
 	renderedConfig, err := configbuilder.RenderHCL(cluster, configbuilder.InfrastructureDetails{

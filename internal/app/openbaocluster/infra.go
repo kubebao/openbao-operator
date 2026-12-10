@@ -23,6 +23,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -122,6 +123,15 @@ func NewInfraReconciler(deps InfraDependencies) SubReconciler {
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
+	maintenanceEnabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
+	if !maintenanceEnabled {
+		// Revoke access before validating workload changes. Omission from the workload
+		// apply does not remove grants made by a metadata patch.
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("failed to revoke workload maintenance authorization: %w", err)
+		}
+	}
+
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}
@@ -129,6 +139,18 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 
+	result, err := r.reconcile(ctx, logger, cluster)
+	if maintenanceEnabled && (errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
+		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate)) {
+		// Allow maintenance on existing workloads without applying the rejected template.
+		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while audit file storage is blocked: %w", syncErr))
+		}
+	}
+	return result, err
+}
+
+func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	resolvedImages, err := r.resolveVerifiedImages(ctx, logger, cluster)
 	if err != nil {
 		return recon.Result{}, err
@@ -141,54 +163,44 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	stagedRestartOrdering := false
 	applyOperationalReadReplicaStageDown(cluster, &readSpec)
 
-	currentSTS := &appsv1.StatefulSet{}
-	readCurrentSTS := &appsv1.StatefulSet{}
-	currentSTSFound := false
-	readCurrentSTSFound := false
-	reader := r.deps.Kubernetes.APIReader
-	if reader == nil {
-		reader = r.deps.Kubernetes.Client
+	currentSTS, currentSTSFound, err := r.observeStatefulSet(ctx, cluster.Namespace, spec.Name)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if currentSTSFound && r.handleInterruptedScaleDown(ctx, logger, cluster, currentSTS, spec.Replicas, false) {
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	}
+	readCurrentSTS, readCurrentSTSFound, err := r.observeStatefulSet(ctx, cluster.Namespace, readSpec.Name)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if readCurrentSTSFound && r.handleInterruptedScaleDown(ctx, logger, cluster, readCurrentSTS, readSpec.Replicas, true) {
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 
-	err = reader.Get(ctx, client.ObjectKey{Name: spec.Name, Namespace: cluster.Namespace}, currentSTS)
-	switch {
-	case err == nil:
-		currentSTSFound = true
-		if r.handleInterruptedScaleDown(ctx, logger, cluster, currentSTS, spec.Replicas, false) {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
+	if err := r.guardAuditFileStorageScaleDown(cluster,
+		guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec},
+		guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec},
+	); err != nil {
+		return recon.Result{}, r.mapManagerReconcileError(err)
+	}
+	if currentSTSFound {
 		appliedReplicas, err := r.handleScaleDownSafety(ctx, cluster, spec.Replicas, currentSTS)
 		if err != nil {
 			return scaleDownWaitResult(logger, err, false), nil
 		}
 		spec.Replicas = appliedReplicas
 		stagedScaleDown = cluster.Status.Initialized && spec.Replicas > cluster.Spec.Replicas
-	case apierrors.IsNotFound(err):
-		// No StatefulSet exists yet; scale-down safety only applies once the workload is created.
-	default:
-		return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(
-			err,
-		)
 	}
 
-	err = reader.Get(ctx, client.ObjectKey{Name: readSpec.Name, Namespace: cluster.Namespace}, readCurrentSTS)
-	switch {
-	case err == nil:
-		readCurrentSTSFound = true
+	if readCurrentSTSFound {
 		declaredReadReplicas := readSpec.Replicas
-		if r.handleInterruptedScaleDown(ctx, logger, cluster, readCurrentSTS, declaredReadReplicas, true) {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
 		appliedReplicas, err := r.handleReadReplicaScaleDownSafety(ctx, cluster, declaredReadReplicas, readCurrentSTS)
 		if err != nil {
 			return scaleDownWaitResult(logger, err, true), nil
 		}
 		readSpec.Replicas = appliedReplicas
 		stagedReadReplicaScaleDown = cluster.Status.Initialized && readSpec.Replicas > declaredReadReplicas
-	case apierrors.IsNotFound(err):
-		// No read-replica StatefulSet exists yet.
-	default:
-		return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(err)
 	}
 
 	stagedRestartOrdering = r.applyReadFirstRestartOrdering(cluster, &spec, &readSpec, currentSTS, currentSTSFound, readCurrentSTS, readCurrentSTSFound)
@@ -258,6 +270,23 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 
 	return recon.Result{}, nil
+}
+
+func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace, name string) (*appsv1.StatefulSet, bool, error) {
+	reader := r.deps.Kubernetes.APIReader
+	if reader == nil {
+		reader = r.deps.Kubernetes.Client
+	}
+	sts := &appsv1.StatefulSet{}
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, sts)
+	switch {
+	case err == nil:
+		return sts, true, nil
+	case apierrors.IsNotFound(err):
+		return nil, false, nil
+	default:
+		return nil, false, operatorerrors.WrapTransientKubernetesAPI(err)
+	}
 }
 
 type guardedStatefulSet struct {

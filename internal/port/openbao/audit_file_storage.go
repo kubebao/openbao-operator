@@ -1,12 +1,16 @@
 package openbao
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
+
+// ErrAuditFileStorageMountBoundary identifies audit mounts or environment settings that cannot be applied.
+var ErrAuditFileStorageMountBoundary = errors.New("audit file storage boundary violation")
 
 const (
 	// AuditFileStorageDefaultMountPath is the default shared filesystem mount for file audit logs.
@@ -62,6 +66,15 @@ func AuditFileStorageMountPath(cluster *openbaov1alpha1.OpenBaoCluster) string {
 		return AuditFileStorageDefaultMountPath
 	}
 	return path.Clean(mountPath)
+}
+
+// ValidateAuditFileStorageMountPath confines a resolved workload mount to the audit directory.
+func ValidateAuditFileStorageMountPath(mountPath string) error {
+	if mountPath == path.Clean(mountPath) &&
+		(mountPath == AuditFileStorageDefaultMountPath || strings.HasPrefix(mountPath, AuditFileStorageDefaultMountPath+"/")) {
+		return nil
+	}
+	return fmt.Errorf("%w: auditFileStorage.mountPath %q must be %q or a subdirectory", ErrAuditFileStorageMountBoundary, mountPath, AuditFileStorageDefaultMountPath)
 }
 
 // PathUnderAuditFileStorage reports whether filePath is under the effective audit storage mount path.
