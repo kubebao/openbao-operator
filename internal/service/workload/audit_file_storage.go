@@ -24,7 +24,7 @@ func validateAuditFileStoragePodMounts(pod *corev1.PodSpec) error {
 				// bao-wrapper must resolve bao using the image's PATH. A
 				// runtime override could include the writable audit directory.
 				if slices.ContainsFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == "PATH" }) {
-					return fmt.Errorf("cannot override PATH in a container that mounts audit file storage")
+					return fmt.Errorf("%w: cannot override PATH in a container that mounts audit file storage", portopenbao.ErrAuditFileStorageMountBoundary)
 				}
 			}
 		}

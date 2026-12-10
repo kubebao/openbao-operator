@@ -210,14 +210,25 @@ workflow while preserving every data PVC.
 ### Migrate a custom audit mount
 
 Before upgrading to a release that enforces the audit directory boundary, check the existing StatefulSet mounts and
-the configured file audit device paths. If a mount is outside `/openbao/audit`, plan a maintenance window to move
-it to the supported directory and update the audit device paths. Remove any PKCS#11 runtime `PATH` override from
-OpenBao containers that mount audit storage.
+the configured file audit device paths. Remove any PKCS#11 runtime `PATH` override from OpenBao containers that
+mount audit storage. If a mount is outside `/openbao/audit`, schedule a maintenance window to migrate it before the
+upgrade.
 
-The operator does not move an existing mount or recreate a StatefulSet automatically. Removing
-`spec.auditFileStorage` does not remove a locked mount from an existing template. Replace the affected StatefulSets
-through a controlled maintenance procedure that preserves the audit claim and every data PVC. Verify that audit
-records reach the expected files and the collector after the change.
+OpenBao does not update the options of an existing [declarative audit device](https://openbao.org/docs/configuration/audit/)
+in place. Changing `fileOptions.filePath` under the same `spec.audit[].path` can prevent OpenBao from unsealing.
+Keep an audit device available throughout the migration:
+
+1. Configure another audit device that can record requests before and after the mount changes. Verify that it works
+   on all OpenBao nodes that can become active.
+2. With the old mount still available, remove the old device from `spec.audit`. Apply the configuration and verify
+   that OpenBao no longer lists the old device and still records requests through the other device.
+3. Set `spec.auditFileStorage.mountPath` to `/openbao/audit` or a subdirectory. Replace the affected StatefulSets
+   through a controlled maintenance procedure that preserves the audit claim and every data PVC. The operator does
+   not move an existing mount or recreate a StatefulSet automatically. Removing `spec.auditFileStorage` does not
+   remove a locked mount from an existing template.
+4. After the replacement Pods use the new mount, declare the replacement device with a `fileOptions.filePath` under
+   that mount. Verify that requests produce records in the expected files and that the collector receives them before
+   removing any temporary audit device.
 
 ### Plan audit file capacity
 

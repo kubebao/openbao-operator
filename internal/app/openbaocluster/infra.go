@@ -23,6 +23,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -120,6 +121,19 @@ func NewInfraReconciler(deps InfraDependencies) SubReconciler {
 
 // Reconcile implements the controller's sub-reconciler contract for infrastructure reconciliation.
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	result, err := r.reconcile(ctx, logger, cluster)
+	if errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
+		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate) {
+		// A rejected template must not prevent granting or revoking maintenance access
+		// on existing workloads. Keep the validation error and change only annotations.
+		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while audit file storage is blocked: %w", syncErr))
+		}
+	}
+	return result, err
+}
+
+func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
