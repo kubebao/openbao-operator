@@ -19,9 +19,14 @@ func readTargetHealth(ctx context.Context, config portopenbao.ClientConfig) (*po
 	return bao.Health(ctx)
 }
 
+type activeTargetVoter struct {
+	podName string
+	health  *portopenbao.HealthStatus
+}
+
 // targetHealth reads every expected voter directly. Health permits management
 // resumption; it is never used as generic snapshot-application evidence.
-func (m *Manager) targetHealth(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*portopenbao.HealthStatus, error) {
+func (m *Manager) targetHealth(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*activeTargetVoter, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	caCert, err := openbaotls.LoadClusterTrustBundle(ctx, m.reader, cluster)
@@ -33,9 +38,11 @@ func (m *Manager) targetHealth(ctx context.Context, cluster *openbaov1alpha1.Ope
 	config.CACert = caCert
 	config.TLSServerName = portopenbao.ComputeTLSServerName(cluster)
 
-	var leader *portopenbao.HealthStatus
+	var leader *activeTargetVoter
+	statefulSetName := restoreTargetStatefulSetName(cluster)
 	for i := int32(0); i < cluster.Spec.Replicas; i++ {
-		config.BaseURL = fmt.Sprintf("https://%s-%d.%s.%s.svc:8200", restoreTargetStatefulSetName(cluster), i, cluster.Name, cluster.Namespace)
+		podName := fmt.Sprintf("%s-%d", statefulSetName, i)
+		config.BaseURL = fmt.Sprintf("https://%s.%s.%s.svc:8200", podName, cluster.Name, cluster.Namespace)
 		health, err := m.readHealth(ctx, config)
 		if err != nil {
 			return nil, fmt.Errorf("read target voter %d health: %w", i, err)
@@ -47,7 +54,7 @@ func (m *Manager) targetHealth(ctx context.Context, cluster *openbaov1alpha1.Ope
 			if leader != nil {
 				return nil, fmt.Errorf("target reports multiple active voters")
 			}
-			leader = health
+			leader = &activeTargetVoter{podName: podName, health: health}
 		}
 	}
 

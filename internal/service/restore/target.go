@@ -149,10 +149,11 @@ func (m *Manager) prepareTarget(ctx context.Context, logger logr.Logger, request
 		return true, ctrl.Result{}, nil
 	}
 
-	health, err := m.targetHealth(ctx, cluster)
+	active, err := m.targetHealth(ctx, cluster)
 	if err != nil {
 		return false, ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, nil
 	}
+	health := active.health
 	if health.Version != request.Spec.Source.ExpectedVersion || health.ClusterID == "" || health.ClusterID == request.Spec.Source.ExpectedClusterID {
 		result, err := m.failRestore(ctx, logger, request, "Fresh target must report the expected version and a distinct native identity", ReasonTargetIdentityMismatch)
 		return false, result, err
