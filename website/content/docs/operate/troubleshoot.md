@@ -37,7 +37,7 @@ kubectl -n <namespace> logs job/<job-name>
 
 | Signal | Check next |
 | --- | --- |
-| `TLSReady=False` | Referenced Secrets, certificate SANs and chain, expiry, and Pod `x509` errors |
+| `TLSReady=False` | Check [generated TLS Secret ownership](../../security/secrets/#know-the-generated-secrets) or External TLS Secret references. Check the certificate SANs, chain, expiry, and Pod `x509` errors. |
 | `ACMEIntegrationReady=False` | Directory trust, shared cache, TLS-ALPN reachability on 443, and Gateway passthrough |
 | `GatewayIntegrationReady=False` | Gateway, listener, and managed Route status; route-specific reasons identify rejected or unresolved attachment |
 | `APIServerNetworkReady=False` | API service CIDR and endpoint IPs required by the CNI's pre- or post-NAT enforcement |
