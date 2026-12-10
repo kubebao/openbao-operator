@@ -52,8 +52,8 @@ func (m *Manager) observeTargetApplication(ctx context.Context, request *api.Ope
 		return targetApplicationUnavailable, nil
 	}
 
-	health, err := m.targetHealth(ctx, cluster)
-	if err == nil && health.ClusterID == request.Spec.Source.ExpectedClusterID && health.Version == request.Spec.Source.ExpectedVersion {
+	active, err := m.targetHealth(ctx, cluster)
+	if err == nil && active.health.ClusterID == request.Spec.Source.ExpectedClusterID && active.health.Version == request.Spec.Source.ExpectedVersion {
 		return targetApplicationConfirmed, nil
 	}
 	return targetApplicationPending, nil

@@ -51,7 +51,7 @@ func TestTargetHealthRequiresHealthyVotersAndOneLeader(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, &leader, got)
+			require.Equal(t, &activeTargetVoter{podName: cluster.Name + "-1", health: &leader}, got)
 			require.Equal(t, len(tc.voters), reads)
 		})
 	}

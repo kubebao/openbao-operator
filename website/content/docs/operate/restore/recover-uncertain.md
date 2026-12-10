@@ -62,8 +62,8 @@ timeout or replay.
 | `AwaitingAcknowledgement` | No valid acknowledgement yet. |
 | `Restarting` | A Pod is being replaced; the message shows progress. |
 | `WaitingForPod` | A Pod is missing or not Ready. Check its events, unseal access, and readiness. |
-| `VoterHealthUnavailable` | Not every voter is initialized, unsealed, and healthy. |
-| `OperatorAccessUnavailable` | The operator cannot authenticate or read Raft membership. Repair JWT and TLS trust. |
+| `VoterHealthUnavailable` | The operator cannot confirm all voters are healthy or that the health and Raft checks identify the same active voter. |
+| `OperatorAccessUnavailable` | The operator cannot authenticate to the active voter or read Raft membership from it. Check JWT, TLS trust, and Raft permissions. |
 | `MembershipChanged` | Raft membership does not match the workload. Inspect it before continuing. |
 | `RecoveryBlocked` | A precondition failed, such as a changed topology or target identity. The message names it; restore the condition or use `Abandon`. |
 | `Resumed`, `Abandoned` | Management was handed back. |
