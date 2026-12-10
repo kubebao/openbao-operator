@@ -7,18 +7,19 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	clusterpkg "github.com/kubebao/openbao-operator/internal/adapter/cluster"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -325,6 +326,9 @@ func TestReconcileBackfillsManagedSecretLabels(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      caSecretName(cluster),
 			Namespace: cluster.Namespace,
+			Annotations: map[string]string{
+				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
+			},
 			Labels: map[string]string{
 				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
 			},
@@ -340,6 +344,9 @@ func TestReconcileBackfillsManagedSecretLabels(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      serverSecretName(cluster),
 			Namespace: cluster.Namespace,
+			Annotations: map[string]string{
+				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
+			},
 			Labels: map[string]string{
 				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
 			},
@@ -383,7 +390,7 @@ func TestReconcileBackfillsManagedSecretLabels(t *testing.T) {
 	}
 }
 
-func TestReconcileRejectsUnownedOperatorManagedCASecret(t *testing.T) {
+func TestReconcileRejectsIncompleteOperatorManagedSecretOwnerProof(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed to add core scheme: %v", err)
@@ -409,26 +416,49 @@ func TestReconcileRejectsUnownedOperatorManagedCASecret(t *testing.T) {
 			Storage: openbaov1alpha1.StorageConfig{Size: "10Gi"},
 		},
 	}
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      caSecretName(cluster),
-			Namespace: cluster.Namespace,
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			caCertKey: []byte("attacker-ca"),
-			caKeyKey:  []byte("attacker-key"),
-		},
-	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, caSecret).Build()
-	manager := NewManagerWithReloader(client, scheme, nil)
+	seedClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	manager := NewManagerWithReloader(seedClient, scheme, nil)
+	_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
 
-	if _, err := manager.Reconcile(context.Background(), logr.Discard(), cluster); err == nil {
-		t.Fatal("Reconcile() error = nil, want owner proof error")
+	for _, tt := range []struct {
+		name       string
+		secretName string
+		remove     func(*corev1.Secret)
+	}{
+		{name: "CA with controller reference only", secretName: caSecretName(cluster), remove: func(s *corev1.Secret) {
+			s.Annotations = nil
+		}},
+		{name: "server with controller reference only", secretName: serverSecretName(cluster), remove: func(s *corev1.Secret) {
+			s.Annotations = nil
+		}},
+		{name: "server with annotation only", secretName: serverSecretName(cluster), remove: func(s *corev1.Secret) {
+			s.OwnerReferences = nil
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			caSecret, serverSecret := &corev1.Secret{}, &corev1.Secret{}
+			caKey := ctrlclient.ObjectKey{Namespace: cluster.Namespace, Name: caSecretName(cluster)}
+			serverKey := ctrlclient.ObjectKey{Namespace: cluster.Namespace, Name: serverSecretName(cluster)}
+			require.NoError(t, seedClient.Get(t.Context(), caKey, caSecret))
+			require.NoError(t, seedClient.Get(t.Context(), serverKey, serverSecret))
+			observed := caSecret
+			if tt.secretName == serverSecret.Name {
+				observed = serverSecret
+			}
+			tt.remove(observed)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, caSecret, serverSecret).Build()
+			_, err := NewManagerWithReloader(c, scheme, nil).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.ErrorContains(t, err, "requires managed controller owner")
+
+			stored := &corev1.Secret{}
+			require.NoError(t, c.Get(t.Context(), ctrlclient.ObjectKeyFromObject(observed), stored))
+			require.Equal(t, observed.ResourceVersion, stored.ResourceVersion)
+		})
 	}
 }
 
-func TestApplyOwnedSecretRejectsUnownedExistingSecret(t *testing.T) {
+func TestWriteOwnedSecretDoesNotReplaceNewlyCreatedSecret(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed to add core scheme: %v", err)
@@ -454,9 +484,45 @@ func TestApplyOwnedSecretRejectsUnownedExistingSecret(t *testing.T) {
 	manager := NewManagerWithReloader(client, scheme, nil)
 
 	desired := buildCASecret(cluster, caSecretName(cluster), []byte("ca"), []byte("key"))
-	err := manager.applyOwnedSecret(context.Background(), cluster, desired, "CA Secret")
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("applyOwnedSecret() error = %v, want owner proof error", err)
+	err := manager.writeOwnedSecret(t.Context(), cluster, desired, nil, "CA Secret")
+	require.True(t, apierrors.IsAlreadyExists(err), "expected create conflict, got %v", err)
+}
+
+func TestWriteOwnedSecretRequiresObservedVersionForRotation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{
+		Name: "rotation", Namespace: "security", UID: "cluster-uid",
+	}}
+	existing := buildServerSecret(cluster, serverSecretName(cluster), []byte("old cert"), []byte("old key"), []byte("ca"))
+	existing.UID = "secret-uid"
+	existing.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
+	existing.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
+
+	for _, tt := range []struct {
+		name   string
+		change func(context.Context, ctrlclient.Client, *corev1.Secret) error
+		isErr  func(error) bool
+	}{
+		{name: "changed after observation", change: func(ctx context.Context, c ctrlclient.Client, secret *corev1.Secret) error {
+			secret.Annotations["test.openbao.org/updated"] = "true"
+			return c.Update(ctx, secret)
+		}, isErr: apierrors.IsConflict},
+		{name: "deleted after observation", change: func(ctx context.Context, c ctrlclient.Client, secret *corev1.Secret) error {
+			return c.Delete(ctx, secret)
+		}, isErr: apierrors.IsNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing.DeepCopy()).Build()
+			observed := &corev1.Secret{}
+			require.NoError(t, c.Get(t.Context(), ctrlclient.ObjectKeyFromObject(existing), observed))
+			require.NoError(t, tt.change(t.Context(), c, observed.DeepCopy()))
+			desired := buildServerSecret(cluster, existing.Name, []byte("new cert"), []byte("new key"), []byte("ca"))
+			manager := NewManagerWithReloader(c, scheme, nil)
+			err := manager.writeOwnedSecret(t.Context(), cluster, desired, observed, "server TLS Secret")
+			require.True(t, tt.isErr(err), "expected a rejected rotation, got %v", err)
+		})
 	}
 }
 
@@ -742,8 +808,10 @@ func TestReconcileReissuesServerCertOnSANMismatch(t *testing.T) {
 
 	caSecret := buildCASecret(cluster, caSecretName(cluster), caCertPEM, caKeyPEM)
 	serverSecret := buildServerSecret(cluster, serverSecretName(cluster), staleServerCertPEM, staleServerKeyPEM, parsedCAPEM)
-	caSecret.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
-	serverSecret.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
+	for _, secret := range []*corev1.Secret{caSecret, serverSecret} {
+		secret.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
+		secret.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
+	}
 
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(caSecret, serverSecret).Build()
 	reloader := &recordingReloadSignaler{}
