@@ -287,7 +287,7 @@ func buildRestoreEnvVars(
 		},
 	}
 
-	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target)
+	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, cluster.Spec.Profile)
 	envVars = storageenv.AppendRestoreProviderEnvVars(envVars, restore.Spec.Source.Target)
 	if destination.Provider == constants.StorageProviderS3 && restore.Spec.Source.Target.EffectiveS3RoleARN() != "" {
 		envVars = append(envVars,

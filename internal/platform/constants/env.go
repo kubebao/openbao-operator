@@ -60,6 +60,7 @@ const (
 	// Azure-specific backup config
 	EnvBackupAzureStorageAccount = "BACKUP_AZURE_STORAGE_ACCOUNT"
 	EnvBackupAzureContainer      = "BACKUP_AZURE_CONTAINER"
+	EnvBackupAzureRequireHTTPS   = "BACKUP_AZURE_REQUIRE_HTTPS"
 
 	EnvBackupPartSize    = "BACKUP_PART_SIZE"
 	EnvBackupConcurrency = "BACKUP_CONCURRENCY"

@@ -3,6 +3,7 @@ package backup
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -77,11 +78,30 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 			constants.EnvBackupPathPrefix, constants.EnvBackupRegion, constants.EnvBackupUsePathStyle,
 			constants.EnvBackupInsecureSkipVerify, constants.EnvBackupGCSProject,
 			constants.EnvBackupAzureStorageAccount, constants.EnvBackupAzureContainer,
+			constants.EnvBackupAzureRequireHTTPS,
 			constants.EnvBackupCredentialsPath, constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile:
 			env = append(env, value)
 		}
 	}
 	return env
+}
+
+// A legacy backup template predates HTTPS enforcement in the executor.
+// Setting the flag on its retention worker would not update the inherited image.
+func retentionMissingAzureHTTPS(profile api.Profile, env []corev1.EnvVar) bool {
+	if profile != api.ProfileHardened {
+		return false
+	}
+	var provider, httpsPolicy string
+	for _, value := range env {
+		switch value.Name {
+		case constants.EnvBackupProvider:
+			provider = strings.TrimSpace(value.Value)
+		case constants.EnvBackupAzureRequireHTTPS:
+			httpsPolicy = value.Value
+		}
+	}
+	return provider == constants.StorageProviderAzure && httpsPolicy != "true"
 }
 
 func retentionStorageVolume(name string) bool {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -101,6 +103,62 @@ func TestStaleBackupStatusPreservesRetention(t *testing.T) {
 	require.NoError(t, m.patchStatusSSA(t.Context(), stale))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Backup.Retention.Active)
+}
+
+func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile api.Profile
+		legacy  bool
+		skip    bool
+	}{
+		{name: "legacy Hardened Azure", profile: api.ProfileHardened, legacy: true, skip: true},
+		{name: "current Hardened Azure", profile: api.ProfileHardened},
+		{name: "Development Azure", profile: api.ProfileDevelopment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Spec.Profile = tc.profile
+			cluster.Spec.Backup.Target.Provider = constants.StorageProviderAzure
+			cluster.Spec.Backup.Target.Endpoint = "https://blob.example.test"
+			cluster.Spec.Backup.Target.RoleARN = ""
+			key := cluster.Status.Backup.LastBackupName
+			template, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
+			require.NoError(t, err)
+			source.Spec.Template = template.Spec.Template
+			if tc.legacy {
+				executor := &source.Spec.Template.Spec.Containers[0]
+				executor.Env = slices.DeleteFunc(executor.Env, func(value corev1.EnvVar) bool {
+					return value.Name == constants.EnvBackupAzureRequireHTTPS
+				})
+			}
+
+			c := newTestClient(t, cluster, source)
+			now := time.Now().UTC()
+			require.NoError(t, newBackupManager(c).reserveRetention(t.Context(), cluster, source, now))
+			run := cluster.Status.Backup.Retention.Active
+			require.NotNil(t, run, "the reservation can predate the upgrade")
+			worker := &batchv1.Job{}
+			workerKey := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
+			_, err = newBackupManager(c).reconcileRetention(t.Context(), logr.Discard(), cluster, now)
+			require.NoError(t, err)
+			status := cluster.Status.Backup.Retention
+			require.Equal(t, key, cluster.Status.Backup.LastBackupName, "retain the successful snapshot")
+			if tc.skip {
+				require.True(t, apierrors.IsNotFound(c.Get(t.Context(), workerKey, worker)), "no retention worker was submitted")
+				require.Nil(t, status.Active)
+				require.NotNil(t, status.Last)
+				require.Equal(t, api.BackupRetentionSkipped, status.Last.Outcome)
+				require.Equal(t, "SourceAzureHTTPSRequired", status.Last.Reason)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+				require.Nil(t, cluster.Status.OperationLock)
+				return
+			}
+			require.NoError(t, c.Get(t.Context(), workerKey, worker))
+			require.NotNil(t, status.Active)
+			require.NotNil(t, status.Active.SubmittedAt)
+		})
+	}
 }
 
 func TestRetentionLostSubmissionReadBackNeverCreates(t *testing.T) {
@@ -233,7 +291,11 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			}
 			cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "storage-only"}
 			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"azure.workload.identity/use": "true"}}
-			cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
+			if provider == constants.StorageProviderAzure {
+				cluster.Spec.Profile = api.ProfileHardened
+			} else {
+				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
+			}
 			_, source := newRetentionSource(t)
 			job, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: source.Annotations["openbao.org/backup-key"], VerifiedExecutorDigest: "registry/executor@sha256:verified"})
 			require.NoError(t, err)
@@ -243,8 +305,17 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			require.Equal(t, "registry/executor@sha256:verified", worker.Spec.Template.Spec.Containers[0].Image)
 			require.Equal(t, "true", worker.Spec.Template.Labels["azure.workload.identity/use"])
 			require.Equal(t, ComponentBackup, worker.Spec.Template.Labels[constants.LabelOpenBaoComponent])
+			var requireHTTPS string
 			for _, env := range worker.Spec.Template.Spec.Containers[0].Env {
 				require.NotContains(t, []string{constants.EnvBackupAuthMethod, constants.EnvBackupJWTAuthRole, constants.EnvBackupTokenPath}, env.Name)
+				if env.Name == constants.EnvBackupAzureRequireHTTPS {
+					requireHTTPS = env.Value
+				}
+			}
+			if provider == constants.StorageProviderAzure {
+				require.Equal(t, "true", requireHTTPS)
+			} else {
+				require.Empty(t, requireHTTPS)
 			}
 			for _, volume := range worker.Spec.Template.Spec.Volumes {
 				require.True(t, retentionStorageVolume(volume.Name), "%s", volume.Name)

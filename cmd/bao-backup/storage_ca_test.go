@@ -106,6 +106,7 @@ func TestStorageCustomCA_MountedFilesToSDKRequest(t *testing.T) {
 					require.False(t, storageCfg.GCS.InsecureSkipVerify)
 				} else {
 					require.False(t, storageCfg.Azure.InsecureSkipVerify)
+					require.True(t, storageCfg.Azure.RequireHTTPS)
 				}
 				store, err := storage.OpenBlobStore(t.Context(), storageCfg)
 				require.NoError(t, err)
@@ -165,6 +166,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 	t.Setenv(constants.EnvJWTTokenPath, filepath.Join(credsPath, "missing-jwt"))
 	for _, name := range []string{constants.EnvRestoreEndpoint, constants.EnvRestoreBucket, constants.EnvRestoreRegion,
 		constants.EnvRestoreUsePathStyle, constants.EnvBackupAzureContainer, constants.EnvBackupAzureStorageAccount,
+		constants.EnvBackupAzureRequireHTTPS,
 		constants.EnvBackupGCSProject, constants.EnvBackupPartSize, constants.EnvBackupConcurrency,
 		constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile,
 	} {
@@ -192,6 +194,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 		t.Setenv(constants.EnvBackupEndpoint, endpoint+"/fake-gcs-server")
 	case "azure":
 		t.Setenv(constants.EnvBackupProvider, constants.StorageProviderAzure)
+		t.Setenv(constants.EnvBackupAzureRequireHTTPS, "true")
 		t.Setenv(constants.EnvBackupAzureStorageAccount, "testaccount")
 		key := base64.StdEncoding.EncodeToString([]byte("test-account-key"))
 		require.NoError(t, os.WriteFile(filepath.Join(credsPath, "accountKey"), []byte(key), 0o600))

@@ -49,7 +49,7 @@ func EffectiveJWTRole(configuredRole string, oidcEnabled bool, defaultRole strin
 }
 
 // AppendProviderEnvVars appends provider-specific BACKUP_* env vars.
-func AppendProviderEnvVars(envVars []corev1.EnvVar, target openbaov1alpha1.BackupTarget) []corev1.EnvVar {
+func AppendProviderEnvVars(envVars []corev1.EnvVar, target openbaov1alpha1.BackupTarget, profile openbaov1alpha1.Profile) []corev1.EnvVar {
 	destination := ResolveDestination(target)
 	if target.InsecureSkipVerify {
 		envVars = append(envVars, corev1.EnvVar{
@@ -67,6 +67,9 @@ func AppendProviderEnvVars(envVars []corev1.EnvVar, target openbaov1alpha1.Backu
 			envVars = append(envVars, corev1.EnvVar{Name: envBackupGCSProject, Value: target.GCS.Project})
 		}
 	case storageProviderAzure:
+		if profile == openbaov1alpha1.ProfileHardened {
+			envVars = append(envVars, corev1.EnvVar{Name: constants.EnvBackupAzureRequireHTTPS, Value: "true"})
+		}
 		if target.Azure != nil {
 			if target.Azure.StorageAccount != "" {
 				envVars = append(envVars, corev1.EnvVar{Name: envBackupAzureStorageAccount, Value: target.Azure.StorageAccount})

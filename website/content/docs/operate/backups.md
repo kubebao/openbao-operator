@@ -127,6 +127,26 @@ Backup Jobs use their own ServiceAccount. A cloud identity attached to the OpenB
 backup Job. Bind the generated backup ServiceAccount or supply storage credentials deliberately.
 {{< /callout >}}
 
+## Verify HTTPS for Hardened Azure Blob jobs
+
+The bundled executor requires verified HTTPS for Azure Blob Storage in new backup and pre-upgrade snapshot Jobs
+on Hardened clusters and in new restore Jobs targeting Hardened clusters. Development still supports HTTP endpoints
+for emulators.
+
+Retention Jobs inherit the source backup Job's executor and connection settings. The operator skips submitting
+retention for a Hardened Azure backup Job created before HTTPS enforcement was enabled. The successful snapshot
+remains available, and the next compliant backup can run retention.
+
+Before upgrading a Hardened installation or creating an Azure restore request:
+
+1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
+   derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
+   connection string or target if it selects HTTP.
+2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
+   HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
+   Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
+3. If you use a custom executor image, update it to a build that enforces this requirement.
+
 ## Use a static OpenBao token only when needed
 
 If JWT auth is unavailable, create a same-namespace Secret whose `token` value can read the Raft snapshot endpoint,
