@@ -361,16 +361,20 @@ func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
 			}
 			manager := newBackupManager(newTestClient(t, objects...))
 			cluster.Status.Backup.LastBackupSize = 8192
+			cluster.Status.Backup.LastBackupDuration = "10s"
 			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
 			metrics := NewMetrics(cluster.Namespace, cluster.Name)
 			t.Cleanup(metrics.Clear)
 			manager.syncBackupStatusMetrics(cluster, metrics)
+			// A normal metrics sync can already have observed the new Job's duration.
+			metrics.SetLastDuration(20)
 			observation := backupObservation{ownsLock: true, now: time.Now().UTC(),
 				jobs: backupJobObservation{operationJob: source, mostRecentTerminal: source}}
 
 			_, err := manager.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, metrics, observation)
 			require.NoError(t, err)
 			require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
+			assertBackupGaugeValue(t, backupLastDurationSeconds, cluster, 20)
 			require.Equal(t, tt.size, cluster.Status.Backup.LastBackupSize)
 			if tt.size == 0 {
 				require.False(t, backupLastSizeBytes.DeleteLabelValues(cluster.Namespace, cluster.Name), "the previous size metric must be cleared")

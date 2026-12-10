@@ -305,9 +305,9 @@ func (m *Manager) applyFinalizeBackup(
 	// Snapshot status can survive a lost read-back or a controller restart before
 	// retention is reserved. The source Job identity, not statusUpdated, deduplicates cleanup.
 	if jobResult.successfulCompletion && job != nil {
-		if jobResult.statusUpdated {
+		if jobResult.statusUpdated && metrics != nil {
 			// Retention-only reconciles can skip metrics sync until cleanup ends.
-			m.syncBackupStatusMetrics(cluster, metrics)
+			metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
 		}
 		if err := m.reserveRetention(ctx, cluster, job, observation.now); err != nil {
 			return retentionPollResult(), err
