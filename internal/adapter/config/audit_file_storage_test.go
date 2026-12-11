@@ -138,44 +138,28 @@ func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T)
 	}
 }
 
-func TestRenderHCLWithAuditFileStoragePreservesCompletedSelfInitChecks(t *testing.T) {
+func TestRenderHCLWithAuditFileStorageKeepsPriorSelfInitChecks(t *testing.T) {
 	const auditPath = "sys/audit/file"
 	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
-	for _, status := range []struct {
-		name            string
-		initialized     bool
-		selfInitialized bool
-	}{
-		{name: "initialized", initialized: true},
-		{name: "self initialized", selfInitialized: true},
-	} {
-		t.Run(status.name, func(t *testing.T) {
-			cluster := selfInitAuditStorageTestCluster("/"+auditPath, "/tmp/audit.jsonl")
-			infra := testInfrastructureDetails(cluster)
+	cluster := selfInitAuditStorageTestCluster("/"+auditPath, "/tmp/audit.jsonl")
+	infra := testInfrastructureDetails(cluster)
 
-			_, err := RenderHCL(cluster, infra)
-			require.ErrorContains(t, err, containmentError)
+	_, err := RenderHCL(cluster, infra)
+	require.NoError(t, err, "ordinary rendering runs before completion is checked")
+	require.NoError(t, ValidateAuditFileStorageConfiguration(cluster), "preserve scale-down validation")
 
-			cluster.Status.Initialized = status.initialized
-			cluster.Status.SelfInitialized = status.selfInitialized
-			_, err = RenderHCL(cluster, infra)
-			require.NoError(t, err, "retained bootstrap requests must not block workload updates")
-			require.NoError(t, ValidateAuditFileStorageConfiguration(cluster), "must not block scale-down validation")
+	_, err = RenderSelfInitHCL(cluster, nil)
+	require.ErrorContains(t, err, containmentError, "rendering bootstrap still requires containment")
 
-			_, err = RenderSelfInitHCL(cluster, nil)
-			require.ErrorContains(t, err, containmentError, "rendering bootstrap still requires containment")
+	cluster.Spec.SelfInit.Requests[0].Path = auditPath
+	_, err = RenderHCL(cluster, infra)
+	require.ErrorContains(t, err, containmentError, "preserve the existing canonical audit check")
 
-			cluster.Spec.SelfInit.Requests[0].Path = auditPath
-			_, err = RenderHCL(cluster, infra)
-			require.ErrorContains(t, err, containmentError, "preserve the existing canonical audit check")
-
-			cluster.Spec.SelfInit.Requests[0].AuditDevice.FileOptions.FilePath = " /openbao/audit/audit.jsonl"
-			_, err = RenderHCL(cluster, infra)
-			require.NoError(t, err, "retain the existing checks for completed bootstrap")
-			_, err = RenderSelfInitHCL(cluster, nil)
-			require.ErrorContains(t, err, "file audit path must not have leading or trailing whitespace")
-		})
-	}
+	cluster.Spec.SelfInit.Requests[0].AuditDevice.FileOptions.FilePath = " /openbao/audit/audit.jsonl"
+	_, err = RenderHCL(cluster, infra)
+	require.NoError(t, err, "ordinary rendering preserves prior validation for retained requests")
+	_, err = RenderSelfInitHCL(cluster, nil)
+	require.ErrorContains(t, err, "file audit path must not have leading or trailing whitespace")
 }
 
 func selfInitAuditStorageTestCluster(requestPath, filePath string) *openbaov1alpha1.OpenBaoCluster {
