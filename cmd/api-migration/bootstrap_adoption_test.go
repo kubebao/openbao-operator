@@ -191,7 +191,7 @@ func TestBootstrapAdoptionRequiresPolicyWriteAccessBeforeMoving(t *testing.T) {
 				}}).Build()
 			path := filepath.Join(t.TempDir(), "set.json")
 			_, err := p.withBootstrapAdoptions(ctx, func() (string, error) {
-				changed, err := recreateStatefulSet(ctx, p.kube, path, set.Namespace, set.Name, owner, false, true)
+				changed, err := recreateStatefulSet(ctx, p.kube, path, set.Namespace, set.Name, owner, false, true, "")
 				require.False(t, changed)
 				return "", errors.Join(err, p.requireNoBootstrapAdoptions(ctx))
 			})

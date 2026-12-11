@@ -373,6 +373,85 @@ func TestActiveWorkloadWithoutClaimProvenanceStillEstablishesRenderBarrier(t *te
 	}
 }
 
+func TestActiveRollbackKeepsOriginalSourceStatefulSet(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		sameUID   bool
+		ownClaims bool
+		wantProbe bool
+	}{
+		{name: "original source workload", sameUID: true, ownClaims: true},
+		{name: "recreated workload requires render", ownClaims: true, wantProbe: true},
+		{name: "original UID cannot override claim custody", sameUID: true, wantProbe: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			p, base := verificationFixture(t, "tenant")
+			cluster := p.plan.Clusters[0]
+			cluster.SourceUID = "source-cluster"
+			owner := cluster.source()
+			source := readyCluster()
+			source.SetAPIVersion(owner.APIVersion)
+			source.SetKind(owner.Kind)
+			source.SetNamespace(owner.Namespace)
+			source.SetUID(owner.UID)
+			require.NoError(t, base.Create(ctx, source))
+
+			var set appsv1.StatefulSet
+			key := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name}
+			require.NoError(t, base.Get(ctx, key, &set))
+			set.Spec.Selector = &metav1.LabelSelector{MatchLabels: set.Labels}
+			set.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(owner.UID)
+			set.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: owner.APIVersion, Kind: owner.Kind, Name: owner.Name, UID: owner.UID, Controller: ptr.To(true),
+			}}
+			if tt.ownClaims {
+				set.Spec.VolumeClaimTemplates[0].Annotations[constants.AnnotationOpenBaoOwnerUID] = string(owner.UID)
+			}
+			require.NoError(t, base.Update(ctx, &set))
+			originalUID := set.UID
+			if !tt.sameUID {
+				originalUID = "different-original"
+			}
+			cluster.Inventory = []primitives.TransferIdentity{{
+				APIVersion: "apps/v1", Kind: statefulSetKind, Namespace: set.Namespace, Name: set.Name, UID: originalUID,
+			}}
+			policy := bootstrapAdoptionPolicyFixture()
+			require.NoError(t, base.Create(ctx, policy))
+			policyKey := client.ObjectKeyFromObject(policy)
+			p.kube.adoptionPolicy = &policyKey
+			probes := 0
+			p.kube.client = interceptor.NewClient(base, interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					require.Equal(t, policyKey, client.ObjectKeyFromObject(obj))
+					probes++
+					return errors.New("adoption policy is read-only")
+				},
+			})
+			p.kube.migrator = interceptor.NewClient(base, interceptor.Funcs{
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+					t.Fatal("rollback must not orphan a StatefulSet without permit write access")
+					return nil
+				},
+			})
+			count, err := recreateStatefulSets(ctx, p.kube, p.state, cluster, owner)
+			require.Zero(t, count)
+			if tt.wantProbe {
+				require.ErrorContains(t, err, "adoption policy is read-only")
+				require.Equal(t, 1, probes)
+			} else {
+				require.NoError(t, err)
+				require.Zero(t, probes, "the original active source needs no adoption permit")
+			}
+			var current appsv1.StatefulSet
+			require.NoError(t, base.Get(ctx, key, &current))
+			require.Equal(t, set.UID, current.UID)
+			require.Equal(t, set.Annotations[constants.AnnotationClusterGeneration],
+				current.Annotations[constants.AnnotationClusterGeneration], "no change to the original source render")
+		})
+	}
+}
+
 func TestRenderMarkerInvalidationKeepsHandoffAdmissionBoundaries(t *testing.T) {
 	destination := primitives.TransferIdentity{APIVersion: testDestAPI, Kind: clusterKind,
 		Namespace: "openbao", Name: "bao", UID: testDestUID}

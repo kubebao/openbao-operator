@@ -272,6 +272,16 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 	for _, set := range sets {
 		names[set.Name] = true
 	}
+	rollback := owner.APIVersion == primitives.PlanSourceAPIVersion
+	originals := map[string]types.UID{}
+	if rollback {
+		appsVersion := appsv1.SchemeGroupVersion.String()
+		for _, resource := range cluster.Inventory {
+			if resource.APIVersion == appsVersion && resource.Kind == statefulSetKind && resource.Namespace == cluster.Namespace {
+				originals[resource.Name] = resource.UID
+			}
+		}
+	}
 	recreated := 0
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
 		for name := range names {
@@ -281,7 +291,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 		}
 	}) {
 		changed, err := recreateStatefulSet(ctx, k, filepath.Join(dir, cluster.Namespace+"_"+name+".json"),
-			cluster.Namespace, name, owner, renders[name], owner.APIVersion == primitives.PlanSourceAPIVersion)
+			cluster.Namespace, name, owner, renders[name], rollback, originals[name])
 		if err != nil {
 			return recreated, err
 		}
@@ -293,7 +303,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 }
 
 func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name string,
-	owner primitives.TransferIdentity, requireRender, rollback bool,
+	owner primitives.TransferIdentity, requireRender, rollback bool, originalUID types.UID,
 ) (bool, error) {
 	current := &appsv1.StatefulSet{}
 	err := k.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, current)
@@ -304,9 +314,14 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 	case !current.DeletionTimestamp.IsZero():
 		// An earlier run's orphan delete is still in progress.
 	default:
-		if claimTemplatesOwnedBy(current, owner.UID) && (!requireRender || recordedStatefulSetRecreation(savePath, current)) {
+		// If custody returned to the original source StatefulSet, its render
+		// was never invalidated. There is nothing to orphan or adopt.
+		originalSource := rollback && originalUID != "" && current.UID == originalUID
+		if claimTemplatesOwnedBy(current, owner.UID) &&
+			(originalSource || !requireRender || recordedStatefulSetRecreation(savePath, current)) {
 			ref := metav1.GetControllerOf(current)
-			if ref == nil || ref.UID != owner.UID {
+			if ref == nil || ref.UID != owner.UID || ref.APIVersion != owner.APIVersion ||
+				ref.Name != owner.Name || ref.Kind != owner.Kind {
 				return false, fmt.Errorf("statefulset %s is not controlled by %s", name, owner.APIVersion)
 			}
 			// A previous run may have stopped before the Pods were adopted.
@@ -408,7 +423,7 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		default:
 			return finished, fmt.Errorf("saved StatefulSet %s has no planned controller", saved.Name)
 		}
-		_, err = recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false, true)
+		_, err = recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false, true, "")
 		if err != nil {
 			return finished, err
 		}
