@@ -3,6 +3,7 @@ package restore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -163,7 +164,7 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 // validateExecutionReadiness validates restore auth, storage, and hardened-profile
 // egress prerequisites the operator can verify before creating a restore Job.
 func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
-	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.client, restore, cluster)
+	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 	}
@@ -177,6 +178,26 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 		return &result, err
 	}
 
+	return nil, nil
+}
+
+// validatePreparedRestore checks the prerequisites again immediately before the target hold.
+func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*ctrl.Result, error) {
+	// The effective JWT role can change after preparation. Check the Secret against
+	// the same cluster configuration that selected this Job's token mount.
+	if restoreUsesStaticTokenAuth(restore, cluster) {
+		result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
+		if result != nil || err != nil {
+			return result, err
+		}
+	}
+	// Image verification and readiness checks can consume the remaining preparation time.
+	if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
+		result, err := m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
+		return &result, err
+	}
 	return nil, nil
 }
 

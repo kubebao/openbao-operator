@@ -92,7 +92,7 @@ type GCSOptions struct {
 	UseEmulator bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
-	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
+	// CACert adds trust roots for anonymous emulator requests.
 	CACert []byte
 }
 
@@ -112,7 +112,7 @@ type AzureOptions struct {
 	RequireHTTPS bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
-	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
+	// CACert adds trust roots for shared-key and connection-string requests.
 	CACert []byte
 }
 

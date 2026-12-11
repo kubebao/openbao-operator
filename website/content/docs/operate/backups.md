@@ -99,12 +99,26 @@ that hostname to a private endpoint. For Azurite, include the account path, for 
 `http://azurite.azure.svc.cluster.local:10000/devstoreaccount1`. A credential Secret's `connectionString` supplies
 its own endpoint and takes precedence over `target.endpoint`.
 
-For a storage endpoint signed by a private certificate authority, add its PEM certificate bundle under `caCert` in
-the referenced storage Secret. S3, GCS, and Azure backup and restore executors add this bundle to the system trust
-roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
+### Verify the storage endpoint and certificate
 
-The Secret can contain only `caCert` when authentication uses workload identity or the provider credential chain.
-Adding storage trust does not select static credentials; retain the required role or workload-identity configuration.
+The updated executor verifies the storage certificate for GCS OAuth and Azure token credentials
+against the executor's system trust store. Before upgrading, check the endpoint and any redirects. Both must use
+the same HTTPS host on port 443:
+
+- For authenticated GCS, omit the endpoint to use `storage.googleapis.com`, or specify that host or
+  `storage.mtls.googleapis.com`. Anonymous GCS emulators can use a custom URL.
+- For Azure token credentials, use the configured account's standard Blob host under `blob.core.windows.net`,
+  `blob.core.usgovcloudapi.net`, or `blob.core.chinacloudapi.cn`. For private endpoints, use private DNS with
+  the account's standard hostname. Azurite supports shared-key credentials.
+
+For S3, anonymous GCS, and Azure shared-key or connection-string access, add a private storage CA under `caCert`
+in the referenced storage Secret. The executor adds the PEM bundle to its system trust roots. The bundle is
+separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
+
+Retention copies the image from the successful backup Job. After an operator upgrade, retention from an older Job
+uses that older executor's storage behavior until a backup succeeds with the updated image.
+
+A `caCert` entry alone does not select static credentials. Retain the required role or workload-identity configuration.
 For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
 HTTPS requests to credential providers verify certificates against the system trust store.
 
@@ -143,7 +157,8 @@ Before upgrading a Hardened installation or creating an Azure restore request:
    derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
    connection string or target if it selects HTTP.
 2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
-   HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
+   HTTPS with a certificate trusted by the executor. With shared-key or connection-string authentication, include
+   the storage Secret's `caCert` if you use a private CA. With token credentials, install the CA in the executor's system trust store.
    Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
 3. If you use a custom executor image, update it to a build that enforces this requirement.
 

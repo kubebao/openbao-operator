@@ -6,7 +6,6 @@ import (
 	"time"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/statuspatch"
 	portrestore "github.com/kubebao/openbao-operator/internal/port/restore"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +27,7 @@ func ClaimRestore(ctx context.Context, c client.Client, key types.NamespacedName
 	if request.UID != requestUID || request.DeletionTimestamp != nil ||
 		request.Status.Phase != openbaov1alpha1.RestorePhaseRunning || execution == nil ||
 		execution.OperationID != string(requestUID) || execution.Stage != openbaov1alpha1.RestoreExecutionStageCreated ||
-		execution.PreparedAt == nil || !time.Now().Before(execution.PreparedAt.Add(constants.DefaultRestorePreparationTimeout)) ||
+		!time.Now().Before(restorePreparationDeadline(execution)) ||
 		request.Status.SubmissionClaim != nil || claim.PodUID == "" || claim.Size <= 0 {
 		return fmt.Errorf("restore cannot accept a submission claim")
 	}

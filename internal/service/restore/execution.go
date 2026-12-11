@@ -3,6 +3,7 @@ package restore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -32,6 +33,13 @@ func newRestoreExecutionStatus(restore *openbaov1alpha1.OpenBaoRestore) *openbao
 		JobName:     restoreJobName(restore),
 		PreparedAt:  &now,
 	}
+}
+
+func restorePreparationDeadline(execution *openbaov1alpha1.RestoreExecutionStatus) time.Time {
+	if execution == nil || execution.PreparedAt.IsZero() {
+		return time.Time{}
+	}
+	return execution.PreparedAt.Add(constants.DefaultRestorePreparationTimeout)
 }
 
 func restoreExecutionCommitted(execution *openbaov1alpha1.RestoreExecutionStatus) bool {

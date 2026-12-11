@@ -17,32 +17,12 @@ import (
 )
 
 func TestOpenAzureContainer_ServiceEndpointRequests(t *testing.T) {
-	// Keep token acquisition local for both Azure token-credential branches.
-	// This tests Blob request addressing, not Azure federation.
-	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "test-identity-header", r.Header.Get("X-IDENTITY-HEADER"))
-		assert.Equal(t, "https://storage.azure.com", r.URL.Query().Get("resource"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"access_token":"test-storage-token","expires_on":"%d","token_type":"Bearer"}`,
-			time.Now().Add(time.Hour).Unix())
-	}))
-	t.Cleanup(tokenServer.Close)
-	t.Setenv("IDENTITY_ENDPOINT", tokenServer.URL)
-	t.Setenv("IDENTITY_HEADER", "test-identity-header")
-	t.Setenv("IDENTITY_SERVER_THUMBPRINT", "")
-	t.Setenv("AZURE_TOKEN_CREDENTIALS", "ManagedIdentityCredential")
-	t.Setenv("AZURE_CLIENT_ID", "test-client-id")
-
 	authMethods := []struct {
 		name             string
 		config           AzureClientConfig
 		connectionString bool
 	}{
 		{name: "shared key", config: AzureClientConfig{AccountKey: "U29tZUtleQ=="}},
-		{name: "managed identity", config: AzureClientConfig{
-			UseManagedIdentity: true, ManagedIdentityClientID: "test-client-id",
-		}},
-		{name: "default credential", config: AzureClientConfig{UseManagedIdentity: true}},
 		{name: "connection string", connectionString: true},
 	}
 	endpoints := []struct {
@@ -86,11 +66,7 @@ func testAzureEndpointOperations(t *testing.T, cfg AzureClientConfig, connection
 		mu.Lock()
 		requests = append(requests, requestRecord{r.Method, r.URL.Path, isContainer})
 		mu.Unlock()
-		if cfg.UseManagedIdentity {
-			assert.Equal(t, "Bearer test-storage-token", r.Header.Get("Authorization"))
-		} else {
-			assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "SharedKey testaccount:"))
-		}
+		assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "SharedKey testaccount:"))
 		w.Header().Set("Last-Modified", lastModified)
 		w.Header().Set("x-ms-creation-time", lastModified)
 		w.Header().Set("ETag", `"test-etag"`)

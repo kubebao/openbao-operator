@@ -3,6 +3,7 @@ package restore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +20,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
+
+const restorePreparationExpiredMessage = "The restore preparation deadline expired before Job creation. " +
+	"Check the restore prerequisites and create a new OpenBaoRestore to retry."
 
 // handleRunning manages the restore Job and checks for completion.
 func (m *Manager) handleRunning(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (ctrl.Result, error) {
@@ -42,6 +46,9 @@ func (m *Manager) applyRestoreDecision(
 	case restoreDecisionMarkUnknown:
 		return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, restore, decision.message)
 	case restoreDecisionCreateJob:
+		if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
+			return m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
+		}
 		if done, err := m.renewRunningRestoreLock(ctx, logger, restore, observation.cluster); done || err != nil {
 			return ctrl.Result{}, err
 		}
@@ -242,6 +249,13 @@ func (m *Manager) createRestoreJob(
 
 	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
+	}
+	result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result != nil {
+		return *result, nil
 	}
 	if err := m.holdTarget(ctx, restore, cluster); err != nil {
 		return ctrl.Result{}, err

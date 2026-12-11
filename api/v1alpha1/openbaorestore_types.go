@@ -233,7 +233,10 @@ type OpenBaoRestoreSpec struct {
 	TokenSecretRef *corev1.LocalObjectReference `json:"tokenSecretRef,omitempty"`
 
 	// Image is the container image to use for restore operations.
-	// Defaults to the same image used for backup operations if not specified.
+	// If omitted, the restore uses the target cluster's spec.backup.image when set.
+	// Otherwise, it uses the operator's configured backup executor image.
+	// For GCS or Azure restores that use a static OpenBao token, the selected image must match
+	// the operator's configured backup executor image. The controller checks this before creating the Job.
 	// If the target OpenBaoCluster has image verification enabled, the operator will verify this image and pin the restore Job to the verified digest.
 	// +kubebuilder:validation:MinLength=1
 	// +optional

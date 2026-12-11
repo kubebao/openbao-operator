@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 const (
@@ -22,27 +24,26 @@ func main() {
 	ctx := context.Background()
 
 	// Check executor mode
-	mode := os.Getenv("EXECUTOR_MODE")
+	mode := os.Getenv(constants.EnvExecutorMode)
+	prefix := "bao-backup"
 	var err error
 
 	switch mode {
 	case "retention":
 		err = runRetention(ctx)
-	case "restore":
+	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreGuarded:
+		prefix = "bao-restore"
 		err = runRestore(ctx)
 	case "backup", "":
 		// Default to backup mode for backward compatibility
 		err = run(ctx)
 	default:
-		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s (expected 'backup', 'restore', or 'retention')\n", mode)
+		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s (expected backup, restore, %s, or retention)\n",
+			mode, constants.ExecutorModeRestoreGuarded)
 		os.Exit(exitConfigError)
 	}
 
 	if err != nil {
-		prefix := "bao-backup"
-		if mode == "restore" {
-			prefix = "bao-restore"
-		}
 		_, _ = fmt.Fprintf(os.Stderr, "%s error: %v\n", prefix, err)
 		os.Exit(exitCodeForError(err))
 	}

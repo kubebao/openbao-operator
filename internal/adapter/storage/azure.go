@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -45,7 +46,7 @@ type AzureClientConfig struct {
 	RequireHTTPS bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
-	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
+	// CACert adds trust roots for shared-key and connection-string requests.
 	CACert []byte
 	// EnsureExists optionally creates the container if it does not exist.
 	EnsureExists bool
@@ -66,6 +67,9 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		return nil, fmt.Errorf("storage account or connection string is required")
 	}
 
+	if cfg.Endpoint == "" {
+		cfg.Endpoint = fmt.Sprintf("https://%s.blob.core.windows.net", cfg.StorageAccount)
+	}
 	httpClient, err := buildAzureHTTPClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build Azure HTTP client: %w", err)
@@ -90,35 +94,18 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		containerClient = serviceClient.ServiceClient().NewContainerClient(cfg.Container)
 	} else if cfg.AccountKey != "" {
 		// Use shared key credential
-		var serviceURL string
-		if cfg.Endpoint != "" {
-			serviceURL = cfg.Endpoint
-		} else {
-			serviceURL = fmt.Sprintf("https://%s.blob.core.windows.net", cfg.StorageAccount)
-		}
-
 		cred, err := azblob.NewSharedKeyCredential(cfg.StorageAccount, cfg.AccountKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Azure shared key credential: %w", err)
 		}
 
-		serviceClient, err := azblob.NewClientWithSharedKeyCredential(serviceURL, cred, clientOpts)
+		serviceClient, err := azblob.NewClientWithSharedKeyCredential(cfg.Endpoint, cred, clientOpts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Azure client: %w", err)
 		}
 		containerClient = serviceClient.ServiceClient().NewContainerClient(cfg.Container)
 	} else if cfg.UseManagedIdentity {
 		// Managed identity / DefaultAzureCredential
-		if cfg.StorageAccount == "" {
-			return nil, fmt.Errorf("storage account is required when using managed identity")
-		}
-		var serviceURL string
-		if cfg.Endpoint != "" {
-			serviceURL = cfg.Endpoint
-		} else {
-			serviceURL = fmt.Sprintf("https://%s.blob.core.windows.net", cfg.StorageAccount)
-		}
-
 		var cred azcore.TokenCredential
 		credentialClientOptions := azcore.ClientOptions{
 			Transport: newCredentialHTTPClient(),
@@ -137,7 +124,7 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 			return nil, fmt.Errorf("failed to create Azure managed identity credential: %w", err)
 		}
 
-		serviceClient, err := azblob.NewClient(serviceURL, cred, clientOpts)
+		serviceClient, err := azblob.NewClient(cfg.Endpoint, cred, clientOpts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Azure client: %w", err)
 		}
@@ -173,9 +160,27 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 	return wrapped, nil
 }
 
+// Azure storage account names contain only lowercase ASCII letters and digits.
+var azureStorageAccountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+
 func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 	if cfg.RequireHTTPS && cfg.InsecureSkipVerify {
 		return nil, fmt.Errorf("cannot disable Azure Blob certificate verification in the Hardened profile")
+	}
+	var origin bearerOrigin
+	if cfg.ConnectionString == "" && cfg.AccountKey == "" && cfg.UseManagedIdentity {
+		if !azureStorageAccountName.MatchString(cfg.StorageAccount) {
+			return nil, fmt.Errorf("invalid Azure storage account name for bearer authentication")
+		}
+		account := cfg.StorageAccount + ".blob."
+		var err error
+		origin, err = selectBearerOrigin(cfg.Endpoint, cfg.InsecureSkipVerify, account+"core.windows.net",
+			account+"core.usgovcloudapi.net", account+"core.chinacloudapi.cn")
+		if err != nil {
+			return nil, err
+		}
+		// Verify the provider's host using the executor's system trust store.
+		cfg.CACert = nil
 	}
 	transport := newProviderHTTPTransport()
 
@@ -220,6 +225,9 @@ func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 			}
 			return nil
 		}
+	}
+	if origin != "" {
+		client.Transport = bearerOriginTransport{origin: origin, next: transport}
 	}
 	return client, nil
 }
