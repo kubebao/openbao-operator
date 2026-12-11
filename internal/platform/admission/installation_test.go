@@ -131,7 +131,7 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 	for _, deployment := range deployments {
 		t.Run(deployment.Name, func(t *testing.T) {
 			for _, key := range []string{
-				"POD_NAMESPACE", "OPERATOR_NAMESPACE", "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME",
+				"POD_NAMESPACE", "OPERATOR_NAMESPACE", "WATCH_NAMESPACE", "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME",
 				"OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE",
 				"OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS", "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS",
 				storageProvisionerServiceAccountsEnv,
@@ -141,7 +141,7 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 			t.Setenv("POD_NAMESPACE", deployment.Namespace)
 			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
 				switch env.Name {
-				case "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME", "OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE",
+				case "WATCH_NAMESPACE", "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME", "OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE",
 					"OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS", "OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS",
 					storageProvisionerServiceAccountsEnv:
 					value := env.Value

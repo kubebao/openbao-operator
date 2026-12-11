@@ -75,7 +75,7 @@ func (m *Manager) loadInitializationPod(
 	}
 
 	if pod == nil {
-		logger.Info("Waiting for a verified bootstrap voter Pod")
+		logger.Info("Waiting for a verified bootstrap voter Pod with creation provenance")
 		result := recon.Result{RequeueAfter: constants.RequeueShort}
 		return nil, &result, nil
 	}

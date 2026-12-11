@@ -4,10 +4,13 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +32,7 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	operator := newControllerClient(t)
 	owner := *metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
 	annotations := map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
+	proof := map[string]string{constants.AnnotationBootstrapCreationID: "bootstrap-fixture"}
 	labels := resourceidentity.VoterPodSelectorLabels(cluster)
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: testOpenBaoImage244}}}
 	sts := &appsv1.StatefulSet{
@@ -39,13 +43,14 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 		Spec: appsv1.StatefulSetSpec{
 			ServiceName: resourceidentity.HeadlessServiceName(cluster),
 			Selector:    &metav1.LabelSelector{MatchLabels: labels},
-			Template:    corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec},
+			Template:    corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: proof}, Spec: spec},
 		},
 	}
+	sts.Annotations[constants.AnnotationBootstrapCreationID] = proof[constants.AnnotationBootstrapCreationID]
 	require.NoError(t, operator.Create(ctx, sts))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: sts.Name + "-0", Namespace: namespace, Labels: labels,
+			Name: sts.Name + "-0", Namespace: namespace, Labels: labels, Annotations: proof,
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")),
 			},
@@ -89,6 +94,47 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	require.True(t, cluster.Status.SelfInitialized)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 	require.Equal(t, constants.CompletedSelfInitConfig, cm.Data[constants.OpenBaoConfigFileName])
+
+	checkBootstrapAdoptionPermit(t, stsController, pod, sts)
+}
+
+func checkBootstrapAdoptionPermit(t *testing.T, controller client.Client, pod *corev1.Pod, sts *appsv1.StatefulSet) {
+	t.Helper()
+	orphan := pod.DeepCopy()
+	orphan.OwnerReferences = nil
+	require.NoError(t, controller.Update(ctx, orphan))
+	adopt := orphan.DeepCopy()
+	adopt.OwnerReferences = pod.OwnerReferences
+	require.ErrorContains(t, controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll), "needs a migration permit")
+
+	key := client.ObjectKey{Name: "openbao-operator-openbao-restrict-bootstrap-voter-adoption"}
+	setPermits := func(expression string) {
+		t.Helper()
+		var policy admissionv1.ValidatingAdmissionPolicy
+		require.NoError(t, k8sClient.Get(ctx, key, &policy))
+		for i := range policy.Spec.Variables {
+			if policy.Spec.Variables[i].Name == "bootstrap_adoption_permits" {
+				before := policy.DeepCopy()
+				policy.Spec.Variables[i].Expression = expression
+				require.NoError(t, k8sClient.Patch(ctx, &policy, client.MergeFrom(before)))
+				return
+			}
+		}
+		t.Fatal("adoption policy has no permit variable")
+	}
+	t.Cleanup(func() { setPermits("{}") })
+	expression, err := json.Marshal(map[string]string{
+		string(pod.UID): pod.Namespace + "/" + pod.Name + "/" + sts.Name + "/" + string(sts.UID),
+	})
+	require.NoError(t, err)
+	setPermits(string(expression))
+	require.Eventually(t, func() bool {
+		return controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll) == nil
+	}, 5*time.Second, 50*time.Millisecond)
+	require.NoError(t, controller.Update(ctx, adopt))
+	historyChange := adopt.DeepCopy()
+	delete(historyChange.Annotations, constants.AnnotationBootstrapCreationID)
+	require.ErrorContains(t, controller.Update(ctx, historyChange, client.DryRunAll), "cannot be changed")
 }
 
 type bootstrapPodRaftRuntime struct{}

@@ -1,5 +1,8 @@
 package constants
 
+// AnnotationBootstrapCreationID identifies the bootstrap voter template at Pod creation.
+const AnnotationBootstrapCreationID = "openbao.org/bootstrap-creation-id"
+
 // Common Kubernetes label keys used by the operator.
 const (
 	LabelAppName      = "app.kubernetes.io/name"

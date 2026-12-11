@@ -272,6 +272,16 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 	for _, set := range sets {
 		names[set.Name] = true
 	}
+	rollback := owner.APIVersion == primitives.PlanSourceAPIVersion
+	originals := map[string]types.UID{}
+	if rollback {
+		appsVersion := appsv1.SchemeGroupVersion.String()
+		for _, resource := range cluster.Inventory {
+			if resource.APIVersion == appsVersion && resource.Kind == statefulSetKind && resource.Namespace == cluster.Namespace {
+				originals[resource.Name] = resource.UID
+			}
+		}
+	}
 	recreated := 0
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
 		for name := range names {
@@ -281,7 +291,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 		}
 	}) {
 		changed, err := recreateStatefulSet(ctx, k, filepath.Join(dir, cluster.Namespace+"_"+name+".json"),
-			cluster.Namespace, name, owner, renders[name])
+			cluster.Namespace, name, owner, renders[name], rollback, originals[name])
 		if err != nil {
 			return recreated, err
 		}
@@ -293,7 +303,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 }
 
 func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name string,
-	owner primitives.TransferIdentity, requireRender bool,
+	owner primitives.TransferIdentity, requireRender, rollback bool, originalUID types.UID,
 ) (bool, error) {
 	current := &appsv1.StatefulSet{}
 	err := k.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, current)
@@ -304,21 +314,27 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 	case !current.DeletionTimestamp.IsZero():
 		// An earlier run's orphan delete is still in progress.
 	default:
-		if claimTemplatesOwnedBy(current, owner.UID) && (!requireRender || recordedStatefulSetRecreation(savePath, current)) {
+		// If custody returned to the original source StatefulSet, its render
+		// was never invalidated. There is nothing to orphan or adopt.
+		originalSource := rollback && originalUID != "" && current.UID == originalUID
+		if claimTemplatesOwnedBy(current, owner.UID) &&
+			(originalSource || !requireRender || recordedStatefulSetRecreation(savePath, current)) {
 			ref := metav1.GetControllerOf(current)
-			if ref == nil || ref.UID != owner.UID {
+			if ref == nil || ref.UID != owner.UID || ref.APIVersion != owner.APIVersion ||
+				ref.Name != owner.Name || ref.Kind != owner.Kind {
 				return false, fmt.Errorf("statefulset %s is not controlled by %s", name, owner.APIVersion)
 			}
 			// A previous run may have stopped before the Pods were adopted.
-			return false, k.wait(ctx, "StatefulSet "+name+" Pod adoption", func(ctx context.Context) (bool, error) {
-				return podsAdopted(ctx, k, current, savedReady(savePath))
-			})
+			return false, k.waitStatefulSetAdoption(ctx, savePath, current, rollback)
 		}
 		if _, err := recreatedStatefulSet(current, owner); err != nil {
 			return false, fmt.Errorf("statefulset %s: %w", name, err)
 		}
 		if err := writePrivateJSON(savePath, current); err != nil {
 			return false, fmt.Errorf("save StatefulSet %s before recreation: %w", name, err)
+		}
+		if err := k.recordBootstrapAdoption(ctx, savePath, current); err != nil {
+			return false, fmt.Errorf("save bootstrap adoption for StatefulSet %s: %w", name, err)
 		}
 		uid := current.UID
 		orphan := metav1.DeletePropagationOrphan
@@ -355,9 +371,7 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 	if err := k.migrator.Create(ctx, desired, client.FieldOwner(toolFieldManager)); err != nil {
 		return false, fmt.Errorf("recreate StatefulSet %s: %w", name, err)
 	}
-	return true, k.wait(ctx, "StatefulSet "+name+" Pod adoption", func(ctx context.Context) (bool, error) {
-		return podsAdopted(ctx, k, desired, saved.Status.ReadyReplicas)
-	})
+	return true, k.waitStatefulSetAdoption(ctx, savePath, desired, rollback)
 }
 
 // finishStatefulSets completes a recreation that an interrupted run left
@@ -384,6 +398,17 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		current := &appsv1.StatefulSet{}
 		err = k.client.Get(ctx, client.ObjectKeyFromObject(saved), current)
 		if err == nil && current.DeletionTimestamp.IsZero() {
+			if k.adoptionPolicy != nil && recordedStatefulSetRecreation(path, current) {
+				record, err := k.bootstrapAdoptionPermit(path, current)
+				if err != nil {
+					return finished, err
+				}
+				if record.PodUID != "" && record.CompletedFor != current.UID {
+					if err := k.waitStatefulSetAdoption(ctx, path, current, true); err != nil {
+						return finished, err
+					}
+				}
+			}
 			continue
 		}
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -398,7 +423,8 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		default:
 			return finished, fmt.Errorf("saved StatefulSet %s has no planned controller", saved.Name)
 		}
-		if _, err := recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false); err != nil {
+		_, err = recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false, true, "")
+		if err != nil {
 			return finished, err
 		}
 		finished++
@@ -458,10 +484,15 @@ func podsReleased(ctx context.Context, k *Kube, saved *appsv1.StatefulSet) (bool
 // podsAdopted requires the recreated StatefulSet to control every Pod and as
 // many to be ready as before: all of a running Cluster's, and those a paused
 // Cluster had ready.
-func podsAdopted(ctx context.Context, k *Kube, desired *appsv1.StatefulSet, readyBefore int32) (bool, error) {
+func podsAdopted(
+	ctx context.Context, k *Kube, desired *appsv1.StatefulSet, readyBefore int32, voterUID types.UID,
+) (bool, error) {
 	set := &appsv1.StatefulSet{}
 	if err := k.client.Get(ctx, client.ObjectKeyFromObject(desired), set); err != nil {
 		return false, err
+	}
+	if desired.UID != "" && set.UID != desired.UID {
+		return false, fmt.Errorf("StatefulSet %s was replaced during Pod adoption", desired.Name)
 	}
 	pods, err := setPods(ctx, k, set)
 	if err != nil {
@@ -472,10 +503,22 @@ func podsAdopted(ctx context.Context, k *Kube, desired *appsv1.StatefulSet, read
 		want = *set.Spec.Replicas
 	}
 	adopted := int32(0)
+	retained := voterUID == ""
 	for _, pod := range pods {
-		if ref := metav1.GetControllerOf(&pod); ref != nil && ref.UID == set.UID {
+		ref := metav1.GetControllerOf(&pod)
+		owned := ref != nil && ref.UID == set.UID
+		if pod.Name == set.Name+"-0" && pod.UID == voterUID && pod.DeletionTimestamp.IsZero() {
+			retained = true
+			if !owned || ref.APIVersion != "apps/v1" || ref.Kind != statefulSetKind || ref.Name != set.Name {
+				return false, nil
+			}
+		}
+		if owned {
 			adopted++
 		}
+	}
+	if !retained {
+		return false, fmt.Errorf("bootstrap Pod %s-0 is missing, terminating, or was replaced during adoption", set.Name)
 	}
 	return adopted == want && set.Status.ReadyReplicas >= min(want, readyBefore), nil
 }

@@ -27,6 +27,18 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 		{name: "owned unrevisioned voter", wantComplete: true},
 		{name: "owned BlueGreen voter", baseRevision: "blue", wantComplete: true},
 		{
+			name: "owned Pod lacks creation provenance",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
+				delete(pod.Annotations, constants.AnnotationBootstrapCreationID)
+			},
+		},
+		{
+			name: "only the template and Pod claim creation provenance",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, _ *corev1.Pod) {
+				delete(sts.Annotations, constants.AnnotationBootstrapCreationID)
+			},
+		},
+		{
 			name: "owned voter with skewed API server timestamps",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod) {
 				pod.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))

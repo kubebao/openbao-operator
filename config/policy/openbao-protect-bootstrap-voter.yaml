@@ -1,0 +1,65 @@
+# Protect creation provenance without depending on the migration permit store.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-protect-bootstrap-voter
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/status"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["statefulsets"]
+  # The Pod and StatefulSet schemas differ. Cast spec only in the StatefulSet branch.
+  matchConditions:
+    - name: bootstrap-workload
+      expression: >-
+        request.resource.resource == "statefulsets" ?
+          (object.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] !=
+            oldObject.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] ||
+            ("openbao.org/bootstrap-creation-id" in oldObject.metadata.?annotations.orValue({}) &&
+              dyn(object.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] !=
+                dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"])) :
+          [oldObject, object].exists(p, p != null &&
+            "openbao.org/bootstrap-creation-id" in p.metadata.?annotations.orValue({}))
+  variables:
+    - name: pod
+      expression: request.resource.resource == "pods"
+    - name: marker
+      expression: '"openbao.org/bootstrap-creation-id"'
+    - name: controller_manager
+      expression: >-
+        request.userInfo.username in [
+          "system:kube-controller-manager",
+          "system:serviceaccount:kube-system:kube-controller-manager",
+          "system:controller:statefulset-controller",
+          "system:serviceaccount:kube-system:statefulset-controller"
+        ]
+    - name: new_controllers
+      expression: >-
+        object.metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller) && ref.controller)
+  validations:
+    - expression: >-
+        variables.pod ?
+          (request.operation == "CREATE" ?
+            (!(variables.marker in object.metadata.?annotations.orValue({})) ||
+              (variables.controller_manager && variables.new_controllers.exists(ref,
+                ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+                object.metadata.name.startsWith(ref.name + "-")))) :
+            oldObject.metadata.?annotations.orValue({})[?variables.marker] ==
+              object.metadata.?annotations.orValue({})[?variables.marker]) :
+          (oldObject.metadata.?annotations.orValue({})[?variables.marker] ==
+            object.metadata.?annotations.orValue({})[?variables.marker] &&
+            (!(variables.marker in oldObject.metadata.?annotations.orValue({})) ||
+              dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?variables.marker] ==
+                dyn(object.spec).template.metadata.?annotations.orValue({})[?variables.marker]))
+      message: The bootstrap creation ID is set at creation and cannot be changed.

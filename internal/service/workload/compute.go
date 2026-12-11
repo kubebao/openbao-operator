@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -162,6 +163,16 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	desired, buildErr := buildStatefulSetForSpec(cluster, configContent, initialized, spec, m.platform)
 	if buildErr != nil {
 		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, buildErr)
+	}
+	if existingFound {
+		if id := existingSTS.Annotations[constants.AnnotationBootstrapCreationID]; id != "" {
+			desired.Annotations[constants.AnnotationBootstrapCreationID] = id
+			desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
+		}
+	} else if !initialized && spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter && !spec.DisableSelfInit {
+		id := rand.Text()
+		desired.Annotations[constants.AnnotationBootstrapCreationID] = id
+		desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
 	}
 
 	// StatefulSet.spec.volumeClaimTemplates are effectively immutable once the StatefulSet exists.
