@@ -13,6 +13,8 @@ verifiedBy:
   - internal/service/workload/pdb.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/service/workload/voter_scale_down.go
+  - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
 
@@ -66,8 +68,13 @@ address, health, and ready Pod.
 
 Recovery changes only the replica count, then requeues before applying other workload changes. Unavailable or
 ambiguous observations keep the workload unchanged. For a terminating victim, recovery requires the same
-highest-ordinal Pod UID, StatefulSet owner, and current revision. Only that target workload can have one fewer
-current replica; companion workloads retain their normal checks.
+highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the target workload can have one fewer
+current replica. Companion workloads must have matching current and update revisions.
+
+If a version change and scale-down overlap, the voter StatefulSet can have two revisions before any Pod changes.
+The operator can finish an interrupted decrement in this state when the departing voter is unready or terminating.
+The published version must match the cluster generation, the partition must still protect every voter, and no Pod
+can have moved to the new revision. Recovery preserves the template and partition. The upgrade starts separately.
 
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so

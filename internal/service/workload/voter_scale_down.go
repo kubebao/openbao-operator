@@ -124,8 +124,15 @@ func planVoterScaleDown(
 	// A repair owns its OnDelete hold until it has checked every replacement
 	// and restored RollingUpdate, even if the revisions already match.
 	repair := sts.Annotations[constants.AnnotationVoterTemplateRepair]
-	if repair == "" && (sts.Status.CurrentRevision == sts.Status.UpdateRevision || publishedVersionUpgrade(cluster, sts)) {
+	if repair == "" && sts.Status.CurrentRevision == sts.Status.UpdateRevision {
 		return checkScaleDownSafety
+	}
+	if publishedVersionUpgrade(cluster, sts) {
+		if !spec.SkipReconciliation && FrozenVoterUpgrade(cluster, sts) &&
+			sts.Annotations[constants.AnnotationResolvedMainImage] == getContainerImage(cluster, spec.Image) {
+			return checkScaleDownSafety
+		}
+		return waitForVoterPublication
 	}
 	if skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" ||
 		spec.SkipReconciliation || !observedVoterPublication(cluster, sts) {
@@ -143,6 +150,15 @@ func planVoterScaleDown(
 		return verifyCurrentVoterImage
 	}
 	return continueVoterRollout
+}
+
+// FrozenVoterUpgrade identifies an observed version change with no replacements
+// released. A scale-down caller still has to prove which voters can be retained.
+func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return !skipVoterRollout(cluster) && publishedVersionUpgrade(cluster, sts) &&
+		sts.Name == portworkload.StableVoterStatefulSetName(cluster) && sts.Spec.Replicas != nil &&
+		sts.Status.CurrentRevision != sts.Status.UpdateRevision && voterPartitionFrozen(sts) &&
+		observedVoterPublication(cluster, sts)
 }
 
 func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {

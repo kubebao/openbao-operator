@@ -167,13 +167,17 @@ func publishedVersionUpgrade(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv
 // A frozen version change has two revisions but no replacements. Let the
 // prepared scale-down finish so AdminOps can validate the final voter count.
 func votersFrozenAtCurrentRevision(sts *appsv1.StatefulSet) bool {
+	return voterPartitionFrozen(sts) &&
+		sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
+}
+
+func voterPartitionFrozen(sts *appsv1.StatefulSet) bool {
 	current := *sts.Spec.Replicas
 	rolling := sts.Spec.UpdateStrategy.RollingUpdate
 	return sts.Annotations[constants.AnnotationVoterRetryHold] == "" &&
 		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
 		rolling != nil && rolling.Partition != nil && *rolling.Partition >= current &&
-		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == current &&
-		sts.Status.ReadyReplicas == current && sts.Status.CurrentReplicas == current && sts.Status.UpdatedReplicas == 0
+		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == current && sts.Status.UpdatedReplicas == 0
 }
 
 func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {

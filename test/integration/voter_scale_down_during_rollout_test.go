@@ -41,8 +41,10 @@ func (r *rolloutScaleDownRaft) ReadRaftConfiguration(
 ) (*bao.RaftConfigurationResponse, error) {
 	cfg := bao.RaftConfiguration{Index: 7}
 	for i := range r.voters {
+		id := fmt.Sprintf("%s-%d", cluster.Name, i)
 		cfg.Servers = append(cfg.Servers, bao.RaftServer{
-			NodeID: fmt.Sprintf("%s-%d", cluster.Name, i), Voter: true, Leader: i == 0,
+			NodeID: id, Voter: true, Leader: i == 0,
+			Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
 		})
 	}
 	return &bao.RaftConfigurationResponse{Config: cfg}, nil
@@ -59,6 +61,7 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 		state.Voters = append(state.Voters, id)
 		state.Servers[id] = bao.RaftAutopilotServerState{
 			ID: id, NodeStatus: "alive", Healthy: true, LastContact: "1ms", LastIndex: r.index, LastTerm: 3,
+			Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
 		}
 	}
 	return state, nil
@@ -374,6 +377,11 @@ func simulateVoterRollout(
 	before := sts.DeepCopy()
 	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = partition
 	require.NoError(t, operator.Patch(ctx, sts, client.MergeFrom(before)))
+	reportVoterRollout(t, old, sts, partition, version)
+}
+
+func reportVoterRollout(t *testing.T, old, sts *appsv1.StatefulSet, partition int32, version string) {
+	t.Helper()
 	replicas := *sts.Spec.Replicas
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: partition,
