@@ -195,6 +195,9 @@ func (c *Client) ReadRaftAutopilotConfig(ctx context.Context) (*portopenbao.Auto
 	return envelope.Data, nil
 }
 
+// The write returns a small acknowledgement or error, not a stream.
+const maxAutopilotWriteResponseBytes = 64 * 1024
+
 // ConfigureRaftAutopilot sets the Raft Autopilot configuration.
 func (c *Client) ConfigureRaftAutopilot(ctx context.Context, config portopenbao.AutopilotConfig) error {
 	if err := c.requireAuth("raft autopilot configuration"); err != nil {
@@ -215,7 +218,9 @@ func (c *Client) ConfigureRaftAutopilot(ctx context.Context, config portopenbao.
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	statusCode, body, err := c.doAndReadAll(httpReq, nil, "failed to execute autopilot config request")
+	statusCode, body, err := c.doAndReadResponse(
+		httpReq, nil, "failed to execute autopilot config request", maxAutopilotWriteResponseBytes,
+	)
 	if err != nil {
 		return err
 	}

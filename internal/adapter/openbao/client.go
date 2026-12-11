@@ -23,6 +23,14 @@ type Client struct {
 	auth  requestAuthorizer
 }
 
+// WithToken attaches a token without changing the address or transport of the client.
+func (c *Client) WithToken(token string) *Client {
+	authenticated := *c
+	authenticated.token = token
+	authenticated.auth = newTokenAuthorizer(token)
+	return &authenticated
+}
+
 // NewClient creates a new OpenBao API client with the given configuration.
 // The client is configured to trust the provided CA certificate for TLS verification.
 func NewClient(config portopenbao.ClientConfig) (*Client, error) {

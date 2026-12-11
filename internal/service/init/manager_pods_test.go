@@ -27,6 +27,14 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 		{name: "owned unrevisioned voter", wantComplete: true},
 		{name: "owned BlueGreen voter", baseRevision: "blue", wantComplete: true},
 		{
+			name: "owned voter with skewed API server timestamps",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod) {
+				pod.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))
+				sts.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
+			},
+			wantComplete: true,
+		},
+		{
 			name: "unrelated Pod named ordinal zero",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
 				pod.OwnerReferences = nil
@@ -36,13 +44,6 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 			name: "Pod owned by a previous StatefulSet",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, _ *corev1.Pod) {
 				sts.UID = "replacement-uid"
-			},
-		},
-		{
-			name: "Pod predates its StatefulSet",
-			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod) {
-				pod.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))
-				sts.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
 			},
 		},
 		{

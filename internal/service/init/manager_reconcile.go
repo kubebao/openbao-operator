@@ -252,6 +252,14 @@ func (m *Manager) reconcileOperatorInit(
 	pod *corev1.Pod,
 	selfInitEnabled bool,
 ) (recon.Result, error) {
+	// Legacy operator-driven init addressed only the unrevisioned voter. Do
+	// not enable it for revisioned voters while day-2 Autopilot still sends
+	// legacy root tokens through Service routing.
+	if pod.Name != cluster.Name+"-0" {
+		logger.Info("Waiting for an unrevisioned voter for legacy operator-driven initialization", "pod", pod.Name)
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+
 	if result := m.ensureTLSServerSecretReady(ctx, logger, cluster, pod); result != nil {
 		return *result, nil
 	}

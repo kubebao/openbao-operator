@@ -32,6 +32,8 @@ during ordinary updates. Follow [controller JWT migration](../../operate/control
 Self-init is a one-time bootstrap mechanism. It does not continuously reconcile OpenBao auth methods, policies,
 secret engines, audit devices, or upstream workflow definitions. The operator waits for the first voter Pod
 and verifies its StatefulSet ownership before recording initialization.
+Native self-init supports a revisioned first voter. Legacy operator-driven initialization still requires
+an unrevisioned first voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

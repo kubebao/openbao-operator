@@ -325,13 +325,15 @@ func (m *Manager) ReadRaftAutopilotState(
 	return autopilotState, nil
 }
 
-// ConfigureAutopilot configures Raft Autopilot for automatic dead server cleanup.
-// This is called after cluster initialization with the root token.
-func (m *Manager) ConfigureAutopilot(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, rootToken string) error {
-	// Create authenticated client with root token
-	client, err := m.newOpenBaoClientWithToken(ctx, cluster, rootToken)
-	if err != nil {
-		return fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
+// ConfigureAutopilot uses the authenticated bootstrap client after initialization.
+func (m *Manager) ConfigureAutopilot(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	client portopenbao.AutopilotConfigurer,
+) error {
+	if client == nil {
+		return fmt.Errorf("OpenBao bootstrap client is required")
 	}
 
 	// Build Autopilot configuration from CRD or use defaults

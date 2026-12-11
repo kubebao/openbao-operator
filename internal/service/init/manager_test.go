@@ -37,7 +37,7 @@ func (*initRaftRuntimeStub) ConfigureAutopilot(
 	context.Context,
 	logr.Logger,
 	*openbaov1alpha1.OpenBaoCluster,
-	string,
+	portopenbao.AutopilotConfigurer,
 ) error {
 	return nil
 }
@@ -577,6 +577,22 @@ func TestReconcileOperatorInitFailure_EmitsInitFailedEvent(t *testing.T) {
 
 	expectEventContains(t, recorder, "Normal", ReasonInitStarted)
 	expectEventContains(t, recorder, "Warning", ReasonInitFailed)
+}
+
+func TestReconcileOperatorInitLeavesRevisionedVoterUntouched(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-blue-0", Namespace: cluster.Namespace},
+	}
+	clientset := kubernetesfake.NewClientset()
+	manager := newTestManager(t, &rest.Config{}, clientset, nil)
+	result, err := manager.reconcileOperatorInit(t.Context(), logr.Discard(), cluster, pod, false)
+	if err != nil || result.RequeueAfter == 0 || len(clientset.Actions()) != 0 || cluster.Status.Initialized {
+		t.Fatalf("revisioned legacy voter must wait without init: result=%+v err=%v actions=%v",
+			result, err, clientset.Actions())
+	}
 }
 
 func ptrTo(v bool) *bool {

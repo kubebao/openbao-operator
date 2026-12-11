@@ -16,12 +16,17 @@ import (
 )
 
 func TestDirectBootstrapClientDoesNotFollowRedirects(t *testing.T) {
+	const rootTokenFixture = "test-bootstrap-token"
 	var redirected atomic.Int32
+	var autopilotAuthenticated atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const target = "/other-endpoint"
 		if r.URL.Path == target {
 			redirected.Add(1)
 			return
+		}
+		if r.URL.Path == apiPathRaftAutopilotConfig {
+			autopilotAuthenticated.Store(r.Header.Get(headerVaultToken) == rootTokenFixture)
 		}
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 	}))
@@ -39,6 +44,13 @@ func TestDirectBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 	defer cancel()
 	_, err = client.Init(ctx, InitRequest{})
 	require.ErrorContains(t, err, "307")
+
+	authenticated := client.WithToken(rootTokenFixture)
+	require.Empty(t, client.Token())
+	require.Equal(t, client.BaseURL(), authenticated.BaseURL())
+	err = authenticated.ConfigureRaftAutopilot(t.Context(), portopenbao.AutopilotConfig{})
+	require.ErrorContains(t, err, "307")
+	require.True(t, autopilotAuthenticated.Load())
 	require.Zero(t, redirected.Load())
 }
 
@@ -60,6 +72,12 @@ func TestBootstrapResponsesAreBounded(t *testing.T) {
 			call: func(c *Client, ctx context.Context) error {
 				_, err := c.Init(ctx, InitRequest{})
 				return err
+			},
+		},
+		{
+			name: "autopilot", limit: maxAutopilotWriteResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				return c.WithToken("test-bootstrap-token").ConfigureRaftAutopilot(ctx, portopenbao.AutopilotConfig{})
 			},
 		},
 	} {
