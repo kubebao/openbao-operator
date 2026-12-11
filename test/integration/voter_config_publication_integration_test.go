@@ -1,0 +1,108 @@
+//go:build integration
+
+package integration
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"strconv"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+)
+
+func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
+	const oldVersion, newVersion = "2.7.2", "2.7.3"
+	ns := newTestNamespace(t)
+	waitForOpenBaoClusterAdmissionPolicies(t, ns)
+	cluster := newMinimalClusterObj(ns, "voters")
+	cluster.Spec.Version = oldVersion
+	cluster.Spec.Image = "openbao/openbao:" + oldVersion
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, ns, cluster.Name)
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.Initialized = true
+		s.CurrentVersion = oldVersion
+	})
+
+	operator := newControllerClient(t)
+	infra := app.NewInfraReconciler(app.InfraDependencies{
+		Kubernetes: app.InfraKubernetesRuntime{
+			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
+		},
+		OIDC: app.InfraOIDCRuntime{
+			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
+		},
+	})
+	key := client.ObjectKeyFromObject(cluster)
+	configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}
+	reconcile := func() (*appsv1.StatefulSet, *corev1.ConfigMap) {
+		t.Helper()
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		sts, cm := &appsv1.StatefulSet{}, &corev1.ConfigMap{}
+		require.NoError(t, k8sClient.Get(ctx, key, sts))
+		require.NoError(t, k8sClient.Get(ctx, configKey, cm))
+		requireIntegrationOwnerProof(t, cm, cluster)
+		hcl := cm.Data[constants.OpenBaoConfigFileName]
+		require.NotEmpty(t, hcl)
+		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(hcl))),
+			sts.Spec.Template.Annotations[constants.AnnotationConfigHash])
+		return sts, cm
+	}
+
+	// Envtest has no StatefulSet controller. Report the observed revisions at each step.
+	sts, _ := reconcile()
+	sts.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3, UpdatedReplicas: 3,
+		CurrentRevision: "old", UpdateRevision: "old",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	cluster.Spec.Version = newVersion
+	cluster.Spec.Image = "openbao/openbao:" + newVersion
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	published, config := reconcile()
+	require.Equal(t, cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
+	require.Equal(t, strconv.FormatInt(cluster.Generation, 10),
+		published.Annotations[constants.AnnotationClusterGeneration])
+	published.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: published.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
+		CurrentRevision: "old", UpdateRevision: "new",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, published))
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.Upgrade = &api.UpgradeProgress{FromVersion: oldVersion, TargetVersion: newVersion, CurrentPartition: 3}
+	})
+
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	held, unchanged := reconcile()
+	require.Equal(t, published.Spec.Template, held.Spec.Template)
+	require.Equal(t, published.Annotations[constants.AnnotationClusterGeneration],
+		held.Annotations[constants.AnnotationClusterGeneration])
+	// Even a transient HCL edit followed by a revert would change the resource version.
+	require.Equal(t, config.ResourceVersion, unchanged.ResourceVersion)
+
+	held.Status.CurrentRevision = held.Status.UpdateRevision
+	held.Status.UpdatedReplicas = 3
+	require.NoError(t, k8sClient.Status().Update(ctx, held))
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.CurrentVersion = newVersion
+		s.Upgrade = nil
+	})
+	updated, changed := reconcile()
+	require.NotContains(t, config.Data[constants.OpenBaoConfigFileName], `"debug"`)
+	require.Contains(t, changed.Data[constants.OpenBaoConfigFileName], `"debug"`)
+	require.Equal(t, strconv.FormatInt(cluster.Generation, 10), updated.Annotations[constants.AnnotationClusterGeneration])
+}

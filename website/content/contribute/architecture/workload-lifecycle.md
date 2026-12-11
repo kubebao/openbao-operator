@@ -10,6 +10,9 @@ verifiedBy:
   - internal/app/openbaocluster/infra_operational_ordering_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
+  - internal/service/bootstrap/manager.go
+  - internal/service/workload/compute.go
+  - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
   - internal/service/certs/reload_test.go
@@ -42,12 +45,16 @@ workload is applied.
 | Service | Primary responsibility |
 | --- | --- |
 | Certificates | Create or observe TLS material; request in-pod reload before OpenBao 2.7 |
-| Bootstrap and configuration | Render `config.hcl`, self-init requests, seal prerequisites, ACME cache storage, and managed audit-file storage |
+| Bootstrap and configuration | Render `config.hcl` and prepare the self-init ConfigMap, seal prerequisites, ACME cache storage, and managed audit-file storage |
 | Networking | Reconcile Services, Ingress or Gateway resources, backend trust, and NetworkPolicies |
 | Identity | Reconcile the workload ServiceAccount and namespaced RBAC |
-| Workload | Reconcile voter and read-replica StatefulSets, PodDisruptionBudgets, revision resources, and rollout triggers |
+| Workload | Publish `config.hcl` for each pool and revision. Reconcile StatefulSets, PodDisruptionBudgets, revision resources, and rollout triggers |
 | Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
+
+The workload service checks whether it can update the voter Pod template before it writes the main ConfigMap.
+If an active upgrade defers a template change, the ConfigMap retains the configuration that matches the published
+template hash. A voter that restarts during the upgrade still reads that configuration.
 
 The services share three contracts:
 
