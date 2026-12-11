@@ -11,6 +11,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestPlanVoterScaleDown(t *testing.T) {
@@ -83,10 +84,31 @@ func TestPlanVoterScaleDown(t *testing.T) {
 func TestCurrentVotersMatchPublication(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
+		mirror bool
 		mutate func([]*corev1.Pod)
 		want   bool
 	}{
 		{name: "same image across revisions", want: true},
+		{name: "mirror confirmed by released voter", mirror: true, want: true},
+		{name: "updated voter has not registered", mirror: true, mutate: func(pods []*corev1.Pod) {
+			delete(pods[2].Labels, portopenbao.LabelVersion)
+		}},
+		{name: "updated voter is not ready", mirror: true, mutate: func(pods []*corev1.Pod) {
+			pods[2].Status.Conditions[0].Status = corev1.ConditionFalse
+		}},
+		{name: "updated voter reports a new version", mirror: true, mutate: func(pods []*corev1.Pod) {
+			pods[2].Labels[portopenbao.LabelVersion] = "2.4.5"
+		}},
+		{name: "updated voter has a different owner", mirror: true, mutate: func(pods []*corev1.Pod) {
+			pods[2].OwnerReferences[0].UID = "previous-set"
+		}},
+		{name: "different image on an updated voter", mirror: true, mutate: func(pods []*corev1.Pod) {
+			pods[2].Spec.Containers[0].Image = "unpublished"
+		}},
+		{name: "updated voter below partition", mirror: true, mutate: func(pods []*corev1.Pod) {
+			pods[1].Labels, pods[2].Labels = pods[2].Labels, pods[1].Labels
+			pods[1].Spec, pods[2].Spec = pods[2].Spec, pods[1].Spec
+		}},
 		{name: "prior frozen upgrade", mutate: func(pods []*corev1.Pod) {
 			current := pods[0].Labels[appsv1.StatefulSetRevisionLabel]
 			for _, pod := range pods {
@@ -116,7 +138,7 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			m, _, sts, _ := voterTemplateFixture(t)
+			m, cluster, sts, _ := voterTemplateFixture(t)
 			sts.Annotations[constants.AnnotationResolvedMainImage] = "published"
 			pods := make([]*corev1.Pod, *sts.Spec.Replicas)
 			for i := range pods {
@@ -124,14 +146,23 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 				key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, i)}
 				require.NoError(t, m.reader.Get(t.Context(), key, pods[i]))
 				pods[i].Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "published"}}
+				if tt.mirror {
+					pods[i].Labels[portopenbao.LabelVersion] = "v" + cluster.Status.CurrentVersion
+					if pods[i].Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.CurrentRevision {
+						pods[i].Spec.Containers[0].Image = "original"
+					}
+				}
 			}
 			if tt.mutate != nil {
 				tt.mutate(pods)
 			}
 			for _, pod := range pods {
+				status := pod.Status
 				require.NoError(t, m.client.Update(t.Context(), pod))
+				pod.Status = status
+				require.NoError(t, m.client.Status().Update(t.Context(), pod))
 			}
-			matches, err := m.currentVotersMatchPublication(t.Context(), sts)
+			matches, err := m.currentVotersMatchPublication(t.Context(), sts, cluster.Status.CurrentVersion)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, matches)
 		})

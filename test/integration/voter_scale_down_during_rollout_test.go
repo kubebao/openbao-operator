@@ -64,6 +64,7 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 		voters      int
 		loseConfig  bool
 		pendingEdit bool
+		mirror      bool
 		version     string
 		image       string
 		maintenance bool
@@ -76,6 +77,10 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			image: "openbao/openbao:" + newVersion, want: 1},
 		{name: "defer a new image", partition: 3, voters: 3,
 			image: "mirror.example.com/openbao/openbao:" + oldVersion, want: 2},
+		{name: "finish mirror rollout before upgrade", partition: 2, voters: 3, mirror: true,
+			version: newVersion, image: "openbao/openbao:" + newVersion, want: 1},
+		{name: "finish mirror rollout before another image", partition: 1, voters: 3, mirror: true,
+			image: "other.example.com/openbao/openbao:" + oldVersion, want: 0},
 		{name: "maintenance during an audit storage change", partition: 3, voters: 3, maintenance: true},
 		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
 		{name: "recover mounted configuration", partition: 2, voters: 3, loseConfig: true, want: 1},
@@ -121,10 +126,17 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old",
 			}
 			require.NoError(t, k8sClient.Status().Update(ctx, original))
-			cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			if tt.mirror {
+				cluster.Spec.Image = "mirror.example.com/openbao/openbao:" + oldVersion
+			} else {
+				cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			published := reconcile()
-			simulateVoterRollout(t, operator, original, published, tt.partition)
+			simulateVoterRollout(t, operator, original, published, tt.partition, cluster.Status.CurrentVersion)
+			if tt.mirror {
+				require.Equal(t, cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
+			}
 
 			configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}
 			config := &corev1.ConfigMap{}
@@ -222,7 +234,9 @@ func checkMaintenanceDuringVoterHold(
 	}
 }
 
-func simulateVoterRollout(t *testing.T, operator client.Client, old, sts *appsv1.StatefulSet, partition int32) {
+func simulateVoterRollout(
+	t *testing.T, operator client.Client, old, sts *appsv1.StatefulSet, partition int32, version string,
+) {
 	t.Helper()
 	before := sts.DeepCopy()
 	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = partition
@@ -241,6 +255,7 @@ func simulateVoterRollout(t *testing.T, operator client.Client, old, sts *appsv1
 		}
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
 		template.Labels[appsv1.StatefulSetRevisionLabel] = revision
+		template.Labels[bao.LabelVersion] = version
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: sts.Namespace, Labels: template.Labels, Annotations: template.Annotations,

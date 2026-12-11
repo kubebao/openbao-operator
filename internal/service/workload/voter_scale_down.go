@@ -15,6 +15,8 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -42,9 +44,9 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
 		return true, nil
 	case verifyCurrentVoterImage:
-		matches, err := m.currentVotersMatchPublication(ctx, sts)
+		matches, err := m.currentVotersMatchPublication(ctx, sts, cluster.Status.CurrentVersion)
 		if err != nil || !matches {
-			logger.Info("Waiting for the published image to match the current voters", "statefulset", sts.Name)
+			logger.Info("Waiting for voters to confirm the published OpenBao version", "statefulset", sts.Name)
 			return true, err
 		}
 	case continueVoterRollout:
@@ -133,44 +135,70 @@ func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 	if err != nil || generation < 1 || generation > cluster.Generation {
 		return false
 	}
-	return usesVoterImage(sts.Spec.Template.Spec.Containers, sts.Annotations[constants.AnnotationResolvedMainImage])
+	image := sts.Annotations[constants.AnnotationResolvedMainImage]
+	return image != "" && voterImage(sts.Spec.Template.Spec.Containers) == image
 }
 
-// A later image request cannot tell us whether the published template is a
-// frozen upgrade. Require a live current-revision voter and the same OpenBao
-// image on both sides of the rollout before releasing another voter.
-func (m *Manager) currentVotersMatchPublication(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {
-	if sts.Spec.Replicas == nil {
+// A later request cannot distinguish a mirror change from a frozen upgrade.
+// If the images differ, require a released voter on the published image to
+// report the current version through OpenBao service registration.
+func (m *Manager) currentVotersMatchPublication(
+	ctx context.Context, sts *appsv1.StatefulSet, currentVersion string,
+) (bool, error) {
+	if sts.Spec.Replicas == nil || currentVersion == "" {
 		return false, nil
 	}
-	foundCurrent := false
+	published := sts.Annotations[constants.AnnotationResolvedMainImage]
+	rolling := sts.Spec.UpdateStrategy.RollingUpdate
+	currentImage := ""
+	confirmed := false
 	for ordinal := range *sts.Spec.Replicas {
 		pod := &corev1.Pod{}
 		key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}
 		if err := m.reader.Get(ctx, key, pod); err != nil {
 			return false, client.IgnoreNotFound(err)
 		}
-		if pod.UID == "" || pod.DeletionTimestamp != nil ||
-			!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
-			!usesVoterImage(pod.Spec.Containers, sts.Annotations[constants.AnnotationResolvedMainImage]) {
+		image, registered := observedVoterImage(sts, pod, currentVersion)
+		if image == "" {
 			return false, nil
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
 		case sts.Status.CurrentRevision:
-			foundCurrent = true
+			if currentImage != "" && image != currentImage {
+				return false, nil
+			}
+			currentImage = image
 		case sts.Status.UpdateRevision:
+			if image != published {
+				return false, nil
+			}
+			if registered && rolling != nil && rolling.Partition != nil && ordinal >= *rolling.Partition {
+				confirmed = true
+			}
 		default:
 			return false, nil
 		}
 	}
-	return foundCurrent, nil
+	return currentImage != "" && (currentImage == published || confirmed), nil
 }
 
-func usesVoterImage(containers []corev1.Container, image string) bool {
+// A missing registration cannot confirm an image change. A conflicting
+// registration invalidates the observation even when the image is unchanged.
+func observedVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion string) (image string, registered bool) {
+	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
+	if pod.UID == "" || pod.DeletionTimestamp != nil ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
+		(version != "" && !semver.SameVersion(version, currentVersion)) {
+		return "", false
+	}
+	return voterImage(pod.Spec.Containers), version != "" && isPodReady(pod)
+}
+
+func voterImage(containers []corev1.Container) string {
 	for _, container := range containers {
 		if container.Name == constants.ContainerBao {
-			return image != "" && container.Image == image
+			return container.Image
 		}
 	}
-	return false
+	return ""
 }
