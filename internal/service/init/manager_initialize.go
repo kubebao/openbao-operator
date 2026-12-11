@@ -16,12 +16,17 @@ import (
 
 // initializeCluster explicitly initializes OpenBao using the HTTP API (PUT /v1/sys/init).
 // With static auto-unseal, this should rarely be needed, but we provide it as a fallback.
-func (m *Manager) initializeCluster(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) initializeCluster(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	podName string,
+) error {
 	if err := m.preflightRootTokenStorage(ctx, cluster); err != nil {
 		return err
 	}
 
-	client, err := m.newOpenBaoClient(ctx, cluster)
+	client, err := m.newOpenBaoClient(ctx, cluster, podName)
 	if err != nil {
 		return fmt.Errorf("failed to create OpenBao client for initialization: %w", err)
 	}

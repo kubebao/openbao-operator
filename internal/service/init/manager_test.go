@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -106,6 +107,27 @@ func expectEventContains(t *testing.T, recorder *events.FakeRecorder, parts ...s
 	}
 }
 
+func bindBootstrapTestPod(cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.Pod) *appsv1.StatefulSet {
+	if cluster.UID == "" {
+		cluster.UID = types.UID(cluster.Name + "-uid")
+	}
+	stsName := strings.TrimSuffix(pod.Name, "-0")
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: stsName, Namespace: cluster.Namespace, UID: types.UID(stsName + "-uid"),
+		Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+	}}
+	if pod.Labels == nil {
+		pod.Labels = make(map[string]string)
+	}
+	for key, value := range resourceidentity.VoterPodSelectorLabels(cluster) {
+		pod.Labels[key] = value
+	}
+	pod.UID = types.UID(pod.Name + "-uid")
+	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+	return sts
+}
+
 func TestReconcileSelfInitUsesPodReadiness(t *testing.T) {
 	tests := []struct {
 		name               string
@@ -180,7 +202,7 @@ func TestReconcileSelfInitUsesPodReadiness(t *testing.T) {
 				},
 			}
 
-			clientset := kubernetesfake.NewClientset(pod)
+			clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod))
 			clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
 			raftRuntime := &initRaftRuntimeStub{}
 			manager, err := NewManager(&rest.Config{}, clientset, clientMgr, raftRuntime)
@@ -254,7 +276,7 @@ func TestReconcileSelfInitReady_EmitsInitEvents(t *testing.T) {
 	}
 
 	recorder := events.NewFakeRecorder(10)
-	clientset := kubernetesfake.NewClientset(pod)
+	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod))
 	clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
 	manager := newTestManager(t, &rest.Config{}, clientset, clientMgr, recorder)
 
@@ -322,7 +344,7 @@ func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
 		},
 	}
 
-	clientset := kubernetesfake.NewClientset(pod, configMap)
+	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod), configMap)
 	clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
 	manager := newTestManager(t, &rest.Config{}, clientset, clientMgr)
 
@@ -401,7 +423,7 @@ func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *t
 		},
 	}
 
-	clientset := kubernetesfake.NewClientset(pod, configMap)
+	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod), configMap)
 	clientset.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewTooManyRequests("too many requests", 0)
 	})
@@ -544,7 +566,7 @@ func TestReconcileOperatorInitFailure_EmitsInitFailedEvent(t *testing.T) {
 	}
 
 	recorder := events.NewFakeRecorder(10)
-	clientset := kubernetesfake.NewClientset(pod, tlsServerSecret)
+	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod), tlsServerSecret)
 	clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
 	manager := newTestManager(t, &rest.Config{}, clientset, clientMgr, recorder)
 
@@ -597,7 +619,7 @@ func TestReconcileIgnoresServiceLabelsWhenSelfInitDisabled(t *testing.T) {
 		},
 	}
 
-	clientset := kubernetesfake.NewClientset(pod)
+	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod))
 	clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
 	manager := newTestManager(t, &rest.Config{}, clientset, clientMgr)
 

@@ -24,8 +24,9 @@ func TestNewOpenBaoClientUsesClusterUID(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "same-name", UID: uid},
 			}
-			_, err := manager.newOpenBaoClient(t.Context(), cluster)
+			client, err := manager.newOpenBaoClient(t.Context(), cluster, "same-name-blue-0")
 			require.NoError(t, err)
+			require.Equal(t, "https://same-name-blue-0.same-name.tenant-a.svc:8200", client.BaseURL())
 		})
 	}
 	require.ElementsMatch(t, []string{"old-uid", "new-uid"}, clients.ClusterKeys())

@@ -11,14 +11,20 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 )
 
-// newOpenBaoClient constructs a minimal OpenBao client for talking to the pod-0 instance
-// of the StatefulSet using the cluster's client trust contract.
-func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*openbao.Client, error) {
+// newOpenBaoClient targets the verified bootstrap voter using the cluster's client trust contract.
+func (m *Manager) newOpenBaoClient(
+	ctx context.Context,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	podName string,
+) (*openbao.Client, error) {
 	if strings.TrimSpace(cluster.Name) == "" || strings.TrimSpace(cluster.Namespace) == "" {
 		return nil, fmt.Errorf("cluster name and namespace are required to build OpenBao client")
 	}
 
-	baseURL := fmt.Sprintf("https://%s-0.%s.%s.svc:%d", cluster.Name, cluster.Name, cluster.Namespace, constants.PortAPI)
+	if podName == "" {
+		return nil, fmt.Errorf("bootstrap Pod name is required to build OpenBao client")
+	}
+	baseURL := fmt.Sprintf("https://%s.%s.%s.svc:%d", podName, cluster.Name, cluster.Namespace, constants.PortAPI)
 
 	trust, err := openbaotls.ReadClientTrustBundle(ctx, m.clientset, cluster)
 	if err != nil {

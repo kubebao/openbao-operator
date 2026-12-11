@@ -3,15 +3,17 @@ package init
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func isPodReady(pod *corev1.Pod) bool {
@@ -28,28 +30,46 @@ func isPodReady(pod *corev1.Pod) bool {
 	return false
 }
 
-// findFirstPod finds the first pod (pod-0) for the given cluster.
-// During initial cluster creation, this should be the only pod.
-func (m *Manager) findFirstPod(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.Pod, error) {
-	podList, err := m.clientset.CoreV1().Pods(cluster.Namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labels.Set(map[string]string{
-			constants.LabelAppInstance:  cluster.Name,
-			constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-			constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-		}).String(),
-	})
+// findBootstrapPod matches ordinal zero against the live voter StatefulSet.
+func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.Pod, error) {
+	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen == nil {
+		// Infrastructure selects the stable revision before creating the first
+		// voter. Do not guess its identity while that revision is unknown.
+		return nil, nil
+	}
+
+	stsName := portworkload.StableVoterStatefulSetName(cluster)
+	sts, err := m.clientset.AppsV1().StatefulSets(cluster.Namespace).Get(ctx, stsName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to list pods: %w", err)
+		return nil, fmt.Errorf("get bootstrap voter StatefulSet %s/%s: %w", cluster.Namespace, stsName, err)
+	}
+	if !sts.DeletionTimestamp.IsZero() ||
+		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return nil, nil
 	}
 
-	for i := range podList.Items {
-		pod := &podList.Items[i]
-		if strings.HasSuffix(pod.Name, "-0") {
-			return pod, nil
-		}
+	podName := portworkload.StableVoterPodName(cluster, 0)
+	pod, err := m.clientset.CoreV1().Pods(cluster.Namespace).Get(ctx, podName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
 	}
-
-	return nil, nil
+	if err != nil {
+		return nil, fmt.Errorf("get bootstrap voter Pod %s/%s: %w", cluster.Namespace, podName, err)
+	}
+	// The managed labels are protected by admission. A controller reference
+	// alone does not establish that this Pod came from the managed workload.
+	pool := pod.Labels[constants.LabelOpenBaoWorkloadPool]
+	if pod.UID == "" || !pod.DeletionTimestamp.IsZero() ||
+		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
+		pod.Labels[constants.LabelOpenBaoCluster] != cluster.Name ||
+		(pool != "" && pool != constants.LabelValueOpenBaoWorkloadPoolVoter) ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
+		return nil, nil
+	}
+	return pod, nil
 }
 
 func logContainerNotReady(logger logr.Logger, pod *corev1.Pod) {
