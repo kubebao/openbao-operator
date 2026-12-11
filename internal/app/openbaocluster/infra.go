@@ -170,7 +170,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	voters := guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec}
 	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
 	if err != nil {
-		return recon.Result{}, r.mapManagerReconcileError(err)
+		return recon.Result{}, err
 	}
 	if wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
@@ -21,6 +23,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
+
+const scaleDownInitialVersion = "2.7.2"
 
 type rolloutScaleDownRaft struct {
 	voterScaleDownRecorder
@@ -56,8 +60,63 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 	return state, nil
 }
 
+type voterScaleDownFixture struct {
+	cluster  *api.OpenBaoCluster
+	operator client.WithWatch
+	raft     *rolloutScaleDownRaft
+	deps     app.InfraDependencies
+	original *appsv1.StatefulSet
+}
+
+func newVoterScaleDownFixture(t *testing.T, replicas int32) *voterScaleDownFixture {
+	t.Helper()
+	ns := newTestNamespace(t)
+	waitForOpenBaoClusterAdmissionPolicies(t, ns)
+	cluster := newMinimalClusterObj(ns, "voters")
+	cluster.Spec.Replicas = replicas
+	cluster.Spec.Version = scaleDownInitialVersion
+	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, ns, cluster.Name)
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.Initialized = true
+		s.CurrentVersion = cluster.Spec.Version
+	})
+	operator := newControllerClient(t)
+	raft := &rolloutScaleDownRaft{voters: int(replicas), index: 2000}
+	deps := app.InfraDependencies{
+		Kubernetes: app.InfraKubernetesRuntime{
+			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
+		},
+		OIDC: app.InfraOIDCRuntime{
+			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
+		},
+		ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
+	}
+
+	f := &voterScaleDownFixture{cluster: cluster, operator: operator, raft: raft, deps: deps}
+	f.original = f.reconcile(t)
+	f.original.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: f.original.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: replicas,
+		UpdatedReplicas: replicas, CurrentRevision: "old", UpdateRevision: "old",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, f.original))
+	return f
+}
+
+func (f *voterScaleDownFixture) reconcile(t *testing.T) *appsv1.StatefulSet {
+	t.Helper()
+	key := client.ObjectKeyFromObject(f.cluster)
+	require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
+	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.NoError(t, err)
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, sts))
+	return sts
+}
+
 func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
-	const oldVersion, newVersion = "2.7.2", "2.7.3"
+	const newVersion = "2.7.3"
 	for _, tt := range []struct {
 		name        string
 		partition   int32
@@ -76,69 +135,35 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 		{name: "defer a version upgrade", partition: 2, voters: 3, version: newVersion,
 			image: "openbao/openbao:" + newVersion, want: 1},
 		{name: "defer a new image", partition: 3, voters: 3,
-			image: "mirror.example.com/openbao/openbao:" + oldVersion, want: 2},
+			image: "mirror.example.com/openbao/openbao:" + scaleDownInitialVersion, want: 2},
 		{name: "finish mirror rollout before upgrade", partition: 2, voters: 3, mirror: true,
 			version: newVersion, image: "openbao/openbao:" + newVersion, want: 1},
 		{name: "finish mirror rollout before another image", partition: 1, voters: 3, mirror: true,
-			image: "other.example.com/openbao/openbao:" + oldVersion, want: 0},
+			image: "other.example.com/openbao/openbao:" + scaleDownInitialVersion, want: 0},
 		{name: "maintenance during an audit storage change", partition: 3, voters: 3, maintenance: true},
 		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
 		{name: "recover mounted configuration", partition: 2, voters: 3, loseConfig: true, want: 1},
 		{name: "unrecoverable configuration", partition: 2, voters: 3, loseConfig: true, pendingEdit: true, want: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ns := newTestNamespace(t)
-			waitForOpenBaoClusterAdmissionPolicies(t, ns)
-			cluster := newMinimalClusterObj(ns, "voters")
-			cluster.Spec.Replicas = 3
-			cluster.Spec.Version = oldVersion
-			cluster.Spec.Image = "openbao/openbao:" + oldVersion
-			require.NoError(t, k8sClient.Create(ctx, cluster))
-			createTLSSecret(t, ns, cluster.Name)
-			updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
-				s.Initialized = true
-				s.CurrentVersion = cluster.Spec.Version
-			})
-			operator := newControllerClient(t)
-			raft := &rolloutScaleDownRaft{voters: tt.voters, index: 2000}
-			deps := app.InfraDependencies{
-				Kubernetes: app.InfraKubernetesRuntime{
-					Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
-				},
-				OIDC: app.InfraOIDCRuntime{
-					OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
-				},
-				ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
-			}
+			f := newVoterScaleDownFixture(t, 3)
+			cluster, operator, raft := f.cluster, f.operator, f.raft
+			raft.voters = tt.voters
 			key := client.ObjectKeyFromObject(cluster)
-			reconcile := func() *appsv1.StatefulSet {
-				t.Helper()
-				require.NoError(t, k8sClient.Get(ctx, key, cluster))
-				_, err := app.NewInfraReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
-				require.NoError(t, err)
-				sts := &appsv1.StatefulSet{}
-				require.NoError(t, k8sClient.Get(ctx, key, sts))
-				return sts
-			}
-			original := reconcile()
-			original.Status = appsv1.StatefulSetStatus{
-				ObservedGeneration: original.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
-				UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old",
-			}
-			require.NoError(t, k8sClient.Status().Update(ctx, original))
+			reconcile := func() *appsv1.StatefulSet { return f.reconcile(t) }
 			if tt.mirror {
-				cluster.Spec.Image = "mirror.example.com/openbao/openbao:" + oldVersion
+				cluster.Spec.Image = "mirror.example.com/openbao/openbao:" + scaleDownInitialVersion
 			} else {
 				cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 			}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			published := reconcile()
-			simulateVoterRollout(t, operator, original, published, tt.partition, cluster.Status.CurrentVersion)
+			simulateVoterRollout(t, operator, f.original, published, tt.partition, cluster.Status.CurrentVersion)
 			if tt.mirror {
 				require.Equal(t, cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
 			}
 
-			configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}
+			configKey := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
 			config := &corev1.ConfigMap{}
 			require.NoError(t, k8sClient.Get(ctx, configKey, config))
 			if tt.loseConfig {
@@ -202,6 +227,104 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScaleDownContinuesPublishedRepair(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	cluster := f.cluster
+	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	published := f.reconcile(t)
+	simulateVoterRollout(t, f.operator, f.original, published, 2, cluster.Status.CurrentVersion)
+
+	// One replacement failed. Publish a correction before requesting fewer voters.
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "voters-2"}
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, key, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	published.Status.ReadyReplicas = 2
+	require.NoError(t, k8sClient.Status().Update(ctx, published))
+	cluster.Spec.Configuration.LogLevel = "warn"
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	repair := f.reconcile(t)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, repair.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Equal(t, repair.Annotations[constants.AnnotationVoterRolloutTemplate],
+		repair.Annotations[constants.AnnotationVoterTemplateRepair])
+	repair.Status.ObservedGeneration = repair.Generation
+	repair.Status.UpdateRevision = "corrected"
+	repair.Status.UpdatedReplicas = 0
+	require.NoError(t, k8sClient.Status().Update(ctx, repair))
+
+	cluster.Spec.Replicas = 1
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	for pass := range 3 {
+		if pass == 2 {
+			f.raft.index++
+		}
+		got := f.reconcile(t)
+		require.Empty(t, f.raft.steps)
+		require.Equal(t, repair.Spec, got.Spec)
+		current := &corev1.Pod{}
+		err := k8sClient.Get(ctx, key, current)
+		if pass == 2 {
+			require.True(t, apierrors.IsNotFound(err) || current.DeletionTimestamp != nil,
+				"fresh Raft evidence must allow the repair")
+		} else {
+			require.NoError(t, err)
+			require.Nil(t, current.DeletionTimestamp)
+			require.Equal(t, pod.UID, current.UID)
+		}
+	}
+}
+
+func TestScaleDownWaitClearsOnlyItsOwnError(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	cluster := f.cluster
+	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	simulateVoterRollout(t, f.operator, f.original, f.reconcile(t), 2, cluster.Status.CurrentVersion)
+	cluster.Spec.Replicas = 1
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+
+	failure := errors.New("injected mounted ConfigMap read failure")
+	f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption,
+		) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == resourceidentity.ConfigMapName(cluster) {
+				return failure
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	run := func() error {
+		t.Helper()
+		_, err := app.RunWorkloadReconcilers(ctx, f.operator, logr.Discard(), cluster.DeepCopy(), cluster,
+			[]app.SubReconciler{app.NewInfraReconciler(f.deps)}, nil, nil, app.DefaultWorkloadResultPolicy())
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		return err
+	}
+	require.ErrorIs(t, run(), failure)
+	require.NotNil(t, cluster.Status.Workload)
+	require.NotNil(t, cluster.Status.Workload.LastError)
+	require.Equal(t, constants.ReasonVoterScaleDownCheckFailed, cluster.Status.Workload.LastError.Reason)
+	f.deps.Kubernetes.APIReader = f.operator
+	require.NoError(t, run())
+	if status := cluster.Status.Workload; status != nil {
+		require.Nil(t, status.LastError)
+	}
+	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
+		status.Workload = &api.WorkloadControllerStatus{
+			LastError: &api.ControllerErrorStatus{Reason: "OtherStep", Message: "unrelated error"},
+		}
+	})
+	require.NoError(t, run())
+	require.NotNil(t, cluster.Status.Workload)
+	require.NotNil(t, cluster.Status.Workload.LastError)
+	require.Equal(t, "OtherStep", cluster.Status.Workload.LastError.Reason)
+	require.Empty(t, f.raft.steps)
 }
 
 func checkMaintenanceDuringVoterHold(

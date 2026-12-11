@@ -50,7 +50,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 			return true, err
 		}
 	case continueVoterRollout:
-		// The requested image still matches the published template.
+		// Continue the published template under its existing rollout strategy.
 	default:
 		return true, fmt.Errorf("unknown voter scale-down action %d", action)
 	}
@@ -99,17 +99,21 @@ func planVoterScaleDown(
 	if !cluster.Status.Initialized || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
 		return checkScaleDownSafety
 	}
-	if sts.Status.CurrentRevision == sts.Status.UpdateRevision {
-		return checkScaleDownSafety
+	if sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+		return waitForVoterPublication
 	}
-	// A published version change remains frozen while its prepared scale
-	// steps finish. Only AdminOps may release that template.
-	if publishedVersionUpgrade(cluster, sts) {
+	// A repair owns its OnDelete hold until it has checked every replacement
+	// and restored RollingUpdate, even if the revisions already match.
+	repair := sts.Annotations[constants.AnnotationVoterTemplateRepair]
+	if repair == "" && (sts.Status.CurrentRevision == sts.Status.UpdateRevision || publishedVersionUpgrade(cluster, sts)) {
 		return checkScaleDownSafety
 	}
 	if skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" ||
 		spec.SkipReconciliation || !observedVoterPublication(cluster, sts) {
 		return waitForVoterPublication
+	}
+	if repair != "" {
+		return continueVoterRollout
 	}
 	if pendingVersionUpgrade(cluster) ||
 		sts.Annotations[constants.AnnotationResolvedMainImage] != getContainerImage(cluster, spec.Image) {
@@ -125,10 +129,14 @@ func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 		return false
 	}
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
-	if marker == "" || strings.HasPrefix(marker, deferredVoterTemplate) ||
-		sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType ||
-		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
-		sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+	if marker == "" || strings.HasPrefix(marker, deferredVoterTemplate) || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+		return false
+	}
+	if repair := sts.Annotations[constants.AnnotationVoterTemplateRepair]; repair != "" {
+		if repair != marker || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+			return false
+		}
+	} else if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return false
 	}
 	generation, err := strconv.ParseInt(sts.Annotations[constants.AnnotationClusterGeneration], 10, 64)

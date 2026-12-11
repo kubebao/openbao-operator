@@ -7,6 +7,8 @@ const (
 	ReasonPoliciesNotReady = "PoliciesNotReady"
 	// ReasonVoterRolloutWaiting reports a partition held for Raft catch-up or observation.
 	ReasonVoterRolloutWaiting = "VoterRolloutWaiting"
+	// ReasonVoterScaleDownCheckFailed reports a failed rollout check before peer removal.
+	ReasonVoterScaleDownCheckFailed = "VoterScaleDownCheckFailed"
 )
 
 // Shared condition reasons used across app, service, and controller layers for

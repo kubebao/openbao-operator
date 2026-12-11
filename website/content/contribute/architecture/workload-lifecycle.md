@@ -128,17 +128,22 @@ service to continue the published rollout at the StatefulSet's current replica c
 first Pod changes, when all voters can still be ready on the previous revision. Before releasing a voter, the service
 checks the mounted ConfigMap against the published hash and verifies membership and fresh Raft health. If the map is
 missing, the service can recreate it only from a matching render. The controller requeues without preparing a peer
-removal.
+removal. When the check recovers, the controller clears its `VoterScaleDownCheckFailed` error, even if the rollout
+still needs another Raft observation. This check preserves errors from other workload steps.
 
-If a later request changes the version or image, the service checks the live voter Pods. Updated voters must use
-the published image. Voters on the current revision can still use the previous image if a ready voter released
-on the update revision reports the current OpenBao version through service registration. Without that evidence,
-the controller holds the image change. While scale-down waits, the controller keeps maintenance annotations on
-owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+If a later request changes the version or image during a rolling update, the service checks the live voter Pods.
+Updated voters must use the published image. Voters on the current revision can still use the previous image if a
+ready voter released on the update revision reports the current OpenBao version through service registration.
+Without that evidence, the controller holds the image change. While scale-down waits, the controller keeps
+maintenance annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
-Once the StatefulSet reports the same current and update revisions, the usual scale-down checks run before each
-decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps controls when the
-version rollout starts.
+During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
+published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. AdminOps
+retains control of retries after a failed upgrade.
+
+Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
+before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
+controls when the version rollout starts.
 
 ## Reconcile approved policies
 

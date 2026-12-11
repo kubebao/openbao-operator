@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
@@ -39,7 +40,22 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 				err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
 			}
 		}
-		return wait, err
+	}
+	if err != nil {
+		err = r.mapManagerReconcileError(err)
+		if _, classified := operatorerrors.Reason(err); !classified {
+			err = operatorerrors.WithReason(constants.ReasonVoterScaleDownCheckFailed, err)
+		}
+		return true, err
+	}
+	// A normal rollout wait ends the workload pass early. Clear only the
+	// error from this check. Later reconcilers have not run yet.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonVoterScaleDownCheckFailed {
+		status.LastError = nil
+	}
+	if wait {
+		return true, nil
 	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
 }
