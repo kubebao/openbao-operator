@@ -115,6 +115,10 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge \
   -p '{"spec":{"maintenance":{"enabled":true}}}'
 {{< /command >}}
 
+The operator restarts only Pods that belong to the cluster and mount the pending data PVC. If it cannot verify
+ownership, it leaves the Pod in place. If a verified resize Pod is terminating, the operator waits before restarting
+another Pod.
+
 If maintenance is disabled, the operator reports `StorageRestartRequired`. Disable maintenance again after the PVCs and
 Pods converge.
 
