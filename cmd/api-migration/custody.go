@@ -281,7 +281,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 		}
 	}) {
 		changed, err := recreateStatefulSet(ctx, k, filepath.Join(dir, cluster.Namespace+"_"+name+".json"),
-			cluster.Namespace, name, owner, renders[name])
+			cluster.Namespace, name, owner, renders[name], owner.APIVersion == primitives.PlanSourceAPIVersion)
 		if err != nil {
 			return recreated, err
 		}
@@ -293,7 +293,7 @@ func recreateStatefulSets(ctx context.Context, k *Kube, state *State, cluster Cl
 }
 
 func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name string,
-	owner primitives.TransferIdentity, requireRender bool,
+	owner primitives.TransferIdentity, requireRender, rollback bool,
 ) (bool, error) {
 	current := &appsv1.StatefulSet{}
 	err := k.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, current)
@@ -310,7 +310,7 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 				return false, fmt.Errorf("statefulset %s is not controlled by %s", name, owner.APIVersion)
 			}
 			// A previous run may have stopped before the Pods were adopted.
-			return false, k.waitStatefulSetAdoption(ctx, savePath, current)
+			return false, k.waitStatefulSetAdoption(ctx, savePath, current, rollback)
 		}
 		if _, err := recreatedStatefulSet(current, owner); err != nil {
 			return false, fmt.Errorf("statefulset %s: %w", name, err)
@@ -356,7 +356,7 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 	if err := k.migrator.Create(ctx, desired, client.FieldOwner(toolFieldManager)); err != nil {
 		return false, fmt.Errorf("recreate StatefulSet %s: %w", name, err)
 	}
-	return true, k.waitStatefulSetAdoption(ctx, savePath, desired)
+	return true, k.waitStatefulSetAdoption(ctx, savePath, desired, rollback)
 }
 
 // finishStatefulSets completes a recreation that an interrupted run left
@@ -389,7 +389,7 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 					return finished, err
 				}
 				if record.PodUID != "" && record.CompletedFor != current.UID {
-					if err := k.waitStatefulSetAdoption(ctx, path, current); err != nil {
+					if err := k.waitStatefulSetAdoption(ctx, path, current, true); err != nil {
 						return finished, err
 					}
 				}
@@ -408,7 +408,8 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		default:
 			return finished, fmt.Errorf("saved StatefulSet %s has no planned controller", saved.Name)
 		}
-		if _, err := recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false); err != nil {
+		_, err = recreateStatefulSet(ctx, k, path, saved.Namespace, saved.Name, owner, false, true)
+		if err != nil {
 			return finished, err
 		}
 		finished++
@@ -493,7 +494,7 @@ func podsAdopted(
 		owned := ref != nil && ref.UID == set.UID
 		if pod.Name == set.Name+"-0" && pod.UID == voterUID && pod.DeletionTimestamp.IsZero() {
 			retained = true
-			if !owned {
+			if !owned || ref.APIVersion != "apps/v1" || ref.Kind != statefulSetKind || ref.Name != set.Name {
 				return false, nil
 			}
 		}

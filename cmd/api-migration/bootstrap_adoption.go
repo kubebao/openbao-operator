@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -61,12 +62,6 @@ func (p *Procedure) withBootstrapAdoptions(ctx context.Context, run func() (stri
 	if key != nil {
 		if err := p.operatorsStopped(ctx); err != nil {
 			return "", fmt.Errorf("bootstrap adoption permits require every operator to be stopped: %w", err)
-		}
-		if err := p.kube.patchBootstrapAdoption(ctx, *key, true, func(permits map[string]string) (bool, error) {
-			permits["bootstrap-adoption-preflight"] = "dry-run"
-			return true, nil
-		}); err != nil {
-			return "", fmt.Errorf("check bootstrap adoption permit write access before moving StatefulSets: %w", err)
 		}
 	}
 	p.kube.adoptionPolicy = key
@@ -172,6 +167,12 @@ func (k *Kube) recordBootstrapAdoption(ctx context.Context, path string, set *ap
 			return fmt.Errorf("cannot record bootstrap Pod %s without its original StatefulSet controller", pod.Name)
 		}
 		record.PodUID = pod.UID
+		if err := k.patchBootstrapAdoption(ctx, *k.adoptionPolicy, true, func(permits map[string]string) (bool, error) {
+			permits["bootstrap-adoption-preflight"] = "dry-run"
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("check bootstrap adoption permit write access before moving StatefulSets: %w", err)
+		}
 	}
 	return writePrivateJSON(path+".adoption", record)
 }
@@ -215,7 +216,9 @@ func (k *Kube) bootstrapAdoptionPermit(path string, desired *appsv1.StatefulSet)
 	return record, nil
 }
 
-func (k *Kube) waitStatefulSetAdoption(ctx context.Context, path string, desired *appsv1.StatefulSet) (result error) {
+func (k *Kube) waitStatefulSetAdoption(
+	ctx context.Context, path string, desired *appsv1.StatefulSet, rollback bool,
+) (result error) {
 	record, err := k.bootstrapAdoptionPermit(path, desired)
 	if err != nil {
 		return err
@@ -227,6 +230,19 @@ func (k *Kube) waitStatefulSetAdoption(ctx context.Context, path string, desired
 	if podUID != "" {
 		podName := desired.Name + "-0"
 		permit := desired.Namespace + "/" + podName + "/" + desired.Name + "/" + string(desired.UID)
+		if rollback {
+			needPermit, err := k.rollbackAdoptionNeedsPermit(ctx, desired, podUID, savedReady(path))
+			if err != nil {
+				return err
+			}
+			if !needPermit {
+				if err := k.setBootstrapAdoption(ctx, podUID, permit, false); err != nil {
+					return fmt.Errorf("revoke bootstrap adoption for %s: %w", podName, err)
+				}
+				record.CompletedFor = desired.UID
+				return writePrivateJSON(path+".adoption", record)
+			}
+		}
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
@@ -245,6 +261,37 @@ func (k *Kube) waitStatefulSetAdoption(ctx context.Context, path string, desired
 	return k.wait(ctx, "StatefulSet "+desired.Name+" Pod adoption", func(ctx context.Context) (bool, error) {
 		return podsAdopted(ctx, k, desired, savedReady(path), podUID)
 	})
+}
+
+// During rollback, an already controlled replacement needs no permit. Wait
+// for the verified StatefulSet to settle before treating its adoption as done.
+func (k *Kube) rollbackAdoptionNeedsPermit(
+	ctx context.Context, set *appsv1.StatefulSet, original types.UID, readyBefore int32,
+) (bool, error) {
+	var needPermit bool
+	err := k.wait(ctx, "rollback voter for StatefulSet "+set.Name, func(ctx context.Context) (bool, error) {
+		key := client.ObjectKey{Namespace: set.Namespace, Name: set.Name + "-0"}
+		var voter corev1.Pod
+		err := k.client.Get(ctx, key, &voter)
+		switch {
+		case apierrors.IsNotFound(err):
+			return false, nil
+		case err != nil:
+			return false, err
+		case !voter.DeletionTimestamp.IsZero():
+			return false, nil
+		}
+		if voter.UID == original && metav1.GetControllerOf(&voter) == nil {
+			needPermit = true
+			return true, nil
+		}
+		kind := appsv1.SchemeGroupVersion.WithKind(statefulSetKind)
+		if !resourceownership.HasExactControllerOwnerReference(&voter, set, kind) {
+			return false, fmt.Errorf("rollback voter %s is not controlled by the recreated StatefulSet", voter.Name)
+		}
+		return podsAdopted(ctx, k, set, readyBefore, voter.UID)
+	})
+	return needPermit, err
 }
 
 // The destination cannot establish creation provenance for an existing legacy

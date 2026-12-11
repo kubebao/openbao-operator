@@ -88,6 +88,8 @@ Meet these conditions before running `plan`. Your installation guide includes th
   the [0.6.3 release guidance](/releases/0.6.3/) for CRDs, controller permissions, and rollout recovery.
 - The operator controller Deployment runs exactly one replica, and the source admission policies are enabled.
 - Every `OpenBaoCluster` is available at its current generation, or paused with the pause observed by the operator.
+  If a paused Cluster already has a legacy voter StatefulSet without a bootstrap creation ID, finish initialization
+  on the source operator before planning. A paused Cluster with no voter StatefulSet can migrate before initializing.
 - No upgrade, backup, restore, blue-green, or break-glass operation is in flight, and no backup trigger is pending:
   no Cluster has the `openbao.org/trigger-backup` annotation. The controller removes it when it accepts a request.
 - Every `OpenBaoRestore` is finished: `Completed`, `Failed`, or `Unknown` with a `Resume` or `Abandon` decision and
@@ -136,8 +138,8 @@ reported resource and its owning controller before retrying; the command never r
 Managed Ingresses, HTTPRoutes, TLSRoutes, BackendTLSPolicies, ServiceMonitors, and CiliumNetworkPolicies move with
 their Cluster. Their specifications and status remain unchanged.
 
-A paused Cluster moves as it is, including a Cluster paused before it initialized and a Cluster left paused by an
-abandoned restore. The command does not require it to be available. It verifies the controller login only when
+A paused Cluster moves as it is, including a Cluster left paused by an abandoned restore. An unfinished Cluster
+with no voter StatefulSet can also move while paused. The command does not require a paused Cluster to be available. It verifies the controller login only when
 OpenBao was ready at `plan`, and requires the Pods that were ready then to stay ready. Resume the Cluster after
 `commit`.
 
