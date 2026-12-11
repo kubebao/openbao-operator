@@ -73,11 +73,10 @@ func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 
 // buildRestoreJob creates a Kubernetes Job for executing the restore.
 func (m *Manager) buildRestoreJob(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster, verifiedExecutorDigest string) (*batchv1.Job, error) {
-	if restore.Status.Execution == nil || restore.Status.Execution.PreparedAt == nil ||
-		restore.Status.Execution.PreparedAt.IsZero() {
+	preparationDeadline := restorePreparationDeadline(restore.Status.Execution)
+	if preparationDeadline.IsZero() {
 		return nil, fmt.Errorf("restore staging requires a persisted preparation timestamp")
 	}
-	preparationDeadline := restore.Status.Execution.PreparedAt.Add(constants.DefaultRestorePreparationTimeout)
 	budget, err := portrestore.ResolveSnapshotBudget(restore.Spec.Source.MaxSnapshotSizeBytes)
 	if err != nil {
 		return nil, fmt.Errorf("invalid restore snapshot budget: %w", err)

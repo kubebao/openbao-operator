@@ -740,6 +740,7 @@ func TestBuildRestoreJob_LoadsStaticToken(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte(token), 0600))
 		}
 	}
+	t.Setenv(constants.EnvBackupCredentialsPath, t.TempDir())
 	t.Setenv(constants.EnvBackupTokenPath, "")
 	t.Setenv(constants.EnvTLSCAPath, "")
 	for _, env := range container.Env {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -457,6 +458,42 @@ func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
 			require.Nil(t, f.cluster(t).Status.OperationLock)
 		})
 	}
+}
+
+func TestPreparedRestoreReleasesLockWhenReadinessDeadlineExpires(t *testing.T) {
+	r := preparedRestoreRequest()
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+	f := newPreparedRestoreFixture(t, r)
+	readErr := errors.New("restore Secret read forbidden")
+	reads := 0
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, secret := obj.(*corev1.Secret); secret && key.Name == r.Spec.TokenSecretRef.Name {
+				reads++
+				return readErr
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+
+	require.ErrorIs(t, f.step(t), readErr)
+	require.Equal(t, 1, reads)
+	f.requireLockHeld(t)
+	prepared := f.restore(t)
+	require.Equal(t, openbaov1alpha1.RestoreExecutionStagePrepared, prepared.Status.Execution.Stage)
+	expired := metav1.NewTime(time.Now().Add(-constants.DefaultRestorePreparationTimeout - time.Minute))
+	prepared.Status.Execution.PreparedAt = &expired
+	require.NoError(t, f.base.Status().Update(t.Context(), prepared))
+
+	require.NoError(t, f.step(t))
+	require.Equal(t, 1, reads, "an expired restore must stop before rechecking the Secret")
+	stored := f.restore(t)
+	require.Equal(t, openbaov1alpha1.RestorePhaseFailed, stored.Status.Phase)
+	require.Contains(t, stored.Status.Message, "preparation deadline")
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
 }
 
 func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
