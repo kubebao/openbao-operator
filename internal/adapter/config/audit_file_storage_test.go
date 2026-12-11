@@ -99,6 +99,7 @@ func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T)
 	const allowedFilePath = "/openbao/audit/audit.jsonl"
 	const otherFilePath = "/tmp/audit.jsonl"
 	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
+	const whitespaceError = "file audit path must not have leading or trailing whitespace"
 	tests := []struct {
 		name     string
 		path     string
@@ -109,6 +110,9 @@ func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T)
 		{name: "optional leading slash", path: "/" + auditPath, filePath: allowedFilePath},
 		{name: "canonical outside mount", path: auditPath, filePath: otherFilePath, wantErr: containmentError},
 		{name: "leading slash outside mount", path: "/" + auditPath, filePath: otherFilePath, wantErr: containmentError},
+		{name: "leading whitespace", path: "/" + auditPath, filePath: " " + allowedFilePath, wantErr: whitespaceError},
+		{name: "trailing whitespace", path: auditPath, filePath: allowedFilePath + " ", wantErr: whitespaceError},
+		{name: "whitespace in special destination", path: auditPath, filePath: " stdout", wantErr: whitespaceError},
 		{
 			name: "invalid repeated leading slash", path: "//" + auditPath, filePath: allowedFilePath,
 			wantErr: "requires a non-empty API path with at most one leading slash",
@@ -164,6 +168,12 @@ func TestRenderHCLWithAuditFileStoragePreservesCompletedSelfInitChecks(t *testin
 			cluster.Spec.SelfInit.Requests[0].Path = auditPath
 			_, err = RenderHCL(cluster, infra)
 			require.ErrorContains(t, err, containmentError, "preserve the existing canonical audit check")
+
+			cluster.Spec.SelfInit.Requests[0].AuditDevice.FileOptions.FilePath = " /openbao/audit/audit.jsonl"
+			_, err = RenderHCL(cluster, infra)
+			require.NoError(t, err, "retain the existing checks for completed bootstrap")
+			_, err = RenderSelfInitHCL(cluster, nil)
+			require.ErrorContains(t, err, "file audit path must not have leading or trailing whitespace")
 		})
 	}
 }

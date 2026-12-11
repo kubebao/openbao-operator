@@ -130,8 +130,8 @@ Review bootstrap requests that use file-backed values, invalid top-level data ke
 - If OpenBao has run these requests, wait for the operator to set `status.selfInitialized: true` before upgrading.
   OpenBao readiness alone does not confirm that the operator recorded completion.
 - If the requests have not run, correct them on the current operator before upgrading. Use canonical paths and
-  the structured fields for their endpoints. Keep file audit paths within the configured audit mount. You cannot
-  add `dataFrom` mappings to an existing cluster.
+  the structured fields for their endpoints. Keep file audit paths within the configured audit mount and omit leading
+  or trailing whitespace. You cannot add `dataFrom` mappings to an existing cluster.
 - If a bootstrap Pod is pending, verify that the current operator has republished the corrected
   `<cluster-name>-config-init` ConfigMap and that the Pod will not start with a previously rendered copy.
   A render error after an upgrade does not remove a ConfigMap or configuration that the Pod already has.
