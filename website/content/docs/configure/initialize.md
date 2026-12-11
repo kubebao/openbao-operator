@@ -96,8 +96,9 @@ private keys, or unseal material in `data` or other request fields.
 
 ## Use the structured request fields
 
-Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests; request names
-must be unique and paths can contain at most 256 characters.
+Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests and keep each path
+to 256 characters or fewer. Use paths without a leading slash. The renderer removes one optional leading slash from
+requests that pass Kubernetes admission. The admission policy checks JWT mount and configuration paths as submitted.
 
 | Field | Use it for |
 | --- | --- |
@@ -118,13 +119,34 @@ The operator rejects file-backed profile values in `data` and `when`. On OpenBao
 to supply request data from Secrets. It does not supply conditions. On earlier versions, the operator has no
 equivalent Secret-backed self-init input.
 
-Before upgrading the operator, check clusters that still have file-backed values or invalid top-level keys in
-their bootstrap requests. If a cluster is finishing bootstrap, wait for `status.selfInitialized: true`. OpenBao
-readiness alone does not confirm that the operator recorded completion. If bootstrap cannot finish on the current
-configuration, revise the bootstrap plan before upgrading. You cannot add `dataFrom` mappings to an existing cluster.
-
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
+
+### Check self-init before an operator upgrade
+
+Review bootstrap requests for the following inputs before upgrading:
+
+- Empty paths, including a lone slash, or paths with more than one leading slash.
+- Slash-prefixed requests to structured endpoints that omit the corresponding structured field, even when the request
+  has no payload.
+- File-backed values in `data` or `when`, or invalid top-level data keys.
+- File audit paths outside the configured audit mount or with surrounding whitespace. The destinations `stdout` and
+  `discard` do not need a path under the mount.
+
+The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished self-init
+on an affected cluster, wait for the current operator to set `status.selfInitialized: true` before upgrading.
+OpenBao readiness alone does not confirm that the operator recorded completion.
+
+If OpenBao has not finished self-init, follow these steps on the current operator:
+
+1. Correct requests that have not run. Use canonical paths and the structured fields for their endpoints. Keep file
+   audit paths within the configured audit mount and omit leading or trailing whitespace. You cannot add `dataFrom`
+   mappings to an existing cluster.
+2. Verify that the current operator has republished the corrected `<cluster-name>-config-init` ConfigMap.
+   If a pending bootstrap Pod has already rendered the old configuration, defer the upgrade until a replacement Pod
+   uses the corrected configuration. Updating the ConfigMap does not replace the Pod's rendered copy.
+3. Verify that the first Pod finishes self-init with the corrected configuration and the current operator sets
+   `status.selfInitialized: true`. Upgrade only after both checks pass.
 
 ### Supply Secret inputs
 

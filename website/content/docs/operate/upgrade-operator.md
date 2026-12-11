@@ -33,6 +33,9 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
 
+Before upgrading to a release with stricter bootstrap request validation, follow the
+[self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade).
+
 ## Upgrade a Helm installation
 
 If the target release requires explicit CSI provisioner trust,

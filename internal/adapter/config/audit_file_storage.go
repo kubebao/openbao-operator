@@ -11,6 +11,10 @@ import (
 
 // ValidateAuditFileStorageConfiguration checks the audit mount and configured file paths without rendering HCL.
 func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return validateAuditFileStorageConfiguration(cluster, false)
+}
+
+func validateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster, renderingSelfInit bool) error {
 	if !portopenbao.HasAuditFileStorage(cluster) {
 		return nil
 	}
@@ -37,32 +41,44 @@ func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoClust
 		}
 	}
 
-	if err := validateAuditFileStorageSelfInitConfiguration(cluster, mountPath); err != nil {
-		return err
-	}
-
-	return nil
+	// Ordinary config rendering precedes the bootstrap completion check. Keep
+	// its prior validation even when completion status has not been saved yet.
+	return validateAuditFileStorageSelfInitConfiguration(cluster, mountPath, renderingSelfInit)
 }
 
-func validateAuditFileStorageSelfInitConfiguration(cluster *openbaov1alpha1.OpenBaoCluster, mountPath string) error {
+func validateAuditFileStorageSelfInitConfiguration(
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	mountPath string,
+	renderingSelfInit bool,
+) error {
 	if cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled {
 		return nil
 	}
 
 	for index, req := range cluster.Spec.SelfInit.Requests {
-		if !strings.HasPrefix(strings.TrimSpace(req.Path), "sys/audit/") ||
-			req.AuditDevice == nil ||
+		isAuditPath := strings.HasPrefix(strings.TrimSpace(req.Path), selfInitAuditPathPrefix) ||
+			(renderingSelfInit && strings.HasPrefix(normalizeSelfInitRequestPath(req.Path), selfInitAuditPathPrefix))
+		if !isAuditPath || req.AuditDevice == nil ||
 			strings.TrimSpace(req.AuditDevice.Type) != auditTypeFile {
 			continue
 		}
 
 		filePath, ok := selfInitAuditDeviceFilePath(req.AuditDevice)
-		if !ok || strings.TrimSpace(filePath) == "" || auditFilePathIsSpecial(filePath) {
+		if !ok {
 			continue
 		}
 
 		context := fmt.Sprintf("self-init request %d %q", index, req.Name)
-		if err := validateFileAuditPathUnderStorage(cluster, context, filePath, mountPath); err != nil {
+		trimmedPath := strings.TrimSpace(filePath)
+		// The renderer emits fileOptions.filePath unchanged. Check that value
+		// before allowing a special destination or validating containment.
+		if renderingSelfInit && filePath != trimmedPath {
+			return fmt.Errorf("%s: file audit path must not have leading or trailing whitespace", context)
+		}
+		if trimmedPath == "" || auditFilePathIsSpecial(trimmedPath) {
+			continue
+		}
+		if err := validateFileAuditPathUnderStorage(cluster, context, trimmedPath, mountPath); err != nil {
 			return err
 		}
 	}
@@ -96,7 +112,7 @@ func selfInitAuditDeviceFilePath(device *openbaov1alpha1.SelfInitAuditDevice) (s
 	if device == nil || device.FileOptions == nil {
 		return "", false
 	}
-	return strings.TrimSpace(device.FileOptions.FilePath), true
+	return device.FileOptions.FilePath, true
 }
 
 func auditFilePathIsSpecial(filePath string) bool {

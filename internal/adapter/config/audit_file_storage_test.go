@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -93,7 +94,75 @@ func TestRenderHCLWithAuditFileStorageRejectsForbiddenMountPath(t *testing.T) {
 	}
 }
 
-func TestRenderSelfInitHCLWithAuditFileStorageRejectsPathOutsideMount(t *testing.T) {
+func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T) {
+	const auditPath = "sys/audit/file"
+	const allowedFilePath = "/openbao/audit/audit.jsonl"
+	const otherFilePath = "/tmp/audit.jsonl"
+	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
+	const whitespaceError = "file audit path must not have leading or trailing whitespace"
+	tests := []struct {
+		name     string
+		path     string
+		filePath string
+		wantErr  string
+	}{
+		{name: "canonical", path: auditPath, filePath: allowedFilePath},
+		{name: "optional leading slash", path: "/" + auditPath, filePath: allowedFilePath},
+		{name: "canonical outside mount", path: auditPath, filePath: otherFilePath, wantErr: containmentError},
+		{name: "leading slash outside mount", path: "/" + auditPath, filePath: otherFilePath, wantErr: containmentError},
+		{name: "leading whitespace", path: "/" + auditPath, filePath: " " + allowedFilePath, wantErr: whitespaceError},
+		{name: "trailing whitespace", path: auditPath, filePath: allowedFilePath + " ", wantErr: whitespaceError},
+		{name: "whitespace in special destination", path: auditPath, filePath: " stdout", wantErr: whitespaceError},
+		{
+			name: "invalid repeated leading slash", path: "//" + auditPath, filePath: allowedFilePath,
+			wantErr: "requires a non-empty API path with at most one leading slash",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := selfInitAuditStorageTestCluster(tt.path, tt.filePath)
+
+			rendered, err := RenderSelfInitHCL(cluster, nil)
+			require.Equal(t, tt.path, cluster.Spec.SelfInit.Requests[0].Path, "rendering must not mutate the spec")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "enable-file-audit")
+				require.Empty(t, rendered)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, string(rendered), `path      = "`+auditPath+`"`)
+			require.Contains(t, string(rendered), `file_path = "`+allowedFilePath+`"`)
+		})
+	}
+}
+
+func TestRenderHCLWithAuditFileStorageKeepsPriorSelfInitChecks(t *testing.T) {
+	const auditPath = "sys/audit/file"
+	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
+	cluster := selfInitAuditStorageTestCluster("/"+auditPath, "/tmp/audit.jsonl")
+	infra := testInfrastructureDetails(cluster)
+
+	_, err := RenderHCL(cluster, infra)
+	require.NoError(t, err, "ordinary rendering runs before completion is checked")
+	require.NoError(t, ValidateAuditFileStorageConfiguration(cluster), "preserve scale-down validation")
+
+	_, err = RenderSelfInitHCL(cluster, nil)
+	require.ErrorContains(t, err, containmentError, "rendering bootstrap still requires containment")
+
+	cluster.Spec.SelfInit.Requests[0].Path = auditPath
+	_, err = RenderHCL(cluster, infra)
+	require.ErrorContains(t, err, containmentError, "preserve the existing canonical audit check")
+
+	cluster.Spec.SelfInit.Requests[0].AuditDevice.FileOptions.FilePath = " /openbao/audit/audit.jsonl"
+	_, err = RenderHCL(cluster, infra)
+	require.NoError(t, err, "ordinary rendering preserves prior validation for retained requests")
+	_, err = RenderSelfInitHCL(cluster, nil)
+	require.ErrorContains(t, err, "file audit path must not have leading or trailing whitespace")
+}
+
+func selfInitAuditStorageTestCluster(requestPath, filePath string) *openbaov1alpha1.OpenBaoCluster {
 	cluster := newMinimalCluster("audit-storage", "default")
 	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
 		Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC,
@@ -104,24 +173,14 @@ func TestRenderSelfInitHCLWithAuditFileStorageRejectsPathOutsideMount(t *testing
 		Requests: []openbaov1alpha1.SelfInitRequest{{
 			Name:      "enable-file-audit",
 			Operation: openbaov1alpha1.SelfInitOperationUpdate,
-			Path:      "sys/audit/file",
+			Path:      requestPath,
 			AuditDevice: &openbaov1alpha1.SelfInitAuditDevice{
-				Type: auditTypeFile,
-				FileOptions: &openbaov1alpha1.FileAuditOptions{
-					FilePath: "/tmp/audit.jsonl",
-				},
+				Type:        auditTypeFile,
+				FileOptions: &openbaov1alpha1.FileAuditOptions{FilePath: filePath},
 			},
 		}},
 	}
-
-	_, err := RenderSelfInitHCL(cluster, nil)
-	if err == nil {
-		t.Fatal("RenderSelfInitHCL() expected error, got nil")
-	}
-	wantText := `self-init request 0 "enable-file-audit": file audit path "/tmp/audit.jsonl" must be under auditFileStorage.mountPath "/openbao/audit"`
-	if !strings.Contains(err.Error(), wantText) {
-		t.Fatalf("RenderSelfInitHCL() error = %q, want containing %q", err.Error(), wantText)
-	}
+	return cluster
 }
 
 func testInfrastructureDetails(cluster *openbaov1alpha1.OpenBaoCluster) InfrastructureDetails {

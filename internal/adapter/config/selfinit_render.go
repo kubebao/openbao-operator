@@ -32,7 +32,7 @@ func RenderSelfInitHCL(cluster *openbaov1alpha1.OpenBaoCluster, bootstrapConfig 
 	file := hclwrite.NewEmptyFile()
 	body := file.Body()
 
-	if err := ValidateAuditFileStorageConfiguration(cluster); err != nil {
+	if err := validateAuditFileStorageConfiguration(cluster, true); err != nil {
 		return nil, err
 	}
 	if err := validateInitialRecoveryKeysConfiguration(cluster); err != nil {
@@ -230,6 +230,11 @@ func renderSelfInitStanzas(body *hclwrite.Body, requests []openbaov1alpha1.SelfI
 	for _, req := range requests {
 		if strings.TrimSpace(req.Name) == "" {
 			continue
+		}
+
+		req.Path = normalizeSelfInitRequestPath(req.Path)
+		if strings.TrimSpace(req.Path) == "" || strings.HasPrefix(req.Path, "/") {
+			return fmt.Errorf("self-init request %q requires a non-empty API path with at most one leading slash", req.Name)
 		}
 
 		initLabel := req.Name

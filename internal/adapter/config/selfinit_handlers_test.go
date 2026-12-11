@@ -12,24 +12,28 @@ import (
 )
 
 func TestRenderSelfInitStanzas_StructuredPrefixRequiresStructuredFields_EvenWithRawData(t *testing.T) {
-	file := hclwrite.NewEmptyFile()
+	const canonicalPath = "sys/audit/stdout"
+	for _, requestPath := range []string{canonicalPath, "/" + canonicalPath} {
+		t.Run(requestPath, func(t *testing.T) {
+			file := hclwrite.NewEmptyFile()
+			err := renderSelfInitStanzas(file.Body(), []openbaov1alpha1.SelfInitRequest{
+				{
+					Name:      "enable-audit",
+					Operation: openbaov1alpha1.SelfInitOperationUpdate,
+					Path:      requestPath,
+					Data:      &apiextensionsv1.JSON{Raw: []byte(`{"type":"file"}`)},
+				},
+			})
 
-	err := renderSelfInitStanzas(file.Body(), []openbaov1alpha1.SelfInitRequest{
-		{
-			Name:      "enable-audit",
-			Operation: openbaov1alpha1.SelfInitOperationUpdate,
-			Path:      "sys/audit/stdout",
-			Data:      &apiextensionsv1.JSON{Raw: []byte(`{"type":"file"}`)},
-		},
-	})
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
 
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
-
-	want := `audit device request "enable-audit" at path "sys/audit/stdout" must use structured auditDevice field, not raw data`
-	if err.Error() != want {
-		t.Fatalf("error = %q, want %q", err.Error(), want)
+			want := `audit device request "enable-audit" at path "sys/audit/stdout" must use structured auditDevice field, not raw data`
+			if err.Error() != want {
+				t.Fatalf("error = %q, want %q", err.Error(), want)
+			}
+		})
 	}
 }
 
@@ -40,7 +44,7 @@ func TestRenderSelfInitStanzas_UnknownPrefix_UsesRawData(t *testing.T) {
 		{
 			Name:      "configure-jwt",
 			Operation: openbaov1alpha1.SelfInitOperationUpdate,
-			Path:      "auth/jwt/config",
+			Path:      "/auth/jwt/config",
 			Data:      &apiextensionsv1.JSON{Raw: []byte(`{"foo":"bar"}`)},
 		},
 	})
