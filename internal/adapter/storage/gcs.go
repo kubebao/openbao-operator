@@ -25,7 +25,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
-const gcsRWScope = "https://www.googleapis.com/auth/devstorage.read_write"
+const (
+	gcsRWScope     = "https://www.googleapis.com/auth/devstorage.read_write"
+	gcsStorageHost = "storage.googleapis.com"
+)
 
 // Token exchanges use system trust and the same TLS policy as object requests.
 // Storage emulator settings must not weaken authentication to Google endpoints.
@@ -45,7 +48,7 @@ type GCSClientConfig struct {
 	UseEmulator bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
-	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
+	// CACert adds trust roots for anonymous emulator requests.
 	CACert []byte
 	// EnsureExists optionally validates/creates the bucket (requires Project for create).
 	EnsureExists bool
@@ -56,10 +59,8 @@ type GCSClientConfig struct {
 // OpenGCSBucket opens a GCS bucket using Go CDK.
 // It returns a BlobStore interface that provides standardized blob operations.
 //
-// When an Endpoint is provided (for emulators, private clouds, or GCS-compatible stores),
-// option.WithEndpoint() is always used to ensure consistent routing for all operations.
-// The UseEmulator flag controls authentication: when true, anonymous access is used;
-// otherwise, credentials are required.
+// Authenticated requests stay on the selected Google Storage origin. Emulators use
+// anonymous access and require an explicit endpoint.
 func OpenGCSBucket(ctx context.Context, cfg GCSClientConfig) (blobstore.BlobStore, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("bucket is required")
@@ -68,66 +69,24 @@ func OpenGCSBucket(ctx context.Context, cfg GCSClientConfig) (blobstore.BlobStor
 		return nil, fmt.Errorf("endpoint is required when useEmulator is true")
 	}
 
-	httpClient, err := buildGCSHTTPClient(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
+	if cfg.Endpoint == "" {
+		cfg.Endpoint = "https://" + gcsStorageHost
 	}
-
-	// Build client options - always use explicit endpoint when provided
-	// This ensures consistent routing for all GCS operations (upload, head, download)
-	// with custom endpoints like emulators, private clouds, or GCS-compatible stores.
-	var clientOpts []option.ClientOption
-	if cfg.Endpoint != "" {
-		clientOpts = append(clientOpts, option.WithEndpoint(normalizeGCSEndpoint(cfg.Endpoint)))
-	}
-
-	if cfg.UseEmulator {
-		// Emulator mode: use anonymous authentication
-		clientOpts = append(clientOpts, option.WithoutAuthentication())
-		bucket, err := gcsblob.OpenBucket(ctx, gcp.NewAnonymousHTTPClient(httpClient.Transport), cfg.Bucket, &gcsblob.Options{
-			ClientOptions: clientOpts,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to open GCS bucket (emulator): %w", err)
-		}
-
-		wrapped := NewBucket(bucket)
-
-		if cfg.EnsureExists {
-			if err := ensureGCSBucket(ctx, cfg, wrapped); err != nil {
-				_ = wrapped.Close()
-				return nil, err
-			}
-		}
-
-		return wrapped, nil
-	}
-
-	// Production mode: use full authentication
-	credentialContext := context.WithValue(ctx, oauth2.HTTPClient, gcsCredentialHTTPClient)
-	creds, err := buildGCSCredentials(credentialContext, cfg.CredentialsJSON)
+	client, err := newGCSBucketHTTPClient(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	// Build OAuth-enabled HTTP client with our TLS transport.
-	ts := gcp.CredentialsTokenSource(creds)
-	if ts == nil {
-		return nil, fmt.Errorf("failed to build GCS token source")
-	}
-	gcpClient, err := gcp.NewHTTPClient(httpClient.Transport, ts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create authenticated HTTP client: %w", err)
+	clientOpts := []option.ClientOption{option.WithEndpoint(normalizeGCSEndpoint(cfg.Endpoint))}
+	if cfg.UseEmulator {
+		clientOpts = append(clientOpts, option.WithoutAuthentication())
+	} else {
+		clientOpts = append(clientOpts, option.WithScopes(gcsRWScope))
 	}
 
-	clientOpts = append(clientOpts, option.WithScopes(gcsRWScope))
-
-	// Open bucket using Go CDK gcsblob driver
-	opts := &gcsblob.Options{
-		ClientOptions: clientOpts,
-	}
-
-	bucket, err := gcsblob.OpenBucket(ctx, gcpClient, cfg.Bucket, opts)
+	// Supply the client explicitly because Go CDK can substitute http.DefaultClient
+	// when STORAGE_EMULATOR_HOST is present.
+	clientOpts = append(clientOpts, option.WithHTTPClient(&client.Client))
+	bucket, err := gcsblob.OpenBucket(ctx, client, cfg.Bucket, &gcsblob.Options{ClientOptions: clientOpts})
 	if err != nil {
 		return nil, fmt.Errorf("failed to open GCS bucket: %w", err)
 	}
@@ -142,6 +101,36 @@ func OpenGCSBucket(ctx context.Context, cfg GCSClientConfig) (blobstore.BlobStor
 	}
 
 	return wrapped, nil
+}
+
+func newGCSBucketHTTPClient(ctx context.Context, cfg GCSClientConfig) (*gcp.HTTPClient, error) {
+	var origin bearerOrigin
+	if !cfg.UseEmulator {
+		var err error
+		origin, err = selectBearerOrigin(cfg.Endpoint, cfg.InsecureSkipVerify, gcsStorageHost, "storage.mtls.googleapis.com")
+		if err != nil {
+			return nil, err
+		}
+		// The storage target cannot supply trust roots for a cloud bearer token.
+		cfg.CACert = nil
+	}
+	httpClient, err := buildGCSHTTPClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
+	}
+	if !cfg.UseEmulator {
+		credentialContext := context.WithValue(ctx, oauth2.HTTPClient, gcsCredentialHTTPClient)
+		creds, err := buildGCSCredentials(credentialContext, cfg.CredentialsJSON)
+		if err != nil {
+			return nil, err
+		}
+		// Check the origin before OAuth obtains or attaches a token.
+		httpClient.Transport = bearerOriginTransport{
+			origin: origin,
+			next:   &oauth2.Transport{Base: httpClient.Transport, Source: creds.TokenSource},
+		}
+	}
+	return &gcp.HTTPClient{Client: *httpClient}, nil
 }
 
 func buildGCSCredentials(ctx context.Context, credsJSON []byte) (*google.Credentials, error) {
@@ -185,10 +174,8 @@ func buildGCSHTTPClient(cfg GCSClientConfig) (*http.Client, error) {
 	cryptopolicy.ConfigureTLS(tlsConfig)
 	transport.TLSClientConfig = tlsConfig
 
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   DefaultUploadTimeout,
-	}
+	// The executor context bounds the entire GCS transfer, including streaming reads.
+	client := &http.Client{Transport: transport}
 	applyStorageEndpointRequestGuard(client, transport, cfg.ValidateEndpointRequests)
 	return client, nil
 }

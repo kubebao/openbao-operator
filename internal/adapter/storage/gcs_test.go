@@ -111,7 +111,7 @@ func TestBuildGCSHTTPClient_DefaultConfig(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, client)
-	assert.Equal(t, DefaultUploadTimeout, client.Timeout)
+	assert.Zero(t, client.Timeout, "the executor context controls the transfer deadline")
 }
 
 func TestBuildGCSHTTPClient_InsecureSkipVerify(t *testing.T) {
@@ -177,12 +177,14 @@ func TestOpenGCSBucket_EmulatorRequiresEndpoint(t *testing.T) {
 }
 
 func TestOpenGCSBucket_EmulatorWithEndpoint(t *testing.T) {
+	t.Setenv("STORAGE_EMULATOR_HOST", "unused.example:4443")
 	ctx := context.Background()
 	var requestCount int64
 
 	// Create a test server that simulates fake-gcs-server
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&requestCount, 1)
+		assert.Empty(t, r.Header.Get("Authorization"))
 		// Respond to bucket check
 		if r.Method == http.MethodGet && r.URL.Path == "/storage/v1/b/test-bucket" {
 			w.Header().Set("Content-Type", "application/json")
@@ -351,10 +353,6 @@ func TestOpenGCSBucket_ProductionModeWithInvalidCredentials(t *testing.T) {
 	// Should fail during credential parsing
 	assert.Contains(t, err.Error(), "invalid")
 }
-
-// Note: Production mode integration tests with custom endpoints require
-// proper TLS setup for OAuth2 token fetching, which is complex to mock.
-// These scenarios are better covered by E2E tests with real GCS or emulators.
 
 // ============================================================================
 // Test Helpers
