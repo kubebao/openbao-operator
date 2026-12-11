@@ -160,16 +160,7 @@ func (m *Manager) reconcileSelfInitFromHealth(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pod *corev1.Pod,
 ) (recon.Result, error) {
-	client, err := m.newOpenBaoClient(ctx, cluster, pod)
-	if err != nil {
-		logger.Info("Self-initialization health observation is not ready yet; will retry", "pod", pod.Name, "error", err)
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-
-	healthCtx, cancel := context.WithTimeout(ctx, selfInitHealthTimeout)
-	defer cancel()
-
-	health, err := client.Health(healthCtx)
+	_, health, err := m.observeBootstrapHealth(ctx, cluster, pod)
 	if err != nil {
 		logger.Info("Self-initialization health observation failed; will retry", "pod", pod.Name, "error", err)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil

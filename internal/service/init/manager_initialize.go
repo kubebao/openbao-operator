@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -27,23 +26,9 @@ func (m *Manager) initializeCluster(
 		return err
 	}
 
-	client, err := m.newOpenBaoClient(ctx, cluster, pod)
+	client, healthResp, err := m.observeBootstrapHealth(ctx, cluster, pod)
 	if err != nil {
-		return fmt.Errorf("failed to create OpenBao client for initialization: %w", err)
-	}
-
-	healthCheckTimeout := 10 * time.Second
-	healthCtx, healthCancel := context.WithTimeout(ctx, healthCheckTimeout)
-	defer healthCancel()
-
-	healthResp, healthErr := client.Health(healthCtx)
-	if healthErr != nil {
-		if operatorerrors.IsTransientConnection(healthErr) {
-			logger.Info("OpenBao HTTPS endpoint not ready yet; will retry on next reconcile", "cluster", cluster.Name, "error", healthErr)
-			return operatorerrors.WrapTransientConnection(healthErr)
-		}
-		logger.Info("Health check failed; will retry on next reconcile", "cluster", cluster.Name, "error", healthErr)
-		return operatorerrors.WrapTransientConnection(healthErr)
+		return fmt.Errorf("observe bootstrap voter health before initialization: %w", err)
 	}
 
 	if healthResp != nil {
