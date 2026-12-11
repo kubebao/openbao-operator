@@ -101,7 +101,7 @@ its own endpoint and takes precedence over `target.endpoint`.
 
 ### Verify the storage endpoint and certificate
 
-Backup, restore, and retention Jobs that use GCS OAuth or Azure token credentials verify the storage certificate
+The updated executor verifies the storage certificate for GCS OAuth and Azure token credentials
 against the executor's system trust store. Before upgrading, check the endpoint and any redirects. Both must use
 the same HTTPS host on port 443:
 
@@ -114,6 +114,9 @@ the same HTTPS host on port 443:
 For S3, anonymous GCS, and Azure shared-key or connection-string access, add a private storage CA under `caCert`
 in the referenced storage Secret. The executor adds the PEM bundle to its system trust roots. The bundle is
 separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
+
+Retention copies the image from the successful backup Job. After an operator upgrade, retention from an older Job
+uses that older executor's storage behavior until a backup succeeds with the updated image.
 
 A `caCert` entry alone does not select static credentials. Retain the required role or workload-identity configuration.
 For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.

@@ -37,7 +37,7 @@ func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batch
 	executor.EnvFrom = nil
 	executor.Env = retentionStorageEnv(executor.Env)
 	executor.Env = append(executor.Env,
-		corev1.EnvVar{Name: "EXECUTOR_MODE", Value: retentionType},
+		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: retentionType},
 		corev1.EnvVar{Name: EnvRetentionPrefix, Value: run.Prefix},
 		corev1.EnvVar{Name: EnvRetentionKey, Value: run.Key},
 		corev1.EnvVar{Name: EnvRetentionRestoreTestKey, Value: run.RestoreTestKey},

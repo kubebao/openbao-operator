@@ -42,14 +42,20 @@ const (
 )
 
 func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	if restore.Spec.Image != "" {
-		return restore.Spec.Image, nil
+	override := restore.Spec.Image
+	if override == "" && cluster.Spec.Backup != nil {
+		override = cluster.Spec.Backup.Image
 	}
-	if cluster.Spec.Backup != nil && cluster.Spec.Backup.Image != "" {
-		return cluster.Spec.Backup.Image, nil
+	guarded := restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreGuarded
+	if override != "" && !guarded {
+		return override, nil
 	}
 	image, err := constants.DefaultBackupImage()
 	if err != nil {
+		if guarded {
+			return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(constants.ReasonHelperImageConfigurationInvalid,
+				fmt.Errorf("configure the release-matched backup executor in the operator Deployment for static-token GCS and Azure restores: %w", err)))
+		}
 		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
 			constants.ReasonHelperImageConfigurationInvalid,
 			fmt.Errorf(
@@ -57,6 +63,10 @@ func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 				err,
 			),
 		))
+	}
+	if override != "" && override != image {
+		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(constants.ReasonHelperImageConfigurationInvalid,
+			fmt.Errorf("static-token GCS and Azure restores require the operator's backup executor %q (selected image %q)", image, override)))
 	}
 	return image, nil
 }
@@ -234,8 +244,8 @@ func buildRestoreEnvVars(
 	envVars := []corev1.EnvVar{
 		// Set executor mode to restore
 		{
-			Name:  "EXECUTOR_MODE",
-			Value: "restore",
+			Name:  constants.EnvExecutorMode,
+			Value: restoreExecutorMode(restore, cluster),
 		},
 		// Cluster info
 		{
@@ -481,4 +491,13 @@ func effectiveRestoreJWTRole(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 
 func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return restore.Spec.TokenSecretRef != nil && effectiveRestoreJWTRole(restore, cluster) == ""
+}
+
+// Older bundled executors reject the guarded mode before loading storage credentials.
+func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
+	provider := storageenv.ResolveDestination(restore.Spec.Source.Target).Provider
+	if (provider == constants.StorageProviderGCS || provider == constants.StorageProviderAzure) && restoreUsesStaticTokenAuth(restore, cluster) {
+		return constants.ExecutorModeRestoreGuarded
+	}
+	return constants.ExecutorModeRestore
 }

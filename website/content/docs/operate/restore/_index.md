@@ -140,6 +140,13 @@ stringData:
 
 Reference it as `spec.tokenSecretRef.name`. A configured `jwtAuthRole` takes precedence.
 
+For a static OpenBao token with a GCS or Azure source, use the backup executor shipped with the installed
+operator. The controller checks the effective image before it commits to creating the restore Job. If
+`spec.image` or the inherited cluster `spec.backup.image` selects a different image, the restore fails.
+Remove the override or use the same image reference configured for the operator. When mirroring images,
+configure the release-matched image in the operator Deployment. These Jobs request
+`EXECUTOR_MODE=restore-guarded-storage`, which older bundled executors reject at startup.
+
 ## Create the restore request
 
 {{< command label="configure" title="Restore an S3 snapshot" >}}

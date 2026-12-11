@@ -236,9 +236,19 @@ type restoreRecoveryFixture struct {
 
 func newRestoreRecoveryFixture(t *testing.T) *restoreRecoveryFixture {
 	t.Helper()
-	r := newRunningRestoreForObservation()
+	r := preparedRestoreRequest()
 	r.Spec.JWTAuthRole = "restore"
 	return newPreparedRestoreFixture(t, r)
+}
+
+func preparedRestoreRequest() *openbaov1alpha1.OpenBaoRestore {
+	r := newRunningRestoreForObservation()
+	r.Spec.Image = "example.com/restore:0.5.0"
+	r.Spec.Source = openbaov1alpha1.RestoreSource{
+		Key:    "snapshots/restore.snap",
+		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
+	}
+	return r
 }
 
 func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) *restoreRecoveryFixture {
@@ -249,11 +259,6 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 	require.NoError(t, appsv1.AddToScheme(f.scheme))
 	require.NoError(t, corev1.AddToScheme(f.scheme))
 	r.Finalizers = []string{openbaov1alpha1.OpenBaoRestoreFinalizer}
-	r.Spec.Image = "example.com/restore:0.5.0"
-	r.Spec.Source = openbaov1alpha1.RestoreSource{
-		Key:    "snapshots/restore.snap",
-		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
-	}
 	r.Status.Execution = newRestoreExecutionStatus(r)
 	setTestResourceVersion(r)
 	cluster := newRestoreObservationCluster(r)
@@ -424,7 +429,7 @@ func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
 		{name: "missing restore purpose"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newRunningRestoreForObservation()
+			r := preparedRestoreRequest()
 			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
 			f := newPreparedRestoreFixture(t, r)
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -450,6 +455,62 @@ func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
 			require.Zero(t, f.jobCreates)
 			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 			require.Nil(t, f.cluster(t).Status.OperationLock)
+		})
+	}
+}
+
+func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
+	const approved = "registry.example/backup@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const older = "registry.example/backup:older"
+	t.Setenv(constants.EnvOperatorBackupImage, approved)
+	for _, tt := range []struct {
+		name, provider, restoreImage, backupImage, jwtRole, wantMode string
+	}{
+		{name: "GCS rejects inherited image", provider: "gcs", backupImage: older},
+		{name: "Azure rejects request override", provider: "azure", restoreImage: older, backupImage: approved},
+		{name: "GCS uses deployment default", provider: "gcs", wantMode: constants.ExecutorModeRestoreGuarded},
+		{name: "Azure inherits approved digest", provider: "azure", backupImage: approved, wantMode: constants.ExecutorModeRestoreGuarded},
+		{name: "explicit approved image wins", provider: "gcs", restoreImage: approved, backupImage: older, wantMode: constants.ExecutorModeRestoreGuarded},
+		{name: "JWT takes precedence", provider: "gcs", backupImage: older, jwtRole: "restore", wantMode: constants.ExecutorModeRestore},
+		{name: "S3 static auth", provider: "s3", backupImage: older, wantMode: constants.ExecutorModeRestore},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := preparedRestoreRequest()
+			r.Spec.Image = tt.restoreImage
+			r.Spec.JWTAuthRole = tt.jwtRole
+			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+			r.Spec.Source.Target.Provider = tt.provider
+			f := newPreparedRestoreFixture(t, r)
+			cluster := f.cluster(t)
+			cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{Image: tt.backupImage}
+			require.NoError(t, f.base.Update(t.Context(), cluster))
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: r.Spec.TokenSecretRef.Name, Namespace: r.Namespace, Labels: map[string]string{
+					constants.LabelOpenBaoCluster:           r.Spec.Cluster,
+					constants.LabelOpenBaoCredentialPurpose: constants.LabelValueCredentialPurposeRestoreToken,
+				},
+			}}
+			require.NoError(t, f.base.Create(t.Context(), secret))
+
+			require.NoError(t, f.step(t))
+			if tt.wantMode == "" {
+				stored := f.restore(t)
+				require.Equal(t, openbaov1alpha1.RestorePhaseFailed, stored.Status.Phase)
+				require.Contains(t, stored.Status.Message, "require the operator's backup executor")
+				require.Nil(t, stored.Status.Execution.CommittedAt)
+				require.Zero(t, f.jobCreates)
+				require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+				require.Nil(t, f.cluster(t).Status.OperationLock)
+				return
+			}
+			f.requireCreatedIdentity(t)
+			container := f.job(t).Spec.Template.Spec.Containers[0]
+			require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: tt.wantMode})
+			if tt.wantMode == constants.ExecutorModeRestoreGuarded {
+				require.Equal(t, approved, container.Image)
+			} else {
+				require.Equal(t, older, container.Image)
+			}
 		})
 	}
 }
