@@ -59,8 +59,8 @@ func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1
 	if err != nil {
 		return nil, fmt.Errorf("get bootstrap voter Pod %s/%s: %w", cluster.Namespace, podName, err)
 	}
-	// Admission blocks new adoption of a bootstrap voter. The controller
-	// reference identifies the current controller, not the Pod's original creator.
+	// The controller reference identifies the current controller, not the
+	// Pod's original creator.
 	pool := pod.Labels[constants.LabelOpenBaoWorkloadPool]
 	if pod.UID == "" || !pod.DeletionTimestamp.IsZero() ||
 		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||

@@ -113,10 +113,6 @@ Admission also requires owner references or operator-written owner-UID provenanc
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
-For ordinal zero of a managed voter StatefulSet, admission rejects updates that add voter identity or
-assign a new StatefulSet controller to an existing Pod. The rule does not establish how Pods
-were created or adopted before the policy was installed.
-
 Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 
@@ -207,7 +203,7 @@ blocks later binding updates; it does not undo an existing binding.
 
 vCluster can copy host Pod annotations before it writes the virtual Pod's `/status`. If the main-resource annotation
 update is denied, that sync pass returns before the status write. The host Pod can run while the virtual Pod stays
-`Pending`. Allowing `/status` alone does not resolve this sequence. The mutation policy does not match `pods/status`.
+`Pending`. Allowing `/status` alone does not resolve this sequence; the mutation policy does not match `pods/status`.
 
 Inspect the denied virtual API request and compare its annotations with the stored Pod. A platform administrator can
 allow exact annotation keys for an exact caller and namespace:
