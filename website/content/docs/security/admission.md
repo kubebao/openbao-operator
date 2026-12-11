@@ -113,6 +113,10 @@ Admission also requires owner references or operator-written owner-UID provenanc
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
+For ordinal zero of a managed voter StatefulSet, admission rejects updates that add voter identity or
+assign a new StatefulSet controller to an existing Pod. The operator also rejects a bootstrap Pod
+that predates its StatefulSet. The admission rule does not retroactively validate existing Pods.
+
 Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 

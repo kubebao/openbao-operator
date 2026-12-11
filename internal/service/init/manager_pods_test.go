@@ -2,6 +2,7 @@ package init
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,13 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 			name: "Pod owned by a previous StatefulSet",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, _ *corev1.Pod) {
 				sts.UID = "replacement-uid"
+			},
+		},
+		{
+			name: "Pod predates its StatefulSet",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod) {
+				pod.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))
+				sts.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
 			},
 		},
 		{

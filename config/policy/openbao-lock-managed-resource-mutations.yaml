@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-managed-resource-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
+    openbao.org/admission-policy-fingerprint: sha256:e42240f68f24207a3e2f11514254ed8d7661bb61f0c04522f2a55af8eaf51cc4
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -305,6 +305,17 @@ spec:
       expression: >-
         variables.is_pod_request && request.operation == "UPDATE" &&
         (!has(request.subResource) || request.subResource == "")
+    - name: is_bootstrap_voter_pod_update
+      expression: >-
+        variables.pod_update &&
+        object.metadata.name.endsWith("-0") &&
+        has(object.metadata.labels) &&
+        "app.kubernetes.io/managed-by" in object.metadata.labels &&
+        object.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+        "openbao.org/cluster" in object.metadata.labels &&
+        object.metadata.labels["openbao.org/cluster"] != "" &&
+        (!("openbao.org/workload-pool" in object.metadata.labels) ||
+          object.metadata.labels["openbao.org/workload-pool"] in ["", "voter"])
     - name: serviceaccount_prefix
       expression: >-
         "system:serviceaccount:" + request.namespace + ":"
@@ -676,6 +687,28 @@ spec:
             ["openbao-operator-tenant-rolebinding", "openbao-operator-tenant-secrets-reader-rolebinding",
               "openbao-operator-tenant-secrets-writer-rolebinding"]))
   validations:
+    # Status of the first voter can complete bootstrap. Its identity and
+    # StatefulSet controller must already be present before any Pod update.
+    - expression: >-
+        !variables.is_bootstrap_voter_pod_update ||
+        !has(object.metadata.ownerReferences) ||
+        object.metadata.ownerReferences.filter(ref,
+          ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" &&
+          has(ref.controller) && ref.controller && object.metadata.name == ref.name + "-0"
+        ).all(ref,
+          has(oldObject.metadata.ownerReferences) &&
+          oldObject.metadata.ownerReferences.exists(old,
+            old.apiVersion == ref.apiVersion && old.kind == ref.kind &&
+            old.name == ref.name && old.uid == ref.uid && has(old.controller) && old.controller) &&
+          has(oldObject.metadata.labels) &&
+          "app.kubernetes.io/managed-by" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+          "openbao.org/cluster" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["openbao.org/cluster"] == object.metadata.labels["openbao.org/cluster"] &&
+          (!("openbao.org/workload-pool" in oldObject.metadata.labels) ||
+            oldObject.metadata.labels["openbao.org/workload-pool"] in ["", "voter"])
+        )
+      message: An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller.
     - expression: >-
         !variables.is_provisioner_rbac_gc_delete
       message: Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it.

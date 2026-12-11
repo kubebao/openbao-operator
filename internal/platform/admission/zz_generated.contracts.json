@@ -507,6 +507,10 @@
       },
       "validations": [
         {
+          "expression": "!variables.is_bootstrap_voter_pod_update || !has(object.metadata.ownerReferences) || object.metadata.ownerReferences.filter(ref,\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026\n  has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026 object.metadata.name == ref.name + \"-0\"\n).all(ref,\n  has(oldObject.metadata.ownerReferences) \u0026\u0026\n  oldObject.metadata.ownerReferences.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026\n    old.name == ref.name \u0026\u0026 old.uid == ref.uid \u0026\u0026 has(old.controller) \u0026\u0026 old.controller) \u0026\u0026\n  has(oldObject.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"openbao.org/cluster\"] == object.metadata.labels[\"openbao.org/cluster\"] \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in oldObject.metadata.labels) ||\n    oldObject.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])\n)",
+          "message": "An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller."
+        },
+        {
           "expression": "!variables.is_provisioner_rbac_gc_delete",
           "message": "Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it."
         },
@@ -696,6 +700,10 @@
         {
           "name": "pod_update",
           "expression": "variables.is_pod_request \u0026\u0026 request.operation == \"UPDATE\" \u0026\u0026 (!has(request.subResource) || request.subResource == \"\")"
+        },
+        {
+          "name": "is_bootstrap_voter_pod_update",
+          "expression": "variables.pod_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 has(object.metadata.labels) \u0026\u0026 \"app.kubernetes.io/managed-by\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026 \"openbao.org/cluster\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026 (!(\"openbao.org/workload-pool\" in object.metadata.labels) ||\n  object.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])"
         },
         {
           "name": "serviceaccount_prefix",
@@ -1013,6 +1021,10 @@
         },
         "validations": [
           {
+            "expression": "!variables.is_bootstrap_voter_pod_update || !has(object.metadata.ownerReferences) || object.metadata.ownerReferences.filter(ref,\n\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026\n  has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026 object.metadata.name == ref.name + \"-0\"\n).all(ref,\n\n  has(oldObject.metadata.ownerReferences) \u0026\u0026\n  oldObject.metadata.ownerReferences.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026\n    old.name == ref.name \u0026\u0026 old.uid == ref.uid \u0026\u0026 has(old.controller) \u0026\u0026 old.controller) \u0026\u0026\n  has(oldObject.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"openbao.org/cluster\"] == object.metadata.labels[\"openbao.org/cluster\"] \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in oldObject.metadata.labels) ||\n    oldObject.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])\n)",
+            "message": "An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller."
+          },
+          {
             "expression": "!variables.is_provisioner_rbac_gc_delete",
             "message": "Tenant RBAC must remain available until OpenBao resource finalization completes; the provisioner removes it."
           },
@@ -1202,6 +1214,10 @@
           {
             "name": "pod_update",
             "expression": "variables.is_pod_request \u0026\u0026 request.operation == \"UPDATE\" \u0026\u0026 (!has(request.subResource) || request.subResource == \"\")"
+          },
+          {
+            "name": "is_bootstrap_voter_pod_update",
+            "expression": "variables.pod_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 has(object.metadata.labels) \u0026\u0026 \"app.kubernetes.io/managed-by\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026 \"openbao.org/cluster\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026 (!(\"openbao.org/workload-pool\" in object.metadata.labels) ||\n\n  object.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])"
           },
           {
             "name": "serviceaccount_prefix",

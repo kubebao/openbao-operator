@@ -89,6 +89,32 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	require.True(t, cluster.Status.SelfInitialized)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 	require.Equal(t, constants.CompletedSelfInitConfig, cm.Data[constants.OpenBaoConfigFileName])
+
+	checkBootstrapPodControllerAdmission(t, stsController, pod)
+}
+
+func checkBootstrapPodControllerAdmission(t *testing.T, controller client.Client, pod *corev1.Pod) {
+	t.Helper()
+	const denied = "An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller"
+
+	t.Run("keep the current controller", func(t *testing.T) {
+		update := pod.DeepCopy()
+		update.OwnerReferences[0].BlockOwnerDeletion = ptr.To(false)
+		require.NoError(t, controller.Update(ctx, update, client.DryRunAll))
+	})
+	t.Run("reject a different StatefulSet UID", func(t *testing.T) {
+		update := pod.DeepCopy()
+		update.OwnerReferences[0].UID = "other-controller-uid"
+		require.ErrorContains(t, controller.Update(ctx, update, client.DryRunAll), denied)
+	})
+	t.Run("allow owner removal but reject adoption", func(t *testing.T) {
+		update := pod.DeepCopy()
+		update.OwnerReferences = nil
+		require.NoError(t, controller.Update(ctx, update))
+
+		update.OwnerReferences = pod.OwnerReferences
+		require.ErrorContains(t, controller.Update(ctx, update, client.DryRunAll), denied)
+	})
 }
 
 type bootstrapPodRaftRuntime struct{}
