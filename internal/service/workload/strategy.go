@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -28,6 +29,17 @@ type statefulSetStrategyDecision struct {
 	strategy appsv1.StatefulSetUpdateStrategy
 }
 
+// A scale-down publishes one decrement at a time. Until AdminOps starts,
+// protect both the current voters and any voters added by a scale-up.
+func frozenVoterPartition(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) int32 {
+	return max(cluster.Spec.Replicas, ptr.Deref(existing.Spec.Replicas, 1))
+}
+
+func pendingVersionUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Status.Initialized && cluster.Status.Upgrade == nil &&
+		cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
+}
+
 // decideStatefulSetUpdateStrategy selects workload-owned mutations. AdminOps
 // advances the rolling partition after it records an upgrade in cluster status.
 func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, pool string, existing *appsv1.StatefulSet) statefulSetStrategyDecision {
@@ -44,10 +56,8 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
 		return statefulSetStrategyDecision{}
 	}
-	pendingVersionUpgrade := rolling && cluster.Status.Initialized && cluster.Status.Upgrade == nil &&
-		cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
-	if pendingVersionUpgrade {
-		partition := cluster.Spec.Replicas
+	if rolling && pendingVersionUpgrade(cluster) {
+		partition := frozenVoterPartition(cluster, existing)
 		if current := existing.Spec.UpdateStrategy.RollingUpdate; current != nil &&
 			current.Partition != nil && *current.Partition == partition {
 			return statefulSetStrategyDecision{}

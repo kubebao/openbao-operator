@@ -9,6 +9,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -48,5 +49,113 @@ func TestVoterTemplateDefersScaleOnlyWhileRepairActive(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFrozenVersionScaleDown(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		mutate   func(*api.OpenBaoCluster, *appsv1.StatefulSet)
+		allow    bool
+		skipStep bool
+	}{
+		{name: "matching frozen version", allow: true},
+		{name: "skip a decrement", skipStep: true},
+		{name: "deferred template", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "template"
+		}},
+		{name: "ordinary rollout", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Spec.Version = c.Status.CurrentVersion }},
+		{name: "upgrade started", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Status.Upgrade = &api.UpgradeProgress{} }},
+		{name: "later edit", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Generation++ }},
+		{name: "scale up", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Spec.Replicas = 5 }},
+		{name: "partition released", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) { *s.Spec.UpdateStrategy.RollingUpdate.Partition = 3 }},
+		{name: "unobserved write", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) { s.Generation++ }},
+		{name: "unready voter", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- }},
+		{name: "replacement started", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Status.CurrentReplicas--
+			s.Status.UpdatedReplicas++
+		}},
+		{name: "repair", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = "template"
+		}},
+		{name: "retry hold", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRetryHold] = "true"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Replicas = 3
+			cluster.Spec.Version = "2.7.3"
+			cluster.Status.CurrentVersion = "2.7.2"
+			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+			sts.Spec.Replicas = ptr.To(int32(4))
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(5))
+			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 4, 4, 4
+			if tt.mutate != nil {
+				tt.mutate(cluster, sts)
+			}
+			desired := sts.DeepCopy()
+			desired.Spec.Replicas = ptr.To(int32(3))
+			if tt.skipStep {
+				cluster.Spec.Replicas = 1
+				desired.Spec.Replicas = ptr.To(int32(1))
+			}
+			require.Equal(t, tt.allow, voterTemplateScaleAllowed(cluster, sts, desired, "template"))
+		})
+	}
+}
+
+func TestFrozenVersionScaleDownDefersOnlyTheReadFirstRestart(t *testing.T) {
+	const previousRestart = "2026-01-18T00:00:00Z"
+	for _, tt := range []struct {
+		name        string
+		changeImage bool
+		laterEdit   bool
+	}{
+		{name: "read pool settled"},
+		{name: "different image", changeImage: true},
+		{name: "later generation", laterEdit: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: testRuntimeRestartAt}
+			cluster.Spec.Version = requestedVoterVersion
+			sts.Spec.Replicas = ptr.To(int32(5))
+			sts.Status.UpdateRevision = sts.Status.CurrentRevision
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, RestartAt: ptr.To(previousRestart)}
+
+			// Publish the version while restart ordering still holds the voters.
+			published := sts.DeepCopy()
+			published.Spec.Replicas = ptr.To(int32(4))
+			published.Spec.Template.Spec.Containers[0].Image = "openbao/openbao:" + requestedVoterVersion
+			published.Spec.Template.Annotations = map[string]string{constants.AnnotationRestartAt: previousRestart}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, published))
+			published.Annotations[constants.AnnotationClusterGeneration] = "1"
+			published.Spec.UpdateStrategy = sts.Spec.UpdateStrategy
+			published.Status.UpdateRevision = rolloutNewRevision
+			published.Status.Replicas, published.Status.CurrentReplicas, published.Status.ReadyReplicas = 4, 4, 4
+
+			desired := published.DeepCopy()
+			desired.Spec.Replicas = ptr.To(int32(3))
+			spec.RestartAt = ptr.To(testRuntimeRestartAt)
+			desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = testRuntimeRestartAt
+			if tt.changeImage {
+				desired.Spec.Template.Spec.Containers[0].Image = "different"
+			}
+			if tt.laterEdit {
+				cluster.Generation++
+			}
+			err := m.prepareVoterTemplateRollout(t.Context(), cluster, spec, published, desired)
+			if tt.laterEdit {
+				require.Equal(t, testRuntimeRestartAt, desired.Spec.Template.Annotations[constants.AnnotationRestartAt])
+			}
+			if tt.changeImage || tt.laterEdit {
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, published.Spec.Template, desired.Spec.Template)
+		})
 	}
 }
