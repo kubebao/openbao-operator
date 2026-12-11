@@ -165,7 +165,16 @@ func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov
 		return fmt.Errorf("config ConfigMap name is required")
 	}
 
-	configMap := &corev1.ConfigMap{
+	configMap := workloadConfigMap(cluster, cmName, configContent)
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, configMap); err != nil {
+		return fmt.Errorf("failed to ensure config ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
+	}
+
+	return nil
+}
+
+func workloadConfigMap(cluster *openbaov1alpha1.OpenBaoCluster, cmName, configContent string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "ConfigMap",
 			APIVersion: "v1",
@@ -177,10 +186,38 @@ func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov
 		},
 		Data: map[string]string{configFileName: configContent},
 	}
-	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, configMap); err != nil {
-		return fmt.Errorf("failed to ensure config ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
+}
+
+// restoreHeldVoterConfig can recreate the mounted configuration during a
+// template hold only when the current render reproduces the published bytes.
+func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, name, content string,
+) error {
+	volume, ok := statefulSetVolume(sts, configVolumeName)
+	if !ok || volume.ConfigMap == nil || volume.ConfigMap.Name != name ||
+		sts.Spec.Template.Annotations[configHashAnnotation] != computeConfigHash(content) {
+		return nil
 	}
 
+	cm := workloadConfigMap(cluster, name, content)
+	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, cluster, cm); err != nil {
+		return err
+	}
+	if cm.ResourceVersion != "" {
+		return nil
+	}
+	if err := resourceownership.RequireManagedControllerOwnerProof("restore voter configuration", sts, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return err
+	}
+	if err := resourceapply.PrepareOwned(cm, cluster, m.scheme); err != nil {
+		return err
+	}
+	// With no observed resource version, ApplyObserved can only create. A
+	// concurrent creator wins and the next reconcile observes its ConfigMap.
+	if _, err := resourceapply.ApplyObserved(ctx, m.client, cm, ""); err != nil {
+		return fmt.Errorf("restore voter ConfigMap %s/%s: %w", cluster.Namespace, name, err)
+	}
 	return nil
 }
 

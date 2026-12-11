@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -84,7 +86,18 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 		s.Upgrade = &api.UpgradeProgress{FromVersion: oldVersion, TargetVersion: newVersion, CurrentPartition: 3}
 	})
 
+	// A resource-only edit changes the template but leaves the published HCL reproducible.
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	cluster.Spec.Resources = &corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("150m")},
+	}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	require.NoError(t, operator.Delete(ctx, config))
+	frozen, restored := reconcile()
+	require.Equal(t, published.Spec.Template, frozen.Spec.Template)
+	require.NotEqual(t, config.UID, restored.UID)
+	require.Equal(t, config.Data, restored.Data)
+
 	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	held, unchanged := reconcile()
@@ -92,7 +105,13 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	require.Equal(t, published.Annotations[constants.AnnotationClusterGeneration],
 		held.Annotations[constants.AnnotationClusterGeneration])
 	// Even a transient HCL edit followed by a revert would change the resource version.
-	require.Equal(t, config.ResourceVersion, unchanged.ResourceVersion)
+	require.Equal(t, restored.ResourceVersion, unchanged.ResourceVersion)
+
+	// A missing ConfigMap cannot be recovered from a different configuration.
+	require.NoError(t, operator.Delete(ctx, unchanged))
+	_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, configKey, &corev1.ConfigMap{})))
 
 	held.Status.CurrentRevision = held.Status.UpdateRevision
 	held.Status.UpdatedReplicas = 3

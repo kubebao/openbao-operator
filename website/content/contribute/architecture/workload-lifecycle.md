@@ -53,8 +53,9 @@ workload is applied.
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
 The workload service checks whether it can update the voter Pod template before it writes the main ConfigMap.
-If an active upgrade defers a template change, the ConfigMap retains the configuration that matches the published
-template hash. A voter that restarts during the upgrade still reads that configuration.
+If an upgrade defers a template change, the workload service leaves an existing ConfigMap unchanged, even if a
+previous operator version wrote different configuration. If the ConfigMap is missing, the service recreates it
+only when the rendered HCL matches the hash in the published Pod template.
 
 The services share three contracts:
 
