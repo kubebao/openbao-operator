@@ -97,7 +97,8 @@ private keys, or unseal material in `data` or other request fields.
 ## Use the structured request fields
 
 Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests and keep each path
-to 256 characters or fewer. The operator removes one optional leading slash before validating and rendering the path.
+to 256 characters or fewer. Use paths without a leading slash. The renderer removes one optional leading slash from
+requests that pass Kubernetes admission. The admission policy checks JWT mount and configuration paths as submitted.
 
 | Field | Use it for |
 | --- | --- |
@@ -118,13 +119,23 @@ The operator rejects file-backed profile values in `data` and `when`. On OpenBao
 to supply request data from Secrets. It does not supply conditions. On earlier versions, the operator has no
 equivalent Secret-backed self-init input.
 
-Before upgrading the operator, check clusters that still have file-backed values or invalid top-level keys in
-their bootstrap requests. If a cluster is finishing bootstrap, wait for `status.selfInitialized: true`. OpenBao
-readiness alone does not confirm that the operator recorded completion. If bootstrap cannot finish on the current
-configuration, revise the bootstrap plan before upgrading. You cannot add `dataFrom` mappings to an existing cluster.
-
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
+
+### Check self-init before an operator upgrade
+
+Review bootstrap requests that use file-backed values, invalid top-level data keys, or a leading slash with raw
+`data` at a structured endpoint.
+
+- If OpenBao has run these requests, wait for the operator to set `status.selfInitialized: true` before upgrading.
+  OpenBao readiness alone does not confirm that the operator recorded completion.
+- If the requests have not run, correct them on the current operator before upgrading. Use canonical paths and
+  the structured fields for their endpoints. Keep file audit paths within the configured audit mount. You cannot
+  add `dataFrom` mappings to an existing cluster.
+- If a bootstrap Pod is pending, verify that the current operator has republished the corrected
+  `<cluster-name>-config-init` ConfigMap and that the Pod will not start with a previously rendered copy.
+  A render error after an upgrade does not remove a ConfigMap or configuration that the Pod already has.
+  Defer the upgrade if you cannot verify which configuration the Pod will use.
 
 ### Supply Secret inputs
 

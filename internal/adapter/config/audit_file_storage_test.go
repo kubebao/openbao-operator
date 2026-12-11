@@ -117,25 +117,7 @@ func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := newMinimalCluster("audit-storage", "default")
-			cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
-				Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC,
-				Size: "5Gi",
-			}
-			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
-				Enabled: true,
-				Requests: []openbaov1alpha1.SelfInitRequest{{
-					Name:      "enable-file-audit",
-					Operation: openbaov1alpha1.SelfInitOperationUpdate,
-					Path:      tt.path,
-					AuditDevice: &openbaov1alpha1.SelfInitAuditDevice{
-						Type: auditTypeFile,
-						FileOptions: &openbaov1alpha1.FileAuditOptions{
-							FilePath: tt.filePath,
-						},
-					},
-				}},
-			}
+			cluster := selfInitAuditStorageTestCluster(tt.path, tt.filePath)
 
 			rendered, err := RenderSelfInitHCL(cluster, nil)
 			require.Equal(t, tt.path, cluster.Spec.SelfInit.Requests[0].Path, "rendering must not mutate the spec")
@@ -150,6 +132,61 @@ func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T)
 			require.Contains(t, string(rendered), `file_path = "`+allowedFilePath+`"`)
 		})
 	}
+}
+
+func TestRenderHCLWithAuditFileStoragePreservesCompletedSelfInitChecks(t *testing.T) {
+	const auditPath = "sys/audit/file"
+	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
+	for _, status := range []struct {
+		name            string
+		initialized     bool
+		selfInitialized bool
+	}{
+		{name: "initialized", initialized: true},
+		{name: "self initialized", selfInitialized: true},
+	} {
+		t.Run(status.name, func(t *testing.T) {
+			cluster := selfInitAuditStorageTestCluster("/"+auditPath, "/tmp/audit.jsonl")
+			infra := testInfrastructureDetails(cluster)
+
+			_, err := RenderHCL(cluster, infra)
+			require.ErrorContains(t, err, containmentError)
+
+			cluster.Status.Initialized = status.initialized
+			cluster.Status.SelfInitialized = status.selfInitialized
+			_, err = RenderHCL(cluster, infra)
+			require.NoError(t, err, "retained bootstrap requests must not block workload updates")
+			require.NoError(t, ValidateAuditFileStorageConfiguration(cluster), "must not block scale-down validation")
+
+			_, err = RenderSelfInitHCL(cluster, nil)
+			require.ErrorContains(t, err, containmentError, "rendering bootstrap still requires containment")
+
+			cluster.Spec.SelfInit.Requests[0].Path = auditPath
+			_, err = RenderHCL(cluster, infra)
+			require.ErrorContains(t, err, containmentError, "preserve the existing canonical audit check")
+		})
+	}
+}
+
+func selfInitAuditStorageTestCluster(requestPath, filePath string) *openbaov1alpha1.OpenBaoCluster {
+	cluster := newMinimalCluster("audit-storage", "default")
+	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+		Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC,
+		Size: "5Gi",
+	}
+	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+		Enabled: true,
+		Requests: []openbaov1alpha1.SelfInitRequest{{
+			Name:      "enable-file-audit",
+			Operation: openbaov1alpha1.SelfInitOperationUpdate,
+			Path:      requestPath,
+			AuditDevice: &openbaov1alpha1.SelfInitAuditDevice{
+				Type:        auditTypeFile,
+				FileOptions: &openbaov1alpha1.FileAuditOptions{FilePath: filePath},
+			},
+		}},
+	}
+	return cluster
 }
 
 func testInfrastructureDetails(cluster *openbaov1alpha1.OpenBaoCluster) InfrastructureDetails {

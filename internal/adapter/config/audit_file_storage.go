@@ -11,6 +11,10 @@ import (
 
 // ValidateAuditFileStorageConfiguration checks the audit mount and configured file paths without rendering HCL.
 func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return validateAuditFileStorageConfiguration(cluster, false)
+}
+
+func validateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoCluster, renderingSelfInit bool) error {
 	if !portopenbao.HasAuditFileStorage(cluster) {
 		return nil
 	}
@@ -37,21 +41,25 @@ func ValidateAuditFileStorageConfiguration(cluster *openbaov1alpha1.OpenBaoClust
 		}
 	}
 
-	if err := validateAuditFileStorageSelfInitConfiguration(cluster, mountPath); err != nil {
-		return err
-	}
-
-	return nil
+	// Ordinary workload updates retain the existing checks for completed
+	// bootstrap requests. Emitting a bootstrap config always uses the new rule.
+	normalizeSelfInitPaths := renderingSelfInit || (!cluster.Status.Initialized && !cluster.Status.SelfInitialized)
+	return validateAuditFileStorageSelfInitConfiguration(cluster, mountPath, normalizeSelfInitPaths)
 }
 
-func validateAuditFileStorageSelfInitConfiguration(cluster *openbaov1alpha1.OpenBaoCluster, mountPath string) error {
+func validateAuditFileStorageSelfInitConfiguration(
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	mountPath string,
+	normalizePaths bool,
+) error {
 	if cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled {
 		return nil
 	}
 
 	for index, req := range cluster.Spec.SelfInit.Requests {
-		if !strings.HasPrefix(normalizeSelfInitRequestPath(req.Path), selfInitAuditPathPrefix) ||
-			req.AuditDevice == nil ||
+		isAuditPath := strings.HasPrefix(strings.TrimSpace(req.Path), selfInitAuditPathPrefix) ||
+			(normalizePaths && strings.HasPrefix(normalizeSelfInitRequestPath(req.Path), selfInitAuditPathPrefix))
+		if !isAuditPath || req.AuditDevice == nil ||
 			strings.TrimSpace(req.AuditDevice.Type) != auditTypeFile {
 			continue
 		}
