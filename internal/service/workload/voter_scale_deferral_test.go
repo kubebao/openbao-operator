@@ -104,3 +104,58 @@ func TestFrozenVersionScaleDown(t *testing.T) {
 		})
 	}
 }
+
+func TestFrozenVersionScaleDownDefersOnlyTheReadFirstRestart(t *testing.T) {
+	const previousRestart = "2026-01-18T00:00:00Z"
+	for _, tt := range []struct {
+		name        string
+		changeImage bool
+		laterEdit   bool
+	}{
+		{name: "read pool settled"},
+		{name: "different image", changeImage: true},
+		{name: "later generation", laterEdit: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: testRuntimeRestartAt}
+			cluster.Spec.Version = requestedVoterVersion
+			sts.Spec.Replicas = ptr.To(int32(5))
+			sts.Status.UpdateRevision = sts.Status.CurrentRevision
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, RestartAt: ptr.To(previousRestart)}
+
+			// Publish the version while restart ordering still holds the voters.
+			published := sts.DeepCopy()
+			published.Spec.Replicas = ptr.To(int32(4))
+			published.Spec.Template.Spec.Containers[0].Image = "openbao/openbao:" + requestedVoterVersion
+			published.Spec.Template.Annotations = map[string]string{constants.AnnotationRestartAt: previousRestart}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, published))
+			published.Annotations[constants.AnnotationClusterGeneration] = "1"
+			published.Spec.UpdateStrategy = sts.Spec.UpdateStrategy
+			published.Status.UpdateRevision = rolloutNewRevision
+			published.Status.Replicas, published.Status.CurrentReplicas, published.Status.ReadyReplicas = 4, 4, 4
+
+			desired := published.DeepCopy()
+			desired.Spec.Replicas = ptr.To(int32(3))
+			spec.RestartAt = ptr.To(testRuntimeRestartAt)
+			desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = testRuntimeRestartAt
+			if tt.changeImage {
+				desired.Spec.Template.Spec.Containers[0].Image = "different"
+			}
+			if tt.laterEdit {
+				cluster.Generation++
+			}
+			err := m.prepareVoterTemplateRollout(t.Context(), cluster, spec, published, desired)
+			if tt.laterEdit {
+				require.Equal(t, testRuntimeRestartAt, desired.Spec.Template.Annotations[constants.AnnotationRestartAt])
+			}
+			if tt.changeImage || tt.laterEdit {
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, published.Spec.Template, desired.Spec.Template)
+		})
+	}
+}

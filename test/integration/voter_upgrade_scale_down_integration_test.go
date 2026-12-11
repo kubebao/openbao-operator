@@ -17,6 +17,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 type voterScaleDownRecorder struct {
@@ -31,6 +32,16 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 }
 
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
+	t.Run("version change", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, "")
+	})
+	t.Run("read replica finishes restarting between decrements", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, "2026-12-11T12:00:00Z")
+	})
+}
+
+func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string) {
+	t.Helper()
 	const oldVersion, newVersion = "2.7.2", "2.7.3"
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)
@@ -38,6 +49,9 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	cluster.Spec.Replicas = 5
 	cluster.Spec.Version = oldVersion
 	cluster.Spec.Image = "openbao/openbao:" + oldVersion
+	if restartAt != "" {
+		cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
@@ -66,16 +80,22 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, k8sClient.Get(ctx, key, sts))
 	}
-	reconcile()
-	// Envtest has no StatefulSet controller. All voters run the old revision.
-	sts.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: sts.Generation, Replicas: 5, ReadyReplicas: 5, CurrentReplicas: 5, UpdatedReplicas: 5,
-		CurrentRevision: "old", UpdateRevision: "old",
+	// Envtest has no StatefulSet controller. Report when a pool finishes a rollout.
+	settle := func(pool *appsv1.StatefulSet, revision string) {
+		t.Helper()
+		count := *pool.Spec.Replicas
+		pool.Status = appsv1.StatefulSetStatus{
+			ObservedGeneration: pool.Generation, Replicas: count, ReadyReplicas: count,
+			CurrentReplicas: count, UpdatedReplicas: count, CurrentRevision: revision, UpdateRevision: revision,
+		}
+		require.NoError(t, k8sClient.Status().Update(ctx, pool))
 	}
-	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	reconcile()
+	settle(sts, "old")
 	watchCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	stream, err := operator.Watch(watchCtx, &appsv1.StatefulSetList{}, client.InNamespace(ns),
+		client.MatchingFields{"metadata.name": sts.Name},
 		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: sts.ResourceVersion}})
 	require.NoError(t, err)
 	defer stream.Stop()
@@ -83,11 +103,21 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	cluster.Spec.Replicas = 3
 	cluster.Spec.Version = newVersion
 	cluster.Spec.Image = "openbao/openbao:" + newVersion
+	if restartAt != "" {
+		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: restartAt}
+	}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	reconcile()
 	require.EqualValues(t, 4, *sts.Spec.Replicas)
 	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
 	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+	if restartAt != "" {
+		read := &appsv1.StatefulSet{}
+		readKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
+		require.NoError(t, k8sClient.Get(ctx, readKey, read))
+		require.Equal(t, restartAt, read.Spec.Template.Annotations[constants.AnnotationRestartAt])
+		settle(read, "restarted")
+	}
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, Replicas: 4, ReadyReplicas: 4, CurrentReplicas: 4,
 		CurrentRevision: "old", UpdateRevision: "new",
@@ -105,7 +135,21 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+	requireFrozenVoterWrites(t, stream, sts, cluster.Spec.Image)
 
+	if restartAt != "" {
+		// Once AdminOps completes the upgrade, publish the pending voter restart.
+		settle(sts, "new")
+		updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+			s.CurrentVersion = newVersion
+		})
+		reconcile()
+		require.Equal(t, restartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
+	}
+}
+
+func requireFrozenVoterWrites(t *testing.T, stream watch.Interface, sts *appsv1.StatefulSet, targetImage string) {
+	t.Helper()
 	// A later correction cannot undo a replacement triggered by an intermediate write.
 	for event := range stream.ResultChan() {
 		require.Equal(t, watch.Modified, event.Type)
@@ -120,7 +164,8 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 		}
 		require.NotEmpty(t, image)
 		require.Equal(t, written.Annotations[constants.AnnotationResolvedMainImage], image)
-		if image == cluster.Spec.Image {
+		if image == targetImage {
+			require.Empty(t, written.Spec.Template.Annotations[constants.AnnotationRestartAt])
 			rolling := written.Spec.UpdateStrategy.RollingUpdate
 			require.NotNil(t, rolling)
 			require.NotNil(t, rolling.Partition)

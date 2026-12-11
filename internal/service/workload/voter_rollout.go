@@ -34,6 +34,9 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
 		return nil
 	}
+	if spec.RestartAt != nil {
+		preserveFrozenVoterRestart(cluster, existing, desired)
+	}
 	data, err := json.Marshal(desired.Spec.Template)
 	if err != nil {
 		return err
@@ -95,6 +98,20 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
+}
+
+// The read pool can finish restarting between decrements. Keep the published
+// restart annotation until AdminOps takes over, and fingerprint all other changes.
+func preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
+	if cluster.Spec.ReadReplicas == nil || !publishedVersionUpgrade(cluster, existing) ||
+		!votersFrozenAtCurrentRevision(existing) {
+		return
+	}
+	if restartAt, ok := existing.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
+		desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = restartAt
+	} else {
+		delete(desired.Spec.Template.Annotations, constants.AnnotationRestartAt)
+	}
 }
 
 func (m *Manager) prepareMatchingVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
