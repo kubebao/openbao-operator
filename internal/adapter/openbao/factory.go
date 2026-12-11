@@ -87,8 +87,8 @@ func (f *ClientFactory) New(baseURL string) (*Client, error) {
 	return client, nil
 }
 
-// NewDirect constructs an unauthenticated client that does not follow redirects.
-func (f *ClientFactory) NewDirect(baseURL string) (*Client, error) {
+// NewWithoutRedirects constructs an unauthenticated client that does not follow redirects.
+func (f *ClientFactory) NewWithoutRedirects(baseURL string) (*Client, error) {
 	client, err := f.New(baseURL)
 	if err != nil {
 		return nil, err

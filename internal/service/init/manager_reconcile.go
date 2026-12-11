@@ -255,7 +255,7 @@ func (m *Manager) reconcileOperatorInit(
 	// Legacy operator-driven init addressed only the unrevisioned voter. Do
 	// not enable it for revisioned voters while day-2 Autopilot still sends
 	// legacy root tokens through Service routing.
-	if pod.Name != cluster.Name+"-0" {
+	if !isUnrevisionedBootstrapPod(cluster, pod) {
 		logger.Info("Waiting for an unrevisioned voter for legacy operator-driven initialization", "pod", pod.Name)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}

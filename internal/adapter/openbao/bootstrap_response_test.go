@@ -15,7 +15,7 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-func TestDirectBootstrapClientDoesNotFollowRedirects(t *testing.T) {
+func TestBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 	const rootTokenFixture = "test-bootstrap-token"
 	var redirected atomic.Int32
 	var autopilotAuthenticated atomic.Bool
@@ -34,7 +34,7 @@ func TestDirectBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 
 	manager := NewClientManager(portopenbao.ClientConfig{RequestTimeout: time.Second})
 	defer manager.Close()
-	client, err := manager.FactoryFor("cluster-uid", nil).NewDirect(server.URL)
+	client, err := manager.FactoryFor("cluster-uid", nil).NewWithoutRedirects(server.URL)
 	require.NoError(t, err)
 
 	_, err = client.Health(t.Context())
@@ -75,9 +75,23 @@ func TestBootstrapResponsesAreBounded(t *testing.T) {
 			},
 		},
 		{
-			name: "autopilot", limit: maxAutopilotWriteResponseBytes,
+			name: "autopilot write", limit: maxAutopilotConfigResponseBytes,
 			call: func(c *Client, ctx context.Context) error {
 				return c.WithToken("test-bootstrap-token").ConfigureRaftAutopilot(ctx, portopenbao.AutopilotConfig{})
+			},
+		},
+		{
+			name: "autopilot read", limit: maxAutopilotConfigResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				_, err := c.WithToken("test-bootstrap-token").ReadRaftAutopilotConfig(ctx)
+				return err
+			},
+		},
+		{
+			name: "JWT login", limit: maxJWTLoginResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				_, _, err := c.LoginJWT(ctx, "test-role", "test-jwt")
+				return err
 			},
 		},
 	} {

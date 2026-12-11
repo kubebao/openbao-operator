@@ -117,10 +117,6 @@ For ordinal zero of a managed voter StatefulSet, admission rejects updates that 
 assign a new StatefulSet controller to an existing Pod. The rule does not establish how Pods
 were created or adopted before the policy was installed.
 
-On the `pods/status` subresource, only the assigned kubelet or an identity with cluster-wide permission
-to update validating admission policies can change that voter's IP addresses. A status writer
-that preserves both address fields and the Pod labels is unaffected.
-
 Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 
@@ -211,8 +207,7 @@ blocks later binding updates; it does not undo an existing binding.
 
 vCluster can copy host Pod annotations before it writes the virtual Pod's `/status`. If the main-resource annotation
 update is denied, that sync pass returns before the status write. The host Pod can run while the virtual Pod stays
-`Pending`. Allowing `/status` alone does not resolve this sequence. A syncer that sets bootstrap voter
-addresses must also meet the status address rule above.
+`Pending`. Allowing `/status` alone does not resolve this sequence. The mutation policy does not match `pods/status`.
 
 Inspect the denied virtual API request and compare its annotations with the stored Pod. A platform administrator can
 allow exact annotation keys for an exact caller and namespace:

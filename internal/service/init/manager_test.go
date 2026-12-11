@@ -547,7 +547,6 @@ func TestReconcileOperatorInitFailure_EmitsInitFailedEvent(t *testing.T) {
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
-			PodIP: "192.0.2.1",
 			ContainerStatuses: []corev1.ContainerStatus{{
 				Name: constants.ContainerBao,
 				State: corev1.ContainerState{

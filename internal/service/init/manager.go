@@ -19,10 +19,8 @@ import (
 const (
 	// openBaoInitTimeout is the timeout for initialization operations
 	openBaoInitTimeout = 30 * time.Second
-	// bootstrapHealthTimeout bounds health observation across both Pod addresses.
+	// bootstrapHealthTimeout bounds a bootstrap health observation.
 	bootstrapHealthTimeout = 10 * time.Second
-	// bootstrapAddressFallbackDelay is the primary address's health probe head start.
-	bootstrapAddressFallbackDelay = 250 * time.Millisecond
 	// rootTokenSecretKey is the key used to store the root token in the Secret data.
 	rootTokenSecretKey = "token"
 	// rootTokenStoreTimeout is the maximum time we will spend trying to persist the root token Secret

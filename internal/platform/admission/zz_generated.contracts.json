@@ -352,8 +352,7 @@
               "v1"
             ],
             "resources": [
-              "pods/ephemeralcontainers",
-              "pods/status"
+              "pods/ephemeralcontainers"
             ]
           },
           {
@@ -508,10 +507,6 @@
       },
       "validations": [
         {
-          "expression": "!variables.is_bootstrap_voter_status_update || (\n  oldObject.?metadata.?labels.orValue({}) == object.?metadata.?labels.orValue({}) \u0026\u0026\n  (\n    (\n      oldObject.?status.?podIP.orValue(\"\") == object.?status.?podIP.orValue(\"\") \u0026\u0026\n      oldObject.?status.?podIPs.orValue([]) == object.?status.?podIPs.orValue([])\n    ) ||\n    (\n      has(oldObject.spec.nodeName) \u0026\u0026 oldObject.spec.nodeName != \"\" \u0026\u0026\n      request.userInfo.username == \"system:node:\" + oldObject.spec.nodeName \u0026\u0026\n      \"system:nodes\" in request.userInfo.groups\n    ) ||\n    authorizer.group(\"admissionregistration.k8s.io\").resource(\"validatingadmissionpolicies\").\n      check(\"update\").allowed()\n  )\n)",
-          "message": "Only the assigned kubelet or an admission policy administrator can change bootstrap voter Pod addresses."
-        },
-        {
           "expression": "!variables.is_bootstrap_voter_pod_update || !has(object.metadata.ownerReferences) || object.metadata.ownerReferences.filter(ref,\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026\n  has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026 object.metadata.name == ref.name + \"-0\"\n).all(ref,\n  has(oldObject.metadata.ownerReferences) \u0026\u0026\n  oldObject.metadata.ownerReferences.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026\n    old.name == ref.name \u0026\u0026 old.uid == ref.uid \u0026\u0026 has(old.controller) \u0026\u0026 old.controller) \u0026\u0026\n  has(oldObject.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"openbao.org/cluster\"] == object.metadata.labels[\"openbao.org/cluster\"] \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in oldObject.metadata.labels) ||\n    oldObject.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])\n)",
           "message": "An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller."
         },
@@ -536,7 +531,7 @@
           "message": "The operator can only create, update, or delete ServiceMonitors that match the OpenBao metrics ownership shape."
         },
         {
-          "expression": "variables.pod_status_update || !variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
+          "expression": "!variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
           "message": "Direct modification of OpenBao-managed resources is prohibited; modify the parent OpenBaoCluster/OpenBaoTenant instead."
         }
       ],
@@ -711,14 +706,6 @@
           "expression": "variables.pod_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 has(object.metadata.labels) \u0026\u0026 \"app.kubernetes.io/managed-by\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026 \"openbao.org/cluster\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026 (!(\"openbao.org/workload-pool\" in object.metadata.labels) ||\n  object.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])"
         },
         {
-          "name": "pod_status_update",
-          "expression": "variables.is_pod_request \u0026\u0026 request.operation == \"UPDATE\" \u0026\u0026 has(request.subResource) \u0026\u0026 request.subResource == \"status\""
-        },
-        {
-          "name": "is_bootstrap_voter_status_update",
-          "expression": "variables.pod_status_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 [oldObject, object].exists(p,\n  has(p.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in p.metadata.labels \u0026\u0026\n  p.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in p.metadata.labels \u0026\u0026\n  p.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in p.metadata.labels) ||\n    p.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"]))"
-        },
-        {
           "name": "serviceaccount_prefix",
           "expression": "\"system:serviceaccount:\" + request.namespace + \":\""
         },
@@ -879,8 +866,7 @@
                 "v1"
               ],
               "resources": [
-                "pods/ephemeralcontainers",
-                "pods/status"
+                "pods/ephemeralcontainers"
               ]
             },
             {
@@ -1035,10 +1021,6 @@
         },
         "validations": [
           {
-            "expression": "!variables.is_bootstrap_voter_status_update || (\n\n  oldObject.?metadata.?labels.orValue({}) == object.?metadata.?labels.orValue({}) \u0026\u0026\n  (\n    (\n      oldObject.?status.?podIP.orValue(\"\") == object.?status.?podIP.orValue(\"\") \u0026\u0026\n      oldObject.?status.?podIPs.orValue([]) == object.?status.?podIPs.orValue([])\n    ) ||\n    (\n      has(oldObject.spec.nodeName) \u0026\u0026 oldObject.spec.nodeName != \"\" \u0026\u0026\n      request.userInfo.username == \"system:node:\" + oldObject.spec.nodeName \u0026\u0026\n      \"system:nodes\" in request.userInfo.groups\n    ) ||\n    authorizer.group(\"admissionregistration.k8s.io\").resource(\"validatingadmissionpolicies\").\n      check(\"update\").allowed()\n  )\n)",
-            "message": "Only the assigned kubelet or an admission policy administrator can change bootstrap voter Pod addresses."
-          },
-          {
             "expression": "!variables.is_bootstrap_voter_pod_update || !has(object.metadata.ownerReferences) || object.metadata.ownerReferences.filter(ref,\n\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026\n  has(ref.controller) \u0026\u0026 ref.controller \u0026\u0026 object.metadata.name == ref.name + \"-0\"\n).all(ref,\n\n  has(oldObject.metadata.ownerReferences) \u0026\u0026\n  oldObject.metadata.ownerReferences.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026\n    old.name == ref.name \u0026\u0026 old.uid == ref.uid \u0026\u0026 has(old.controller) \u0026\u0026 old.controller) \u0026\u0026\n  has(oldObject.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in oldObject.metadata.labels \u0026\u0026\n  oldObject.metadata.labels[\"openbao.org/cluster\"] == object.metadata.labels[\"openbao.org/cluster\"] \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in oldObject.metadata.labels) ||\n    oldObject.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])\n)",
             "message": "An existing Pod cannot acquire OpenBao bootstrap voter identity or a new StatefulSet controller."
           },
@@ -1063,7 +1045,7 @@
             "message": "The operator can only create, update, or delete ServiceMonitors that match the OpenBao metrics ownership shape."
           },
           {
-            "expression": "variables.pod_status_update || !variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
+            "expression": "!variables.is_managed || variables.is_operator_controller || variables.is_operator_provisioner || (variables.is_kube_controller_manager \u0026\u0026 (request.operation == \"DELETE\" || request.resource.resource == \"pods\")) || (variables.is_system_controller \u0026\u0026 request.operation == \"DELETE\") || (variables.is_namespace_controller_serviceaccount \u0026\u0026 request.operation == \"DELETE\") || (variables.is_garbage_collector_sa \u0026\u0026 (request.operation == \"DELETE\" || request.operation == \"UPDATE\")) || (variables.is_system_controller \u0026\u0026 request.resource.resource == \"pods\") || (variables.is_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || (variables.is_kube_system_controller \u0026\u0026 request.resource.resource == \"pods\" \u0026\u0026 (request.operation == \"CREATE\" || request.operation == \"DELETE\")) || (variables.is_statefulset_controller \u0026\u0026 request.resource.resource == \"persistentvolumeclaims\" \u0026\u0026 request.operation == \"CREATE\") || variables.is_storage_pvc_binding_update || variables.is_pvc_binding_sync_update || variables.is_pod_metadata_sync_update || (variables.is_kube_system_controller \u0026\u0026 variables.is_endpoints_controller_request) || variables.is_kube_system_service_metadata_update || (variables.is_pod_request \u0026\u0026 variables.is_kubelet_node \u0026\u0026 request.operation == \"DELETE\") || variables.is_service_registration_label_update || variables.is_kube_system_pod_finalizer_update || variables.is_kube_system_job_finalizer_update || variables.maintenance_authorized",
             "message": "Direct modification of OpenBao-managed resources is prohibited; modify the parent OpenBaoCluster/OpenBaoTenant instead."
           }
         ],
@@ -1236,14 +1218,6 @@
           {
             "name": "is_bootstrap_voter_pod_update",
             "expression": "variables.pod_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 has(object.metadata.labels) \u0026\u0026 \"app.kubernetes.io/managed-by\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026 \"openbao.org/cluster\" in object.metadata.labels \u0026\u0026 object.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026 (!(\"openbao.org/workload-pool\" in object.metadata.labels) ||\n\n  object.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"])"
-          },
-          {
-            "name": "pod_status_update",
-            "expression": "variables.is_pod_request \u0026\u0026 request.operation == \"UPDATE\" \u0026\u0026 has(request.subResource) \u0026\u0026 request.subResource == \"status\""
-          },
-          {
-            "name": "is_bootstrap_voter_status_update",
-            "expression": "variables.pod_status_update \u0026\u0026 object.metadata.name.endsWith(\"-0\") \u0026\u0026 [oldObject, object].exists(p,\n\n  has(p.metadata.labels) \u0026\u0026\n  \"app.kubernetes.io/managed-by\" in p.metadata.labels \u0026\u0026\n  p.metadata.labels[\"app.kubernetes.io/managed-by\"] == \"openbao-operator\" \u0026\u0026\n  \"openbao.org/cluster\" in p.metadata.labels \u0026\u0026\n  p.metadata.labels[\"openbao.org/cluster\"] != \"\" \u0026\u0026\n  (!(\"openbao.org/workload-pool\" in p.metadata.labels) ||\n    p.metadata.labels[\"openbao.org/workload-pool\"] in [\"\", \"voter\"]))"
           },
           {
             "name": "serviceaccount_prefix",

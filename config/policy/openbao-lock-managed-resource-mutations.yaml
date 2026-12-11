@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-managed-resource-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:20955ad02893fad05bb37c6d9dbd12e07023d2020382ddffdeb4c3d2e5d25044
+    openbao.org/admission-policy-fingerprint: sha256:e42240f68f24207a3e2f11514254ed8d7661bb61f0c04522f2a55af8eaf51cc4
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -15,7 +15,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["UPDATE"]
-        resources: ["pods/ephemeralcontainers", "pods/status"]
+        resources: ["pods/ephemeralcontainers"]
       - apiGroups: ["discovery.k8s.io"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
@@ -316,21 +316,6 @@ spec:
         object.metadata.labels["openbao.org/cluster"] != "" &&
         (!("openbao.org/workload-pool" in object.metadata.labels) ||
           object.metadata.labels["openbao.org/workload-pool"] in ["", "voter"])
-    - name: pod_status_update
-      expression: >-
-        variables.is_pod_request && request.operation == "UPDATE" &&
-        has(request.subResource) && request.subResource == "status"
-    - name: is_bootstrap_voter_status_update
-      expression: >-
-        variables.pod_status_update && object.metadata.name.endsWith("-0") &&
-        [oldObject, object].exists(p,
-          has(p.metadata.labels) &&
-          "app.kubernetes.io/managed-by" in p.metadata.labels &&
-          p.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
-          "openbao.org/cluster" in p.metadata.labels &&
-          p.metadata.labels["openbao.org/cluster"] != "" &&
-          (!("openbao.org/workload-pool" in p.metadata.labels) ||
-            p.metadata.labels["openbao.org/workload-pool"] in ["", "voter"]))
     - name: serviceaccount_prefix
       expression: >-
         "system:serviceaccount:" + request.namespace + ":"
@@ -702,27 +687,6 @@ spec:
             ["openbao-operator-tenant-rolebinding", "openbao-operator-tenant-secrets-reader-rolebinding",
               "openbao-operator-tenant-secrets-writer-rolebinding"]))
   validations:
-    # A status writer does not need authority to move the bootstrap HTTPS target.
-    # Preserve the voter labels on this subresource so the guard cannot be skipped.
-    - expression: >-
-        !variables.is_bootstrap_voter_status_update ||
-        (
-          oldObject.?metadata.?labels.orValue({}) == object.?metadata.?labels.orValue({}) &&
-          (
-            (
-              oldObject.?status.?podIP.orValue("") == object.?status.?podIP.orValue("") &&
-              oldObject.?status.?podIPs.orValue([]) == object.?status.?podIPs.orValue([])
-            ) ||
-            (
-              has(oldObject.spec.nodeName) && oldObject.spec.nodeName != "" &&
-              request.userInfo.username == "system:node:" + oldObject.spec.nodeName &&
-              "system:nodes" in request.userInfo.groups
-            ) ||
-            authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies").
-              check("update").allowed()
-          )
-        )
-      message: Only the assigned kubelet or an admission policy administrator can change bootstrap voter Pod addresses.
     # Status of the first voter can complete bootstrap. Its identity and
     # StatefulSet controller must already be present before any Pod update.
     - expression: >-
@@ -787,7 +751,6 @@ spec:
         )
       message: The operator can only create, update, or delete ServiceMonitors that match the OpenBao metrics ownership shape.
     - expression: >-
-        variables.pod_status_update ||
         !variables.is_managed ||
         variables.is_operator_controller ||
         variables.is_operator_provisioner ||
