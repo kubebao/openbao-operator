@@ -77,6 +77,7 @@ func isDefaultIntegrationPolicyNameAllowed(policyName string) bool {
 		"openbao-lock-managed-resource-mutations",
 		"openbao-restrict-workload-pod-registration",
 		"openbao-protect-bootstrap-voter",
+		"openbao-restrict-bootstrap-voter-adoption",
 		"openbao-lock-managed-statefulset-scale",
 		"openbao-restrict-provisioner-rbac",
 		"openbao-restrict-provisioner-tenant-governance",

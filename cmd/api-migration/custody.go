@@ -468,7 +468,9 @@ func podsReleased(ctx context.Context, k *Kube, saved *appsv1.StatefulSet) (bool
 // podsAdopted requires the recreated StatefulSet to control every Pod and as
 // many to be ready as before: all of a running Cluster's, and those a paused
 // Cluster had ready.
-func podsAdopted(ctx context.Context, k *Kube, desired *appsv1.StatefulSet, readyBefore int32) (bool, error) {
+func podsAdopted(
+	ctx context.Context, k *Kube, desired *appsv1.StatefulSet, readyBefore int32, voterUID types.UID,
+) (bool, error) {
 	set := &appsv1.StatefulSet{}
 	if err := k.client.Get(ctx, client.ObjectKeyFromObject(desired), set); err != nil {
 		return false, err
@@ -485,10 +487,22 @@ func podsAdopted(ctx context.Context, k *Kube, desired *appsv1.StatefulSet, read
 		want = *set.Spec.Replicas
 	}
 	adopted := int32(0)
+	retained := voterUID == ""
 	for _, pod := range pods {
-		if ref := metav1.GetControllerOf(&pod); ref != nil && ref.UID == set.UID {
+		ref := metav1.GetControllerOf(&pod)
+		owned := ref != nil && ref.UID == set.UID
+		if pod.Name == set.Name+"-0" && pod.UID == voterUID && pod.DeletionTimestamp.IsZero() {
+			retained = true
+			if !owned {
+				return false, nil
+			}
+		}
+		if owned {
 			adopted++
 		}
+	}
+	if !retained {
+		return false, fmt.Errorf("bootstrap Pod %s-0 is missing, terminating, or was replaced during adoption", set.Name)
 	}
 	return adopted == want && set.Status.ReadyReplicas >= min(want, readyBefore), nil
 }

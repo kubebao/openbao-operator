@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,7 +22,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
-const bootstrapAdoptionPolicy = "openbao-protect-bootstrap-voter"
+const bootstrapAdoptionPolicy = "openbao-restrict-bootstrap-voter-adoption"
 
 // bootstrapAdoptionKey locates the release's permit data without editing any
 // chart-managed policy or accepting parameters from a tenant namespace.
@@ -64,6 +65,16 @@ func (p *Procedure) withBootstrapAdoptions(ctx context.Context, run func() (stri
 		if err := p.kube.client.Get(ctx, *key, &permits); err != nil {
 			return "", fmt.Errorf("read bootstrap adoption permits before moving StatefulSets: %w", err)
 		}
+		if permits.Immutable != nil && *permits.Immutable {
+			return "", fmt.Errorf("bootstrap adoption permit store %s must be mutable before moving StatefulSets", key)
+		}
+		if permits.Data == nil {
+			permits.Data = map[string]string{}
+		}
+		permits.Data["bootstrap-adoption-preflight"] = "dry-run"
+		if err := p.kube.client.Update(ctx, &permits, client.DryRunAll); err != nil {
+			return "", fmt.Errorf("check bootstrap adoption permit write access before moving StatefulSets: %w", err)
+		}
 	}
 	p.kube.adoptionPermits = key
 	defer func() { p.kube.adoptionPermits = nil }()
@@ -96,14 +107,25 @@ func (k *Kube) recordBootstrapAdoption(ctx context.Context, path string, set *ap
 		return nil
 	}
 	record := bootstrapAdoptionRecord{StatefulSetUID: set.UID}
+	if set.Spec.Template.Labels[constants.LabelOpenBaoWorkloadPool] == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+		return writePrivateJSON(path+".adoption", record)
+	}
 	pod := &corev1.Pod{}
 	err := k.client.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: set.Name + "-0"}, pod)
 	switch {
 	case apierrors.IsNotFound(err):
+		// If the old controller can still create an ordinal-zero Pod, retry
+		// while it still owns the StatefulSet. An orphan cannot prove custody.
+		if set.Spec.Replicas == nil || *set.Spec.Replicas != 0 ||
+			set.Status.Replicas != 0 || set.Status.ObservedGeneration < set.Generation {
+			return fmt.Errorf("wait for bootstrap Pod %s-0 before orphaning the StatefulSet", set.Name)
+		}
 	case err != nil:
 		return err
 	case pod.Labels[constants.LabelOpenBaoWorkloadPool] == constants.LabelValueOpenBaoWorkloadPoolReadReplica:
 		// Admission only guards the first voter, not the read replica pool.
+	case !pod.DeletionTimestamp.IsZero():
+		return fmt.Errorf("wait for terminating bootstrap Pod %s to be replaced before orphaning the StatefulSet", pod.Name)
 	default:
 		if !resourceownership.HasExactControllerOwnerReference(pod, set, appsv1.SchemeGroupVersion.WithKind(statefulSetKind)) {
 			return fmt.Errorf("cannot record bootstrap Pod %s without its original StatefulSet controller", pod.Name)
@@ -187,15 +209,37 @@ func (k *Kube) waitStatefulSetAdoption(ctx context.Context, path string, desired
 		}
 	}
 	return k.wait(ctx, "StatefulSet "+desired.Name+" Pod adoption", func(ctx context.Context) (bool, error) {
-		if podUID != "" {
-			var pod corev1.Pod
-			if err := k.client.Get(ctx, client.ObjectKey{Namespace: desired.Namespace, Name: desired.Name + "-0"}, &pod); err != nil {
-				return false, err
-			}
-			if pod.UID != podUID {
-				return false, fmt.Errorf("bootstrap Pod %s was replaced during adoption", pod.Name)
-			}
-		}
-		return podsAdopted(ctx, k, desired, savedReady(path))
+		return podsAdopted(ctx, k, desired, savedReady(path), podUID)
 	})
+}
+
+// The destination cannot establish creation provenance for an existing legacy
+// voter. A paused cluster with no voter yet can create one after migration.
+func requireSourceBootstrap(ctx context.Context, k *Kube, cluster ClusterPlan, source *unstructured.Unstructured) error {
+	initialized, _, err := unstructured.NestedBool(source.Object, "status", "initialized")
+	if err != nil || initialized {
+		return err
+	}
+	sets, err := ownedStatefulSets(ctx, k, cluster.source())
+	if err != nil {
+		return err
+	}
+	for i := range sets {
+		set := &sets[i]
+		if set.Spec.Template.Labels[constants.LabelOpenBaoWorkloadPool] == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+			continue
+		}
+		id := set.Annotations[constants.AnnotationBootstrapCreationID]
+		if id == "" || set.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] != id {
+			return fmt.Errorf("finish initialization of StatefulSet %s on the source operator before migrating", set.Name)
+		}
+	}
+	return nil
+}
+
+func sourceWorkloadSettled(ctx context.Context, k *Kube, cluster ClusterPlan, source *unstructured.Unstructured) error {
+	if err := requireSourceBootstrap(ctx, k, cluster, source); err != nil {
+		return err
+	}
+	return workloadSettled(ctx, k, cluster)
 }

@@ -124,8 +124,12 @@ func TestReleaseContractsAcceptOnlyAPIDefaultsAndMetadataChanges(t *testing.T) {
 			policy.Annotations = nil
 			normalizePolicy(&policy.Spec)
 			normalizeBinding(&binding.Spec)
-			policy.Spec.MatchConstraints.NamespaceSelector.MatchLabels = map[string]string{}
-			policy.Spec.MatchConstraints.ObjectSelector.MatchExpressions = []metav1.LabelSelectorRequirement{}
+			if policy.Spec.MatchConstraints.NamespaceSelector.MatchLabels == nil {
+				policy.Spec.MatchConstraints.NamespaceSelector.MatchLabels = map[string]string{}
+			}
+			if policy.Spec.MatchConstraints.ObjectSelector.MatchExpressions == nil {
+				policy.Spec.MatchConstraints.ObjectSelector.MatchExpressions = []metav1.LabelSelectorRequirement{}
+			}
 			status, err := CheckDependencies(context.Background(), newAdmissionClient(t, policy, binding), []Dependency{dep}, []string{""})
 			require.NoError(t, err)
 			require.True(t, status.OverallReady, status.SummaryMessage())

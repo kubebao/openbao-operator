@@ -181,7 +181,9 @@ var policyFileMapping = map[string]string{
 	"openbao-restrict-workload-pod-registration-binding.yaml":       "workload-pod-registration.yaml", // merged
 	"openbao-protect-bootstrap-voter.yaml":                          "protect-bootstrap-voter.yaml",
 	"openbao-protect-bootstrap-voter-binding.yaml":                  "protect-bootstrap-voter.yaml", // merged
-	"openbao-bootstrap-voter-adoptions.yaml":                        "protect-bootstrap-voter.yaml", // merged
+	"openbao-restrict-bootstrap-voter-adoption.yaml":                "restrict-bootstrap-voter-adoption.yaml",
+	"openbao-restrict-bootstrap-voter-adoption-binding.yaml":        "restrict-bootstrap-voter-adoption.yaml", // merged
+	"openbao-bootstrap-voter-adoptions.yaml":                        "restrict-bootstrap-voter-adoption.yaml", // merged
 	"openbao-lock-managed-statefulset-scale.yaml":                   "lock-managed-statefulset-scale.yaml",
 	"openbao-lock-managed-statefulset-scale-binding.yaml":           "lock-managed-statefulset-scale.yaml", // merged
 	"openbao-enforce-managed-image-digests.yaml":                    "enforce-managed-image-digests.yaml",
@@ -266,6 +268,16 @@ func syncPolicies(opts options) error {
 				return fmt.Errorf("read %q: %w", inPath, err)
 			}
 			transformed := transformPolicyToHelm(content)
+			if inputFile == "openbao-restrict-bootstrap-voter-adoption.yaml" {
+				const scope = "  matchConstraints:\n" +
+					"    {{- if eq .Values.tenancy.mode \"single\" }}\n" +
+					"    namespaceSelector:\n" +
+					"      matchLabels:\n" +
+					"        kubernetes.io/metadata.name: " +
+					"{{ .Values.tenancy.targetNamespace | default .Release.Namespace | quote }}\n" +
+					"    {{- end }}\n"
+				transformed = strings.Replace(transformed, "  matchConstraints:\n", scope, 1)
+			}
 			if inputFile == "openbao-restrict-provisioner-namespace-mutations.yaml" {
 				transformed, err = addNamespacePodSecurityLabelPolicyMode(transformed)
 				if err != nil {

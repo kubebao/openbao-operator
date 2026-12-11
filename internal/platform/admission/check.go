@@ -49,6 +49,8 @@ const (
 	dependencyBindingRestrictWorkloadPodRegistration    = "openbao-restrict-workload-pod-registration-binding"
 	dependencyProtectBootstrapVoter                     = "openbao-protect-bootstrap-voter"
 	dependencyBindingProtectBootstrapVoter              = "openbao-protect-bootstrap-voter-binding"
+	dependencyRestrictBootstrapVoterAdoption            = "openbao-restrict-bootstrap-voter-adoption"
+	dependencyBindingRestrictBootstrapVoterAdoption     = "openbao-restrict-bootstrap-voter-adoption-binding"
 	dependencyOpenBaoLockManagedStatefulSetScale        = "openbao-lock-managed-statefulset-scale"
 	dependencyOpenBaoEnforceManagedImageDigests         = "openbao-enforce-managed-image-digests"
 	dependencyOpenBaoRestrictProvisionerRBAC            = "openbao-restrict-provisioner-rbac"
@@ -157,6 +159,8 @@ func DefaultDependencies() []Dependency {
 			BindingName: dependencyBindingRestrictWorkloadPodRegistration},
 		{Name: dependencyProtectBootstrapVoter, PolicyName: dependencyProtectBootstrapVoter,
 			BindingName: dependencyBindingProtectBootstrapVoter},
+		{Name: dependencyRestrictBootstrapVoterAdoption, PolicyName: dependencyRestrictBootstrapVoterAdoption,
+			BindingName: dependencyBindingRestrictBootstrapVoterAdoption},
 		{
 			Name:        dependencyOpenBaoLockManagedStatefulSetScale,
 			PolicyName:  dependencyOpenBaoLockManagedStatefulSetScale,

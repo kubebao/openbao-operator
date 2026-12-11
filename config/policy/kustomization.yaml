@@ -7,6 +7,8 @@ resources:
   - openbao-restrict-workload-pod-registration-binding.yaml
   - openbao-protect-bootstrap-voter.yaml
   - openbao-protect-bootstrap-voter-binding.yaml
+  - openbao-restrict-bootstrap-voter-adoption.yaml
+  - openbao-restrict-bootstrap-voter-adoption-binding.yaml
   - openbao-bootstrap-voter-adoptions.yaml
   - openbao-lock-managed-statefulset-scale.yaml
   - openbao-lock-managed-statefulset-scale-binding.yaml

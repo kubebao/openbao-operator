@@ -30,9 +30,9 @@ The new requirement applies on CREATE. Existing clusters retain their initializa
 during ordinary updates. Follow [controller JWT migration](../../operate/controller-jwt-migration/) to opt in.
 
 Self-init is a one-time bootstrap mechanism. It does not continuously reconcile OpenBao auth methods, policies,
-secret engines, audit devices, or upstream workflow definitions. The operator checks that the current
-voter StatefulSet controls the first voter Pod before recording initialization. This check does not
-establish which StatefulSet originally created the Pod.
+secret engines, audit devices, or upstream workflow definitions. Before accepting bootstrap signals, the operator
+checks that the current voter StatefulSet controls the first voter Pod and that the Pod was created from its
+trusted template. Both self-init and standard initialization use these checks.
 
 For a revisioned first voter, the operator records native self-init completion only when the verified Pod
 is Ready or its service registration labels report that it is initialized and unsealed. The HTTPS
@@ -128,6 +128,15 @@ equivalent Secret-backed self-init input.
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
 
+### Finish existing bootstrap before upgrading
+
+Before upgrading to an operator that requires a bootstrap creation ID, finish any in-progress bootstrap on the
+current operator. Confirm that it records initialization, whether the cluster uses self-init or standard
+initialization. The new operator adds the ID when it creates a bootstrap StatefulSet. It does not add the ID to an existing StatefulSet or treat adoption as
+proof that the Pod was created from its template. If you have already upgraded an unfinished cluster with a
+legacy bootstrap Pod, keep its data and initialization state intact. Use the supported operator rollback procedure
+for your release before completing initialization there. Do not copy the creation ID onto existing resources.
+
 ### Check self-init before an operator upgrade
 
 Review bootstrap requests for the following inputs before upgrading:
@@ -142,13 +151,6 @@ Review bootstrap requests for the following inputs before upgrading:
 The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished self-init
 on an affected cluster, wait for the current operator to set `status.selfInitialized: true` before upgrading.
 OpenBao readiness alone does not confirm that the operator recorded completion.
-
-Before upgrading to an operator that requires a bootstrap creation ID, let any existing bootstrap voter finish
-initialization under the current operator and confirm that it records completion. The new operator adds the ID
-when it creates a bootstrap StatefulSet. It does not add the ID to an existing StatefulSet or treat adoption as
-proof that the Pod was created from its template. If you have already upgraded an unfinished cluster with a
-legacy bootstrap Pod, keep its data and initialization state intact. Use the supported operator rollback procedure
-for your release before completing initialization there. Do not copy the creation ID onto existing resources.
 
 If OpenBao has not finished self-init, follow these steps on the current operator:
 

@@ -124,6 +124,10 @@ see the [availability probe](#run-the-scenarios).
   before orphaning the StatefulSet. It permits only the StatefulSet controller to reattach that Pod to the specific
   recreated StatefulSet UID. It revokes the permit before starting either operator, including during rollback.
   The permit does not establish that Kubernetes originally created the Pod from a trusted template.
+  If an active StatefulSet's first voter is missing or terminating, wait for the StatefulSet controller to replace it
+  and rerun the command. The migrator does not orphan that StatefulSet without a live Pod UID.
+  Finish initialization before migrating a paused cluster with an existing legacy voter StatefulSet.
+  A paused cluster that has not created a voter StatefulSet can migrate and initialize after you resume it.
 
 OpenBao calls use the tool's own Pod port-forward, tolerate standby read lag, and reconnect after Pod replacement.
 

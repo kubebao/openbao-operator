@@ -6,16 +6,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 func TestStatefulSetAdoptionPermit(t *testing.T) {
@@ -90,4 +95,107 @@ func TestStatefulSetAdoptionPermit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBootstrapAdoptionRequiresWritableStoreBeforeMoving(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		immutable bool
+		denyWrite bool
+	}{
+		{name: "mutable"},
+		{name: "immutable", immutable: true},
+		{name: "read only", denyWrite: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, admissionv1.AddToScheme(scheme))
+			const namespace = "operator"
+			params := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: constants.BootstrapVoterAdoptionsName, Namespace: namespace},
+				Immutable:  ptr.To(tt.immutable),
+			}
+			lock := &admissionv1.ValidatingAdmissionPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: lockPolicySuffix},
+				Spec: admissionv1.ValidatingAdmissionPolicySpec{
+					Variables: []admissionv1.Variable{{Name: "operator_namespace", Expression: "'operator'"}},
+				},
+			}
+			adoption := &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: bootstrapAdoptionPolicy}}
+			binding := &admissionv1.ValidatingAdmissionPolicyBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: adoption.Name + "-binding"},
+				Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+					PolicyName: adoption.Name, ParamRef: &admissionv1.ParamRef{Name: params.Name, Namespace: namespace},
+				},
+			}
+			p := &Procedure{plan: &Plan{Config: Config{OperatorNamespace: namespace}}, kube: &Kube{}}
+			p.kube.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(params, lock, adoption, binding).
+				WithInterceptorFuncs(interceptor.Funcs{Update: func(_ context.Context, _ client.WithWatch,
+					obj client.Object, options ...client.UpdateOption) error {
+					require.Equal(t, []string{metav1.DryRunAll}, (&client.UpdateOptions{}).ApplyOptions(options).DryRun)
+					require.Equal(t, "dry-run", obj.(*corev1.ConfigMap).Data["bootstrap-adoption-preflight"])
+					if tt.denyWrite {
+						return assert.AnError
+					}
+					return nil
+				}}).Build()
+			moved := false
+			_, err := p.withBootstrapAdoptions(ctx, func() (string, error) {
+				moved = true
+				return "", nil
+			})
+			if tt.immutable || tt.denyWrite {
+				require.Error(t, err)
+				require.False(t, moved, "preflight must fail before any StatefulSet is orphaned")
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, moved)
+			require.NoError(t, p.kube.client.Get(ctx, client.ObjectKeyFromObject(params), params))
+			require.Empty(t, params.Data, "preflight must not persist a permit")
+		})
+	}
+}
+
+func TestRecordBootstrapAdoptionWaitsForMissingActiveVoter(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	k := &Kube{client: fake.NewClientBuilder().WithScheme(scheme).Build(), adoptionPermits: &client.ObjectKey{}}
+	set := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "original", Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))},
+	}
+	path := filepath.Join(t.TempDir(), "set.json")
+	require.ErrorContains(t, k.recordBootstrapAdoption(t.Context(), path, set), "before orphaning")
+	require.NoFileExists(t, path+".adoption")
+	set.Spec.Replicas = ptr.To(int32(0))
+	require.ErrorContains(t, k.recordBootstrapAdoption(t.Context(), path, set), "before orphaning")
+	set.Status.ObservedGeneration = set.Generation
+	require.NoError(t, k.recordBootstrapAdoption(t.Context(), path, set))
+	require.FileExists(t, path+".adoption")
+}
+
+func TestSourceBootstrapRejectsExistingUnfinishedLegacyVoter(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	source := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{"initialized": false},
+	}}
+	cluster := ClusterPlan{Namespace: "tenant", Name: "bao", SourceUID: "cluster-uid"}
+	k := &Kube{client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+	require.NoError(t, requireSourceBootstrap(t.Context(), k, cluster, source), "paused before any voter exists")
+	owner := cluster.source()
+	legacy := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "bao", Namespace: "tenant", UID: "voter-uid",
+		Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: owner.APIVersion, Kind: owner.Kind, Name: owner.Name, UID: owner.UID, Controller: ptr.To(true),
+		}},
+	}}
+	require.NoError(t, k.client.Create(t.Context(), legacy))
+	require.ErrorContains(t, requireSourceBootstrap(t.Context(), k, cluster, source), "finish initialization")
+	require.NoError(t, unstructured.SetNestedField(source.Object, true, "status", "initialized"))
+	require.NoError(t, requireSourceBootstrap(t.Context(), k, cluster, source))
 }

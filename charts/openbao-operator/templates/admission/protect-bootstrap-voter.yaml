@@ -1,14 +1,5 @@
 {{- if .Values.admissionPolicies.enabled }}
-# Only the migration administrator writes permits. The default admits no adoption.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "openbao-operator.fullname" . }}-openbao-bootstrap-voter-adoptions
-  labels:
-    {{- include "openbao-operator.labels" . | nindent 4 }}
-  namespace: {{ .Release.Namespace }}
----
-# Keep this policy separate from the managed-resource lock used by API migration.
+# Protect creation provenance without depending on the migration permit store.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -17,9 +8,6 @@ metadata:
     {{- include "openbao-operator.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -44,11 +32,8 @@ spec:
             ("openbao.org/bootstrap-creation-id" in oldObject.metadata.?annotations.orValue({}) &&
               dyn(object.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] !=
                 dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"])) :
-          [oldObject, object].exists(p, p != null && (
-            "openbao.org/bootstrap-creation-id" in p.metadata.?annotations.orValue({}) ||
-            (p.metadata.name.endsWith("-0") &&
-              p.metadata.?labels.orValue({})[?"app.kubernetes.io/managed-by"].orValue("") == "openbao-operator" &&
-              "openbao.org/cluster" in p.metadata.?labels.orValue({}))))
+          [oldObject, object].exists(p, p != null &&
+            "openbao.org/bootstrap-creation-id" in p.metadata.?annotations.orValue({}))
   variables:
     - name: pod
       expression: request.resource.resource == "pods"
@@ -62,21 +47,6 @@ spec:
           "system:controller:statefulset-controller",
           "system:serviceaccount:kube-system:statefulset-controller"
         ]
-    - name: new_labels
-      expression: object.metadata.?labels.orValue({})
-    - name: old_labels
-      expression: oldObject.?metadata.?labels.orValue({})
-    - name: voter
-      expression: |-
-        variables.pod && object.metadata.name.endsWith("-0") && "app.kubernetes.io/managed-by" in variables.new_labels && variables.new_labels["app.kubernetes.io/managed-by"] == "openbao-operator" && "openbao.org/cluster" in variables.new_labels && variables.new_labels["openbao.org/cluster"] != "" && (!("openbao.org/workload-pool" in variables.new_labels) ||
-          variables.new_labels["openbao.org/workload-pool"] in ["", "voter"])
-    - name: old_voter
-      expression: |-
-        "app.kubernetes.io/managed-by" in variables.old_labels && variables.old_labels["app.kubernetes.io/managed-by"] == "openbao-operator" && "openbao.org/cluster" in variables.old_labels && variables.old_labels["openbao.org/cluster"] == variables.new_labels["openbao.org/cluster"] && (!("openbao.org/workload-pool" in variables.old_labels) ||
-          variables.old_labels["openbao.org/workload-pool"] in ["", "voter"])
-    - name: old_controllers
-      expression: |-
-        oldObject.?metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller) && ref.controller)
     - name: new_controllers
       expression: |-
         object.metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller) && ref.controller)
@@ -96,22 +66,6 @@ spec:
               dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?variables.marker] ==
                 dyn(object.spec).template.metadata.?annotations.orValue({})[?variables.marker]))
       message: The bootstrap creation ID is set at creation and cannot be changed.
-    - expression: |-
-        !variables.voter || request.operation != "UPDATE" || variables.new_controllers.filter(ref,
-          ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
-          object.metadata.name == ref.name + "-0"
-        ).all(ref,
-          variables.old_voter &&
-          (variables.old_controllers.exists(old,
-            old.apiVersion == ref.apiVersion && old.kind == ref.kind && old.name == ref.name && old.uid == ref.uid) ||
-            (variables.old_controllers.size() == 0 && variables.controller_manager &&
-              object.spec == oldObject.spec && variables.new_labels == variables.old_labels &&
-              object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
-              object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
-              params.?data.orValue({})[?object.metadata.uid].orValue("") ==
-                object.metadata.namespace + "/" + object.metadata.name + "/" + ref.name + "/" + ref.uid))
-        )
-      message: An existing bootstrap voter needs a migration permit to acquire a new StatefulSet controller.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -121,10 +75,6 @@ metadata:
     {{- include "openbao-operator.labels" . | nindent 4 }}
 spec:
   policyName: {{ include "openbao-operator.fullname" . }}-openbao-protect-bootstrap-voter
-  paramRef:
-    name: {{ include "openbao-operator.fullname" . }}-openbao-bootstrap-voter-adoptions
-    namespace: {{ .Release.Namespace }}
-    parameterNotFoundAction: Deny
   validationActions:
     - Deny
 {{- end }}

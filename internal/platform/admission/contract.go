@@ -37,6 +37,7 @@ const externalPodSecurityMode = "external"
 
 type installation struct {
 	namespace                         string
+	watchNamespace                    string
 	controller                        string
 	provisioner                       string
 	podSecurityMode                   string
@@ -47,12 +48,14 @@ type installation struct {
 
 func installationFromEnvironment() (installation, error) {
 	result := installation{
+		watchNamespace:  os.Getenv("WATCH_NAMESPACE"),
 		namespace:       firstNonempty(os.Getenv("POD_NAMESPACE"), os.Getenv("OPERATOR_NAMESPACE"), "openbao-operator-system"),
 		controller:      firstNonempty(os.Getenv("OPERATOR_SERVICE_ACCOUNT_NAME"), "openbao-operator-controller"),
 		provisioner:     firstNonempty(os.Getenv("OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME"), "openbao-operator-provisioner"),
 		podSecurityMode: firstNonempty(os.Getenv("OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE"), "enforce"),
 	}
 	if len(validation.IsDNS1123Label(result.namespace)) != 0 ||
+		(result.watchNamespace != "" && len(validation.IsDNS1123Label(result.watchNamespace)) != 0) ||
 		len(validation.IsDNS1123Subdomain(result.controller)) != 0 ||
 		len(validation.IsDNS1123Subdomain(result.provisioner)) != 0 {
 		return installation{}, fmt.Errorf("admission contract installation identities must be valid Kubernetes names")
@@ -94,12 +97,17 @@ func expectedContracts(settings installation) (map[string]policyContract, error)
 	}
 	for name, item := range contracts {
 		substituteIdentities(&item.Policy, settings)
-		if name == dependencyProtectBootstrapVoter {
+		if name == dependencyRestrictBootstrapVoterAdoption {
 			item.Binding.ParamRef.Namespace = settings.namespace
+			if settings.watchNamespace != "" {
+				item.Policy.MatchConstraints.NamespaceSelector = &metav1.LabelSelector{
+					MatchLabels: map[string]string{"kubernetes.io/metadata.name": settings.watchNamespace},
+				}
+			}
 		}
 		if item.Kustomize != nil {
 			substituteIdentities(&item.Kustomize.Policy, settings)
-			if name == dependencyProtectBootstrapVoter {
+			if name == dependencyRestrictBootstrapVoterAdoption {
 				item.Kustomize.Binding.ParamRef.Namespace = settings.namespace
 			}
 		}
@@ -171,7 +179,7 @@ func verifyReleaseContract(dep Dependency, policy *admissionv1.ValidatingAdmissi
 		normalizePolicy(expectedPolicy)
 		normalizeBinding(expectedBinding)
 		expectedBinding.PolicyName = policy.Name
-		if dep.PolicyName == dependencyProtectBootstrapVoter {
+		if dep.PolicyName == dependencyRestrictBootstrapVoterAdoption {
 			prefix := strings.TrimSuffix(policy.Name, dep.PolicyName)
 			expectedBinding.ParamRef.Name = prefix + constants.BootstrapVoterAdoptionsName
 		}

@@ -602,7 +602,7 @@ func (p *Procedure) planCluster(ctx context.Context, source *unstructured.Unstru
 		return ClusterPlan{}, err
 	}
 	// Inventory a settled workload: a rollout replaces Pods while discovery runs.
-	if err := workloadSettled(ctx, k, cluster); err != nil {
+	if err := sourceWorkloadSettled(ctx, k, cluster, source); err != nil {
 		return ClusterPlan{}, err
 	}
 	var preview *primitives.ManagedDiscovery
@@ -1421,17 +1421,24 @@ func (p *Procedure) inspectSources(ctx context.Context) (string, error) {
 		records = append(records, detail)
 	}
 	clusters, err := p.forEachCluster(func(c *ClusterPlan) (string, error) {
-		if _, err := p.sourceIntact(ctx, *c); err != nil {
+		source, err := p.sourceExists(ctx, *c)
+		if err != nil {
 			return "", err
 		}
-		_, err := primitives.InspectSource(ctx, p.kube.client, primitives.ImportRequest{
+		if source == nil {
+			return "", fmt.Errorf("source Cluster is missing")
+		}
+		if err := validateSourceCluster(source, *c); err != nil {
+			return "", err
+		}
+		_, err = primitives.InspectSource(ctx, p.kube.client, primitives.ImportRequest{
 			Source: primitives.ObjectIdentity{APIVersion: primitives.PlanSourceAPIVersion, Kind: clusterKind,
 				Namespace: c.Namespace, Name: c.Name, UID: c.SourceUID},
 			NamespaceUID:      c.NamespaceUID,
 			RelatedNamespaces: []primitives.NamespaceIdentity{{Name: p.plan.Config.OperatorNamespace, UID: operatorNamespace}},
 		})
 		if err == nil {
-			err = workloadSettled(ctx, p.kube, *c)
+			err = sourceWorkloadSettled(ctx, p.kube, *c, source)
 		}
 		return "idle", err
 	})

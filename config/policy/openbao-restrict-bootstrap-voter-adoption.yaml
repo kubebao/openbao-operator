@@ -1,0 +1,79 @@
+# Keep this policy separate from the managed-resource lock used by API migration.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-restrict-bootstrap-voter-adoption
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: openbao-operator
+      matchExpressions:
+        - key: openbao.org/cluster
+          operator: Exists
+        - key: openbao.org/workload-pool
+          operator: NotIn
+          values: [read-replica]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: controller_manager
+      expression: >-
+        request.userInfo.username in [
+          "system:kube-controller-manager",
+          "system:serviceaccount:kube-system:kube-controller-manager",
+          "system:controller:statefulset-controller",
+          "system:serviceaccount:kube-system:statefulset-controller"
+        ]
+    - name: new_labels
+      expression: object.metadata.?labels.orValue({})
+    - name: old_labels
+      expression: oldObject.?metadata.?labels.orValue({})
+    - name: voter
+      expression: >-
+        object.metadata.name.endsWith("-0") &&
+        "app.kubernetes.io/managed-by" in variables.new_labels &&
+        variables.new_labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+        "openbao.org/cluster" in variables.new_labels &&
+        variables.new_labels["openbao.org/cluster"] != "" &&
+        (!("openbao.org/workload-pool" in variables.new_labels) ||
+          variables.new_labels["openbao.org/workload-pool"] in ["", "voter"])
+    - name: old_voter
+      expression: >-
+        "app.kubernetes.io/managed-by" in variables.old_labels &&
+        variables.old_labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+        "openbao.org/cluster" in variables.old_labels &&
+        variables.old_labels["openbao.org/cluster"] == variables.new_labels["openbao.org/cluster"] &&
+        (!("openbao.org/workload-pool" in variables.old_labels) ||
+          variables.old_labels["openbao.org/workload-pool"] in ["", "voter"])
+    - name: old_controllers
+      expression: >-
+        oldObject.?metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller) && ref.controller)
+    - name: new_controllers
+      expression: >-
+        object.metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller) && ref.controller)
+  validations:
+    - expression: >-
+        !variables.voter ||
+        variables.new_controllers.filter(ref,
+          ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+          object.metadata.name == ref.name + "-0"
+        ).all(ref,
+          variables.old_voter &&
+          (variables.old_controllers.exists(old,
+            old.apiVersion == ref.apiVersion && old.kind == ref.kind && old.name == ref.name && old.uid == ref.uid) ||
+            (variables.old_controllers.size() == 0 && variables.controller_manager &&
+              object.spec == oldObject.spec && variables.new_labels == variables.old_labels &&
+              object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+              object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+              params.?data.orValue({})[?object.metadata.uid].orValue("") ==
+                object.metadata.namespace + "/" + object.metadata.name + "/" + ref.name + "/" + ref.uid))
+        )
+      message: An existing bootstrap voter needs a migration permit to acquire a new StatefulSet controller.

@@ -123,6 +123,18 @@ patchesJson6902:
       group: admissionregistration.k8s.io
       version: v1
       kind: ValidatingAdmissionPolicy
+      name: openbao-operator-openbao-restrict-bootstrap-voter-adoption
+    path: policy_strip_namespace_patch.yaml
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicyBinding
+      name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
+    path: policy_strip_namespace_patch.yaml
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicy
       name: openbao-operator-openbao-enforce-managed-image-digests
     path: policy_strip_namespace_patch.yaml
   - target:
@@ -673,6 +685,20 @@ replacements:
         fieldPaths:
           - spec.policyName
   - source:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingAdmissionPolicy
+      name: openbao-operator-openbao-restrict-bootstrap-voter-adoption
+      fieldPath: metadata.name
+    targets:
+      - select:
+          group: admissionregistration.k8s.io
+          version: v1
+          kind: ValidatingAdmissionPolicyBinding
+          name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
+        fieldPaths:
+          - spec.policyName
+  - source:
       version: v1
       kind: ConfigMap
       name: openbao-operator-openbao-bootstrap-voter-adoptions
@@ -682,7 +708,7 @@ replacements:
           group: admissionregistration.k8s.io
           version: v1
           kind: ValidatingAdmissionPolicyBinding
-          name: openbao-operator-openbao-protect-bootstrap-voter-binding
+          name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
         fieldPaths:
           - spec.paramRef.name
   - source:
@@ -695,7 +721,7 @@ replacements:
           group: admissionregistration.k8s.io
           version: v1
           kind: ValidatingAdmissionPolicyBinding
-          name: openbao-operator-openbao-protect-bootstrap-voter-binding
+          name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
         fieldPaths:
           - spec.paramRef.namespace
   - source:

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -81,6 +82,7 @@ func TestAdmissionContractDriftAndRepairWithAPIServer(t *testing.T) {
 		require.NoError(t, err)
 		return result
 	}
+	verifyMissingPermitStoreScope(t, ctx, kube, impersonated("system:kube-controller-manager"), namespace.Name)
 	controller := impersonated("system:serviceaccount:openbao-operator-system:openbao-operator-controller")
 	provisioner := impersonated("system:serviceaccount:openbao-operator-system:openbao-operator-provisioner")
 	secretProbe := func() error {
@@ -171,4 +173,28 @@ func TestAdmissionContractDriftAndRepairWithAPIServer(t *testing.T) {
 			check(true)
 		})
 	}
+}
+
+func verifyMissingPermitStoreScope(t *testing.T, ctx context.Context, kube, setController client.Client, namespace string) {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-app", Namespace: namespace},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "example.com/app:test"}}},
+	}
+	require.NoError(t, kube.Create(ctx, pod), "no bootstrap permit ConfigMap is installed")
+	managed := pod.DeepCopy()
+	managed.Name = "bao-0"
+	managed.ResourceVersion = ""
+	managed.UID = ""
+	managed.Labels = map[string]string{"app.kubernetes.io/managed-by": "openbao-operator", "openbao.org/cluster": "bao"}
+	require.NoError(t, kube.Create(ctx, managed), "voter creation does not need a permit")
+	managed.Status.Phase = corev1.PodRunning
+	require.NoError(t, kube.Status().Update(ctx, managed), "voter status does not need a permit")
+	managed.Annotations = map[string]string{"example.com/test": "configured"}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		err := setController.Update(ctx, managed.DeepCopy(), client.DryRunAll)
+		require.ErrorContains(c, err, dependencyRestrictBootstrapVoterAdoption)
+	}, 10*time.Second, 50*time.Millisecond, "wait for the missing-store denial to be active")
+	pod.Annotations = map[string]string{"example.com/test": "configured"}
+	require.NoError(t, kube.Update(ctx, pod), "other workloads do not match the parameterized policy")
 }
