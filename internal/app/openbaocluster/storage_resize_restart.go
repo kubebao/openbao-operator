@@ -3,17 +3,23 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
@@ -30,25 +36,19 @@ func anyPVCFileSystemResizePending(pvcs []corev1.PersistentVolumeClaim) bool {
 
 func nextPodNeedingFSResizeRestart(
 	ctx context.Context,
-	c client.Client,
+	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pvcs []corev1.PersistentVolumeClaim,
 ) (*corev1.Pod, error) {
-	candidatePodNames := make([]string, 0, 1)
+	claimsByPod := make(map[string]string)
 	for i := range pvcs {
 		pvc := &pvcs[i]
 		if !pvcHasFileSystemResizePending(pvc) {
 			continue
 		}
-		podName, ok := podNameForDataPVC(pvc.Name)
-		if !ok {
-			continue
+		if podName, ok := podNameForDataPVC(pvc.Name); ok && podName != "" {
+			claimsByPod[podName] = pvc.Name
 		}
-		candidatePodNames = append(candidatePodNames, podName)
-	}
-
-	if len(candidatePodNames) == 0 {
-		return nil, nil
 	}
 
 	var wantRev string
@@ -56,19 +56,7 @@ func nextPodNeedingFSResizeRestart(
 		wantRev = workloadsvc.BlueGreenActiveRevision(cluster)
 	}
 
-	unique := make(map[string]struct{}, len(candidatePodNames))
-	candidates := make([]string, 0, len(candidatePodNames))
-	for _, name := range candidatePodNames {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		if _, ok := unique[name]; ok {
-			continue
-		}
-		unique[name] = struct{}{}
-		candidates = append(candidates, name)
-	}
+	candidates := slices.Collect(maps.Keys(claimsByPod))
 
 	sort.Slice(candidates, func(i, j int) bool {
 		poolI := pvcRestartPoolPriority(cluster, candidates[i])
@@ -93,7 +81,7 @@ func nextPodNeedingFSResizeRestart(
 	var leaderCandidate *corev1.Pod
 	for _, candidatePodName := range candidates {
 		pod := &corev1.Pod{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
@@ -109,6 +97,17 @@ func nextPodNeedingFSResizeRestart(
 			}
 		}
 
+		verified, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, claimsByPod[candidatePodName])
+		if err != nil {
+			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
+				return nil, operatorerrors.WrapTransientKubernetesAPI(err)
+			}
+			return nil, err
+		}
+		if !verified {
+			continue
+		}
+
 		active, present, _ := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelActive)
 		if present && active {
 			leaderCandidate = pod
@@ -119,6 +118,55 @@ func nextPodNeedingFSResizeRestart(
 	}
 
 	return leaderCandidate, nil
+}
+
+// verifyResizeRestartTarget treats the PVC-derived name only as a lookup hint.
+func verifyResizeRestartTarget(
+	ctx context.Context,
+	reader client.Reader,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+	claimName string,
+) (bool, error) {
+	if pod.UID == "" || pod.ResourceVersion == "" || !pod.DeletionTimestamp.IsZero() ||
+		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
+		pod.Labels[constants.LabelOpenBaoCluster] != cluster.Name ||
+		!podMountsResizeDataClaim(pod, claimName) {
+		return false, nil
+	}
+
+	owner := metav1.GetControllerOfNoCopy(pod)
+	stsGVK := appsv1.SchemeGroupVersion.WithKind("StatefulSet")
+	if owner == nil || owner.APIVersion != stsGVK.GroupVersion().String() || owner.Kind != stsGVK.Kind ||
+		owner.Name == "" || owner.UID == "" {
+		return false, nil
+	}
+
+	sts := &appsv1.StatefulSet{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: owner.Name}, sts); err != nil {
+		return false, client.IgnoreNotFound(fmt.Errorf("read StatefulSet owner of PVC resize restart Pod %s/%s: %w", pod.Namespace, pod.Name, err))
+	}
+	return sts.DeletionTimestamp.IsZero() &&
+		resourceownership.HasExactControllerOwnerReference(pod, sts, stsGVK) &&
+		resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")), nil
+}
+
+func podMountsResizeDataClaim(pod *corev1.Pod, claimName string) bool {
+	hasClaim := slices.ContainsFunc(pod.Spec.Volumes, func(volume corev1.Volume) bool {
+		return volume.Name == constants.VolumeData && volume.PersistentVolumeClaim != nil &&
+			volume.PersistentVolumeClaim.ClaimName == claimName
+	})
+	if !hasClaim {
+		return false
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == constants.ContainerBao {
+			return slices.ContainsFunc(container.VolumeMounts, func(mount corev1.VolumeMount) bool {
+				return mount.Name == constants.VolumeData
+			})
+		}
+	}
+	return false
 }
 
 func pvcRestartPoolPriority(cluster *openbaov1alpha1.OpenBaoCluster, podName string) int {
