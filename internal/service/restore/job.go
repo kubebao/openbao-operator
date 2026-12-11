@@ -296,13 +296,18 @@ func buildRestoreEnvVars(
 		)
 	}
 
-	// JWT auth configuration
 	jwtRole := effectiveRestoreJWTRole(restore, cluster)
-	envVars = storageenv.AppendAuthEnvVars(envVars, jwtRole, restoreUsesStaticTokenAuth(restore, cluster))
+	staticTokenAuth := restoreUsesStaticTokenAuth(restore, cluster)
+	envVars = storageenv.AppendAuthEnvVars(envVars, jwtRole, staticTokenAuth)
 	if jwtRole != "" {
 		envVars = append(envVars, corev1.EnvVar{
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,
 			Value: portopenbao.NormalizeJWTAuthStrategyOrDefault(clientConfig.JWTAuthStrategy),
+		})
+	} else if staticTokenAuth {
+		envVars = append(envVars, corev1.EnvVar{
+			Name:  constants.EnvBackupTokenPath,
+			Value: restoreTokenMountPath + "/token",
 		})
 	}
 
