@@ -10547,10 +10547,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-51894ca02729
+          value: edge-fd2df5db1a9d
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:c2893b51b79fa899384c01445dca152a89893abc3ea67815ec792569faa456f8
+        image: ghcr.io/kubebao/openbao-operator@sha256:3b4ad2894d267488b674a9fcb0bcc2d863d6165235cd1aed4a55773070df8171
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10673,8 +10673,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-51894ca02729
-        image: ghcr.io/kubebao/openbao-operator@sha256:c2893b51b79fa899384c01445dca152a89893abc3ea67815ec792569faa456f8
+          value: edge-fd2df5db1a9d
+        image: ghcr.io/kubebao/openbao-operator@sha256:3b4ad2894d267488b674a9fcb0bcc2d863d6165235cd1aed4a55773070df8171
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10924,7 +10924,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:d17f31931e7cb7eafa3d3988dbd4026c93fbe2c267c2fa8bf3828f6a60cceb83
+    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
   name: openbao-operator-openbao-lock-managed-resource-mutations
 spec:
   failurePolicy: Fail
@@ -11266,19 +11266,43 @@ spec:
   - expression: request.userInfo.username.startsWith("system:node:")
     name: is_kubelet_node
   - expression: |-
-      object != null && has(object.metadata) && has(object.metadata.labels) && ("openbao.org/cluster" in object.metadata.labels) ?
+      oldObject != null && has(oldObject.metadata.labels) && "openbao.org/cluster" in oldObject.metadata.labels ?
 
-        object.metadata.labels["openbao.org/cluster"] :
-        (object != null && has(object.metadata) && has(object.metadata.labels) && ("app.kubernetes.io/instance" in object.metadata.labels) ?
-          object.metadata.labels["app.kubernetes.io/instance"] : "")
+        oldObject.metadata.labels["openbao.org/cluster"] :
+        (oldObject != null && has(oldObject.metadata.labels) && "app.kubernetes.io/instance" in oldObject.metadata.labels ?
+          oldObject.metadata.labels["app.kubernetes.io/instance"] : "")
     name: pod_cluster_name
+  - expression: variables.is_pod_request && request.operation == "UPDATE" && (!has(request.subResource)
+      || request.subResource == "")
+    name: pod_update
+  - expression: '"system:serviceaccount:" + request.namespace + ":"'
+    name: serviceaccount_prefix
   - expression: |-
-      variables.pod_cluster_name != "" && request.userInfo.username ==
+      variables.pod_update && request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?
 
-        ("system:serviceaccount:" + request.namespace + ":" + variables.pod_cluster_name + "-serviceaccount")
+        request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : ""
+    name: workload_principal_name
+  - expression: |-
+      variables.workload_principal_name != "" && !variables.is_operator_controller && !variables.is_operator_provisioner && authorizer.group("admission.kubebao.org").resource("podregistrations").namespace(request.namespace).
+
+        name(variables.workload_principal_name).check("register-pod").allowed() &&
+      !authorizer.group("rbac.authorization.k8s.io").resource("roles").namespace(request.namespace).
+
+        check("escalate").allowed()
+    name: is_registration_principal
+  - expression: variables.pod_cluster_name != "" && variables.workload_principal_name
+      != "" && oldObject.spec.serviceAccountName == variables.workload_principal_name
+      && (variables.is_registration_principal || variables.workload_principal_name
+      == variables.pod_cluster_name + "-serviceaccount")
     name: is_cluster_serviceaccount
   - expression: |-
-      variables.is_pod_request && request.operation == "UPDATE" && variables.is_cluster_serviceaccount && object.spec == oldObject.spec && (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+      variables.pod_update && variables.is_managed && variables.is_cluster_serviceaccount && has(request.userInfo.extra) && "authentication.kubernetes.io/pod-uid" in request.userInfo.extra && request.userInfo.extra["authentication.kubernetes.io/pod-uid"] == [oldObject.metadata.uid] && has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(ref,
+
+        ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+        has(ref.controller) && ref.controller &&
+        (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + "-")) &&
+        oldObject.metadata.name.startsWith(ref.name + "-")) &&
+      object.spec == oldObject.spec && (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
 
         (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) &&
       (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
@@ -11899,9 +11923,18 @@ spec:
           ) ||
           (
             variables.component_label == "" &&
-            dyn(object).rules.size() == 2 &&
-            dyn(object).rules.all(r, r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null) &&
+            (
+              (dyn(object).rules.size() == 2 &&
+                dyn(object).rules.all(r, r.apiGroups == [""] && r.resources == ["pods"])) ||
+              (dyn(object).rules.size() == 3 &&
+                dyn(object).rules.exists(r,
+                  r.apiGroups == ["admission.kubebao.org"] && r.resources == ["podregistrations"] &&
+                  has(r.verbs) && r.verbs == ["register-pod"] &&
+                  has(r.resourceNames) && r.resourceNames != null && r.resourceNames.size() == 1 &&
+                  object.metadata.name == r.resourceNames[0] + "-role"))
+            ) &&
             dyn(object).rules.exists(r,
+              r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null &&
               r.verbs.all(v, v in ["get", "list", "watch"]) &&
               r.verbs.exists(v, v == "get") &&
               r.verbs.exists(v, v == "list") &&
@@ -11909,6 +11942,7 @@ spec:
               (!has(r.resourceNames) || r.resourceNames == null || r.resourceNames.size() == 0)
             ) &&
             dyn(object).rules.exists(r,
+              r.apiGroups == [""] && r.resources == ["pods"] && has(r.verbs) && r.verbs != null &&
               r.verbs.all(v, v in ["patch", "update"]) &&
               (r.verbs.exists(v, v == "patch") || r.verbs.exists(v, v == "update")) &&
               has(r.resourceNames) &&
@@ -12340,6 +12374,11 @@ spec:
             rule.verbs.all(v, v in ['publishnetworking', 'restore', 'usecloudidentities', 'usecustomexecutables', 'useimagetrustroots'])
           ) ||
           (
+            rule.apiGroups == ['admission.kubebao.org'] &&
+            rule.resources == ['podregistrations'] &&
+            rule.verbs == ['register-pod']
+          ) ||
+          (
             rule.apiGroups.size() == 1 &&
             rule.apiGroups[0] == 'apps' &&
             rule.resources != null &&
@@ -12760,6 +12799,89 @@ spec:
         object.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator"
       )
     name: has_required_labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-operator-openbao-restrict-workload-pod-registration
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods
+  validations:
+  - expression: |-
+      !variables.is_registration_principal || (
+
+        oldObject != null && object != null &&
+        variables.pod_cluster_name != "" &&
+        "app.kubernetes.io/managed-by" in oldObject.metadata.labels &&
+        oldObject.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+        oldObject.spec.serviceAccountName == variables.workload_principal_name &&
+        has(request.userInfo.extra) && "authentication.kubernetes.io/pod-uid" in request.userInfo.extra &&
+        request.userInfo.extra["authentication.kubernetes.io/pod-uid"] == [oldObject.metadata.uid] &&
+        has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(ref,
+          ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+          has(ref.controller) && ref.controller &&
+          (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + "-")) &&
+          oldObject.metadata.name.startsWith(ref.name + "-")) &&
+        object.spec == oldObject.spec &&
+        (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+          (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) &&
+        object.metadata.ownerReferences == oldObject.metadata.ownerReferences &&
+        (has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
+          (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)) &&
+        has(object.metadata.labels) &&
+        object.metadata.labels.all(k, v, k in variables.registration_labels ||
+          (k in oldObject.metadata.labels && oldObject.metadata.labels[k] == v)) &&
+        oldObject.metadata.labels.all(k, v, k in variables.registration_labels ||
+          (k in object.metadata.labels && object.metadata.labels[k] == v))
+      )
+    message: An OpenBao workload identity may only change service registration labels
+      on its own managed Pod.
+  variables:
+  - expression: '''openbao-operator-system'''
+    name: operator_namespace
+  - expression: '''openbao-operator-controller'''
+    name: controller_serviceaccount_name
+  - expression: '''openbao-operator-provisioner'''
+    name: provisioner_serviceaccount_name
+  - expression: '"system:serviceaccount:" + request.namespace + ":"'
+    name: serviceaccount_prefix
+  - expression: |-
+      request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?
+
+        request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : ""
+    name: workload_principal_name
+  - expression: |-
+      variables.workload_principal_name != "" && request.userInfo.username !=
+
+        "system:serviceaccount:" + variables.operator_namespace + ":" + variables.controller_serviceaccount_name &&
+      request.userInfo.username !=
+
+        "system:serviceaccount:" + variables.operator_namespace + ":" + variables.provisioner_serviceaccount_name &&
+      authorizer.group("admission.kubebao.org").resource("podregistrations").namespace(request.namespace).
+
+        name(variables.workload_principal_name).check("register-pod").allowed() &&
+      !authorizer.group("rbac.authorization.k8s.io").resource("roles").namespace(request.namespace).
+
+        check("escalate").allowed()
+    name: is_registration_principal
+  - expression: |-
+      oldObject != null && has(oldObject.metadata.labels) && "openbao.org/cluster" in oldObject.metadata.labels ?
+
+        oldObject.metadata.labels["openbao.org/cluster"] : ""
+    name: pod_cluster_name
+  - expression: '["openbao-active", "openbao-initialized", "openbao-sealed", "openbao-perf-standby",
+      "openbao-version"]'
+    name: registration_labels
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -14412,6 +14534,15 @@ spec:
       - resourcequotas
       - limitranges
   policyName: openbao-operator-openbao-restrict-provisioner-tenant-governance
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-operator-openbao-restrict-workload-pod-registration-binding
+spec:
+  policyName: openbao-operator-openbao-restrict-workload-pod-registration
   validationActions:
   - Deny
 ---
