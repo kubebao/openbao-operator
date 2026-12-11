@@ -78,7 +78,7 @@ func nextPodNeedingFSResizeRestart(
 		return candidates[i] < candidates[j]
 	})
 
-	var leaderCandidate *corev1.Pod
+	var followerCandidate, leaderCandidate *corev1.Pod
 	for _, candidatePodName := range candidates {
 		pod := &corev1.Pod{}
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
@@ -107,6 +107,11 @@ func nextPodNeedingFSResizeRestart(
 		if !verified {
 			continue
 		}
+		// A verified resize Pod can still report Ready after deletion starts.
+		// Return it so reconciliation waits rather than restarting another Pod.
+		if !pod.DeletionTimestamp.IsZero() {
+			return pod, nil
+		}
 
 		active, present, _ := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelActive)
 		if present && active {
@@ -114,9 +119,14 @@ func nextPodNeedingFSResizeRestart(
 			continue
 		}
 
-		return pod, nil
+		if followerCandidate == nil {
+			followerCandidate = pod
+		}
 	}
 
+	if followerCandidate != nil {
+		return followerCandidate, nil
+	}
 	return leaderCandidate, nil
 }
 
@@ -128,7 +138,7 @@ func verifyResizeRestartTarget(
 	pod *corev1.Pod,
 	claimName string,
 ) (bool, error) {
-	if pod.UID == "" || pod.ResourceVersion == "" || !pod.DeletionTimestamp.IsZero() ||
+	if pod.UID == "" || pod.ResourceVersion == "" ||
 		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
 		pod.Labels[constants.LabelOpenBaoCluster] != cluster.Name ||
 		!podMountsResizeDataClaim(pod, claimName) {

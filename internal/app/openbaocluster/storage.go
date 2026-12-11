@@ -207,7 +207,7 @@ func ReconcileStorageResizeRestart(
 		return recon.Result{}, nil
 	}
 
-	if !isPodReady(targetPod) {
+	if !targetPod.DeletionTimestamp.IsZero() || !isPodReady(targetPod) {
 		return recon.Result{RequeueAfter: storageRequeueShort}, nil
 	}
 

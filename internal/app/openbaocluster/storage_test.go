@@ -742,6 +742,96 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 	}
 }
 
+func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+
+	for _, tt := range []struct {
+		name        string
+		terminating string
+		verified    bool
+	}{
+		{name: "verified Pod sorts first", terminating: "test-0", verified: true},
+		{name: "verified Pod sorts last", terminating: "test-1", verified: true},
+		{name: "unverified Pod does not block", terminating: "test-0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{
+					Replicas:    3,
+					Maintenance: &openbaov1alpha1.MaintenanceConfig{Enabled: true},
+				},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+			}
+
+			var sts *appsv1.StatefulSet
+			podNames := []string{"test-0", "test-1"}
+			objects := make([]client.Object, 0, 2+2*len(podNames))
+			objects = append(objects, cluster)
+			for _, name := range podNames {
+				pvc := &corev1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "data-" + name, Namespace: cluster.Namespace,
+						Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{
+						Conditions: []corev1.PersistentVolumeClaimCondition{
+							{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue},
+						},
+					},
+				}
+				markStorageTestPVC(cluster, pvc)
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+					},
+				}
+				sts = bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
+				if name == tt.terminating {
+					now := metav1.Now()
+					pod.DeletionTimestamp = &now
+					pod.Finalizers = []string{"example.com/test-hold"}
+					if !tt.verified {
+						pod.OwnerReferences = nil
+					}
+				}
+				objects = append(objects, pvc, pod)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, sts)...).Build()
+			var probed []string
+			result, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
+				Resources: StorageResourceRuntime{Client: c, APIReader: c},
+				Pods: StoragePodRuntime{
+					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, name string) (StoragePodClient, error) {
+						probed = append(probed, name)
+						return &openbao.MockClusterActions{
+							IsLeaderFunc: func(context.Context) (bool, error) { return false, nil },
+						}, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, storageRequeueShort, result.RequeueAfter)
+			if tt.verified {
+				require.Empty(t, probed)
+				for _, name := range podNames {
+					key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
+					require.NoError(t, c.Get(ctx, key, &corev1.Pod{}))
+				}
+			} else {
+				require.Equal(t, []string{"test-1"}, probed)
+				key := client.ObjectKey{Namespace: cluster.Namespace, Name: "test-1"}
+				err := c.Get(ctx, key, &corev1.Pod{})
+				require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
+			}
+		})
+	}
+}
+
 func bindStorageRestartTestPod(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pod *corev1.Pod,
