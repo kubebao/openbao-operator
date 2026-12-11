@@ -117,6 +117,13 @@ func bindBootstrapTestPod(cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.P
 		Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
 	}}
+	const creationID = "bootstrap-fixture"
+	sts.Annotations[constants.AnnotationBootstrapCreationID] = creationID
+	sts.Spec.Template.Annotations = map[string]string{constants.AnnotationBootstrapCreationID: creationID}
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations[constants.AnnotationBootstrapCreationID] = creationID
 	if pod.Labels == nil {
 		pod.Labels = make(map[string]string)
 	}

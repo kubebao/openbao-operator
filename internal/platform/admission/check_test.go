@@ -32,6 +32,7 @@ func TestDefaultDependencies(t *testing.T) {
 		dependencyOpenBaoRestrictControllerSecretWrites,
 		dependencyOpenBaoLockManagedResourceMutations,
 		dependencyRestrictWorkloadPodRegistration,
+		dependencyProtectBootstrapVoter,
 		dependencyOpenBaoLockManagedStatefulSetScale,
 		dependencyOpenBaoEnforceManagedImageDigests,
 	}

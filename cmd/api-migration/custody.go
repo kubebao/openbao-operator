@@ -310,15 +310,16 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 				return false, fmt.Errorf("statefulset %s is not controlled by %s", name, owner.APIVersion)
 			}
 			// A previous run may have stopped before the Pods were adopted.
-			return false, k.wait(ctx, "StatefulSet "+name+" Pod adoption", func(ctx context.Context) (bool, error) {
-				return podsAdopted(ctx, k, current, savedReady(savePath))
-			})
+			return false, k.waitStatefulSetAdoption(ctx, savePath, current)
 		}
 		if _, err := recreatedStatefulSet(current, owner); err != nil {
 			return false, fmt.Errorf("statefulset %s: %w", name, err)
 		}
 		if err := writePrivateJSON(savePath, current); err != nil {
 			return false, fmt.Errorf("save StatefulSet %s before recreation: %w", name, err)
+		}
+		if err := k.recordBootstrapAdoption(ctx, savePath, current); err != nil {
+			return false, fmt.Errorf("save bootstrap adoption for StatefulSet %s: %w", name, err)
 		}
 		uid := current.UID
 		orphan := metav1.DeletePropagationOrphan
@@ -355,9 +356,7 @@ func recreateStatefulSet(ctx context.Context, k *Kube, savePath, namespace, name
 	if err := k.migrator.Create(ctx, desired, client.FieldOwner(toolFieldManager)); err != nil {
 		return false, fmt.Errorf("recreate StatefulSet %s: %w", name, err)
 	}
-	return true, k.wait(ctx, "StatefulSet "+name+" Pod adoption", func(ctx context.Context) (bool, error) {
-		return podsAdopted(ctx, k, desired, saved.Status.ReadyReplicas)
-	})
+	return true, k.waitStatefulSetAdoption(ctx, savePath, desired)
 }
 
 // finishStatefulSets completes a recreation that an interrupted run left
@@ -384,6 +383,17 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		current := &appsv1.StatefulSet{}
 		err = k.client.Get(ctx, client.ObjectKeyFromObject(saved), current)
 		if err == nil && current.DeletionTimestamp.IsZero() {
+			if k.adoptionPermits != nil && recordedStatefulSetRecreation(path, current) {
+				record, err := k.bootstrapAdoptionPermit(path, current)
+				if err != nil {
+					return finished, err
+				}
+				if record.PodUID != "" && record.CompletedFor != current.UID {
+					if err := k.waitStatefulSetAdoption(ctx, path, current); err != nil {
+						return finished, err
+					}
+				}
+			}
 			continue
 		}
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -462,6 +472,9 @@ func podsAdopted(ctx context.Context, k *Kube, desired *appsv1.StatefulSet, read
 	set := &appsv1.StatefulSet{}
 	if err := k.client.Get(ctx, client.ObjectKeyFromObject(desired), set); err != nil {
 		return false, err
+	}
+	if desired.UID != "" && set.UID != desired.UID {
+		return false, fmt.Errorf("StatefulSet %s was replaced during Pod adoption", desired.Name)
 	}
 	pods, err := setPods(ctx, k, set)
 	if err != nil {

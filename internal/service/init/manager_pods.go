@@ -61,6 +61,12 @@ func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1
 	}
 	// The controller reference identifies the current controller, not the
 	// Pod's original creator.
+	creationID := sts.Annotations[constants.AnnotationBootstrapCreationID]
+	if creationID == "" ||
+		sts.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] != creationID ||
+		pod.Annotations[constants.AnnotationBootstrapCreationID] != creationID {
+		return nil, nil
+	}
 	pool := pod.Labels[constants.LabelOpenBaoWorkloadPool]
 	if pod.UID == "" || !pod.DeletionTimestamp.IsZero() ||
 		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||

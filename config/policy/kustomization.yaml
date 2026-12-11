@@ -5,6 +5,9 @@ resources:
   - openbao-lock-managed-resource-mutations-binding.yaml
   - openbao-restrict-workload-pod-registration.yaml
   - openbao-restrict-workload-pod-registration-binding.yaml
+  - openbao-protect-bootstrap-voter.yaml
+  - openbao-protect-bootstrap-voter-binding.yaml
+  - openbao-bootstrap-voter-adoptions.yaml
   - openbao-lock-managed-statefulset-scale.yaml
   - openbao-lock-managed-statefulset-scale-binding.yaml
   - openbao-enforce-managed-image-digests.yaml

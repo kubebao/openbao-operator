@@ -1,0 +1,6 @@
+# Only the migration administrator writes permits. The default admits no adoption.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-bootstrap-voter-adoptions
+  namespace: openbao-operator-system

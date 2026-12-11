@@ -11,6 +11,8 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 //go:generate make -C ../../.. admission-contracts
@@ -92,8 +94,14 @@ func expectedContracts(settings installation) (map[string]policyContract, error)
 	}
 	for name, item := range contracts {
 		substituteIdentities(&item.Policy, settings)
+		if name == dependencyProtectBootstrapVoter {
+			item.Binding.ParamRef.Namespace = settings.namespace
+		}
 		if item.Kustomize != nil {
 			substituteIdentities(&item.Kustomize.Policy, settings)
+			if name == dependencyProtectBootstrapVoter {
+				item.Kustomize.Binding.ParamRef.Namespace = settings.namespace
+			}
 		}
 		if name == dependencyOpenBaoLockManagedResourceMutations {
 			substituteManagedResourceCallers(&item.Policy, settings)
@@ -163,6 +171,10 @@ func verifyReleaseContract(dep Dependency, policy *admissionv1.ValidatingAdmissi
 		normalizePolicy(expectedPolicy)
 		normalizeBinding(expectedBinding)
 		expectedBinding.PolicyName = policy.Name
+		if dep.PolicyName == dependencyProtectBootstrapVoter {
+			prefix := strings.TrimSuffix(policy.Name, dep.PolicyName)
+			expectedBinding.ParamRef.Name = prefix + constants.BootstrapVoterAdoptionsName
+		}
 		if !apiequality.Semantic.DeepEqual(actualPolicy, expectedPolicy) {
 			continue
 		}

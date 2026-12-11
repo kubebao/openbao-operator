@@ -217,6 +217,7 @@ func buildStatefulSetPodLabelsAndAnnotations(cluster *openbaov1alpha1.OpenBaoClu
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Template != nil {
 		mergeAnnotations(cluster.Spec.ReadReplicas.Template.Metadata)
 	}
+	delete(annotations, constants.AnnotationBootstrapCreationID)
 
 	// Preserve the annotation owned by earlier operator releases. Omitting it
 	// from SSA would change the Pod template and trigger an uncoordinated rollout.

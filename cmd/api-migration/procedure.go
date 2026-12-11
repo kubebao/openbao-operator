@@ -1341,13 +1341,18 @@ func (p *Procedure) Migrate(ctx context.Context) error {
 			return joinDetails(clusters, restores), err
 		}},
 		{"statefulsets", func() (string, error) {
-			return p.forEachCluster(func(c *ClusterPlan) (string, error) {
-				recreated, err := recreateStatefulSets(ctx, p.kube, p.state, *c, c.destination())
-				return fmt.Sprintf("%d StatefulSet(s) recreated", recreated), err
+			return p.withBootstrapAdoptions(ctx, func() (string, error) {
+				return p.forEachCluster(func(c *ClusterPlan) (string, error) {
+					recreated, err := recreateStatefulSets(ctx, p.kube, p.state, *c, c.destination())
+					return fmt.Sprintf("%d StatefulSet(s) recreated", recreated), err
+				})
 			})
 		}},
 		{"close-handoff", func() (string, error) { return p.setHandoff(ctx, false) }},
 		{"start-destination", func() (string, error) {
+			if err := p.requireNoBootstrapAdoptions(ctx); err != nil {
+				return "", err
+			}
 			detail, err := p.transition(ctx, stateHeld,
 				chartValues(p.plan.Helm.SourceValues, p.plan.Helm.DestinationOverlay, p.replicas(false), true))
 			if err != nil {
@@ -1652,20 +1657,27 @@ func (p *Procedure) Rollback(ctx context.Context) error {
 		{"migrator", func() (string, error) { return p.ensureMigrator(ctx) }},
 		{"open-handoff", func() (string, error) { return p.setHandoff(ctx, true) }},
 		{"finish-statefulsets", func() (string, error) {
-			return p.forEachCluster(func(c *ClusterPlan) (string, error) {
-				finished, err := finishStatefulSets(ctx, p.kube, p.state, *c)
-				return fmt.Sprintf("%d interrupted StatefulSet recreation(s) finished", finished), err
+			return p.withBootstrapAdoptions(ctx, func() (string, error) {
+				return p.forEachCluster(func(c *ClusterPlan) (string, error) {
+					finished, err := finishStatefulSets(ctx, p.kube, p.state, *c)
+					return fmt.Sprintf("%d interrupted StatefulSet recreation(s) finished", finished), err
+				})
 			})
 		}},
 		{"transfer-back", func() (string, error) { return p.transferBack(ctx) }},
 		{"statefulsets-back", func() (string, error) {
-			return p.forEachCluster(func(c *ClusterPlan) (string, error) {
-				recreated, err := recreateStatefulSets(ctx, p.kube, p.state, *c, c.source())
-				return fmt.Sprintf("%d StatefulSet(s) recreated", recreated), err
+			return p.withBootstrapAdoptions(ctx, func() (string, error) {
+				return p.forEachCluster(func(c *ClusterPlan) (string, error) {
+					recreated, err := recreateStatefulSets(ctx, p.kube, p.state, *c, c.source())
+					return fmt.Sprintf("%d StatefulSet(s) recreated", recreated), err
+				})
 			})
 		}},
 		{"close-handoff", func() (string, error) { return p.setHandoff(ctx, false) }},
 		{"restore-source", func() (string, error) {
+			if err := p.requireNoBootstrapAdoptions(ctx); err != nil {
+				return "", err
+			}
 			if p.plan.Operator.Install != installHelm {
 				return p.restoreSourceManifests(ctx)
 			}

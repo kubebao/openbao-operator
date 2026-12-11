@@ -1,0 +1,12 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-protect-bootstrap-voter-binding
+spec:
+  policyName: openbao-protect-bootstrap-voter
+  paramRef:
+    name: openbao-bootstrap-voter-adoptions
+    namespace: openbao-operator-system
+    parameterNotFoundAction: Deny
+  validationActions:
+    - Deny

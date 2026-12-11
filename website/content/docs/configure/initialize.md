@@ -143,6 +143,13 @@ The renderer checks request paths even when `when` would skip the request. If Op
 on an affected cluster, wait for the current operator to set `status.selfInitialized: true` before upgrading.
 OpenBao readiness alone does not confirm that the operator recorded completion.
 
+Before upgrading to an operator that requires a bootstrap creation ID, let any existing bootstrap voter finish
+initialization under the current operator and confirm that it records completion. The new operator adds the ID
+when it creates a bootstrap StatefulSet. It does not add the ID to an existing StatefulSet or treat adoption as
+proof that the Pod was created from its template. If you have already upgraded an unfinished cluster with a
+legacy bootstrap Pod, keep its data and initialization state intact. Use the supported operator rollback procedure
+for your release before completing initialization there. Do not copy the creation ID onto existing resources.
+
 If OpenBao has not finished self-init, follow these steps on the current operator:
 
 1. Correct requests that have not run. Use canonical paths and the structured fields for their endpoints. Keep file

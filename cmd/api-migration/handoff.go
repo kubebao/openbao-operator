@@ -266,6 +266,11 @@ func (p *Procedure) operatorsStopped(ctx context.Context) error {
 // setHandoff opens or closes the handoff and waits until the API server has
 // processed the policy.
 func (p *Procedure) setHandoff(ctx context.Context, open bool) (string, error) {
+	if !open {
+		if err := p.requireNoBootstrapAdoptions(ctx); err != nil {
+			return "", err
+		}
+	}
 	policy, changed, err := p.patchHandoff(ctx, open)
 	if err != nil {
 		return "", err

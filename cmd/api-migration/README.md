@@ -120,6 +120,10 @@ see the [availability probe](#run-the-scenarios).
 - Open the live admission handoff exception only while every operator Deployment has no Pods. Admit only the
   migrator's ownership and provenance changes and exact StatefulSet recreation. Close the exception before startup;
   an operator refuses a policy that still contains it.
+- If the destination includes the bootstrap Pod admission policy, the migrator records the ordinal-zero voter Pod UID
+  before orphaning the StatefulSet. It permits only the StatefulSet controller to reattach that Pod to the specific
+  recreated StatefulSet UID. It revokes the permit before starting either operator, including during rollback.
+  The permit does not establish that Kubernetes originally created the Pod from a trusted template.
 
 OpenBao calls use the tool's own Pod port-forward, tolerate standby read lag, and reconnect after Pod replacement.
 

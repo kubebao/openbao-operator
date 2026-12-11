@@ -43,12 +43,13 @@ const (
 // migrator, which the chart's lock-policy exception names; all other calls use
 // the administrator's identity.
 type Kube struct {
-	client    client.Client
-	migrator  client.Client
-	handoff   client.Client
-	metadata  client.Reader
-	clientset kubernetes.Interface
-	timeout   time.Duration
+	client          client.Client
+	migrator        client.Client
+	handoff         client.Client
+	metadata        client.Reader
+	clientset       kubernetes.Interface
+	timeout         time.Duration
+	adoptionPermits *client.ObjectKey
 }
 
 // handoffClient reads as the administrator and writes as the migrator, so the
