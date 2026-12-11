@@ -1,0 +1,185 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
+)
+
+type rolloutScaleDownRaft struct {
+	voterScaleDownRecorder
+	voters int
+	index  uint64
+}
+
+func (r *rolloutScaleDownRaft) ReadRaftConfiguration(
+	_ context.Context, _ logr.Logger, cluster *api.OpenBaoCluster,
+) (*bao.RaftConfigurationResponse, error) {
+	cfg := bao.RaftConfiguration{Index: 7}
+	for i := range r.voters {
+		cfg.Servers = append(cfg.Servers, bao.RaftServer{
+			NodeID: fmt.Sprintf("%s-%d", cluster.Name, i), Voter: true, Leader: i == 0,
+		})
+	}
+	return &bao.RaftConfigurationResponse{Config: cfg}, nil
+}
+
+func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
+	_ context.Context, _ logr.Logger, cluster *api.OpenBaoCluster,
+) (*bao.RaftAutopilotStateResponse, error) {
+	state := &bao.RaftAutopilotStateResponse{
+		Leader: cluster.Name + "-0", Servers: map[string]bao.RaftAutopilotServerState{},
+	}
+	for i := range r.voters {
+		id := fmt.Sprintf("%s-%d", cluster.Name, i)
+		state.Voters = append(state.Voters, id)
+		state.Servers[id] = bao.RaftAutopilotServerState{
+			ID: id, NodeStatus: "alive", Healthy: true, LastContact: "1ms", LastIndex: r.index, LastTerm: 3,
+		}
+	}
+	return state, nil
+}
+
+func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		partition int32
+		voters    int
+		want      int32
+	}{
+		{name: "before first replacement", partition: 3, voters: 3, want: 2},
+		{name: "after first replacement", partition: 2, voters: 3, want: 1},
+		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ns := newTestNamespace(t)
+			waitForOpenBaoClusterAdmissionPolicies(t, ns)
+			cluster := newMinimalClusterObj(ns, "voters")
+			cluster.Spec.Replicas = 3
+			require.NoError(t, k8sClient.Create(ctx, cluster))
+			createTLSSecret(t, ns, cluster.Name)
+			updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+				s.Initialized = true
+				s.CurrentVersion = cluster.Spec.Version
+			})
+			operator := newControllerClient(t)
+			raft := &rolloutScaleDownRaft{voters: tt.voters, index: 2000}
+			deps := app.InfraDependencies{
+				Kubernetes: app.InfraKubernetesRuntime{
+					Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
+				},
+				OIDC: app.InfraOIDCRuntime{
+					OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
+				},
+				ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
+			}
+			key := client.ObjectKeyFromObject(cluster)
+			reconcile := func() *appsv1.StatefulSet {
+				t.Helper()
+				require.NoError(t, k8sClient.Get(ctx, key, cluster))
+				_, err := app.NewInfraReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				sts := &appsv1.StatefulSet{}
+				require.NoError(t, k8sClient.Get(ctx, key, sts))
+				return sts
+			}
+			original := reconcile()
+			original.Status = appsv1.StatefulSetStatus{
+				ObservedGeneration: original.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
+				UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old",
+			}
+			require.NoError(t, k8sClient.Status().Update(ctx, original))
+			cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			published := reconcile()
+			simulateVoterRollout(t, operator, original, published, tt.partition)
+
+			cluster.Spec.Replicas = 1
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			// A repeated Autopilot response cannot authorize the next replacement.
+			for pass, want := range []int32{tt.partition, tt.partition, tt.want} {
+				if pass == 2 {
+					raft.index++
+				}
+				got := reconcile()
+				require.Empty(t, raft.steps)
+				require.Equal(t, published.Spec.Template, got.Spec.Template)
+				require.EqualValues(t, 3, *got.Spec.Replicas)
+				require.Equal(t, want, *got.Spec.UpdateStrategy.RollingUpdate.Partition)
+			}
+			if tt.voters != 3 {
+				return
+			}
+			// Envtest has no StatefulSet controller. Report completion and
+			// verify that the next pass prepares exactly one decrement.
+			settled := &appsv1.StatefulSet{}
+			require.NoError(t, k8sClient.Get(ctx, key, settled))
+			before := settled.DeepCopy()
+			*settled.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			require.NoError(t, operator.Patch(ctx, settled, client.MergeFrom(before)))
+			settled.Status = appsv1.StatefulSetStatus{
+				ObservedGeneration: settled.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
+				UpdatedReplicas: 3, CurrentRevision: "new", UpdateRevision: "new",
+			}
+			require.NoError(t, k8sClient.Status().Update(ctx, settled))
+			next := reconcile()
+			require.Equal(t, [][2]int32{{3, 2}}, raft.steps)
+			require.EqualValues(t, 2, *next.Spec.Replicas)
+		})
+	}
+}
+
+func simulateVoterRollout(t *testing.T, operator client.Client, old, sts *appsv1.StatefulSet, partition int32) {
+	t.Helper()
+	before := sts.DeepCopy()
+	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = partition
+	require.NoError(t, operator.Patch(ctx, sts, client.MergeFrom(before)))
+	sts.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: partition,
+		UpdatedReplicas: 3 - partition, CurrentRevision: "old", UpdateRevision: "new",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	owner := metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
+	for ordinal := int32(0); ordinal < 3; ordinal++ {
+		template, revision := old.Spec.Template.DeepCopy(), "old"
+		if ordinal >= partition {
+			template, revision = sts.Spec.Template.DeepCopy(), "new"
+		}
+		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
+		template.Labels[appsv1.StatefulSetRevisionLabel] = revision
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: sts.Namespace, Labels: template.Labels, Annotations: template.Annotations,
+				OwnerReferences: []metav1.OwnerReference{*owner},
+			},
+			Spec: template.Spec,
+		}
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: constants.VolumeData,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-" + name},
+			},
+		})
+		require.NoError(t, creator.Create(ctx, pod))
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now(),
+		}}
+		require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	}
+}

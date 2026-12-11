@@ -16,6 +16,24 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 )
 
+// Finish a published rollout or an interrupted decrement before preparing a
+// new removal. Neither path applies the pending template or replica count.
+func (r *infraReconciler) reconcileBeforeVoterScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+) (bool, error) {
+	if !voters.found || voters.sts.Spec.Replicas == nil || voters.spec.Replicas >= *voters.sts.Spec.Replicas {
+		return false, nil
+	}
+	manager := r.newWorkloadManager().
+		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
+		WithRecorder(r.deps.Events.Recorder)
+	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts)
+	if wait || err != nil {
+		return wait, err
+	}
+	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
+}
+
 // guardAuditFileStorageScaleDown checks both templates before either pool can remove a new peer.
 // The interrupted-decrement path does not apply templates and runs before this guard.
 func (r *infraReconciler) guardAuditFileStorageScaleDown(cluster *openbaov1alpha1.OpenBaoCluster, sets ...guardedStatefulSet) error {

@@ -255,6 +255,12 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 		}
 		return recon.Result{}, err
 	}
+	return m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
+}
+
+func (m *Manager) reconcilePublishedVoterRollout(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (recon.Result, error) {
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil

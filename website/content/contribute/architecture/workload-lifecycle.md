@@ -19,6 +19,8 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
+  - internal/service/workload/voter_scale_down.go
+  - test/integration/voter_scale_down_during_rollout_test.go
 ---
 
 The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
@@ -118,6 +120,17 @@ later Autopilot changes after initialization. It yields while an upgrade owns th
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
+
+### Scale down during a voter rollout
+
+If a scale-down request arrives during an ordinary rolling template change, the infrastructure step asks the workload
+service to continue the published rollout at the StatefulSet's current replica count. This also applies before the
+first Pod changes, when all voters can still be ready on the previous revision. The service checks membership and
+fresh Raft health before it lowers the partition. The controller then requeues without preparing a peer removal.
+
+Once the StatefulSet reports the same current and update revisions, the usual scale-down checks run before each
+decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps controls when the
+version rollout starts.
 
 ## Reconcile approved policies
 
