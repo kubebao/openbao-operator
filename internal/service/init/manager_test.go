@@ -37,7 +37,7 @@ func (*initRaftRuntimeStub) ConfigureAutopilot(
 	context.Context,
 	logr.Logger,
 	*openbaov1alpha1.OpenBaoCluster,
-	portopenbao.AutopilotConfigurer,
+	string,
 ) error {
 	return nil
 }

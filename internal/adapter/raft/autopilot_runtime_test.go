@@ -699,7 +699,7 @@ func TestAutopilotConfiguration_ErrorClassification(t *testing.T) {
 			var err error
 			wantText := "failed to configure Raft Autopilot: configuration rejected"
 			if initial {
-				err = mgr.ConfigureAutopilot(context.Background(), logr.Discard(), cluster, client)
+				err = mgr.ConfigureAutopilot(context.Background(), logr.Discard(), cluster, "root-token")
 			} else {
 				err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
 				wantText = "transient connection error: " + wantText
@@ -732,7 +732,7 @@ func TestAutopilotConfiguration_InvalidConfig(t *testing.T) {
 			mgr, cluster := newMaintenanceTestManager(client)
 			var err error
 			if initial {
-				err = mgr.ConfigureAutopilot(t.Context(), logr.Discard(), cluster, client)
+				err = mgr.ConfigureAutopilot(t.Context(), logr.Discard(), cluster, "root-token")
 			} else {
 				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
 			}

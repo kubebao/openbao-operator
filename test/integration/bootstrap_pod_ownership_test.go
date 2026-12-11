@@ -19,7 +19,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
 
@@ -95,7 +94,7 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 type bootstrapPodRaftRuntime struct{}
 
 func (bootstrapPodRaftRuntime) ConfigureAutopilot(
-	context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfigurer,
+	context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string,
 ) error {
 	return nil
 }

@@ -74,7 +74,9 @@ func (m *Manager) initializeCluster(
 		return err
 	}
 
-	if err := m.raftRuntime.ConfigureAutopilot(ctx, logger, cluster, client.WithToken(initResp.RootToken)); err != nil {
+	// Preserve Raft's existing Service route rather than sending the root token
+	// through the bootstrap hostname.
+	if err := m.raftRuntime.ConfigureAutopilot(ctx, logger, cluster, initResp.RootToken); err != nil {
 		logger.Error(err, "Failed to configure Raft Autopilot; dead server cleanup may not work automatically")
 	}
 

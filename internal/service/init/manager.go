@@ -13,7 +13,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 const (
@@ -46,7 +45,7 @@ type RaftRuntime interface {
 		ctx context.Context,
 		logger logr.Logger,
 		cluster *openbaov1alpha1.OpenBaoCluster,
-		client portopenbao.AutopilotConfigurer,
+		rootToken string,
 	) error
 }
 
