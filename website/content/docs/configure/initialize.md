@@ -34,9 +34,9 @@ secret engines, audit devices, or upstream workflow definitions. The operator ch
 voter StatefulSet controls the first voter Pod before recording initialization. This check does not
 establish which StatefulSet originally created the Pod.
 
-For a revisioned first voter, the operator uses the verified Pod's readiness or service registration labels
-to observe native self-init. The HTTPS fallback and legacy operator-driven initialization still use the
-unrevisioned voter DNS name.
+For a revisioned first voter, the operator records native self-init completion only when the verified Pod
+is Ready or its service registration labels report that it is initialized and unsealed. The HTTPS
+fallback and legacy operator-driven initialization are unavailable for a revisioned first voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
