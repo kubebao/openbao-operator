@@ -10547,10 +10547,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-fd2df5db1a9d
+          value: edge-0f2c68befa40
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:3b4ad2894d267488b674a9fcb0bcc2d863d6165235cd1aed4a55773070df8171
+        image: ghcr.io/kubebao/openbao-operator@sha256:7c1eddd76e1d6607bae9e7a8661fb2e418b321bcaf27a07c4db96a0f362fe978
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10673,8 +10673,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-fd2df5db1a9d
-        image: ghcr.io/kubebao/openbao-operator@sha256:3b4ad2894d267488b674a9fcb0bcc2d863d6165235cd1aed4a55773070df8171
+          value: edge-0f2c68befa40
+        image: ghcr.io/kubebao/openbao-operator@sha256:7c1eddd76e1d6607bae9e7a8661fb2e418b321bcaf27a07c4db96a0f362fe978
         livenessProbe:
           httpGet:
             path: /healthz
@@ -11650,6 +11650,86 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
+  name: openbao-operator-openbao-protect-bootstrap-voter
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      request.resource.resource == "statefulsets" ?
+
+        (object.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] !=
+          oldObject.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] ||
+          ("openbao.org/bootstrap-creation-id" in oldObject.metadata.?annotations.orValue({}) &&
+            dyn(object.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"] !=
+              dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?"openbao.org/bootstrap-creation-id"])) :
+        [oldObject, object].exists(p, p != null &&
+          "openbao.org/bootstrap-creation-id" in p.metadata.?annotations.orValue({}))
+    name: bootstrap-workload
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - pods
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods/status
+    - apiGroups:
+      - apps
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - statefulsets
+  validations:
+  - expression: |-
+      variables.pod ?
+
+        (request.operation == "CREATE" ?
+          (!(variables.marker in object.metadata.?annotations.orValue({})) ||
+            (variables.controller_manager && variables.new_controllers.exists(ref,
+              ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+              object.metadata.name.startsWith(ref.name + "-")))) :
+          oldObject.metadata.?annotations.orValue({})[?variables.marker] ==
+            object.metadata.?annotations.orValue({})[?variables.marker]) :
+        (oldObject.metadata.?annotations.orValue({})[?variables.marker] ==
+          object.metadata.?annotations.orValue({})[?variables.marker] &&
+          (!(variables.marker in oldObject.metadata.?annotations.orValue({})) ||
+            dyn(oldObject.spec).template.metadata.?annotations.orValue({})[?variables.marker] ==
+              dyn(object.spec).template.metadata.?annotations.orValue({})[?variables.marker]))
+    message: The bootstrap creation ID is set at creation and cannot be changed.
+  variables:
+  - expression: request.resource.resource == "pods"
+    name: pod
+  - expression: '"openbao.org/bootstrap-creation-id"'
+    name: marker
+  - expression: |-
+      request.userInfo.username in [
+
+        "system:kube-controller-manager",
+        "system:serviceaccount:kube-system:kube-controller-manager",
+        "system:controller:statefulset-controller",
+        "system:serviceaccount:kube-system:statefulset-controller"
+      ]
+    name: controller_manager
+  - expression: object.metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller)
+      && ref.controller)
+    name: new_controllers
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
   annotations:
     openbao.org/admission-policy-fingerprint: sha256:32757599498b99d53ca868f87cfe2b359ee7324b148cd3906a2f90379cc3c8e7
   name: openbao-operator-openbao-protect-restore-execution
@@ -11874,6 +11954,85 @@ spec:
   - expression: variables.migration_import && request.operation == 'UPDATE' && request.subResource
       == 'status' && (!has(oldObject.status) || size(dyn(oldObject.status)) == 0)
     name: migration_status_import
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-operator-openbao-restrict-bootstrap-voter-adoption
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchExpressions:
+      - key: openbao.org/cluster
+        operator: Exists
+      - key: openbao.org/workload-pool
+        operator: NotIn
+        values:
+        - read-replica
+      matchLabels:
+        app.kubernetes.io/managed-by: openbao-operator
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods
+  validations:
+  - expression: |-
+      !variables.voter || variables.new_controllers.filter(ref,
+
+        ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+        object.metadata.name == ref.name + "-0"
+      ).all(ref,
+
+        variables.old_voter &&
+        (variables.old_controllers.exists(old,
+          old.apiVersion == ref.apiVersion && old.kind == ref.kind && old.name == ref.name && old.uid == ref.uid) ||
+          (variables.old_controllers.size() == 0 && variables.controller_manager &&
+            object.spec == oldObject.spec && variables.new_labels == variables.old_labels &&
+            object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+            object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+            variables.bootstrap_adoption_permits[?object.metadata.uid].orValue("") ==
+              object.metadata.namespace + "/" + object.metadata.name + "/" + ref.name + "/" + ref.uid))
+      )
+    message: An existing bootstrap voter needs a migration permit to acquire a new
+      StatefulSet controller.
+  variables:
+  - expression: '{}'
+    name: bootstrap_adoption_permits
+  - expression: |-
+      request.userInfo.username in [
+
+        "system:kube-controller-manager",
+        "system:serviceaccount:kube-system:kube-controller-manager",
+        "system:controller:statefulset-controller",
+        "system:serviceaccount:kube-system:statefulset-controller"
+      ]
+    name: controller_manager
+  - expression: object.metadata.?labels.orValue({})
+    name: new_labels
+  - expression: oldObject.?metadata.?labels.orValue({})
+    name: old_labels
+  - expression: |-
+      object.metadata.name.endsWith("-0") && "app.kubernetes.io/managed-by" in variables.new_labels && variables.new_labels["app.kubernetes.io/managed-by"] == "openbao-operator" && "openbao.org/cluster" in variables.new_labels && variables.new_labels["openbao.org/cluster"] != "" && (!("openbao.org/workload-pool" in variables.new_labels) ||
+
+        variables.new_labels["openbao.org/workload-pool"] in ["", "voter"])
+    name: voter
+  - expression: |-
+      "app.kubernetes.io/managed-by" in variables.old_labels && variables.old_labels["app.kubernetes.io/managed-by"] == "openbao-operator" && "openbao.org/cluster" in variables.old_labels && variables.old_labels["openbao.org/cluster"] == variables.new_labels["openbao.org/cluster"] && (!("openbao.org/workload-pool" in variables.old_labels) ||
+
+        variables.old_labels["openbao.org/workload-pool"] in ["", "voter"])
+    name: old_voter
+  - expression: oldObject.?metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller)
+      && ref.controller)
+    name: old_controllers
+  - expression: object.metadata.?ownerReferences.orValue([]).filter(ref, has(ref.controller)
+      && ref.controller)
+    name: new_controllers
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -14404,9 +14563,27 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
+  name: openbao-operator-openbao-protect-bootstrap-voter-binding
+spec:
+  policyName: openbao-operator-openbao-protect-bootstrap-voter
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
   name: openbao-operator-openbao-protect-restore-execution-binding
 spec:
   policyName: openbao-operator-openbao-protect-restore-execution
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
+spec:
+  policyName: openbao-operator-openbao-restrict-bootstrap-voter-adoption
   validationActions:
   - Deny
 ---
