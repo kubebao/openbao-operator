@@ -36,6 +36,30 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 			want: lock,
 		},
 		{
+			name: "hold all live voters before the first scale-down step",
+			mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+				c.Status.CurrentVersion = previousVersion
+				s.Spec.Replicas = ptr.To(int32(5))
+			},
+			want: statefulSetStrategyDecision{action: lockStatefulSetPartition, strategy: rolling(5)},
+		},
+		{
+			name: "preserve the template lock during staged scale-down",
+			mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+				c.Status.CurrentVersion = previousVersion
+				s.Spec.Replicas = ptr.To(int32(5))
+				s.Spec.UpdateStrategy = rolling(5)
+			},
+		},
+		{
+			name: "include new voters during scale-up",
+			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+				c.Status.CurrentVersion = previousVersion
+				c.Spec.Replicas = 5
+			},
+			want: statefulSetStrategyDecision{action: lockStatefulSetPartition, strategy: rolling(5)},
+		},
+		{
 			name: "lock upgrade before restoring OnDelete strategy",
 			mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 				c.Status.CurrentVersion = previousVersion
