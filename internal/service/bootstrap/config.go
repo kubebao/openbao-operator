@@ -119,38 +119,6 @@ func generateUnsealKey() ([]byte, error) {
 	return raw, nil
 }
 
-// ensureConfigMap manages the config.hcl ConfigMap for the OpenBaoCluster using Server-Side Apply.
-func (m *Manager) ensureConfigMap(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string) error {
-	return m.ensureConfigMapWithName(ctx, cluster, resourceidentity.ConfigMapName(cluster), configContent)
-}
-
-func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, cmName string, configContent string) error {
-	if strings.TrimSpace(cmName) == "" {
-		return fmt.Errorf("config ConfigMap name is required")
-	}
-
-	configMap := &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "ConfigMap",
-			APIVersion: "v1",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cmName,
-			Namespace: cluster.Namespace,
-			Labels:    resourceidentity.Labels(cluster),
-		},
-		Data: map[string]string{
-			configFileName: configContent,
-		},
-	}
-
-	if err := m.applyResource(ctx, configMap, cluster); err != nil {
-		return fmt.Errorf("failed to ensure config ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
-	}
-
-	return nil
-}
-
 // ensureSelfInitConfigMap creates or updates a separate ConfigMap containing only
 // self-initialization stanzas. This ConfigMap is only mounted for pod-0, since
 // only the first pod needs to execute initialization requests.
@@ -159,7 +127,7 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 
 	if selfInitCompletedInStatus(cluster) {
 		logger.V(1).Info("Self-init already completed; reconciling inert self-init ConfigMap", "configmap", cmName)
-		return m.ensureConfigMapWithName(ctx, cluster, cmName, completedSelfInitConfig)
+		return m.applySelfInitConfigMap(ctx, cluster, completedSelfInitConfig)
 	}
 
 	// If self-init is not enabled, delete the ConfigMap if it exists
@@ -268,7 +236,11 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 		return nil
 	}
 
-	// Use SSA to create or update the ConfigMap
+	return m.applySelfInitConfigMap(ctx, cluster, initConfigContent)
+}
+
+func (m *Manager) applySelfInitConfigMap(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, initConfigContent string) error {
+	cmName := resourceidentity.ConfigInitMapName(cluster)
 	configMap := &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "ConfigMap",

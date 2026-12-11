@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // ErrStatefulSetPrerequisitesMissing indicates that required prerequisites (ConfigMap or TLS Secret)
@@ -175,6 +176,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
 	}
 
+	configName := configMapNameForSpec(cluster, spec)
 	// StatefulSet.spec.volumeClaimTemplates are effectively immutable once the StatefulSet exists.
 	// Keep them identical to the existing object; storage expansion is reconciled by patching the PVCs directly.
 	if existingFound {
@@ -190,13 +192,19 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		// Apply the workload-owned strategy change before the template. A failed
 		// partition lock must leave the existing template in place.
 		if err := m.prepareVoterTemplateRollout(ctx, cluster, spec, existingSTS, desired); err != nil {
+			if !errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+				return err
+			}
+			if restoreErr := m.restoreHeldVoterConfig(ctx, cluster, existingSTS, configName, configContent); restoreErr != nil {
+				return restoreErr
+			}
 			return err
 		}
 		if err := m.reconcileStatefulSetUpdateStrategy(ctx, logger, cluster, spec.Pool, existingSTS); err != nil {
 			return err
 		}
 	}
-	if err := m.ensureConfigMapWithName(ctx, cluster, configMapNameForSpec(cluster, spec), configContent); err != nil {
+	if err := m.ensureConfigMapWithName(ctx, cluster, configName, configContent); err != nil {
 		return fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, name, err)
 	}
 	if err := m.checkStatefulSetPrerequisites(ctx, cluster, spec); err != nil {

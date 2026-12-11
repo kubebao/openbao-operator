@@ -79,7 +79,8 @@ func (m *Manager) SetOIDCConfig(config *portauth.OIDCConfig) {
 	m.oidcJWTKeys = append([]string(nil), config.JWKSKeys...)
 }
 
-// PrepareWorkload ensures bootstrap-owned resources are aligned and returns rendered config.hcl content.
+// PrepareWorkload ensures bootstrap prerequisites and returns the rendered HCL.
+// The workload manager publishes it only after accepting the Pod template.
 func (m *Manager) PrepareWorkload(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	if usesStaticSeal(cluster) {
 		if err := m.ensureUnsealSecret(ctx, logger, cluster); err != nil {
@@ -91,12 +92,12 @@ func (m *Manager) PrepareWorkload(ctx context.Context, logger logr.Logger, clust
 		return "", err
 	}
 
-	configContent, err := configurationservice.Render(cluster, configurationservice.RenderOptions{})
+	configContent, err := m.RenderConfig(cluster, configurationservice.RenderOptions{})
 	if err != nil {
-		return "", fmt.Errorf("failed to render config.hcl for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+		return "", err
 	}
 
-	if err := m.reconcilePreStatefulSet(ctx, logger, cluster, configContent); err != nil {
+	if err := m.reconcilePreStatefulSet(ctx, logger, cluster); err != nil {
 		return "", err
 	}
 
@@ -111,10 +112,7 @@ func (m *Manager) RenderConfig(cluster *openbaov1alpha1.OpenBaoCluster, opts con
 	return configContent, nil
 }
 
-func (m *Manager) reconcilePreStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string) error {
-	if err := m.ensureConfigMap(ctx, logger, cluster, configContent); err != nil {
-		return err
-	}
+func (m *Manager) reconcilePreStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if err := m.ensureSelfInitConfigMap(ctx, logger, cluster); err != nil {
 		return err
 	}
