@@ -32,6 +32,13 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	}
 	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
 	if wait || err != nil {
+		// This hold precedes audit storage validation. Keep maintenance
+		// available for recreation without applying the pending template.
+		if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+			if syncErr := manager.ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+				err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
+			}
+		}
 		return wait, err
 	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil

@@ -130,6 +130,11 @@ checks the mounted ConfigMap against the published hash and verifies membership 
 missing, the service can recreate it only from a matching render. The controller requeues without preparing a peer
 removal.
 
+If the request also changes the version or image, the service checks the live voter Pods. At least one Pod must
+still run the current revision, and all voters must use the published OpenBao image. This prevents an ordinary
+rollout from releasing a frozen version change. While scale-down waits, the controller keeps maintenance
+annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+
 Once the StatefulSet reports the same current and update revisions, the usual scale-down checks run before each
 decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps controls when the
 version rollout starts.

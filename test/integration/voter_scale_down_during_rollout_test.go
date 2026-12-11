@@ -57,17 +57,26 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 }
 
 func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
+	const oldVersion, newVersion = "2.7.2", "2.7.3"
 	for _, tt := range []struct {
 		name        string
 		partition   int32
 		voters      int
 		loseConfig  bool
 		pendingEdit bool
+		version     string
+		image       string
+		maintenance bool
 		want        int32
 	}{
 		{name: "before first replacement", partition: 3, voters: 3, want: 2},
 		{name: "after first replacement", partition: 2, voters: 3, want: 1},
 		{name: "defer a later configuration", partition: 2, voters: 3, pendingEdit: true, want: 1},
+		{name: "defer a version upgrade", partition: 2, voters: 3, version: newVersion,
+			image: "openbao/openbao:" + newVersion, want: 1},
+		{name: "defer a new image", partition: 3, voters: 3,
+			image: "mirror.example.com/openbao/openbao:" + oldVersion, want: 2},
+		{name: "maintenance during an audit storage change", partition: 3, voters: 3, maintenance: true},
 		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
 		{name: "recover mounted configuration", partition: 2, voters: 3, loseConfig: true, want: 1},
 		{name: "unrecoverable configuration", partition: 2, voters: 3, loseConfig: true, pendingEdit: true, want: 2},
@@ -77,6 +86,8 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			waitForOpenBaoClusterAdmissionPolicies(t, ns)
 			cluster := newMinimalClusterObj(ns, "voters")
 			cluster.Spec.Replicas = 3
+			cluster.Spec.Version = oldVersion
+			cluster.Spec.Image = "openbao/openbao:" + oldVersion
 			require.NoError(t, k8sClient.Create(ctx, cluster))
 			createTLSSecret(t, ns, cluster.Name)
 			updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
@@ -125,6 +136,17 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				cluster.Spec.Configuration.LogLevel = "warn"
 			}
 			cluster.Spec.Replicas = 1
+			if tt.version != "" {
+				cluster.Spec.Version = tt.version
+			}
+			if tt.image != "" {
+				cluster.Spec.Image = tt.image
+			}
+			if tt.maintenance {
+				checkMaintenanceDuringVoterHold(t, cluster, published, reconcile)
+				require.Empty(t, raft.steps)
+				return
+			}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			// A repeated Autopilot response cannot authorize the next replacement.
 			for pass, want := range []int32{tt.partition, tt.partition, tt.want} {
@@ -163,7 +185,40 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			next := reconcile()
 			require.Equal(t, [][2]int32{{3, 2}}, raft.steps)
 			require.EqualValues(t, 2, *next.Spec.Replicas)
+			if tt.image != "" {
+				require.Equal(t, tt.image, next.Annotations[constants.AnnotationResolvedMainImage])
+			}
 		})
+	}
+}
+
+func checkMaintenanceDuringVoterHold(
+	t *testing.T, cluster *api.OpenBaoCluster, published *appsv1.StatefulSet, reconcile func() *appsv1.StatefulSet,
+) {
+	t.Helper()
+	cluster.Spec.AuditFileStorage = &api.AuditFileStorageConfig{
+		Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
+	}
+	for _, enabled := range []bool{true, false} {
+		cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: enabled}
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+		got := reconcile()
+		require.Equal(t, published.Spec, got.Spec)
+		check := func(annotations map[string]string) {
+			t.Helper()
+			if enabled {
+				require.Equal(t, "true", annotations[constants.AnnotationMaintenance])
+			} else {
+				require.NotContains(t, annotations, constants.AnnotationMaintenance)
+			}
+		}
+		check(got.Annotations)
+		for i := range *got.Spec.Replicas {
+			key := client.ObjectKey{Namespace: cluster.Namespace, Name: fmt.Sprintf("%s-%d", got.Name, i)}
+			pod := &corev1.Pod{}
+			require.NoError(t, k8sClient.Get(ctx, key, pod))
+			check(pod.Annotations)
+		}
 	}
 }
 
