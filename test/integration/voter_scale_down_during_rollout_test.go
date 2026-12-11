@@ -11,12 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -56,14 +58,19 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 
 func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		partition int32
-		voters    int
-		want      int32
+		name        string
+		partition   int32
+		voters      int
+		loseConfig  bool
+		pendingEdit bool
+		want        int32
 	}{
 		{name: "before first replacement", partition: 3, voters: 3, want: 2},
 		{name: "after first replacement", partition: 2, voters: 3, want: 1},
+		{name: "defer a later configuration", partition: 2, voters: 3, pendingEdit: true, want: 1},
 		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
+		{name: "recover mounted configuration", partition: 2, voters: 3, loseConfig: true, want: 1},
+		{name: "unrecoverable configuration", partition: 2, voters: 3, loseConfig: true, pendingEdit: true, want: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ns := newTestNamespace(t)
@@ -108,6 +115,15 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			published := reconcile()
 			simulateVoterRollout(t, operator, original, published, tt.partition)
 
+			configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}
+			config := &corev1.ConfigMap{}
+			require.NoError(t, k8sClient.Get(ctx, configKey, config))
+			if tt.loseConfig {
+				require.NoError(t, operator.Delete(ctx, config))
+			}
+			if tt.pendingEdit {
+				cluster.Spec.Configuration.LogLevel = "warn"
+			}
 			cluster.Spec.Replicas = 1
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			// A repeated Autopilot response cannot authorize the next replacement.
@@ -121,6 +137,14 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				require.EqualValues(t, 3, *got.Spec.Replicas)
 				require.Equal(t, want, *got.Spec.UpdateStrategy.RollingUpdate.Partition)
 			}
+			observed := &corev1.ConfigMap{}
+			err := k8sClient.Get(ctx, configKey, observed)
+			if tt.loseConfig && tt.pendingEdit {
+				require.True(t, apierrors.IsNotFound(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, config.Data, observed.Data)
 			if tt.voters != 3 {
 				return
 			}

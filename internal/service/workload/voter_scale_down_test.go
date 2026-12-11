@@ -35,7 +35,7 @@ func TestPlanVoterScaleDown(t *testing.T) {
 		{name: "unobserved write", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Generation++
 		}},
-		{name: "future generation", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+		{name: "future source", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationClusterGeneration] = "3"
 		}},
 		{name: "wrong owner", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {

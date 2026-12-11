@@ -17,7 +17,7 @@ import (
 )
 
 // Finish a published rollout or an interrupted decrement before preparing a
-// new removal. Neither path applies the pending template or replica count.
+// new removal. Neither path publishes a pending template.
 func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
 ) (bool, error) {
@@ -27,7 +27,10 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	manager := r.newWorkloadManager().
 		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
 		WithRecorder(r.deps.Events.Recorder)
-	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts)
+	render := func() (string, error) {
+		return configuration.Render(cluster, configuration.RenderOptions{})
+	}
+	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
 	if wait || err != nil {
 		return wait, err
 	}

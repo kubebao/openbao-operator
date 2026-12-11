@@ -125,8 +125,10 @@ StatefulSets are applied.
 
 If a scale-down request arrives during an ordinary rolling template change, the infrastructure step asks the workload
 service to continue the published rollout at the StatefulSet's current replica count. This also applies before the
-first Pod changes, when all voters can still be ready on the previous revision. The service checks membership and
-fresh Raft health before it lowers the partition. The controller then requeues without preparing a peer removal.
+first Pod changes, when all voters can still be ready on the previous revision. Before releasing a voter, the service
+checks the mounted ConfigMap against the published hash and verifies membership and fresh Raft health. If the map is
+missing, the service can recreate it only from a matching render. The controller requeues without preparing a peer
+removal.
 
 Once the StatefulSet reports the same current and update revisions, the usual scale-down checks run before each
 decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps controls when the

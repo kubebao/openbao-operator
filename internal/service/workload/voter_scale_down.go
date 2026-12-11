@@ -7,6 +7,9 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -27,12 +30,18 @@ const (
 // a peer removal. The rollout guard requires all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
+	render func() (string, error),
 ) (deferred bool, err error) {
 	switch planVoterScaleDown(cluster, spec, sts) {
 	case checkScaleDownSafety:
 		return false, nil
 	case continueVoterRollout:
-		_, err := m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
+		available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
+		if err != nil || !available {
+			logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
+			return true, err
+		}
+		_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
 		return true, err
 	default:
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
@@ -40,7 +49,39 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	}
 }
 
-func planVoterScaleDown(cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet) voterScaleDownAction {
+// This path runs before normal configuration publication. Observe the mounted
+// bytes before releasing a voter. Recheck a recreated map on the next pass.
+func (m *Manager) publishedVoterConfigAvailable(
+	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
+) (bool, error) {
+	volume, ok := statefulSetVolume(sts, configVolumeName)
+	if !ok || volume.ConfigMap == nil || volume.ConfigMap.Name != name {
+		return false, nil
+	}
+	config := &corev1.ConfigMap{}
+	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
+	if apierrors.IsNotFound(err) {
+		content, err := render()
+		if err != nil {
+			return false, err
+		}
+		return false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := resourceownership.RequireManagedControllerOwnerProof("observe voter configuration", config, cluster,
+		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return false, err
+	}
+	content, ok := config.Data[configFileName]
+	hash := sts.Spec.Template.Annotations[configHashAnnotation]
+	return ok && config.DeletionTimestamp == nil && computeConfigHash(content) == hash, nil
+}
+
+func planVoterScaleDown(
+	cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
+) voterScaleDownAction {
 	if !cluster.Status.Initialized || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
 		return checkScaleDownSafety
 	}
@@ -70,7 +111,8 @@ func ordinaryVoterPublication(cluster *api.OpenBaoCluster, spec StatefulSetSpec,
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if marker == "" || strings.HasPrefix(marker, deferredVoterTemplate) ||
 		sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType ||
-		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
+		sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
 		return false
 	}
 	generation, err := strconv.ParseInt(sts.Annotations[constants.AnnotationClusterGeneration], 10, 64)
