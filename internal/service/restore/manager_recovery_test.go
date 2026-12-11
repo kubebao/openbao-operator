@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -235,15 +236,20 @@ type restoreRecoveryFixture struct {
 
 func newRestoreRecoveryFixture(t *testing.T) *restoreRecoveryFixture {
 	t.Helper()
+	r := newRunningRestoreForObservation()
+	r.Spec.JWTAuthRole = "restore"
+	return newPreparedRestoreFixture(t, r)
+}
+
+func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) *restoreRecoveryFixture {
+	t.Helper()
 	f := &restoreRecoveryFixture{scheme: runtime.NewScheme()}
 	require.NoError(t, openbaov1alpha1.AddToScheme(f.scheme))
 	require.NoError(t, batchv1.AddToScheme(f.scheme))
 	require.NoError(t, appsv1.AddToScheme(f.scheme))
 	require.NoError(t, corev1.AddToScheme(f.scheme))
-	r := newRunningRestoreForObservation()
 	r.Finalizers = []string{openbaov1alpha1.OpenBaoRestoreFinalizer}
 	r.Spec.Image = "example.com/restore:0.5.0"
-	r.Spec.JWTAuthRole = "restore"
 	r.Spec.Source = openbaov1alpha1.RestoreSource{
 		Key:    "snapshots/restore.snap",
 		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
@@ -405,6 +411,45 @@ func TestFailedExecutionClosesClaimsBeforeReleasingHold(t *testing.T) {
 				require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 				require.Nil(t, f.cluster(t).Status.OperationLock)
 			}
+		})
+	}
+}
+
+func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		purpose string
+	}{
+		{name: "restore credential", purpose: constants.LabelValueCredentialPurposeRestoreToken},
+		{name: "missing restore purpose"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRunningRestoreForObservation()
+			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+			f := newPreparedRestoreFixture(t, r)
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: r.Spec.TokenSecretRef.Name, Namespace: r.Namespace,
+				Labels: map[string]string{constants.LabelOpenBaoCluster: r.Spec.Cluster},
+			}}
+			if tt.purpose != "" {
+				secret.Labels[constants.LabelOpenBaoCredentialPurpose] = tt.purpose
+			}
+			require.NoError(t, f.base.Create(t.Context(), secret))
+
+			require.NoError(t, f.step(t))
+			if tt.purpose != "" {
+				f.requireCreatedIdentity(t)
+				return
+			}
+			stored := f.restore(t)
+			condition := meta.FindStatusCondition(stored.Status.Conditions, RestoreConfigurationConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, constants.ReasonTokenSecretInvalid, condition.Reason)
+			require.Equal(t, openbaov1alpha1.RestorePhaseFailed, stored.Status.Phase)
+			require.Nil(t, stored.Status.Execution.CommittedAt)
+			require.Zero(t, f.jobCreates)
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Nil(t, f.cluster(t).Status.OperationLock)
 		})
 	}
 }

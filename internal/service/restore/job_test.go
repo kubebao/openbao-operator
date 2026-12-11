@@ -741,6 +741,7 @@ func TestBuildRestoreJob_LoadsStaticToken(t *testing.T) {
 		}
 	}
 	t.Setenv(constants.EnvBackupTokenPath, "")
+	t.Setenv(constants.EnvTLSCAPath, "")
 	for _, env := range container.Env {
 		value := env.Value
 		if env.Name == constants.EnvBackupTokenPath {

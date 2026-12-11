@@ -163,7 +163,7 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 // validateExecutionReadiness validates restore auth, storage, and hardened-profile
 // egress prerequisites the operator can verify before creating a restore Job.
 func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
-	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.client, restore, cluster)
+	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 	}
