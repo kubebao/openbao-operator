@@ -50,7 +50,7 @@ func validateAuditFileStorageSelfInitConfiguration(cluster *openbaov1alpha1.Open
 	}
 
 	for index, req := range cluster.Spec.SelfInit.Requests {
-		if !strings.HasPrefix(strings.TrimSpace(req.Path), "sys/audit/") ||
+		if !strings.HasPrefix(normalizeSelfInitRequestPath(req.Path), selfInitAuditPathPrefix) ||
 			req.AuditDevice == nil ||
 			strings.TrimSpace(req.AuditDevice.Type) != auditTypeFile {
 			continue

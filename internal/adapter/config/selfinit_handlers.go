@@ -8,6 +8,14 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+const selfInitAuditPathPrefix = "sys/audit/"
+
+// normalizeSelfInitRequestPath matches the optional leading slash accepted by
+// the OpenBao profile engine. Do not clean or decode the rest of the API path.
+func normalizeSelfInitRequestPath(path string) string {
+	return strings.TrimPrefix(path, "/")
+}
+
 type selfInitRequestDataHandler func(req openbaov1alpha1.SelfInitRequest) (cty.Value, error)
 
 type selfInitRequestDataHandlerRegistration struct {
@@ -17,7 +25,7 @@ type selfInitRequestDataHandlerRegistration struct {
 
 var selfInitRequestDataHandlers = []selfInitRequestDataHandlerRegistration{
 	{
-		Prefix:  "sys/audit/",
+		Prefix:  selfInitAuditPathPrefix,
 		Handler: selfInitAuditDeviceDataHandler,
 	},
 	{

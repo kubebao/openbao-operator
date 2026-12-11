@@ -232,6 +232,11 @@ func renderSelfInitStanzas(body *hclwrite.Body, requests []openbaov1alpha1.SelfI
 			continue
 		}
 
+		req.Path = normalizeSelfInitRequestPath(req.Path)
+		if strings.TrimSpace(req.Path) == "" || strings.HasPrefix(req.Path, "/") {
+			return fmt.Errorf("self-init request %q requires a non-empty API path with at most one leading slash", req.Name)
+		}
+
 		initLabel := req.Name
 		requestLabel := fmt.Sprintf("%s-request", req.Name)
 

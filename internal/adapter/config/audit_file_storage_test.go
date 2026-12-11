@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -93,34 +94,61 @@ func TestRenderHCLWithAuditFileStorageRejectsForbiddenMountPath(t *testing.T) {
 	}
 }
 
-func TestRenderSelfInitHCLWithAuditFileStorageRejectsPathOutsideMount(t *testing.T) {
-	cluster := newMinimalCluster("audit-storage", "default")
-	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
-		Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC,
-		Size: "5Gi",
-	}
-	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
-		Enabled: true,
-		Requests: []openbaov1alpha1.SelfInitRequest{{
-			Name:      "enable-file-audit",
-			Operation: openbaov1alpha1.SelfInitOperationUpdate,
-			Path:      "sys/audit/file",
-			AuditDevice: &openbaov1alpha1.SelfInitAuditDevice{
-				Type: auditTypeFile,
-				FileOptions: &openbaov1alpha1.FileAuditOptions{
-					FilePath: "/tmp/audit.jsonl",
-				},
-			},
-		}},
+func TestRenderSelfInitHCLWithAuditFileStorageValidatesRequestPath(t *testing.T) {
+	const auditPath = "sys/audit/file"
+	const allowedFilePath = "/openbao/audit/audit.jsonl"
+	const otherFilePath = "/tmp/audit.jsonl"
+	const containmentError = `must be under auditFileStorage.mountPath "/openbao/audit"`
+	tests := []struct {
+		name     string
+		path     string
+		filePath string
+		wantErr  string
+	}{
+		{name: "canonical", path: auditPath, filePath: allowedFilePath},
+		{name: "optional leading slash", path: "/" + auditPath, filePath: allowedFilePath},
+		{name: "canonical outside mount", path: auditPath, filePath: otherFilePath, wantErr: containmentError},
+		{name: "leading slash outside mount", path: "/" + auditPath, filePath: otherFilePath, wantErr: containmentError},
+		{
+			name: "invalid repeated leading slash", path: "//" + auditPath, filePath: allowedFilePath,
+			wantErr: "requires a non-empty API path with at most one leading slash",
+		},
 	}
 
-	_, err := RenderSelfInitHCL(cluster, nil)
-	if err == nil {
-		t.Fatal("RenderSelfInitHCL() expected error, got nil")
-	}
-	wantText := `self-init request 0 "enable-file-audit": file audit path "/tmp/audit.jsonl" must be under auditFileStorage.mountPath "/openbao/audit"`
-	if !strings.Contains(err.Error(), wantText) {
-		t.Fatalf("RenderSelfInitHCL() error = %q, want containing %q", err.Error(), wantText)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newMinimalCluster("audit-storage", "default")
+			cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+				Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC,
+				Size: "5Gi",
+			}
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+				Enabled: true,
+				Requests: []openbaov1alpha1.SelfInitRequest{{
+					Name:      "enable-file-audit",
+					Operation: openbaov1alpha1.SelfInitOperationUpdate,
+					Path:      tt.path,
+					AuditDevice: &openbaov1alpha1.SelfInitAuditDevice{
+						Type: auditTypeFile,
+						FileOptions: &openbaov1alpha1.FileAuditOptions{
+							FilePath: tt.filePath,
+						},
+					},
+				}},
+			}
+
+			rendered, err := RenderSelfInitHCL(cluster, nil)
+			require.Equal(t, tt.path, cluster.Spec.SelfInit.Requests[0].Path, "rendering must not mutate the spec")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "enable-file-audit")
+				require.Empty(t, rendered)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, string(rendered), `path      = "`+auditPath+`"`)
+			require.Contains(t, string(rendered), `file_path = "`+allowedFilePath+`"`)
+		})
 	}
 }
 

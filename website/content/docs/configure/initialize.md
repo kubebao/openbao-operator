@@ -96,8 +96,8 @@ private keys, or unseal material in `data` or other request fields.
 
 ## Use the structured request fields
 
-Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests; request names
-must be unique and paths can contain at most 256 characters.
+Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests and keep each path
+to 256 characters or fewer. The operator removes one optional leading slash before validating and rendering the path.
 
 | Field | Use it for |
 | --- | --- |
