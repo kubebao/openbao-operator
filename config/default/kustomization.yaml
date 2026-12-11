@@ -699,32 +699,6 @@ replacements:
         fieldPaths:
           - spec.policyName
   - source:
-      version: v1
-      kind: ConfigMap
-      name: openbao-operator-openbao-bootstrap-voter-adoptions
-      fieldPath: metadata.name
-    targets:
-      - select:
-          group: admissionregistration.k8s.io
-          version: v1
-          kind: ValidatingAdmissionPolicyBinding
-          name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
-        fieldPaths:
-          - spec.paramRef.name
-  - source:
-      version: v1
-      kind: ConfigMap
-      name: openbao-operator-openbao-bootstrap-voter-adoptions
-      fieldPath: metadata.namespace
-    targets:
-      - select:
-          group: admissionregistration.k8s.io
-          version: v1
-          kind: ValidatingAdmissionPolicyBinding
-          name: openbao-operator-openbao-restrict-bootstrap-voter-adoption-binding
-        fieldPaths:
-          - spec.paramRef.namespace
-  - source:
       group: admissionregistration.k8s.io
       version: v1
       kind: ValidatingAdmissionPolicy

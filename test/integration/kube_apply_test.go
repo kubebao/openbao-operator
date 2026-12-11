@@ -13,17 +13,12 @@ import (
 	"sync"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 const integrationFieldOwner = "openbao-operator-integration-tests"
@@ -37,17 +32,10 @@ func ensureDefaultAdmissionPoliciesApplied(t *testing.T) {
 	t.Helper()
 
 	onceDefaultPolicies.Do(func() {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openbao-operator-system"}}
-		if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-			t.Fatalf("create operator namespace: %v", err)
-		}
 		yamlBytes := kustomizeBuild(t, filepath.Join("..", "..", "config", "default"))
 
 		objs := parseYAMLToUnstructured(t, yamlBytes, func(u *unstructured.Unstructured) bool {
 			gvk := u.GroupVersionKind()
-			if gvk.Group == "" && gvk.Kind == "ConfigMap" {
-				return u.GetName() == "openbao-operator-"+constants.BootstrapVoterAdoptionsName
-			}
 			if gvk.Group != testAdmissionRegistrationGroup {
 				return false
 			}

@@ -183,7 +183,6 @@ var policyFileMapping = map[string]string{
 	"openbao-protect-bootstrap-voter-binding.yaml":                  "protect-bootstrap-voter.yaml", // merged
 	"openbao-restrict-bootstrap-voter-adoption.yaml":                "restrict-bootstrap-voter-adoption.yaml",
 	"openbao-restrict-bootstrap-voter-adoption-binding.yaml":        "restrict-bootstrap-voter-adoption.yaml", // merged
-	"openbao-bootstrap-voter-adoptions.yaml":                        "restrict-bootstrap-voter-adoption.yaml", // merged
 	"openbao-lock-managed-statefulset-scale.yaml":                   "lock-managed-statefulset-scale.yaml",
 	"openbao-lock-managed-statefulset-scale-binding.yaml":           "lock-managed-statefulset-scale.yaml", // merged
 	"openbao-enforce-managed-image-digests.yaml":                    "enforce-managed-image-digests.yaml",

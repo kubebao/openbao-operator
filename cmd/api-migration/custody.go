@@ -383,7 +383,7 @@ func finishStatefulSets(ctx context.Context, k *Kube, state *State, cluster Clus
 		current := &appsv1.StatefulSet{}
 		err = k.client.Get(ctx, client.ObjectKeyFromObject(saved), current)
 		if err == nil && current.DeletionTimestamp.IsZero() {
-			if k.adoptionPermits != nil && recordedStatefulSetRecreation(path, current) {
+			if k.adoptionPolicy != nil && recordedStatefulSetRecreation(path, current) {
 				record, err := k.bootstrapAdoptionPermit(path, current)
 				if err != nil {
 					return finished, err

@@ -122,7 +122,8 @@ see the [availability probe](#run-the-scenarios).
   an operator refuses a policy that still contains it.
 - If the destination includes the bootstrap Pod admission policy, the migrator records the ordinal-zero voter Pod UID
   before orphaning the StatefulSet. It permits only the StatefulSet controller to reattach that Pod to the specific
-  recreated StatefulSet UID. It revokes the permit before starting either operator, including during rollback.
+  recreated StatefulSet UID. The migrator writes the permit to a named variable in the dedicated admission policy.
+  It clears that variable before starting either operator, including during rollback.
   The permit does not establish that Kubernetes originally created the Pod from a trusted template.
   If an active StatefulSet's first voter is missing or terminating, wait for the StatefulSet controller to replace it
   and rerun the command. The migrator does not orphan that StatefulSet without a live Pod UID.

@@ -22,10 +22,13 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
-const bootstrapAdoptionPolicy = "openbao-restrict-bootstrap-voter-adoption"
+const (
+	bootstrapAdoptionPolicy   = "openbao-restrict-bootstrap-voter-adoption"
+	bootstrapAdoptionVariable = "bootstrap_adoption_permits"
+)
 
-// bootstrapAdoptionKey locates the release's permit data without editing any
-// chart-managed policy or accepting parameters from a tenant namespace.
+// bootstrapAdoptionKey locates the release's dedicated adoption policy. The
+// migrator does not edit the policy's validations or its binding.
 func (p *Procedure) bootstrapAdoptionKey(ctx context.Context) (*client.ObjectKey, error) {
 	lock, err := p.installedPolicy(ctx, lockPolicySuffix)
 	if err != nil {
@@ -44,12 +47,10 @@ func (p *Procedure) bootstrapAdoptionKey(ctx context.Context) (*client.ObjectKey
 	if err := p.kube.client.Get(ctx, client.ObjectKey{Name: policyName + "-binding"}, &binding); err != nil {
 		return nil, err
 	}
-	key := client.ObjectKey{Namespace: p.plan.Config.OperatorNamespace, Name: prefix + constants.BootstrapVoterAdoptionsName}
-	ref := binding.Spec.ParamRef
-	if binding.Spec.PolicyName != policyName || ref == nil || ref.Name != key.Name || ref.Namespace != key.Namespace {
-		return nil, fmt.Errorf("bootstrap adoption policy must bind to %s", key)
+	if binding.Spec.PolicyName != policyName || binding.Spec.ParamRef != nil {
+		return nil, fmt.Errorf("bootstrap adoption binding does not match policy %s", policyName)
 	}
-	return &key, nil
+	return &client.ObjectKey{Name: policyName}, nil
 }
 
 func (p *Procedure) withBootstrapAdoptions(ctx context.Context, run func() (string, error)) (string, error) {
@@ -61,23 +62,15 @@ func (p *Procedure) withBootstrapAdoptions(ctx context.Context, run func() (stri
 		if err := p.operatorsStopped(ctx); err != nil {
 			return "", fmt.Errorf("bootstrap adoption permits require every operator to be stopped: %w", err)
 		}
-		var permits corev1.ConfigMap
-		if err := p.kube.client.Get(ctx, *key, &permits); err != nil {
-			return "", fmt.Errorf("read bootstrap adoption permits before moving StatefulSets: %w", err)
-		}
-		if permits.Immutable != nil && *permits.Immutable {
-			return "", fmt.Errorf("bootstrap adoption permit store %s must be mutable before moving StatefulSets", key)
-		}
-		if permits.Data == nil {
-			permits.Data = map[string]string{}
-		}
-		permits.Data["bootstrap-adoption-preflight"] = "dry-run"
-		if err := p.kube.client.Update(ctx, &permits, client.DryRunAll); err != nil {
+		if err := p.kube.patchBootstrapAdoption(ctx, *key, true, func(permits map[string]string) (bool, error) {
+			permits["bootstrap-adoption-preflight"] = "dry-run"
+			return true, nil
+		}); err != nil {
 			return "", fmt.Errorf("check bootstrap adoption permit write access before moving StatefulSets: %w", err)
 		}
 	}
-	p.kube.adoptionPermits = key
-	defer func() { p.kube.adoptionPermits = nil }()
+	p.kube.adoptionPolicy = key
+	defer func() { p.kube.adoptionPolicy = nil }()
 	return run()
 }
 
@@ -86,14 +79,62 @@ func (p *Procedure) requireNoBootstrapAdoptions(ctx context.Context) error {
 	if err != nil || key == nil {
 		return err
 	}
-	var permits corev1.ConfigMap
-	if err := p.kube.client.Get(ctx, *key, &permits); err != nil {
+	var policy admissionv1.ValidatingAdmissionPolicy
+	if err := p.kube.client.Get(ctx, *key, &policy); err != nil {
 		return err
 	}
-	if len(permits.Data) != 0 {
+	_, permits, err := readBootstrapAdoptionData(&policy)
+	if err != nil {
+		return err
+	}
+	if len(permits) != 0 {
 		return fmt.Errorf("bootstrap adoption permits in %s have not been revoked", key)
 	}
 	return nil
+}
+
+func readBootstrapAdoptionData(policy *admissionv1.ValidatingAdmissionPolicy) (int, map[string]string, error) {
+	for i, variable := range policy.Spec.Variables {
+		if variable.Name != bootstrapAdoptionVariable {
+			continue
+		}
+		permits := map[string]string{}
+		if err := json.Unmarshal([]byte(variable.Expression), &permits); err != nil || permits == nil {
+			return 0, nil, fmt.Errorf("bootstrap adoption policy %s must have a permit map", policy.Name)
+		}
+		return i, permits, nil
+	}
+	return 0, nil, fmt.Errorf("bootstrap adoption policy %s has no permit variable", policy.Name)
+}
+
+func (k *Kube) patchBootstrapAdoption(
+	ctx context.Context, key client.ObjectKey, dryRun bool, edit func(map[string]string) (bool, error),
+) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var policy admissionv1.ValidatingAdmissionPolicy
+		if err := k.client.Get(ctx, key, &policy); err != nil {
+			return err
+		}
+		index, permits, err := readBootstrapAdoptionData(&policy)
+		if err != nil {
+			return err
+		}
+		changed, err := edit(permits)
+		if err != nil || !changed {
+			return err
+		}
+		expression, err := json.Marshal(permits)
+		if err != nil {
+			return err
+		}
+		before := policy.DeepCopy()
+		policy.Spec.Variables[index].Expression = string(expression)
+		options := []client.PatchOption{client.FieldOwner(toolFieldManager)}
+		if dryRun {
+			options = append(options, client.DryRunAll)
+		}
+		return k.client.Patch(ctx, &policy, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), options...)
+	})
 }
 
 type bootstrapAdoptionRecord struct {
@@ -103,7 +144,7 @@ type bootstrapAdoptionRecord struct {
 }
 
 func (k *Kube) recordBootstrapAdoption(ctx context.Context, path string, set *appsv1.StatefulSet) error {
-	if k.adoptionPermits == nil {
+	if k.adoptionPolicy == nil {
 		return nil
 	}
 	record := bootstrapAdoptionRecord{StatefulSetUID: set.UID}
@@ -136,34 +177,27 @@ func (k *Kube) recordBootstrapAdoption(ctx context.Context, path string, set *ap
 }
 
 func (k *Kube) setBootstrapAdoption(ctx context.Context, podUID types.UID, value string, grant bool) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var permits corev1.ConfigMap
-		if err := k.client.Get(ctx, *k.adoptionPermits, &permits); err != nil {
-			return err
-		}
+	return k.patchBootstrapAdoption(ctx, *k.adoptionPolicy, false, func(permits map[string]string) (bool, error) {
 		key := string(podUID)
-		existing, found := permits.Data[key]
+		existing, found := permits[key]
 		if found && existing != value {
-			return fmt.Errorf("bootstrap Pod UID %s has a permit for a different StatefulSet", podUID)
+			return false, fmt.Errorf("bootstrap Pod UID %s has a permit for a different StatefulSet", podUID)
 		}
 		if found == grant {
-			return nil
+			return false, nil
 		}
 		if grant {
-			if permits.Data == nil {
-				permits.Data = map[string]string{}
-			}
-			permits.Data[key] = value
+			permits[key] = value
 		} else {
-			delete(permits.Data, key)
+			delete(permits, key)
 		}
-		return k.client.Update(ctx, &permits)
+		return true, nil
 	})
 }
 
 func (k *Kube) bootstrapAdoptionPermit(path string, desired *appsv1.StatefulSet) (bootstrapAdoptionRecord, error) {
 	var record bootstrapAdoptionRecord
-	if k.adoptionPermits == nil || !recordedStatefulSetRecreation(path, desired) {
+	if k.adoptionPolicy == nil || !recordedStatefulSetRecreation(path, desired) {
 		return record, nil
 	}
 	data, err := os.ReadFile(path + ".adoption")

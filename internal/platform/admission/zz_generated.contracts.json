@@ -1947,10 +1947,6 @@
   },
   "openbao-restrict-bootstrap-voter-adoption": {
     "policy": {
-      "paramKind": {
-        "apiVersion": "v1",
-        "kind": "ConfigMap"
-      },
       "matchConstraints": {
         "objectSelector": {
           "matchLabels": {
@@ -1989,12 +1985,16 @@
       },
       "validations": [
         {
-          "expression": "!variables.voter || variables.new_controllers.filter(ref,\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n  object.metadata.name == ref.name + \"-0\"\n).all(ref,\n  variables.old_voter \u0026\u0026\n  (variables.old_controllers.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026 old.name == ref.name \u0026\u0026 old.uid == ref.uid) ||\n    (variables.old_controllers.size() == 0 \u0026\u0026 variables.controller_manager \u0026\u0026\n      object.spec == oldObject.spec \u0026\u0026 variables.new_labels == variables.old_labels \u0026\u0026\n      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) \u0026\u0026\n      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) \u0026\u0026\n      params.?data.orValue({})[?object.metadata.uid].orValue(\"\") ==\n        object.metadata.namespace + \"/\" + object.metadata.name + \"/\" + ref.name + \"/\" + ref.uid))\n)",
+          "expression": "!variables.voter || variables.new_controllers.filter(ref,\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n  object.metadata.name == ref.name + \"-0\"\n).all(ref,\n  variables.old_voter \u0026\u0026\n  (variables.old_controllers.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026 old.name == ref.name \u0026\u0026 old.uid == ref.uid) ||\n    (variables.old_controllers.size() == 0 \u0026\u0026 variables.controller_manager \u0026\u0026\n      object.spec == oldObject.spec \u0026\u0026 variables.new_labels == variables.old_labels \u0026\u0026\n      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) \u0026\u0026\n      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) \u0026\u0026\n      variables.bootstrap_adoption_permits[?object.metadata.uid].orValue(\"\") ==\n        object.metadata.namespace + \"/\" + object.metadata.name + \"/\" + ref.name + \"/\" + ref.uid))\n)",
           "message": "An existing bootstrap voter needs a migration permit to acquire a new StatefulSet controller."
         }
       ],
       "failurePolicy": "Fail",
       "variables": [
+        {
+          "name": "bootstrap_adoption_permits",
+          "expression": "{}"
+        },
         {
           "name": "controller_manager",
           "expression": "request.userInfo.username in [\n  \"system:kube-controller-manager\",\n  \"system:serviceaccount:kube-system:kube-controller-manager\",\n  \"system:controller:statefulset-controller\",\n  \"system:serviceaccount:kube-system:statefulset-controller\"\n]"
@@ -2027,21 +2027,12 @@
     },
     "binding": {
       "policyName": "openbao-restrict-bootstrap-voter-adoption",
-      "paramRef": {
-        "name": "openbao-bootstrap-voter-adoptions",
-        "namespace": "openbao-operator-system",
-        "parameterNotFoundAction": "Deny"
-      },
       "validationActions": [
         "Deny"
       ]
     },
     "kustomize": {
       "policy": {
-        "paramKind": {
-          "apiVersion": "v1",
-          "kind": "ConfigMap"
-        },
         "matchConstraints": {
           "objectSelector": {
             "matchLabels": {
@@ -2080,12 +2071,16 @@
         },
         "validations": [
           {
-            "expression": "!variables.voter || variables.new_controllers.filter(ref,\n\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n  object.metadata.name == ref.name + \"-0\"\n).all(ref,\n\n  variables.old_voter \u0026\u0026\n  (variables.old_controllers.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026 old.name == ref.name \u0026\u0026 old.uid == ref.uid) ||\n    (variables.old_controllers.size() == 0 \u0026\u0026 variables.controller_manager \u0026\u0026\n      object.spec == oldObject.spec \u0026\u0026 variables.new_labels == variables.old_labels \u0026\u0026\n      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) \u0026\u0026\n      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) \u0026\u0026\n      params.?data.orValue({})[?object.metadata.uid].orValue(\"\") ==\n        object.metadata.namespace + \"/\" + object.metadata.name + \"/\" + ref.name + \"/\" + ref.uid))\n)",
+            "expression": "!variables.voter || variables.new_controllers.filter(ref,\n\n  ref.apiVersion == \"apps/v1\" \u0026\u0026 ref.kind == \"StatefulSet\" \u0026\u0026 ref.uid != \"\" \u0026\u0026\n  object.metadata.name == ref.name + \"-0\"\n).all(ref,\n\n  variables.old_voter \u0026\u0026\n  (variables.old_controllers.exists(old,\n    old.apiVersion == ref.apiVersion \u0026\u0026 old.kind == ref.kind \u0026\u0026 old.name == ref.name \u0026\u0026 old.uid == ref.uid) ||\n    (variables.old_controllers.size() == 0 \u0026\u0026 variables.controller_manager \u0026\u0026\n      object.spec == oldObject.spec \u0026\u0026 variables.new_labels == variables.old_labels \u0026\u0026\n      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) \u0026\u0026\n      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) \u0026\u0026\n      variables.bootstrap_adoption_permits[?object.metadata.uid].orValue(\"\") ==\n        object.metadata.namespace + \"/\" + object.metadata.name + \"/\" + ref.name + \"/\" + ref.uid))\n)",
             "message": "An existing bootstrap voter needs a migration permit to acquire a new StatefulSet controller."
           }
         ],
         "failurePolicy": "Fail",
         "variables": [
+          {
+            "name": "bootstrap_adoption_permits",
+            "expression": "{}"
+          },
           {
             "name": "controller_manager",
             "expression": "request.userInfo.username in [\n\n  \"system:kube-controller-manager\",\n  \"system:serviceaccount:kube-system:kube-controller-manager\",\n  \"system:controller:statefulset-controller\",\n  \"system:serviceaccount:kube-system:statefulset-controller\"\n]"
@@ -2118,11 +2113,6 @@
       },
       "binding": {
         "policyName": "openbao-restrict-bootstrap-voter-adoption",
-        "paramRef": {
-          "name": "openbao-operator-openbao-bootstrap-voter-adoptions",
-          "namespace": "openbao-operator-system",
-          "parameterNotFoundAction": "Deny"
-        },
         "validationActions": [
           "Deny"
         ]

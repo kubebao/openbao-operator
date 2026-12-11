@@ -4,9 +4,5 @@ metadata:
   name: openbao-restrict-bootstrap-voter-adoption-binding
 spec:
   policyName: openbao-restrict-bootstrap-voter-adoption
-  paramRef:
-    name: openbao-bootstrap-voter-adoptions
-    namespace: openbao-operator-system
-    parameterNotFoundAction: Deny
   validationActions:
     - Deny

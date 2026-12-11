@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,6 +44,7 @@ func TestStatefulSetAdoptionPermit(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, appsv1.AddToScheme(scheme))
+			require.NoError(t, admissionv1.AddToScheme(scheme))
 			saved := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: tt.original,
 					OwnerReferences: []metav1.OwnerReference{{APIVersion: "openbao.org/v1alpha1",
@@ -56,18 +58,18 @@ func TestStatefulSetAdoptionPermit(t *testing.T) {
 				Name: "bao-0", Namespace: "tenant", UID: "original-pod", Labels: map[string]string{"app": "bao"},
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(saved, appsv1.SchemeGroupVersion.WithKind(statefulSetKind))},
 			}}
-			permits := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "permits", Namespace: "operator"}}
-			key := client.ObjectKeyFromObject(permits)
+			policy := bootstrapAdoptionPolicyFixture()
+			key := client.ObjectKeyFromObject(policy)
 			expected := "tenant/bao-0/bao/" + string(tt.target)
 			var writes []map[string]string
-			k := &Kube{timeout: time.Second, adoptionPermits: &key}
-			k.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(permits, pod, target).
-				WithInterceptorFuncs(interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch,
-					obj client.Object, options ...client.UpdateOption) error {
-					if cm, ok := obj.(*corev1.ConfigMap); ok {
-						writes = append(writes, cm.DeepCopy().Data)
-					}
-					return c.Update(ctx, obj, options...)
+			k := &Kube{timeout: time.Second, adoptionPolicy: &key}
+			k.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy, pod, target).
+				WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch,
+					obj client.Object, patch client.Patch, options ...client.PatchOption) error {
+					_, permits, err := readBootstrapAdoptionData(obj.(*admissionv1.ValidatingAdmissionPolicy))
+					require.NoError(t, err)
+					writes = append(writes, permits)
+					return c.Patch(ctx, obj, patch, options...)
 				}}).Build()
 			path := filepath.Join(t.TempDir(), "set.json")
 			require.NoError(t, writePrivateJSON(path, saved))
@@ -77,8 +79,11 @@ func TestStatefulSetAdoptionPermit(t *testing.T) {
 			pod.OwnerReferences[0].UID = tt.target
 			require.NoError(t, k.client.Update(ctx, pod))
 			if tt.interrupted {
-				permits.Data = map[string]string{"original-pod": expected}
-				require.NoError(t, k.client.Update(ctx, permits))
+				require.NoError(t, k.client.Get(ctx, key, policy))
+				expression, err := json.Marshal(map[string]string{"original-pod": expected})
+				require.NoError(t, err)
+				policy.Spec.Variables[0].Expression = string(expression)
+				require.NoError(t, k.client.Update(ctx, policy))
 			}
 			err := k.waitStatefulSetAdoption(ctx, path, target)
 			if tt.wantError != "" {
@@ -86,56 +91,62 @@ func TestStatefulSetAdoptionPermit(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.Len(t, writes, 2)
-			require.Equal(t, map[string]string{"original-pod": expected}, writes[0])
-			require.Empty(t, writes[1])
+			if tt.interrupted {
+				require.Len(t, writes, 1, "resume must reuse the persisted permit")
+			} else {
+				require.Len(t, writes, 2)
+				require.Equal(t, map[string]string{"original-pod": expected}, writes[0])
+			}
+			require.Empty(t, writes[len(writes)-1])
 			if tt.wantError == "" {
+				written := len(writes)
 				require.NoError(t, k.waitStatefulSetAdoption(ctx, path, target))
-				require.Len(t, writes, 2, "resume must not grant a permit after adoption was recorded")
+				require.Len(t, writes, written, "resume must not grant a permit after adoption was recorded")
 			}
 		})
 	}
 }
 
-func TestBootstrapAdoptionRequiresWritableStoreBeforeMoving(t *testing.T) {
+func bootstrapAdoptionPolicyFixture() *admissionv1.ValidatingAdmissionPolicy {
+	return &admissionv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: bootstrapAdoptionPolicy},
+		Spec: admissionv1.ValidatingAdmissionPolicySpec{
+			Variables: []admissionv1.Variable{{Name: bootstrapAdoptionVariable, Expression: "{}"}},
+		},
+	}
+}
+
+func TestBootstrapAdoptionRequiresPolicyWriteAccessBeforeMoving(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
-		immutable bool
 		denyWrite bool
 	}{
-		{name: "mutable"},
-		{name: "immutable", immutable: true},
+		{name: "writable"},
 		{name: "read only", denyWrite: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, admissionv1.AddToScheme(scheme))
-			const namespace = "operator"
-			params := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: constants.BootstrapVoterAdoptionsName, Namespace: namespace},
-				Immutable:  ptr.To(tt.immutable),
-			}
 			lock := &admissionv1.ValidatingAdmissionPolicy{
 				ObjectMeta: metav1.ObjectMeta{Name: lockPolicySuffix},
 				Spec: admissionv1.ValidatingAdmissionPolicySpec{
 					Variables: []admissionv1.Variable{{Name: "operator_namespace", Expression: "'operator'"}},
 				},
 			}
-			adoption := &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: bootstrapAdoptionPolicy}}
+			adoption := bootstrapAdoptionPolicyFixture()
 			binding := &admissionv1.ValidatingAdmissionPolicyBinding{
 				ObjectMeta: metav1.ObjectMeta{Name: adoption.Name + "-binding"},
-				Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
-					PolicyName: adoption.Name, ParamRef: &admissionv1.ParamRef{Name: params.Name, Namespace: namespace},
-				},
+				Spec:       admissionv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: adoption.Name},
 			}
-			p := &Procedure{plan: &Plan{Config: Config{OperatorNamespace: namespace}}, kube: &Kube{}}
-			p.kube.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(params, lock, adoption, binding).
-				WithInterceptorFuncs(interceptor.Funcs{Update: func(_ context.Context, _ client.WithWatch,
-					obj client.Object, options ...client.UpdateOption) error {
-					require.Equal(t, []string{metav1.DryRunAll}, (&client.UpdateOptions{}).ApplyOptions(options).DryRun)
-					require.Equal(t, "dry-run", obj.(*corev1.ConfigMap).Data["bootstrap-adoption-preflight"])
+			p := &Procedure{plan: &Plan{Config: Config{OperatorNamespace: "operator"}}, kube: &Kube{}}
+			p.kube.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(lock, adoption, binding).
+				WithInterceptorFuncs(interceptor.Funcs{Patch: func(_ context.Context, _ client.WithWatch,
+					obj client.Object, _ client.Patch, options ...client.PatchOption) error {
+					require.Equal(t, []string{metav1.DryRunAll}, (&client.PatchOptions{}).ApplyOptions(options).DryRun)
+					_, data, err := readBootstrapAdoptionData(obj.(*admissionv1.ValidatingAdmissionPolicy))
+					require.NoError(t, err)
+					require.Equal(t, "dry-run", data["bootstrap-adoption-preflight"])
 					if tt.denyWrite {
 						return assert.AnError
 					}
@@ -146,15 +157,17 @@ func TestBootstrapAdoptionRequiresWritableStoreBeforeMoving(t *testing.T) {
 				moved = true
 				return "", nil
 			})
-			if tt.immutable || tt.denyWrite {
+			if tt.denyWrite {
 				require.Error(t, err)
 				require.False(t, moved, "preflight must fail before any StatefulSet is orphaned")
 				return
 			}
 			require.NoError(t, err)
 			require.True(t, moved)
-			require.NoError(t, p.kube.client.Get(ctx, client.ObjectKeyFromObject(params), params))
-			require.Empty(t, params.Data, "preflight must not persist a permit")
+			require.NoError(t, p.kube.client.Get(ctx, client.ObjectKeyFromObject(adoption), adoption))
+			_, data, err := readBootstrapAdoptionData(adoption)
+			require.NoError(t, err)
+			require.Empty(t, data, "preflight must not persist a permit")
 		})
 	}
 }
@@ -162,7 +175,7 @@ func TestBootstrapAdoptionRequiresWritableStoreBeforeMoving(t *testing.T) {
 func TestRecordBootstrapAdoptionWaitsForMissingActiveVoter(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
-	k := &Kube{client: fake.NewClientBuilder().WithScheme(scheme).Build(), adoptionPermits: &client.ObjectKey{}}
+	k := &Kube{client: fake.NewClientBuilder().WithScheme(scheme).Build(), adoptionPolicy: &client.ObjectKey{}}
 	set := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "original", Generation: 2},
 		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))},

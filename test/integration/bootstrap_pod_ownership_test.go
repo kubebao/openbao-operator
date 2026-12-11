@@ -4,11 +4,13 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -105,17 +107,27 @@ func checkBootstrapAdoptionPermit(t *testing.T, controller client.Client, pod *c
 	adopt.OwnerReferences = pod.OwnerReferences
 	require.ErrorContains(t, controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll), "needs a migration permit")
 
-	var config corev1.ConfigMap
-	key := client.ObjectKey{Namespace: "openbao-operator-system", Name: "openbao-operator-" + constants.BootstrapVoterAdoptionsName}
-	require.NoError(t, k8sClient.Get(ctx, key, &config))
-	t.Cleanup(func() {
-		var current corev1.ConfigMap
-		require.NoError(t, k8sClient.Get(ctx, key, &current))
-		delete(current.Data, string(pod.UID))
-		require.NoError(t, k8sClient.Update(ctx, &current))
+	key := client.ObjectKey{Name: "openbao-operator-openbao-restrict-bootstrap-voter-adoption"}
+	setPermits := func(expression string) {
+		t.Helper()
+		var policy admissionv1.ValidatingAdmissionPolicy
+		require.NoError(t, k8sClient.Get(ctx, key, &policy))
+		for i := range policy.Spec.Variables {
+			if policy.Spec.Variables[i].Name == "bootstrap_adoption_permits" {
+				before := policy.DeepCopy()
+				policy.Spec.Variables[i].Expression = expression
+				require.NoError(t, k8sClient.Patch(ctx, &policy, client.MergeFrom(before)))
+				return
+			}
+		}
+		t.Fatal("adoption policy has no permit variable")
+	}
+	t.Cleanup(func() { setPermits("{}") })
+	expression, err := json.Marshal(map[string]string{
+		string(pod.UID): pod.Namespace + "/" + pod.Name + "/" + sts.Name + "/" + string(sts.UID),
 	})
-	config.Data = map[string]string{string(pod.UID): pod.Namespace + "/" + pod.Name + "/" + sts.Name + "/" + string(sts.UID)}
-	require.NoError(t, k8sClient.Update(ctx, &config))
+	require.NoError(t, err)
+	setPermits(string(expression))
 	require.Eventually(t, func() bool {
 		return controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll) == nil
 	}, 5*time.Second, 50*time.Millisecond)

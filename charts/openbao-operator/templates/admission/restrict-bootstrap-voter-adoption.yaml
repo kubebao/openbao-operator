@@ -1,13 +1,4 @@
 {{- if .Values.admissionPolicies.enabled }}
-# Only the migration administrator writes permits. The default admits no adoption.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "openbao-operator.fullname" . }}-openbao-bootstrap-voter-adoptions
-  labels:
-    {{- include "openbao-operator.labels" . | nindent 4 }}
-  namespace: {{ .Release.Namespace }}
----
 # Keep this policy separate from the managed-resource lock used by API migration.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -17,9 +8,6 @@ metadata:
     {{- include "openbao-operator.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
     {{- if eq .Values.tenancy.mode "single" }}
     namespaceSelector:
@@ -41,6 +29,9 @@ spec:
         operations: ["UPDATE"]
         resources: ["pods"]
   variables:
+    # The migrator writes this named variable only while both operators are stopped.
+    - name: bootstrap_adoption_permits
+      expression: '{}'
     - name: controller_manager
       expression: |-
         request.userInfo.username in [
@@ -80,7 +71,7 @@ spec:
               object.spec == oldObject.spec && variables.new_labels == variables.old_labels &&
               object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
               object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
-              params.?data.orValue({})[?object.metadata.uid].orValue("") ==
+              variables.bootstrap_adoption_permits[?object.metadata.uid].orValue("") ==
                 object.metadata.namespace + "/" + object.metadata.name + "/" + ref.name + "/" + ref.uid))
         )
       message: An existing bootstrap voter needs a migration permit to acquire a new StatefulSet controller.
@@ -93,10 +84,6 @@ metadata:
     {{- include "openbao-operator.labels" . | nindent 4 }}
 spec:
   policyName: {{ include "openbao-operator.fullname" . }}-openbao-restrict-bootstrap-voter-adoption
-  paramRef:
-    name: {{ include "openbao-operator.fullname" . }}-openbao-bootstrap-voter-adoptions
-    namespace: {{ .Release.Namespace }}
-    parameterNotFoundAction: Deny
   validationActions:
     - Deny
 {{- end }}
