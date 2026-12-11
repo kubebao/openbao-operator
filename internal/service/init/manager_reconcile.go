@@ -69,13 +69,13 @@ func (m *Manager) loadInitializationPod(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*corev1.Pod, *recon.Result, error) {
-	pod, err := m.findFirstPod(ctx, cluster)
+	pod, err := m.findBootstrapPod(ctx, cluster)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to find pod for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+		return nil, nil, fmt.Errorf("failed to find bootstrap voter Pod for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
 	if pod == nil {
-		logger.Info("No pods found; waiting for pod to be created")
+		logger.Info("Waiting for a verified bootstrap voter Pod")
 		result := recon.Result{RequeueAfter: constants.RequeueShort}
 		return nil, &result, nil
 	}
@@ -160,16 +160,7 @@ func (m *Manager) reconcileSelfInitFromHealth(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pod *corev1.Pod,
 ) (recon.Result, error) {
-	client, err := m.newOpenBaoClient(ctx, cluster)
-	if err != nil {
-		logger.Info("Self-initialization health observation is not ready yet; will retry", "pod", pod.Name, "error", err)
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-
-	healthCtx, cancel := context.WithTimeout(ctx, selfInitHealthTimeout)
-	defer cancel()
-
-	health, err := client.Health(healthCtx)
+	_, health, err := m.observeBootstrapHealth(ctx, cluster, pod)
 	if err != nil {
 		logger.Info("Self-initialization health observation failed; will retry", "pod", pod.Name, "error", err)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
@@ -261,6 +252,14 @@ func (m *Manager) reconcileOperatorInit(
 	pod *corev1.Pod,
 	selfInitEnabled bool,
 ) (recon.Result, error) {
+	// Legacy operator-driven init addressed only the unrevisioned voter. Do
+	// not enable it for revisioned voters while day-2 Autopilot still sends
+	// legacy root tokens through Service routing.
+	if !isUnrevisionedBootstrapPod(cluster, pod) {
+		logger.Info("Waiting for an unrevisioned voter for legacy operator-driven initialization", "pod", pod.Name)
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+
 	if result := m.ensureTLSServerSecretReady(ctx, logger, cluster, pod); result != nil {
 		return *result, nil
 	}
@@ -274,7 +273,7 @@ func (m *Manager) reconcileOperatorInit(
 		"self_init_enabled": fmt.Sprintf("%t", selfInitEnabled),
 	})
 
-	if err := m.initializeCluster(ctx, logger, cluster); err != nil {
+	if err := m.initializeCluster(ctx, logger, cluster, pod); err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.Info("Initialization will be retried on next reconcile", "cluster", cluster.Name)
 			return recon.Result{RequeueAfter: constants.RequeueShort}, nil

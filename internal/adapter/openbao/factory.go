@@ -87,6 +87,20 @@ func (f *ClientFactory) New(baseURL string) (*Client, error) {
 	return client, nil
 }
 
+// NewWithoutRedirects constructs an unauthenticated client that does not follow redirects.
+func (f *ClientFactory) NewWithoutRedirects(baseURL string) (*Client, error) {
+	client, err := f.New(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := *client.httpClient
+	httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	client.httpClient = &httpClient
+	return client, nil
+}
+
 // NewWithToken constructs an authenticated client for the provided baseURL and token.
 func (f *ClientFactory) NewWithToken(baseURL, token string) (*Client, error) {
 	if f == nil {

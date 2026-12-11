@@ -9,6 +9,9 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+// A health response is a small JSON status object, not a stream.
+const maxHealthResponseBytes = 64 * 1024
+
 // LeaderStatusResponse represents the response from GET /v1/sys/leader.
 type LeaderStatusResponse struct {
 	HAEnabled            bool   `json:"ha_enabled"`
@@ -30,7 +33,7 @@ func (c *Client) Health(ctx context.Context) (*portopenbao.HealthStatus, error) 
 		}
 	}
 
-	statusCode, body, err := c.doAndReadAll(req, nil, "failed to query health endpoint")
+	statusCode, body, err := c.doAndReadResponse(req, nil, "failed to query health endpoint", maxHealthResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -38,6 +41,9 @@ func (c *Client) Health(ctx context.Context) (*portopenbao.HealthStatus, error) 
 		return nil, fmt.Errorf("health check forbidden: check operator permissions: %w",
 			portopenbao.NewAPIError("health check request failed", statusCode, body),
 		)
+	}
+	if statusCode >= 300 && statusCode < 400 {
+		return nil, fmt.Errorf("health endpoint returned unexpected redirect status %d", statusCode)
 	}
 
 	var health portopenbao.HealthStatus

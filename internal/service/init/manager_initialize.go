@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
@@ -16,28 +16,19 @@ import (
 
 // initializeCluster explicitly initializes OpenBao using the HTTP API (PUT /v1/sys/init).
 // With static auto-unseal, this should rarely be needed, but we provide it as a fallback.
-func (m *Manager) initializeCluster(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) initializeCluster(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+) error {
 	if err := m.preflightRootTokenStorage(ctx, cluster); err != nil {
 		return err
 	}
 
-	client, err := m.newOpenBaoClient(ctx, cluster)
+	client, healthResp, err := m.observeBootstrapHealth(ctx, cluster, pod)
 	if err != nil {
-		return fmt.Errorf("failed to create OpenBao client for initialization: %w", err)
-	}
-
-	healthCheckTimeout := 10 * time.Second
-	healthCtx, healthCancel := context.WithTimeout(ctx, healthCheckTimeout)
-	defer healthCancel()
-
-	healthResp, healthErr := client.Health(healthCtx)
-	if healthErr != nil {
-		if operatorerrors.IsTransientConnection(healthErr) {
-			logger.Info("OpenBao HTTPS endpoint not ready yet; will retry on next reconcile", "cluster", cluster.Name, "error", healthErr)
-			return operatorerrors.WrapTransientConnection(healthErr)
-		}
-		logger.Info("Health check failed; will retry on next reconcile", "cluster", cluster.Name, "error", healthErr)
-		return operatorerrors.WrapTransientConnection(healthErr)
+		return fmt.Errorf("observe bootstrap voter health before initialization: %w", err)
 	}
 
 	if healthResp != nil {
@@ -83,6 +74,8 @@ func (m *Manager) initializeCluster(ctx context.Context, logger logr.Logger, clu
 		return err
 	}
 
+	// Preserve Raft's existing Service route rather than sending the root token
+	// through the bootstrap hostname.
 	if err := m.raftRuntime.ConfigureAutopilot(ctx, logger, cluster, initResp.RootToken); err != nil {
 		logger.Error(err, "Failed to configure Raft Autopilot; dead server cleanup may not work automatically")
 	}

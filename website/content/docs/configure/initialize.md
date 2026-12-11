@@ -30,7 +30,13 @@ The new requirement applies on CREATE. Existing clusters retain their initializa
 during ordinary updates. Follow [controller JWT migration](../../operate/controller-jwt-migration/) to opt in.
 
 Self-init is a one-time bootstrap mechanism. It does not continuously reconcile OpenBao auth methods, policies,
-secret engines, audit devices, or upstream workflow definitions.
+secret engines, audit devices, or upstream workflow definitions. The operator checks that the current
+voter StatefulSet controls the first voter Pod before recording initialization. This check does not
+establish which StatefulSet originally created the Pod.
+
+For a revisioned first voter, the operator records native self-init completion only when the verified Pod
+is Ready or its service registration labels report that it is initialized and unsealed. The HTTPS
+fallback and legacy operator-driven initialization are unavailable for a revisioned first voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
