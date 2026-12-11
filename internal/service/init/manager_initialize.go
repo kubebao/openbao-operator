@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
@@ -20,13 +21,13 @@ func (m *Manager) initializeCluster(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	podName string,
+	pod *corev1.Pod,
 ) error {
 	if err := m.preflightRootTokenStorage(ctx, cluster); err != nil {
 		return err
 	}
 
-	client, err := m.newOpenBaoClient(ctx, cluster, podName)
+	client, err := m.newOpenBaoClient(ctx, cluster, pod)
 	if err != nil {
 		return fmt.Errorf("failed to create OpenBao client for initialization: %w", err)
 	}

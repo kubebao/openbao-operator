@@ -59,8 +59,8 @@ func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1
 	if err != nil {
 		return nil, fmt.Errorf("get bootstrap voter Pod %s/%s: %w", cluster.Namespace, podName, err)
 	}
-	// The managed labels are protected by admission. A controller reference
-	// alone does not establish that this Pod came from the managed workload.
+	// Require managed labels as well as a controller reference. The reference
+	// identifies the current controller, not the Pod's original creator.
 	pool := pod.Labels[constants.LabelOpenBaoWorkloadPool]
 	if pod.UID == "" || !pod.DeletionTimestamp.IsZero() ||
 		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||

@@ -267,14 +267,28 @@ func drainAndClose(resp *http.Response) {
 }
 
 func (c *Client) doAndReadAll(req *http.Request, httpClient *http.Client, op string) (int, []byte, error) {
+	return c.doAndReadResponse(req, httpClient, op, 0)
+}
+
+// doAndReadResponse bounds the decoded response when maxBytes is positive.
+// It closes an oversized body without reading the remainder.
+func (c *Client) doAndReadResponse(
+	req *http.Request, httpClient *http.Client, op string, maxBytes int64,
+) (int, []byte, error) {
 	resp, err := c.doRequest(req, httpClient, op)
 	if err != nil {
 		return 0, nil, err
 	}
 
-	defer drainAndClose(resp)
+	var reader io.Reader = resp.Body
+	if maxBytes > 0 {
+		defer func() { _ = resp.Body.Close() }()
+		reader = io.LimitReader(resp.Body, maxBytes+1)
+	} else {
+		defer drainAndClose(resp)
+	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(reader)
 	if err != nil {
 		if c.state != nil {
 			c.state.after(req, false)
@@ -284,6 +298,12 @@ func (c *Client) doAndReadAll(req *http.Request, httpClient *http.Client, op str
 			return 0, nil, operatorerrors.WrapTransientConnection(wrapped)
 		}
 		return 0, nil, wrapped
+	}
+	if maxBytes > 0 && int64(len(body)) > maxBytes {
+		if c.state != nil {
+			c.state.after(req, false)
+		}
+		return 0, nil, fmt.Errorf("%s: response body exceeds %d bytes", op, maxBytes)
 	}
 
 	// The health endpoint encodes state in HTTP status codes (sealed, standby, etc.),
@@ -326,8 +346,7 @@ func (c *Client) clientForContextDeadline(ctx context.Context) *http.Client {
 		return nil
 	}
 
-	return &http.Client{
-		Transport: c.httpClient.Transport,
-		Timeout:   remaining,
-	}
+	client := *c.httpClient
+	client.Timeout = remaining
+	return &client
 }
