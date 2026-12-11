@@ -127,21 +127,26 @@ part of the access contract must fail the bootstrap when it cannot be applied.
 Review bootstrap requests for the following inputs before upgrading:
 
 - Empty paths, including a lone slash, or paths with more than one leading slash.
-- Raw `data` at a slash-prefixed structured endpoint.
+- Slash-prefixed requests to structured endpoints that omit the corresponding structured field, even when the request
+  has no payload.
 - File-backed values in `data` or `when`, or invalid top-level data keys.
-- Surrounding whitespace in a file audit path when audit file storage is configured.
+- File audit paths outside the configured audit mount or with surrounding whitespace. The destinations `stdout` and
+  `discard` do not need a path under the mount.
 
-The renderer checks request paths even when `when` would skip the request. If an affected cluster has unfinished
-self-init, follow these steps on the current operator:
+The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished self-init
+on an affected cluster, wait for the current operator to set `status.selfInitialized: true` before upgrading.
+OpenBao readiness alone does not confirm that the operator recorded completion.
+
+If OpenBao has not finished self-init, follow these steps on the current operator:
 
 1. Correct requests that have not run. Use canonical paths and the structured fields for their endpoints. Keep file
    audit paths within the configured audit mount and omit leading or trailing whitespace. You cannot add `dataFrom`
    mappings to an existing cluster.
-2. If the bootstrap Pod is pending, verify that the operator has republished the corrected
-   `<cluster-name>-config-init` ConfigMap and that the Pod will not start with a previously rendered copy.
-   A render error after an upgrade does not remove a ConfigMap or configuration that the Pod already has.
-3. Wait for the operator to set `status.selfInitialized: true` before upgrading the affected cluster.
-   OpenBao readiness alone does not confirm that the operator recorded completion.
+2. Verify that the current operator has republished the corrected `<cluster-name>-config-init` ConfigMap.
+   If a pending bootstrap Pod has already rendered the old configuration, defer the upgrade until a replacement Pod
+   uses the corrected configuration. Updating the ConfigMap does not replace the Pod's rendered copy.
+3. Verify that the first Pod finishes self-init with the corrected configuration and the current operator sets
+   `status.selfInitialized: true`. Upgrade only after both checks pass.
 
 ### Supply Secret inputs
 
