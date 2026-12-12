@@ -169,9 +169,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"}
 			sts := objects[0].(*appsv1.StatefulSet)
 			sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
-			sts.Status.ReadyReplicas = 3
-			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "target"}}
-			sts.Status.UpdateRevision = "target"
+			setStartPublication(cluster, sts)
 			pod := objects[1].(*corev1.Pod)
 			pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "old"}}
 			pod.Labels[portopenbao.LabelActive] = "false"
@@ -222,7 +220,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 						IsHealthyFunc: func(context.Context) (bool, error) { return true, nil },
 						IsLeaderFunc:  func(context.Context) (bool, error) { return true, nil },
 					}, nil
-				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c))
+				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 			_, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
 			switch failure {
 			case "none":

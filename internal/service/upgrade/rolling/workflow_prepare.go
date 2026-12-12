@@ -6,11 +6,14 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -96,17 +99,41 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if err != nil {
 		return err
 	}
+	// A stale start must not raise the partition of an active upgrade. Read
+	// the cluster after the workload so a later partition write conflicts
+	// with the optimistic patch below.
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return fmt.Errorf("%w: confirm rolling upgrade start: %w", errPartitionRetry, err)
+	}
+	if err := confirmRollingStart(cluster, live); err != nil {
+		return err
+	}
+	executionID := string(uuid.NewUUID())
+	if replicas > 1 {
+		executionID = m.newRollingPublicationID(sts, cluster, executionID)
+		if executionID == "" {
+			return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: waiting for the published voter upgrade template", errPartitionRetry))
+		}
+	}
 	fromVersion, toVersion := cluster.Status.CurrentVersion, cluster.Spec.Version
 	logger.Info("Initializing upgrade", "from", fromVersion, "to", toVersion, "replicas", replicas)
 	if err := m.updateStatefulSetPartition(ctx, cluster, sts, replicas); err != nil {
 		return fmt.Errorf("failed to lock StatefulSet partition: %w", err)
 	}
-	// Do not let the outer status writer publish an upgrade checkpoint while
-	// infra is still deferring this template behind an ordinary voter rollout.
-	core.SetUpgradeStarted(&cluster.Status, fromVersion, toVersion, replicas)
-	executionID := string(uuid.NewUUID())
-	cluster.Status.Upgrade.ExecutionID = executionID
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
+	// Only expose progress to the outer status writer after the checkpoint
+	// succeeds. The request can change while the partition is being locked.
+	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if err := confirmRollingStart(cluster, obj); err != nil {
+			return err
+		}
+		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
+		obj.Status.Upgrade.ExecutionID = executionID
+		return nil
+	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
 	if cluster.Status.Upgrade == nil {
@@ -125,6 +152,14 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(cluster, strategy, fromVersion, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeStarted, upgrade.MessageUpgradeStarted, fromVersion, toVersion)
 	logger.Info("Upgrade initialized", "partition", replicas)
+	return nil
+}
+
+func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
+	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.Upgrade != nil ||
+		live.DeletionTimestamp != nil || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
+		return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: rolling upgrade request changed before start", errPartitionRetry))
+	}
 	return nil
 }
 

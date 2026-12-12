@@ -89,6 +89,7 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 		},
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
 	}
+	setStartPublication(cluster, sts)
 
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
@@ -98,11 +99,12 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 		WithReturnManagedFields().
 		Build()
 	manager := &Manager{
-		client:          k8sClient,
-		reader:          k8sClient,
-		scheme:          scheme,
-		recorder:        recorder,
-		adminOpsMutator: testAdminOpsMutator(k8sClient),
+		client:            k8sClient,
+		reader:            k8sClient,
+		scheme:            scheme,
+		recorder:          recorder,
+		adminOpsMutator:   testAdminOpsMutator(k8sClient),
+		voterRolloutGuard: renderingRetryGuard{},
 	}
 
 	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling"); err != nil {

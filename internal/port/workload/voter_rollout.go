@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
@@ -26,8 +27,22 @@ func VoterReplicaCount(sts *appsv1.StatefulSet) (int32, error) {
 	return *sts.Spec.Replicas, nil
 }
 
-// VoterRolloutGuard checks current Pod identities and authenticated Raft catch-up
-// before a voter disruption or after a replacement. replacing excludes only target.
+// VoterPublication identifies the template observed by the StatefulSet controller.
+// The partition, current revision and ready count can change during its rollout.
+type VoterPublication struct {
+	ClusterUID, StatefulSetUID            types.UID
+	Generation                            int64
+	Replicas                              int32
+	Revision, Fingerprint, Image, Version string
+}
+
+// VoterRolloutGuard validates the workload publication and checks current Pod
+// identities and authenticated Raft catch-up before and after each replacement.
 type VoterRolloutGuard interface {
+	// ObserveVoterUpgrade validates the snapshot without reading or changing the workload.
+	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
+	// CheckVoterUpgradeConfig verifies the live ConfigMap against the accepted template.
+	CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
+	// When replacing is true, only the target is excluded from the health check.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
 }

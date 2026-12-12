@@ -40,9 +40,9 @@ func (m *Manager) updateStatefulSetPartition(ctx context.Context, cluster *openb
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
-	if !statefulSetTemplateCurrent(sts, cluster) {
+	if !m.executionTemplateObserved(sts, cluster) {
 		return fmt.Errorf("%w: %w", errPartitionRetry, operatorerrors.WrapTransientKubernetesAPI(
-			fmt.Errorf("StatefulSet template has not observed cluster generation %d", cluster.Generation)))
+			fmt.Errorf("waiting for the StatefulSet to reflect the accepted voter template")))
 	}
 	if partition < replicas && replicas > 1 {
 		target := fmt.Sprintf("%s-%d", sts.Name, partition)
@@ -54,6 +54,9 @@ func (m *Manager) updateStatefulSetPartition(ctx context.Context, cluster *openb
 			if err := m.checkRaftVoterRollout(ctx, logr.FromContextOrDiscard(ctx), cluster, target, true); err != nil {
 				return err
 			}
+		}
+		if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+			return err
 		}
 	}
 	newSts := sts.DeepCopy()
@@ -113,15 +116,13 @@ func (m *Manager) checkPodRevisionUpdated(
 		Namespace: cluster.Namespace,
 		Name:      upgrade.StableVoterStatefulSetName(cluster),
 	}
-	if err := m.client.Get(ctx, stsKey, sts); err != nil {
+	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
 		return false, fmt.Errorf("failed to get StatefulSet while checking pod revision: %w", err)
 	}
 
-	// Both controllers must have observed the desired configuration. A fully
-	// observed old template can still match an old Ready Pod before infra applies
-	// the new template, and cannot prove this upgrade completed.
-	if !statefulSetTemplateCurrent(sts, cluster) {
-		logger.V(1).Info("Desired StatefulSet template not observed yet; waiting")
+	// A Ready Pod on a different publication cannot prove upgrade progress.
+	if !m.executionTemplateObserved(sts, cluster) {
+		logger.V(1).Info("Waiting for the accepted voter template")
 		return false, nil
 	}
 
@@ -155,6 +156,9 @@ func (m *Manager) checkPodRevisionUpdated(
 		// forever after a failed retry because the StatefulSet controller does not replace
 		// an already-existing stale pod on its own. Force a fresh recreate instead.
 		if repairStalePod && desiredImage != "" && podImage != desiredImage {
+			if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+				return false, err
+			}
 			if err := m.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) {
 				return false, fmt.Errorf("failed to delete stale pod %s while waiting for revision update: %w", podName, err)
 			}

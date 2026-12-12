@@ -3073,6 +3073,7 @@
       "Writing a secret before upgrade",
       "Triggering upgrade",
       "Verifying the steady read pool converges before voter rollout starts",
+      "Changing the startup probe after the first voter starts upgrading",
       "Monitoring rolling invariants during upgrade",
       "Verifying rolling step-down jobs are deterministic and successful",
       "Verifying secret persists after upgrade",

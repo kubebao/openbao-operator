@@ -139,8 +139,18 @@ unavailable voter first, then replaces other outdated voters under the Raft gate
 template to replace a deferred BlueGreen-to-RollingUpdate template without recreating Pods from the old current
 revision. It restores `RollingUpdate` only after all voters have the correction and fresh Raft health.
 
-Install the fix on a settled cluster; it does not retroactively protect a rollout already started by an older
-operator.
+When a rolling upgrade starts with multiple voters, the operator records the accepted voter template and its
+readiness deadline. If you edit a startup probe during the upgrade, the voters finish the version change with
+the original template and deadline. The operator then rolls out the probe change separately. Before releasing
+a voter, the operator checks that the mounted ConfigMap still matches the template and verifies Raft health.
+
+Keep the requested version, image, and voter count unchanged until the upgrade finishes. If the operator holds
+the upgrade, check the `RollingPartitionRetry` events. On the original StatefulSet, correct any drift in the
+template or its configuration. A replacement StatefulSet has a different UID. Reapplying the original manifest
+cannot resume that attempt. If the attempt fails, follow [Recover a held rolling failure](#recover-a-held-rolling-failure).
+
+Install the operator update on a settled cluster. Single-voter upgrades, retries, and attempts started by an
+older operator still require the template to reflect the current cluster generation.
 
 ## Control a blue-green promotion
 
@@ -196,7 +206,8 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-The operator records each rolling attempt in `status.upgrade.executionID`. Controller restarts preserve this value.
+The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
+Controller restarts preserve it.
 A new upgrade or accepted retry uses a new value, so retained leader step-down Jobs cannot satisfy a later attempt.
 Before accepting a retry or changing the target version, the operator waits for the previous step-down Job and its Pods
 to terminate. Progress created by an older operator can resume with its existing Jobs only when their ownership,

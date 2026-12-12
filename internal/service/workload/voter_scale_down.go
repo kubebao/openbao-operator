@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -126,6 +125,9 @@ func (m *Manager) publishedVoterConfigAvailable(
 	config := &corev1.ConfigMap{}
 	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
 	if apierrors.IsNotFound(err) {
+		if render == nil {
+			return false, nil
+		}
 		content, err := render()
 		if err != nil {
 			return false, err
@@ -166,8 +168,8 @@ func planVoterScaleDown(
 		}
 		return waitForVoterPublication
 	}
-	if skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" ||
-		spec.SkipReconciliation || !observedVoterPublication(cluster, sts) {
+	if _, observed := observeVoterPublication(cluster, sts); !observed || skipVoterRollout(cluster) ||
+		cluster.Status.CurrentVersion == "" || spec.SkipReconciliation {
 		return waitForVoterPublication
 	}
 	if voterTemplateChangesVersion(cluster, sts) {
@@ -195,35 +197,8 @@ func frozenVoterTarget(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) boo
 }
 
 func observedFrozenVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return !skipVoterRollout(cluster) &&
-		sts.Name == portworkload.StableVoterStatefulSetName(cluster) && sts.Spec.Replicas != nil &&
-		sts.Status.CurrentRevision != sts.Status.UpdateRevision && voterPartitionFrozen(sts) &&
-		observedVoterPublication(cluster, sts)
-}
-
-func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	if sts.DeletionTimestamp != nil || sts.Status.ObservedGeneration < sts.Generation ||
-		sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
-		return false
-	}
-	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
-	if marker == "" || strings.HasPrefix(marker, deferredVoterTemplate) || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
-		return false
-	}
-	if repair := sts.Annotations[constants.AnnotationVoterTemplateRepair]; repair != "" {
-		if repair != marker || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-			return false
-		}
-	} else if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
-		return false
-	}
-	generation, err := strconv.ParseInt(sts.Annotations[constants.AnnotationClusterGeneration], 10, 64)
-	if err != nil || generation < 1 || generation > cluster.Generation {
-		return false
-	}
-	image := sts.Annotations[constants.AnnotationResolvedMainImage]
-	return image != "" && openBaoContainerImage(sts.Spec.Template.Spec.Containers) == image
+	_, observed := observeVoterPublication(cluster, sts)
+	return observed && !skipVoterRollout(cluster) && sts.Status.CurrentRevision != sts.Status.UpdateRevision && voterPartitionFrozen(sts)
 }
 
 // Before the first release, only the published version can distinguish a
@@ -281,13 +256,4 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 		return "", false
 	}
 	return openBaoContainerImage(pod.Spec.Containers), version != "" && isPodReady(pod)
-}
-
-func openBaoContainerImage(containers []corev1.Container) string {
-	for _, container := range containers {
-		if container.Name == constants.ContainerBao {
-			return container.Image
-		}
-	}
-	return ""
 }
