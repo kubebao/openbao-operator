@@ -114,10 +114,51 @@ func (f *voterScaleDownFixture) reportReadyReadPool(t *testing.T) *appsv1.Statef
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.Equal(t, cluster.Spec.Image, reader.Annotations[constants.AnnotationResolvedMainImage])
-	reportVoterRollout(t, reader, reader, 0, cluster.Spec.Version)
-	reader.Status.CurrentRevision, reader.Status.CurrentReplicas = reader.Status.UpdateRevision, *reader.Spec.Replicas
-	require.NoError(t, k8sClient.Status().Update(ctx, reader))
+	f.reportSettledPool(t, reader)
 	return reader
+}
+
+func (f *voterScaleDownFixture) reportSettledPool(t *testing.T, sts *appsv1.StatefulSet) {
+	t.Helper()
+	reportVoterRollout(t, sts, sts, 0, f.cluster.Spec.Version)
+	sts.Status.CurrentRevision, sts.Status.CurrentReplicas = sts.Status.UpdateRevision, *sts.Spec.Replicas
+	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+}
+
+func TestInterruptedReadScaleDownBeforeVoterRemoval(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	cluster := f.cluster
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.reportSettledPool(t, f.reconcile(t))
+	reader := f.reportReadyReadPool(t)
+	key := client.ObjectKeyFromObject(reader)
+
+	cluster.Spec.ReadReplicas.Replicas = 1
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.failStatefulSetApply(t, reader.Name)
+	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+	f.raft.readers = 1
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	markDepartingPodUnavailable(t, f.operator, reader, true)
+
+	// A new voter reduction must not get ahead of the interrupted reader write.
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	cluster.Spec.Replicas = 3
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	before := f.raft.configReads
+	voters := f.reconcile(t)
+	require.Empty(t, f.raft.steps)
+	require.EqualValues(t, 5, *voters.Spec.Replicas)
+	require.Equal(t, 2, f.raft.configReads-before)
+	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+	recovered := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, recovered))
+	want := reader.Spec.DeepCopy()
+	*want.Replicas = 1
+	require.Equal(t, *want, recovered.Spec)
 }
 
 func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {

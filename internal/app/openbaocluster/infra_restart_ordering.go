@@ -7,43 +7,28 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func (r *infraReconciler) applyReadFirstRestartOrdering(
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	spec *workloadsvc.StatefulSetSpec,
-	readSpec *workloadsvc.StatefulSetSpec,
-	currentSTS *appsv1.StatefulSet,
-	currentSTSFound bool,
-	readCurrentSTS *appsv1.StatefulSet,
-	readCurrentSTSFound bool,
-) bool {
+// Restart ordering uses the replica counts selected for this pass. Readers
+// restart before voters even though new peer removals follow the opposite order.
+func applyReadFirstRestartOrdering(cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet) bool {
 	desiredRestartAt := clusterRestartAt(cluster)
-	if desiredRestartAt == "" || spec == nil {
+	if desiredRestartAt == "" {
 		return false
 	}
 
-	spec.RestartAt = stringPtr(desiredRestartAt)
-	if readSpec != nil {
-		readSpec.RestartAt = stringPtr(desiredRestartAt)
-	}
-
-	if cluster == nil || !cluster.Status.Initialized {
+	voters.spec.RestartAt = stringPtr(desiredRestartAt)
+	reads.spec.RestartAt = stringPtr(desiredRestartAt)
+	if !cluster.Status.Initialized || voters.sts == nil || cluster.Spec.ReadReplicas == nil ||
+		reads.spec.SkipReconciliation || reads.spec.Replicas == 0 {
 		return false
 	}
-	if readSpec == nil || readSpec.SkipReconciliation || readSpec.Replicas == 0 || cluster.Spec.ReadReplicas == nil {
-		return false
-	}
-	if !currentSTSFound {
-		return false
-	}
-	if statefulSetRestartAtSettled(readCurrentSTS, readCurrentSTSFound, desiredRestartAt, readSpec.Replicas) {
+	if statefulSetRestartAtSettled(reads.sts, desiredRestartAt, reads.spec.Replicas) {
 		return false
 	}
 
-	currentVoterRestartAt := currentStatefulSetRestartAt(currentSTS)
-	spec.RestartAt = stringPtr(currentVoterRestartAt)
+	currentVoterRestartAt := currentStatefulSetRestartAt(voters.sts)
+	voters.spec.RestartAt = stringPtr(currentVoterRestartAt)
 	return currentVoterRestartAt != desiredRestartAt
 }
 
@@ -64,8 +49,8 @@ func currentStatefulSetRestartAt(sts *appsv1.StatefulSet) string {
 	return strings.TrimSpace(sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
 }
 
-func statefulSetRestartAtSettled(sts *appsv1.StatefulSet, found bool, desiredRestartAt string, replicas int32) bool {
-	if !found || sts == nil {
+func statefulSetRestartAtSettled(sts *appsv1.StatefulSet, desiredRestartAt string, replicas int32) bool {
+	if sts == nil {
 		return false
 	}
 	if currentStatefulSetRestartAt(sts) != strings.TrimSpace(desiredRestartAt) {

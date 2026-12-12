@@ -53,15 +53,17 @@ func TestApplyReadFirstRestartOrdering_StagesVoterRestartUntilReadPoolConverges(
 		},
 	}
 
-	staged := (&infraReconciler{}).applyReadFirstRestartOrdering(cluster, &voterSpec, &readSpec, currentVoter, true, currentRead, true)
+	voters := guardedStatefulSet{sts: currentVoter, spec: voterSpec}
+	reads := guardedStatefulSet{sts: currentRead, spec: readSpec}
+	staged := applyReadFirstRestartOrdering(cluster, &voters, &reads)
 	if !staged {
 		t.Fatal("expected voter restart to be staged behind read-pool convergence")
 	}
-	if voterSpec.RestartAt == nil || *voterSpec.RestartAt != "2026-04-18T00:00:00Z" {
-		t.Fatalf("voter restartAt = %v, want preserved current value", voterSpec.RestartAt)
+	if voters.spec.RestartAt == nil || *voters.spec.RestartAt != "2026-04-18T00:00:00Z" {
+		t.Fatalf("voter restartAt = %v, want preserved current value", voters.spec.RestartAt)
 	}
-	if readSpec.RestartAt == nil || *readSpec.RestartAt != "2026-04-19T12:00:00Z" {
-		t.Fatalf("read restartAt = %v, want desired value", readSpec.RestartAt)
+	if reads.spec.RestartAt == nil || *reads.spec.RestartAt != "2026-04-19T12:00:00Z" {
+		t.Fatalf("read restartAt = %v, want desired value", reads.spec.RestartAt)
 	}
 }
 
@@ -105,12 +107,14 @@ func TestApplyReadFirstRestartOrdering_AllowsVoterRestartAfterReadPoolConverges(
 		},
 	}
 
-	staged := (&infraReconciler{}).applyReadFirstRestartOrdering(cluster, &voterSpec, &readSpec, currentVoter, true, currentRead, true)
+	voters := guardedStatefulSet{sts: currentVoter, spec: voterSpec}
+	reads := guardedStatefulSet{sts: currentRead, spec: readSpec}
+	staged := applyReadFirstRestartOrdering(cluster, &voters, &reads)
 	if staged {
 		t.Fatal("expected voter restart ordering to be complete once read pool converges")
 	}
-	if voterSpec.RestartAt == nil || *voterSpec.RestartAt != "2026-04-19T12:00:00Z" {
-		t.Fatalf("voter restartAt = %v, want desired value", voterSpec.RestartAt)
+	if voters.spec.RestartAt == nil || *voters.spec.RestartAt != "2026-04-19T12:00:00Z" {
+		t.Fatalf("voter restartAt = %v, want desired value", voters.spec.RestartAt)
 	}
 }
 
