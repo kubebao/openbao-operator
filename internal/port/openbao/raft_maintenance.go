@@ -64,6 +64,12 @@ func BuildAutopilotConfig(cluster *openbaov1alpha1.OpenBaoCluster) AutopilotConf
 	return config
 }
 
+// IsVoterLeader reports whether the target Pod is the current voting leader.
+func IsVoterLeader(config *RaftConfigurationResponse, podName string) bool {
+	server, found := findRaftServerForPod(config, podName)
+	return found && server.Voter && server.Leader
+}
+
 // RaftPeerRemovalAction identifies the next action for a departing Raft peer.
 type RaftPeerRemovalAction uint8
 

@@ -59,7 +59,7 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	if err := resourceownership.RequireOwnerProof("observe voter rollout", sts, cluster); err != nil {
 		return err
 	}
-	pods, err := observeVoterPods(ctx, reader, sts, target, replacing)
+	pods, err := observeVoterPods(ctx, reader, cluster, sts, target, replacing)
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
 	}
@@ -102,7 +102,7 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision {
 		return fmt.Errorf("%w: StatefulSet changed during Raft observation", portworkload.ErrVoterRolloutWaiting)
 	}
-	confirmedPods, err := observeVoterPods(ctx, reader, live, target, replacing)
+	confirmedPods, err := observeVoterPods(ctx, reader, cluster, live, target, replacing)
 	if err != nil || rolloutDigest(confirmedPods) != rolloutDigest(pods) {
 		return resetVoterObservation(ctx, c, live, fmt.Errorf("voter Pod identities or readiness changed during Raft observation"))
 	}
@@ -137,11 +137,14 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	return nil
 }
 
-func observeVoterPods(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, target string, replacing bool) ([]voterPodObservation, error) {
+func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target string, replacing bool,
+) ([]voterPodObservation, error) {
 	if sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
+	ordered := sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && !blueGreenOnDelete(cluster, sts)
 	targetOrdinal := int32(-1)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		if fmt.Sprintf("%s-%d", sts.Name, ordinal) == target {
@@ -173,7 +176,6 @@ func observeVoterPods(ctx context.Context, reader client.Reader, sts *appsv1.Sta
 				return nil, fmt.Errorf("waiting for voter Pod %s readiness", name)
 			}
 		}
-		ordered := sts.Annotations[constants.AnnotationVoterTemplateRepair] == ""
 		if (target == "" || (ordered && ordinal > targetOrdinal)) && pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision {
 			return nil, fmt.Errorf("waiting for the updated revision on voter Pod %s", name)
 		}
@@ -248,7 +250,7 @@ func resetVoterObservation(ctx context.Context, c client.Client, sts *appsv1.Sta
 	return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, reason)
 }
 
-// CheckVoterRollout implements the guard shared by ordinary and managed upgrades.
+// CheckVoterRollout gates template rollouts, managed upgrades and resize restarts.
 func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
 	return checkVoterRollout(ctx, logger, m.client, m.reader, m.raftMembership, cluster, sts, target, replacing)
 }

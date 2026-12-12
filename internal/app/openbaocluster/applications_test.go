@@ -34,6 +34,12 @@ func (runtimeInitManagerStub) Reconcile(
 
 type runtimeRaftStub struct{}
 
+func (*runtimeRaftStub) PrepareVoterStepDown(
+	context.Context, *openbaov1alpha1.OpenBaoCluster, string,
+) (portopenbao.LeaderStepDown, error) {
+	return nil, nil
+}
+
 func (*runtimeRaftStub) ReconcileAutopilotConfig(
 	context.Context,
 	logr.Logger,
@@ -131,6 +137,10 @@ func TestNewRuntimeApplicationsWiresExplicitRaftRuntime(t *testing.T) {
 	rollout, ok := applications.config.WorkloadReconcilers[7].(*voterRolloutReconciler)
 	require.True(t, ok, "voter advancement must run after initialization and Autopilot repair")
 	assert.NotNil(t, rollout.manager)
+	resize, ok := applications.config.WorkloadReconcilers[4].(*storageResizeRestartReconciler)
+	require.True(t, ok)
+	assert.Same(t, rollout.manager, resize.deps.VoterGuard)
+	assert.Same(t, raftRuntime, resize.deps.Leaders)
 	assert.Same(t, raftRuntime, applications.config.StatusDependencies.MembershipRuntime)
 	assert.True(t, applications.InitializationConfigured())
 }

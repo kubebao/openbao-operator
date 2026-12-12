@@ -381,6 +381,25 @@ func (p *fakeScaleDownFactoryProvider) FactoryFor(clusterKey string, caCert []by
 	return p.factory
 }
 
+func TestPrepareVoterStepDown(t *testing.T) {
+	c := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{
+		Config: portopenbao.RaftConfiguration{Servers: []portopenbao.RaftServer{
+			{NodeID: "cluster-0", Voter: true, Leader: true},
+			{NodeID: "cluster-1", Voter: true},
+		}},
+	}}
+	mgr, cluster := newMaintenanceTestManager(c)
+	leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-1")
+	require.NoError(t, err)
+	require.Nil(t, leader)
+	leader, err = mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
+	require.NoError(t, err)
+	require.NotNil(t, leader)
+	require.Equal(t, []string{"read", "read"}, c.calls)
+	require.NoError(t, leader.StepDownLeader(t.Context()))
+	require.Equal(t, []string{"read", "read", "step-down"}, c.calls)
+}
+
 func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	t.Parallel()
 
@@ -899,10 +918,13 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 			return "", issuanceErr
 		})
 		mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: factory}, provider)
-		_, err := mgr.newScaleDownClient(context.Background(), cluster)
+		_, err := mgr.newAuthenticatedRaftClient(context.Background(), cluster)
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("scale-down error = %v, want issuance error", err)
 		}
+		leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
+		require.ErrorIs(t, err, issuanceErr)
+		require.Nil(t, leader)
 		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("Autopilot error = %v, want issuance error", err)

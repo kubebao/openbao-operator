@@ -320,6 +320,20 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 	return nil
 }
 
+// VoterRolloutOwnsReplacements reports whether a separate restart must yield
+// to an in-flight rollout or repair. Idle BlueGreen sets use OnDelete and
+// can retain mixed revisions without a partition owner.
+func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+		return true
+	}
+	return sts.Status.CurrentRevision != sts.Status.UpdateRevision && !blueGreenOnDelete(cluster, sts)
+}
+
+func blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return IsBlueGreenStrategy(cluster) && sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+}
+
 // ReconcileVoterRollout advances ordinary template replacements after init and
 // unseal reconciliation. Managed version upgrades retain their own partition owner.
 func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {

@@ -119,6 +119,17 @@ The operator restarts only Pods that belong to the cluster and mount the pending
 ownership, it leaves the Pod in place. If a verified resize Pod is terminating, the operator waits before restarting
 another Pod.
 
+The operator waits while a backup, restore, or upgrade holds the cluster operation lock. For a cluster with multiple
+voters, it also lets an ongoing voter rollout finish first.
+
+Before it steps down a leader or restarts a voter in a multi-voter cluster, the operator checks that the other voters
+are Ready and that Raft membership matches the voter StatefulSet. It waits for fresh Autopilot observations to
+confirm that the remaining followers have caught up.
+If the target leads Raft, the operator requests a step-down and checks the voters again before restarting the Pod.
+If a restart stalls, check voter readiness, Raft health, and the operator's access to `sys/step-down`.
+
+Plan for an outage when restarting a voter in a one- or two-voter cluster. The remaining voters cannot form a quorum.
+
 If maintenance is disabled, the operator reports `StorageRestartRequired`. Disable maintenance again after the PVCs and
 Pods converge.
 

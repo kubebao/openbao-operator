@@ -43,6 +43,11 @@ type VoterRolloutGuard interface {
 	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
 	// CheckVoterUpgradeConfig verifies the live ConfigMap against the accepted template.
 	CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
+	VoterDisruptionGuard
+}
+
+// VoterDisruptionGuard checks the current voter set and Raft replication progress.
+type VoterDisruptionGuard interface {
 	// When replacing is true, only the target is excluded from the health check.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
 }

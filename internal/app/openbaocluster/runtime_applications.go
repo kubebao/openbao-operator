@@ -58,6 +58,7 @@ type RuntimeRaft interface {
 	initmanagerport.AutopilotRuntime
 	initmanagerport.ScaleDownRuntime
 	initmanagerport.ReadReplicaScaleDownRuntime
+	StorageLeaderRuntime
 	StatusMembershipRuntime
 }
 
@@ -91,6 +92,8 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}
 	}
 
+	voterManager := workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
+		WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder)
 	workloadReconcilers := []SubReconciler{
 		NewTerminalPodCleanupReconciler(config.Kubernetes.Client, config.Kubernetes.APIReader),
 		NewCertificatesReconciler(CertificatesDependencies{
@@ -135,6 +138,8 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
 		NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+			VoterGuard: voterManager,
+			Leaders:    config.OpenBao.Raft,
 			Resources: StorageResourceRuntime{
 				Client:    config.Kubernetes.Client,
 				APIReader: config.Kubernetes.APIReader,
@@ -156,8 +161,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		constants.RequeueShort,
 	)
 	workloadReconcilers = append(workloadReconcilers, &voterRolloutReconciler{
-		manager: workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
-			WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder),
+		manager: voterManager,
 	})
 
 	return NewApplications(ApplicationsConfig{

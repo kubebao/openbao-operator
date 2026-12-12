@@ -135,6 +135,28 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 	return m.configureAutopilotWithClient(ctx, logger, client, cluster)
 }
 
+// PrepareVoterStepDown authenticates through the cluster Service and confirms
+// the target still leads Raft. A nil client means leadership has changed.
+// The caller must recheck the restart request before invoking StepDownLeader.
+func (m *Manager) PrepareVoterStepDown(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target string,
+) (portopenbao.LeaderStepDown, error) {
+	c, err := m.newAuthenticatedRaftClient(ctx, cluster)
+	if err != nil {
+		return nil, fmt.Errorf("authenticate for leader step-down: %w", err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	config, err := c.ReadRaftConfiguration(readCtx)
+	if err != nil {
+		return nil, fmt.Errorf("confirm leader before step-down: %w", err)
+	}
+	if !portopenbao.IsVoterLeader(config, target) {
+		return nil, nil
+	}
+	return c, nil
+}
+
 // PrepareScaleDown stages a single safe scale-down step by reconciling the
 // target autopilot configuration, stepping the victim leader down when needed,
 // and removing the departing Raft peer before the StatefulSet shrinks.
@@ -156,7 +178,7 @@ func (m *Manager) PrepareScaleDown(
 		return fmt.Errorf("statefulset name is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster)
 	if err != nil {
 		return fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
@@ -226,7 +248,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 		return fmt.Errorf("statefulset name is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster)
 	if err != nil {
 		return fmt.Errorf("failed to create authenticated OpenBao client for read-replica scale down: %w", err)
 	}
@@ -276,7 +298,7 @@ func (m *Manager) ReadRaftConfiguration(
 		return nil, fmt.Errorf("cluster is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client for raft membership read: %w", err)
 	}
@@ -306,7 +328,7 @@ func (m *Manager) ReadRaftAutopilotState(
 		return nil, fmt.Errorf("cluster is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client for raft autopilot state read: %w", err)
 	}
@@ -440,7 +462,7 @@ func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1
 	return client, nil
 }
 
-func (m *Manager) newScaleDownClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (Client, error) {
+func (m *Manager) newAuthenticatedRaftClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (Client, error) {
 	if cluster == nil {
 		return nil, fmt.Errorf("cluster is required")
 	}
