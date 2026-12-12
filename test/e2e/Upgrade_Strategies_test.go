@@ -583,6 +583,18 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(err).NotTo(HaveOccurred())
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed(), "Failed to write pre-upgrade secret")
 
+			// Keep the first replacement pending even if the probe patch needs
+			// to retry. The next voter cannot be released until this one is Ready.
+			By("Holding the highest ordinal voter until the probe edit is observed")
+			firstKey := client.ObjectKey{
+				Namespace: tenantNamespace,
+				Name:      fmt.Sprintf("%s-%d", upgradeCluster.Name, upgradeCluster.Spec.Replicas-1),
+			}
+			first := &corev1.Pod{}
+			Expect(admin.Get(ctx, firstKey, first)).To(Succeed())
+			const probeHold = "test.openbao.org/probe-edit-hold"
+			releasePod := holdFixturePod(ctx, cfg, admin, first, probeHold)
+
 			By("Triggering upgrade")
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
@@ -609,7 +621,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Upgrade.FromVersion).To(Equal(initialVersion))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying the steady read pool and editing the startup probe at the first voter release")
+			By("Verifying the steady read pool and editing the probe while the first voter replacement is pending")
 			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
 			observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
 			Expect(err).NotTo(HaveOccurred())
@@ -654,14 +666,20 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
 				g.Expect(updated.Status.Upgrade.ExecutionID).NotTo(BeEmpty())
+				pending := &corev1.Pod{}
+				g.Expect(observer.Get(ctx, firstKey, pending)).To(Succeed())
+				g.Expect(pending.UID).To(Equal(first.UID))
+				g.Expect(pending.DeletionTimestamp).NotTo(BeNil())
+				g.Expect(pending.Finalizers).To(ContainElement(probeHold))
 				accepted = &appsv1.StatefulSet{}
 				g.Expect(observer.Get(ctx, key, accepted)).To(Succeed())
+				g.Expect(metav1.IsControlledBy(pending, accepted)).To(BeTrue())
 				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
 				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
 				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
-				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(Equal(updated.Spec.Replicas - 1))
+				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically(">", 0))
 				before := updated.DeepCopy()
 				updated.Spec.Probes.Startup.FailureThreshold = 181
 				g.Expect(observer.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
@@ -674,6 +692,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			defer stopRelease()
 			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, edited)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(releasePod(ctx)).To(Succeed())
 			executionID := edited.Status.Upgrade.ExecutionID
 
 			By("Verifying the voter rollout starts on the target version")

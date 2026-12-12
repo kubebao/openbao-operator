@@ -3071,8 +3071,9 @@
     ],
     "steps": [
       "Writing a secret before upgrade",
+      "Holding the highest ordinal voter until the probe edit is observed",
       "Triggering upgrade",
-      "Verifying the steady read pool and editing the startup probe at the first voter release",
+      "Verifying the steady read pool and editing the probe while the first voter replacement is pending",
       "Verifying the voter rollout starts on the target version",
       "Monitoring rolling invariants during upgrade",
       "Verifying rolling step-down jobs are deterministic and successful",
