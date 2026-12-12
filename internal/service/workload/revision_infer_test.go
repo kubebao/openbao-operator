@@ -187,3 +187,13 @@ func TestInferActiveRevisionRequiresWorkloadProvenance(t *testing.T) {
 		})
 	}
 }
+
+func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
+	cluster := newMinimalCluster("bao", "ns")
+	set := newRevisionInferenceStatefulSet(cluster, "blue", "openbao:test", 2)
+	set.Spec.Ordinals = &appsv1.StatefulSetOrdinals{Start: 5}
+	for _, ordinal := range []int32{4, 5, 6, 7} {
+		pod := newRevisionInferencePod(set, ordinal, true)
+		require.Equal(t, ordinal == 5 || ordinal == 6, isRevisionPod(pod, set), pod.Name)
+	}
+}

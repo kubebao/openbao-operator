@@ -143,19 +143,29 @@ func isRevisionPod(pod *corev1.Pod, set *appsv1.StatefulSet) bool {
 	if !resourceownership.HasExactControllerOwnerReference(pod, set, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
 		return false
 	}
-	suffix, ok := strings.CutPrefix(pod.Name, set.Name+"-")
+	ordinal, ok := statefulSetPodOrdinal(set.Name, pod.Name)
 	if !ok {
-		return false
-	}
-	ordinal, err := strconv.ParseUint(suffix, 10, 32)
-	if err != nil || strconv.FormatUint(ordinal, 10) != suffix {
 		return false
 	}
 	start := int64(0)
 	if set.Spec.Ordinals != nil {
 		start = int64(set.Spec.Ordinals.Start)
 	}
-	return int64(ordinal) >= start && int64(ordinal)-start < int64(ptr.Deref(set.Spec.Replicas, 1))
+	return ordinal >= start && ordinal-start < int64(ptr.Deref(set.Spec.Replicas, 1))
+}
+
+// statefulSetPodOrdinal accepts only the canonical decimal suffix. The caller
+// checks the ordinal against the range it manages.
+func statefulSetPodOrdinal(setName, podName string) (int64, bool) {
+	suffix, ok := strings.CutPrefix(podName, setName+"-")
+	if !ok {
+		return 0, false
+	}
+	ordinal, err := strconv.ParseUint(suffix, 10, 32)
+	if err != nil || strconv.FormatUint(ordinal, 10) != suffix {
+		return 0, false
+	}
+	return int64(ordinal), true
 }
 
 func isPodReady(pod *corev1.Pod) bool {
