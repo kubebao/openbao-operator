@@ -18,16 +18,31 @@ import (
 )
 
 func (s guardedStatefulSet) shrinking() bool {
-	return s.found && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
+	return s.sts != nil && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
 }
 
-// Voter recovery needs every declared read peer. Wait for Kubernetes to
-// observe the last voter decrement before preparing a read removal.
-func (voters guardedStatefulSet) deferReadScaleDown(reads guardedStatefulSet) bool {
-	if !reads.shrinking() || !voters.found || voters.sts.Spec.Replicas == nil {
-		return false
+type readPoolAction uint8
+
+const (
+	holdReadPool readPoolAction = iota
+	resumeReadScaleDownOnly
+	reconcileReads
+)
+
+// Decide before either pool prepares a new removal. A voter refresh must
+// finish first. During a voter decrement we can still finish a reader write
+// for an absent peer, but voter recovery needs every remaining read peer.
+func planReadPool(voters, reads guardedStatefulSet, refreshOnly bool) readPoolAction {
+	switch {
+	case refreshOnly:
+		return holdReadPool
+	case !reads.shrinking() || voters.sts == nil || voters.sts.Spec.Replicas == nil:
+		return reconcileReads
+	case voters.shrinking() || voters.sts.Status.Replicas > *voters.sts.Spec.Replicas:
+		return resumeReadScaleDownOnly
+	default:
+		return reconcileReads
 	}
-	return voters.shrinking() || voters.sts.Status.Replicas > *voters.sts.Spec.Replicas
 }
 
 // Finish a published rollout or an interrupted decrement before preparing a

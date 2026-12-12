@@ -422,7 +422,8 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 		SkipReconciliation: true,
 	}
 
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, readSpec, readSTS, true)
+	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
+	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.False(t, requeue)
 
@@ -489,7 +490,8 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 		SkipReconciliation: true,
 	}
 
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, readSpec, readSTS, true)
+	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
+	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)
 

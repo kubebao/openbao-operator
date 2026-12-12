@@ -7,7 +7,12 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/app/openbaocluster/infra_restart_ordering.go
+  - internal/app/openbaocluster/infra_read_pool_test.go
   - internal/app/openbaocluster/infra_operational_ordering_test.go
+  - internal/app/openbaocluster/storage_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
@@ -22,6 +27,7 @@ verifiedBy:
   - internal/service/workload/voter_scale_down.go
   - test/integration/rolling_retry_target_test.go
   - test/integration/voter_scale_down_during_rollout_test.go
+  - test/integration/voter_upgrade_scale_down_recovery_test.go
 ---
 
 The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
@@ -35,10 +41,13 @@ The application layer runs the workload reconcilers in this order:
 2. Reconcile certificate material or verify its readiness.
 3. Reconcile infrastructure. This step validates the version and image, computes safe StatefulSet intent, renders
    bootstrap configuration, and then reconciles networking, identity, and voter and read-replica workloads.
-4. Reconcile storage expansion and any restart needed to observe it.
+4. Request volume expansion.
 5. Reconcile initialization while the cluster is uninitialized.
 6. Reconcile Day 2 Autopilot settings after initialization, when no upgrade blocks the change.
-7. Advance the voter rollout. It applies under its own field owner, `openbao-voter-rollout`.
+7. Check whether a Pod must restart to finish filesystem expansion. A restart can depend on updated Autopilot
+   thresholds. If Autopilot requests a retry without returning an error, independent resize checks still run.
+8. Advance the ordinary voter rollout under the `openbao-voter-rollout` field owner once neither Autopilot nor
+   the resize step requests a retry.
 
 The infrastructure step runs its parts in sequence, which keeps configuration and resource identity aligned before the
 workload is applied.
@@ -148,6 +157,28 @@ controls Pod resets and releases the retry hold after the Raft checks pass.
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
 controls when the version rollout starts.
+
+### Coordinate voter and read-replica changes
+
+Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
+counts selected for this reconciliation.
+
+- **Hold the read pool.** A frozen voter upgrade needs a refresh or withdrawal. The operator reconciles the
+  voter template at the live replica count first. Even an interrupted read-replica decrement waits.
+- **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
+  `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
+  can finish an interrupted read-replica decrement, but it defers new read peer removals.
+- **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
+  the scale-down checks pass. It applies the voter workload before the read workload.
+
+The operator checks for an interrupted decrement before preparing a new removal. The
+[recovery prerequisites](../../../docs/operate/maintenance/#scale-with-the-parent-resource) still apply. During a frozen upgrade, the published
+voter count must match the request. Recovery verifies membership twice, rechecks identities and patches only the
+replica count. A conflict requires a fresh observation. The operator requeues after each recovered decrement.
+
+Requested restarts follow a separate order. On an initialized cluster with an existing voter StatefulSet and
+active read replicas, the operator preserves the voter template's `openbao.org/restart-at` annotation until
+the read pool converges on `spec.runtime.restartAt` at the replica count selected for this reconciliation.
 
 ## Reconcile approved policies
 
