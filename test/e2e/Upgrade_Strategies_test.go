@@ -609,10 +609,15 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Upgrade.FromVersion).To(Equal(initialVersion))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying the steady read pool converges before voter rollout starts")
+			By("Verifying the steady read pool and editing the startup probe at the first voter release")
+			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
+			observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			var accepted *appsv1.StatefulSet
+			var edited *openbaov1alpha1.OpenBaoCluster
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				g.Expect(observer.Get(ctx, key, updated)).To(Succeed())
 				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
 				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
 				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(Equal(int32(1)))
@@ -647,6 +652,32 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
 				}
 
+				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
+				g.Expect(updated.Status.Upgrade.ExecutionID).NotTo(BeEmpty())
+				accepted = &appsv1.StatefulSet{}
+				g.Expect(observer.Get(ctx, key, accepted)).To(Succeed())
+				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
+				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
+				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
+				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
+				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
+				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(Equal(updated.Spec.Replicas - 1))
+				before := updated.DeepCopy()
+				updated.Spec.Probes.Startup.FailureThreshold = 181
+				g.Expect(observer.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
+				edited = updated
+			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+
+			// The secret reads can span both the voter release and status cleanup.
+			monitorDeadline := time.Now().Add(20 * time.Minute)
+			releaseCtx, stopRelease := context.WithDeadline(ctx, monitorDeadline)
+			defer stopRelease()
+			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, edited)
+			Expect(err).NotTo(HaveOccurred())
+			executionID := edited.Status.Upgrade.ExecutionID
+
+			By("Verifying the voter rollout starts on the target version")
+			Eventually(func(g Gomega) {
 				voterPods := &corev1.PodList{}
 				g.Expect(admin.List(ctx, voterPods,
 					client.InNamespace(tenantNamespace),
@@ -665,39 +696,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					}
 				}
 				g.Expect(voterRolloutStarted).To(BeTrue(), "expected voter rollout to start after the steady read pool converged")
-			}, 20*time.Minute, 5*time.Second).Should(Succeed())
-
-			By("Changing the startup probe after the first voter starts upgrading")
-			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
-			observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
-			Expect(err).NotTo(HaveOccurred())
-			accepted := &appsv1.StatefulSet{}
-			var executionID string
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
-				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
-				executionID = updated.Status.Upgrade.ExecutionID
-				g.Expect(executionID).NotTo(BeEmpty())
-				g.Expect(admin.Get(ctx, key, accepted)).To(Succeed())
-				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
-				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
-				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
-				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
-				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
-				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically(">", 0))
-				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically("<", updated.Spec.Replicas))
-				before := updated.DeepCopy()
-				updated.Spec.Probes.Startup.FailureThreshold = 181
-				g.Expect(admin.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			// Start at a fresh post-patch partition. Watch independently of the
-			// secret reads, which can span several StatefulSet updates.
-			releaseCtx, stopRelease := context.WithCancel(ctx)
-			defer stopRelease()
-			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, executionID)
-			Expect(err).NotTo(HaveOccurred())
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Monitoring rolling invariants during upgrade")
 			var (
@@ -708,7 +707,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				consecutiveReadFailure = 0
 			)
 
-			monitorDeadline := time.Now().Add(20 * time.Minute)
 			for time.Now().Before(monitorDeadline) {
 				// Read progress last. Once the upgrade completes, workload
 				// reconciliation can immediately publish the deferred probe.
@@ -728,7 +726,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 
 				if updated.Status.Upgrade == nil {
-					stopRelease()
 					Expect(<-release).To(Succeed(), "expected a voter release on the accepted template after the probe edit")
 					break
 				}

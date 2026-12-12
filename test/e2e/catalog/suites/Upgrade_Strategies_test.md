@@ -193,8 +193,8 @@ Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `e2e-anchor`, `read
 Recorded checkpoints:
 - Writing a secret before upgrade
 - Triggering upgrade
-- Verifying the steady read pool converges before voter rollout starts
-- Changing the startup probe after the first voter starts upgrading
+- Verifying the steady read pool and editing the startup probe at the first voter release
+- Verifying the voter rollout starts on the target version
 - Monitoring rolling invariants during upgrade
 - Verifying rolling step-down jobs are deterministic and successful
 - Verifying secret persists after upgrade
