@@ -9,6 +9,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
   - internal/app/openbaocluster/infra_restart_ordering.go
   - internal/app/openbaocluster/infra_read_pool_test.go
   - internal/app/openbaocluster/infra_operational_ordering_test.go
@@ -171,10 +172,18 @@ counts selected for this reconciliation.
 - **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
   the scale-down checks pass. It applies the voter workload before the read workload.
 
-The operator checks for an interrupted decrement before preparing a new removal. The
-[recovery prerequisites](../../../docs/operate/maintenance/#scale-with-the-parent-resource) still apply. During a frozen upgrade, the published
-voter count must match the request. Recovery verifies membership twice, rechecks identities and patches only the
-replica count. A conflict requires a fresh observation. The operator requeues after each recovered decrement.
+The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
+upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.
+When they differ, the [recovery prerequisites](../../../docs/operate/maintenance/#scale-with-the-parent-resource)
+depend on which pool had the interrupted write.
+
+- **Read-replica recovery** requires the published voter count to match `spec.replicas` on the `OpenBaoCluster`.
+  The cluster must still request at least one read replica.
+- **Voter recovery** can finish a decrement while the StatefulSet still specifies more voters than requested.
+  For example, if Raft has removed the fourth voter, the operator can finish the write from four to three.
+
+Recovery verifies membership twice, rechecks identities and patches only the replica count. A conflict requires
+a fresh observation. The operator requeues after each recovered decrement.
 
 Requested restarts follow a separate order. On an initialized cluster with an existing voter StatefulSet and
 active read replicas, the operator preserves the voter template's `openbao.org/restart-at` annotation until
