@@ -116,12 +116,9 @@ func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alph
 	return nil
 }
 
-// The read pool can finish restarting before the first decrement or between
-// decrements. Keep the published voter restart and fingerprint all other changes.
+// The read pool can finish restarting or start draining while the upgrade is
+// frozen. Keep the published voter restart and fingerprint all other changes.
 func preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	if cluster.Spec.ReadReplicas == nil {
-		return
-	}
 	published := publishedVersionUpgrade(cluster, existing) && votersFrozenAtCurrentRevision(existing)
 	if !published && !needsFrozenVoterRefresh(cluster, existing) {
 		return

@@ -119,9 +119,18 @@ func (f *voterScaleDownFixture) reportReadyReadPool(t *testing.T) *appsv1.Statef
 }
 
 func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
+	t.Run("reduce readers", func(t *testing.T) { testFrozenVoterRefreshBeforeReadScaleDown(t, false) })
+	t.Run("disable readers after restart", func(t *testing.T) { testFrozenVoterRefreshBeforeReadScaleDown(t, true) })
+}
+
+func testFrozenVoterRefreshBeforeReadScaleDown(t *testing.T, disableReaders bool) {
+	t.Helper()
 	f := newVoterScaleDownFixture(t, 5)
 	cluster := f.cluster
 	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	if disableReaders {
+		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-11T12:00:00Z"}
+	}
 	reads := &readScaleDownRecorder{}
 	f.deps.ScaleDown.ReadReplicaRuntime = reads
 	frozen := publishFrozenVoterUpgrade(t, f)
@@ -131,6 +140,11 @@ func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
 
 	cluster.Spec.Replicas = 3
 	cluster.Spec.ReadReplicas.Replicas = 1
+	if disableReaders {
+		require.Equal(t, cluster.Spec.Runtime.RestartAt, original.Spec.Template.Annotations[constants.AnnotationRestartAt])
+		require.Empty(t, frozen.Spec.Template.Annotations[constants.AnnotationRestartAt])
+		cluster.Spec.ReadReplicas = nil
+	}
 	// Neither the conflicting edit nor the successful refresh authorizes a removal.
 	for _, config := range []*api.OpenBaoConfiguration{{LogLevel: "debug"}, nil} {
 		cluster.Spec.Configuration = config
@@ -139,12 +153,16 @@ func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
 		require.Empty(t, reads.steps)
 		require.Empty(t, f.raft.steps)
 		require.Equal(t, frozen.Spec, got.Spec)
+		if config == nil {
+			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), got.Annotations[constants.AnnotationClusterGeneration])
+		}
 		require.NoError(t, k8sClient.Get(ctx, key, reader))
 		require.Equal(t, original.Spec, reader.Spec)
 	}
 	for _, size := range []int32{4, 3} {
 		got := f.reconcile(t)
 		require.Equal(t, size, *got.Spec.Replicas)
+		require.Equal(t, frozen.Spec.Template, got.Spec.Template)
 		got = f.reconcile(t) // The StatefulSet controller has not observed the decrement.
 		require.Equal(t, size, *got.Spec.Replicas)
 		require.Empty(t, reads.steps, "keep every read peer until the voter write succeeds")
