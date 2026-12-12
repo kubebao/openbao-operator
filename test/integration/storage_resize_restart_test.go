@@ -28,6 +28,7 @@ import (
 type resizeRaft struct {
 	*rolloutScaleDownRaft
 	readScaleDownRecorder
+	configReconciles int
 }
 
 func (*resizeRaft) PrepareVoterStepDown(
@@ -36,7 +37,8 @@ func (*resizeRaft) PrepareVoterStepDown(
 	return nil, nil
 }
 
-func (*resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+	r.configReconciles++
 	return nil
 }
 
@@ -55,10 +57,12 @@ func TestVoterResizeRestart(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(sibling), sibling))
 		sibling.Status.Conditions[0].Status = corev1.ConditionTrue
 		require.NoError(t, k8sClient.Status().Update(ctx, sibling))
+		before := f.raft.configReconciles
 		f.reconcile()
 		f.requireTargetKept(t)
 		f.reconcile() // A new controller with the same sample cannot release a voter.
 		f.requireTargetKept(t)
+		require.Equal(t, before+2, f.raft.configReconciles, "resize waits must allow Autopilot health thresholds to change")
 		f.raft.index++
 		f.reconcile()
 		pod := &corev1.Pod{}

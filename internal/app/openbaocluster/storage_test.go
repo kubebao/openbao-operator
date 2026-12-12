@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -491,6 +492,7 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 		{name: "guard unavailable", change: "no guard"},
 		{name: "guard waiting", change: "wait"},
 		{name: "Raft reports a different leader", change: "moved"},
+		{name: "target became a standby before step-down", change: "redirect"},
 		{name: "maintenance withdrawn", change: "maintenance"},
 		{name: "resize completed", change: "claim"},
 		{name: "leader changed", change: "pod"},
@@ -536,6 +538,9 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 					}
 					return &openbao.MockClusterActions{StepDownLeaderFunc: func(context.Context) error {
 						require.True(t, guarded)
+						if scenario.change == "redirect" {
+							return portopenbao.NewAPIError("step-down", http.StatusTemporaryRedirect, nil)
+						}
 						steppedDown = true
 						return nil
 					}}

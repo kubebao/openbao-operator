@@ -65,19 +65,46 @@ func (c *Client) IsLeader(ctx context.Context) (bool, error) {
 
 // StepDown requests the leader to step down and trigger a new election.
 func (c *Client) StepDown(ctx context.Context) error {
-	if err := c.requireAuth("step-down operation"); err != nil {
+	prepared, err := c.prepareStepDown(ctx)
+	if err != nil {
 		return err
+	}
+	return prepared.StepDownLeader(ctx)
+}
+
+// PrepareLocalStepDown completes login before the caller rechecks its authority.
+// If the selected Pod loses leadership, it must not forward or redirect the PUT.
+func (c *Client) PrepareLocalStepDown(ctx context.Context) (portopenbao.LeaderStepDown, error) {
+	prepared, err := c.withoutRedirects().prepareStepDown(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prepared.request.Header.Set("X-Vault-No-Request-Forwarding", "true")
+	return prepared, nil
+}
+
+type preparedStepDown struct {
+	client  *Client
+	request *http.Request
+}
+
+func (c *Client) prepareStepDown(ctx context.Context) (*preparedStepDown, error) {
+	if err := c.requireAuth("step-down operation"); err != nil {
+		return nil, err
 	}
 
 	req, err := c.newRequest(ctx, http.MethodPut, apiPathSysStepDown, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create step-down request: %w", err)
+		return nil, fmt.Errorf("failed to create step-down request: %w", err)
 	}
 	if err := c.authorizeStepDown(req); err != nil {
-		return fmt.Errorf("failed to authorize step-down request: %w", err)
+		return nil, fmt.Errorf("failed to authorize step-down request: %w", err)
 	}
+	return &preparedStepDown{client: c, request: req}, nil
+}
 
-	statusCode, body, err := c.doAndReadAll(req, nil, "failed to execute step-down request")
+func (p *preparedStepDown) StepDownLeader(ctx context.Context) error {
+	statusCode, body, err := p.client.doAndReadAll(p.request.Clone(ctx), nil, "failed to execute step-down request")
 	if err != nil {
 		return err
 	}

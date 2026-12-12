@@ -93,12 +93,17 @@ func (f *ClientFactory) NewWithoutRedirects(baseURL string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient := *client.httpClient
+	return client.withoutRedirects(), nil
+}
+
+func (c *Client) withoutRedirects() *Client {
+	local := *c
+	httpClient := *c.httpClient
 	httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	client.httpClient = &httpClient
-	return client, nil
+	local.httpClient = &httpClient
+	return &local
 }
 
 // NewWithToken constructs an authenticated client for the provided baseURL and token.

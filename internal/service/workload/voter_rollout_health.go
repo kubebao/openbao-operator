@@ -144,7 +144,8 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
-	ordered := sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && !blueGreenOnDelete(cluster, sts)
+	retained := replacing && target != "" && frozenPromotedVoters(sts)
+	ordered := !retained && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && !blueGreenOnDelete(cluster, sts)
 	targetOrdinal := int32(-1)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		if fmt.Sprintf("%s-%d", sts.Name, ordinal) == target {
@@ -164,24 +165,31 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		if owner == nil || owner.UID != sts.UID || owner.Kind != "StatefulSet" || pod.UID == "" {
 			return nil, fmt.Errorf("voter Pod %s does not match the StatefulSet identity", name)
 		}
-		observation := voterPodObservation{Name: name, UID: string(pod.UID)}
-		ready := false
-		for _, condition := range pod.Status.Conditions {
-			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-				ready, observation.ReadySince = true, condition.LastTransitionTime
-			}
+		observation, ready := observeVoterReadiness(pod)
+		if (name != target || !replacing) && (!ready || pod.DeletionTimestamp != nil) {
+			return nil, fmt.Errorf("waiting for voter Pod %s readiness", name)
 		}
-		if name != target || !replacing {
-			if !ready || pod.DeletionTimestamp != nil {
-				return nil, fmt.Errorf("waiting for voter Pod %s readiness", name)
-			}
+		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
+		if retained && revision != sts.Status.CurrentRevision {
+			return nil, fmt.Errorf("waiting for the retained revision on voter Pod %s", name)
 		}
-		if (target == "" || (ordered && ordinal > targetOrdinal)) && pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision {
+		if (target == "" || (ordered && ordinal > targetOrdinal)) && revision != sts.Status.UpdateRevision {
 			return nil, fmt.Errorf("waiting for the updated revision on voter Pod %s", name)
 		}
 		pods = append(pods, observation)
 	}
 	return pods, nil
+}
+
+func observeVoterReadiness(pod *corev1.Pod) (voterPodObservation, bool) {
+	observation := voterPodObservation{Name: pod.Name, UID: string(pod.UID)}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+			observation.ReadySince = condition.LastTransitionTime
+			return observation, true
+		}
+	}
+	return observation, false
 }
 
 // Contact age grows without a heartbeat. Only an advanced replication index or

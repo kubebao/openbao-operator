@@ -137,6 +137,18 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
+	}
+	// Resize can wait for Raft health. Apply changes to Autopilot's health
+	// thresholds before a resize requeue ends this pass.
+	workloadReconcilers = AppendInitAndAutopilotReconcilers(
+		workloadReconcilers,
+		config.OpenBao.InitManager,
+		config.OpenBao.Raft,
+		config.Kubernetes.APIReader,
+		config.Kubernetes.Recorder,
+		constants.RequeueShort,
+	)
+	workloadReconcilers = append(workloadReconcilers,
 		NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 			VoterGuard: voterManager,
 			Leaders:    config.OpenBao.Raft,
@@ -151,18 +163,8 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 				},
 			},
 		}),
-	}
-	workloadReconcilers = AppendInitAndAutopilotReconcilers(
-		workloadReconcilers,
-		config.OpenBao.InitManager,
-		config.OpenBao.Raft,
-		config.Kubernetes.APIReader,
-		config.Kubernetes.Recorder,
-		constants.RequeueShort,
+		&voterRolloutReconciler{manager: voterManager},
 	)
-	workloadReconcilers = append(workloadReconcilers, &voterRolloutReconciler{
-		manager: voterManager,
-	})
 
 	return NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,

@@ -206,3 +206,43 @@ func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
 	observer.state.Servers["bao-2"] = peer
 	require.NoError(t, check())
 }
+
+func TestResizeOnDeferredPromotion(t *testing.T) {
+	ctx := t.Context()
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
+		Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))},
+	}
+	sts.Annotations = map[string]string{constants.AnnotationVoterRolloutTemplate: deferredVoterTemplate + "template"}
+	require.NoError(t, c.Update(ctx, sts))
+	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = 3, 3, 3
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "pending-after-handoff"
+	require.NoError(t, c.Status().Update(ctx, sts))
+	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
+	for _, hold := range []string{constants.AnnotationVoterTemplateRepair, constants.AnnotationVoterRetryHold} {
+		held := sts.DeepCopy()
+		held.Annotations[hold] = voterRetryHoldValue
+		require.True(t, VoterRolloutOwnsReplacements(cluster, held))
+	}
+	released := sts.DeepCopy()
+	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
+	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
+
+	check := func() error {
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		return checkVoterRollout(ctx, logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+	}
+	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+	require.ErrorContains(t, check(), "has not refreshed")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastIndex++
+	observer.state.Servers["bao-2"] = peer
+	require.NoError(t, check())
+	// Even a lower ordinal must still run the retained revision.
+	pod := &corev1.Pod{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-0"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	require.NoError(t, c.Update(ctx, pod))
+	require.ErrorContains(t, check(), "retained revision on voter Pod bao-0")
+}

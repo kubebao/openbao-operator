@@ -327,7 +327,16 @@ func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *
 	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
 		return true
 	}
-	return sts.Status.CurrentRevision != sts.Status.UpdateRevision && !blueGreenOnDelete(cluster, sts)
+	return sts.Status.CurrentRevision != sts.Status.UpdateRevision && !blueGreenOnDelete(cluster, sts) && !frozenPromotedVoters(sts)
+}
+
+// A deferred promotion retains currentRevision under a full partition. The
+// rollout reconciler leaves that partition in place until the next edit.
+func frozenPromotedVoters(sts *appsv1.StatefulSet) bool {
+	fingerprint, deferred := strings.CutPrefix(sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+	return deferred && fingerprint != "" && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" &&
+		sts.Spec.Replicas != nil && sts.Status.CurrentRevision != "" && sts.Status.UpdateRevision != "" &&
+		sts.Status.CurrentRevision != sts.Status.UpdateRevision && votersFrozenAtCurrentRevision(sts)
 }
 
 func blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {

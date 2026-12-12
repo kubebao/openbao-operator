@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -279,6 +280,10 @@ func (target *resizeRestartTarget) restartIfSafe(
 	if leader != nil {
 		logger.Info("Stepping down leader before filesystem resize restart", "pod", targetPod.Name)
 		if err := leader.StepDownLeader(ctx); err != nil {
+			if portopenbao.IsStatus(err, http.StatusTemporaryRedirect) {
+				// The selected Pod is now a standby. Recheck the voters next pass.
+				return recon.Result{RequeueAfter: storageRequeueShort}, nil
+			}
 			return recon.Result{}, operatorerrors.WrapTransientConnection(fmt.Errorf("failed to step down leader %s before restart: %w", targetPod.Name, err))
 		}
 		if deps.Events.Recorder != nil {

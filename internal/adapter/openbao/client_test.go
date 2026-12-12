@@ -463,6 +463,45 @@ func TestClient_StepDownWithInlineJWTUsesStandardJWTFallback(t *testing.T) {
 	}
 }
 
+func TestPrepareLocalStepDown(t *testing.T) {
+	var logins, requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case apiPathAuthJWTLogin:
+			logins++
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"s.local","ttl":3600}}`))
+		case apiPathSysStepDown:
+			requests++
+			if r.Header.Get(headerVaultToken) != "s.local" || r.Header.Get(headerInlineAuthPath) != "" {
+				t.Error("expected standard token authentication")
+			}
+			if r.Header.Get("X-Vault-No-Request-Forwarding") != "true" {
+				t.Error("the selected Pod could forward the step-down")
+			}
+			http.Redirect(w, r, "/new-leader", http.StatusTemporaryRedirect)
+		default:
+			t.Error("step-down followed a redirect to another leader")
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	c, err := newTestClientFactory(ClientConfig{}).NewWithInlineJWT(server.URL, "operator", "test-jwt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := c.PrepareLocalStepDown(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logins != 1 || requests != 0 {
+		t.Errorf("before revalidation got %d logins and %d step-down requests", logins, requests)
+	}
+	err = prepared.StepDownLeader(t.Context())
+	if !portopenbao.IsStatus(err, http.StatusTemporaryRedirect) || logins != 1 || requests != 1 {
+		t.Fatalf("got %d logins, %d step-down requests, error %v", logins, requests, err)
+	}
+}
+
 func TestClient_JoinRaftCluster_AlreadyJoinedStatus(t *testing.T) {
 	handlerErrors := newHTTPHandlerErrors(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
