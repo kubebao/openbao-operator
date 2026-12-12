@@ -168,6 +168,11 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 	if err := m.voterRolloutGuard.CheckVoterRetry(ctx, logger, cluster, sts, pod); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 	}
+	// The mounted ConfigMap can change during the Raft reads without
+	// changing the StatefulSet or the selected Pod.
+	if err := m.voterRolloutGuard.CheckVoterUpgradeConfig(ctx, cluster, sts); err != nil {
+		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
+	}
 	// The Raft reads can outlive a retry request or its checkpoint. The Pod
 	// preconditions cannot detect a change to either of those objects.
 	current := &openbaov1alpha1.OpenBaoCluster{}

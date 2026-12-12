@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -93,7 +94,11 @@ func TestRaftRetryRechecksReadinessAfterCheckpoint(t *testing.T) {
 }
 
 func TestRaftRetryRechecksAuthorityDuringObservation(t *testing.T) {
-	for _, change := range []string{"checkpoint", "hold", "request", "attempt", "readiness"} {
+	const (
+		missingConfig = "missing config"
+		changedConfig = "changed config"
+	)
+	for _, change := range []string{"checkpoint", "hold", "request", "attempt", "readiness", missingConfig, changedConfig} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, sts, observer := retryOrderFixture(t)
@@ -128,12 +133,26 @@ func TestRaftRetryRechecksAuthorityDuringObservation(t *testing.T) {
 				case "readiness":
 					lower.Status.Conditions[0].Status = corev1.ConditionTrue
 					require.NoError(t, m.client.Status().Update(ctx, lower))
+				case missingConfig, changedConfig:
+					config := &corev1.ConfigMap{}
+					key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
+					require.NoError(t, m.client.Get(ctx, key, config))
+					if change == missingConfig {
+						require.NoError(t, m.client.Delete(ctx, config))
+					} else {
+						config.Data["config.hcl"] += "\n# edited during retry"
+						require.NoError(t, m.client.Update(ctx, config))
+					}
 				}
 			}
-			require.ErrorIs(t, check(), operatorerrors.ErrTransientKubernetesAPI)
+			err := check()
+			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 			require.Equal(t, 2, observer.observations)
 			require.Equal(t, lower.UID, retryOrderPod(t, m, lower.Name).UID)
 			require.EqualValues(t, "bao-2", retryOrderPod(t, m, "bao-2").UID)
+			if change == missingConfig || change == changedConfig {
+				require.ErrorContains(t, err, "waiting for ConfigMap")
+			}
 		})
 	}
 }

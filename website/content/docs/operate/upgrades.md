@@ -197,9 +197,13 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
 
 For a multi-voter retry, the operator sets the voter StatefulSet to `OnDelete` and stages the corrected Pod template.
 It records the original Pod UIDs and checks readiness before each replacement. If one of those voters is unavailable,
-the operator repairs it first. Otherwise, it starts with the highest ordinal that needs repair. All other voters
-must be Ready and pass the Raft health and catch-up checks. If two voters are unavailable, restore one before
-the retry can proceed.
+the operator repairs it first. Otherwise, it starts with the highest ordinal that needs repair.
+
+Raft and Autopilot must agree on a healthy leader and the voting members, including the unavailable voter.
+If Raft has removed that voter, the retry waits for membership to match the voter StatefulSet again.
+All other voters must be Ready and pass the Raft health and catch-up checks. If two voters are unavailable,
+restore one before the retry can proceed. Before deleting a Pod, the operator also verifies that the mounted
+ConfigMap matches the published template.
 
 The operator replaces one voter at a time. A controller restart preserves progress. The retry keeps a Pod that
 recovers on the requested template. After all voters have that template and fresh Raft health observations,
