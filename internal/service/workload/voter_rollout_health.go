@@ -188,7 +188,7 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
 	template := readVoterTemplate(sts)
 	retained := replacing && target != "" && template.frozenPromotion()
-	ordered := !retained && template.repair == "" && !blueGreenOnDelete(cluster, sts)
+	ordered := !retained && template.repair == "" && !template.blueGreenOnDelete(cluster)
 	if action.retryPod != nil {
 		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
 			template.retry != voterRetryHoldValue ||

@@ -285,19 +285,33 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 	return nil
 }
 
-// VoterRolloutOwnsReplacements reports whether a separate restart must yield
-// to an in-flight rollout or repair. Idle BlueGreen sets use OnDelete and
-// can retain mixed revisions without a partition owner.
+// VoterRolloutOwnsReplacements reports whether a separate restart must yield.
+// Even an incomplete publication can block a restart while revisions differ.
 func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	template := readVoterTemplate(sts)
-	if template.repair != "" || template.retry != "" {
+	if template.hasReplacementHold() {
 		return true
 	}
-	return sts.Status.CurrentRevision != sts.Status.UpdateRevision && !blueGreenOnDelete(cluster, sts) && !template.frozenPromotion()
+	return sts.Status.CurrentRevision != sts.Status.UpdateRevision &&
+		!template.blueGreenOnDelete(cluster) && !template.frozenPromotion()
 }
 
-func blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return IsBlueGreenStrategy(cluster) && sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+// A repair or retry can still own the voters after the revisions converge.
+func (v voterTemplate) hasReplacementHold() bool {
+	return v.repair != "" || v.retry != ""
+}
+
+func (v voterTemplate) blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return IsBlueGreenStrategy(cluster) && v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+}
+
+// workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps
+// a published version change even after a later edit changes the generation.
+func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if v.marker == "" || (v.deferred && v.repair == "") {
+		return false
+	}
+	return !v.publishedUpgrade(cluster) && !v.changesVersion(cluster)
 }
 
 // ReconcileVoterRollout advances ordinary template replacements after init and
@@ -320,66 +334,88 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
 	template := readVoterTemplate(sts)
-	if template.marker == "" || (template.deferred && template.repair == "") {
+	if !template.workloadOwnsRollout(cluster) {
 		return recon.Result{}, nil
-	}
-	if template.publishedUpgrade(cluster) || template.changesVersion(cluster) {
-		return recon.Result{}, nil // AdminOps owns the published version-change template.
 	}
 	if err := resourceownership.RequireOwnerProof("advance voter template rollout", sts, cluster); err != nil {
 		return recon.Result{}, err
 	}
+	wait := recon.Result{RequeueAfter: constants.RequeueShort}
 	if sts.Spec.Replicas == nil || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		return wait, nil
 	}
 	if *sts.Spec.Replicas <= 1 {
 		return recon.Result{}, nil
 	}
-	// A pending template can include a scale request. Continue the published
-	// rollout with its actual voter count, without applying the deferred spec.
+	if template.awaitingRepairTemplate() {
+		return wait, nil
+	}
+	if template.repair == "" && (template.partition == nil || *template.partition == 0) {
+		return recon.Result{}, nil
+	}
+
+	target, ordinal, err := m.nextVoterReplacement(ctx, template)
+	if apierrors.IsNotFound(err) {
+		return wait, nil
+	}
+	if err != nil {
+		return recon.Result{}, err
+	}
+	// A pending scale request must not change the voter count used for Raft checks.
 	cluster = cluster.DeepCopy()
 	cluster.Spec.Replicas = *sts.Spec.Replicas
-	if template.repair != "" {
-		if template.repair != template.marker {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	if target != nil {
+		if template.replacementInProgress(target, ordinal) {
+			return wait, nil
 		}
-		return m.reconcileVoterTemplateRepair(ctx, logger, cluster, sts)
+		if err := m.CheckVoterRollout(ctx, logger, cluster, sts, target.Name, true); err != nil {
+			return m.voterRolloutHeld(logger, cluster, target.Name, err)
+		}
 	}
-	partition := int32(0)
-	if sts.Spec.UpdateStrategy.RollingUpdate != nil && sts.Spec.UpdateStrategy.RollingUpdate.Partition != nil {
-		partition = *sts.Spec.UpdateStrategy.RollingUpdate.Partition
+	if template.repair != "" {
+		return m.reconcileVoterTemplateRepair(ctx, logger, cluster, sts, target)
 	}
-	if partition == 0 {
-		return recon.Result{}, nil // No further voter can be released by this rollout.
+	return m.advanceVoterPartition(ctx, logger, sts, ordinal)
+}
+
+func (v voterTemplate) replacementInProgress(pod *corev1.Pod, ordinal int32) bool {
+	if v.repair != "" {
+		return pod.DeletionTimestamp != nil
 	}
-	next := int32(-1)
+	// Raising the partition could recreate an upgraded Pod at its previous revision.
+	return v.ordinalReleased(ordinal)
+}
+
+// An ordinary rollout releases the highest ordinal on an old revision.
+// An OnDelete repair prefers an unavailable Pod on an old revision.
+// Skip slow Pods on the desired revision, including after a controller restart.
+// With no target, return zero to clear the rolling partition.
+func (m *Manager) nextVoterReplacement(ctx context.Context, template voterTemplate) (*corev1.Pod, int32, error) {
+	sts := template.sts
+	var target *corev1.Pod
+	var next int32
 	for ordinal := *sts.Spec.Replicas - 1; ordinal >= 0; ordinal-- {
 		pod := &corev1.Pod{}
-		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-			}
-			return recon.Result{}, err
+		key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}
+		if err := m.reader.Get(ctx, key, pod); err != nil {
+			return nil, 0, err
 		}
-		if pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision {
-			next = ordinal
-			break
+		if pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision {
+			continue
+		}
+		if template.repair == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) {
+			return pod, ordinal, nil
+		}
+		if target == nil {
+			target, next = pod, ordinal
 		}
 	}
-	if next >= 0 {
-		// Never raise an in-flight partition: a missing replacement must still
-		// be created from the update revision rather than the previous template.
-		if partition <= next {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		}
-		target := fmt.Sprintf("%s-%d", sts.Name, next)
-		if err := m.CheckVoterRollout(ctx, logger, cluster, sts, target, true); err != nil {
-			return m.voterRolloutHeld(logger, cluster, target, err)
-		}
-		partition = next
-	} else {
-		partition = 0
-	}
+	return target, next, nil
+}
+
+func (m *Manager) advanceVoterPartition(
+	ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, partition int32,
+) (recon.Result, error) {
 	updated := sts.DeepCopy()
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}

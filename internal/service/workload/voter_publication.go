@@ -23,6 +23,7 @@ import (
 // incomplete. Use publication to validate them and read again after a write.
 type voterTemplate struct {
 	sts                        *appsv1.StatefulSet
+	partition                  *int32
 	marker, fingerprint        string
 	deferred                   bool
 	repair, retry              string
@@ -33,7 +34,7 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 	a := sts.Annotations
 	marker := a[constants.AnnotationVoterRolloutTemplate]
 	fingerprint, deferred := strings.CutPrefix(marker, deferredVoterTemplate)
-	return voterTemplate{
+	template := voterTemplate{
 		sts: sts, marker: marker, fingerprint: fingerprint, deferred: deferred,
 		repair:     a[constants.AnnotationVoterTemplateRepair],
 		retry:      a[constants.AnnotationVoterRetryHold],
@@ -41,6 +42,10 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 		version:    a[constants.AnnotationVoterTemplateVersion],
 		image:      a[constants.AnnotationResolvedMainImage],
 	}
+	if rolling := sts.Spec.UpdateStrategy.RollingUpdate; rolling != nil {
+		template.partition = rolling.Partition
+	}
+	return template
 }
 
 func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
@@ -59,12 +64,20 @@ func (v voterTemplate) hasDistinctRevisions() bool {
 	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
 }
 
+func (v voterTemplate) awaitingRepairTemplate() bool {
+	return v.repair != "" &&
+		(v.repair != v.marker || v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType)
+}
+
+func (v voterTemplate) ordinalReleased(ordinal int32) bool {
+	return v.partition != nil && ordinal >= *v.partition
+}
+
 func (v voterTemplate) partitionFrozen() bool {
 	sts := v.sts
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
 	return v.retry == "" && sts.Spec.Replicas != nil &&
 		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
-		rolling != nil && rolling.Partition != nil && *rolling.Partition >= *sts.Spec.Replicas &&
+		v.partition != nil && *v.partition >= *sts.Spec.Replicas &&
 		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas &&
 		sts.Status.UpdatedReplicas == 0
 }
@@ -125,11 +138,8 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 	if v.marker == "" || v.deferred || v.retry != "" {
 		return portworkload.VoterPublication{}, false
 	}
-	if v.repair != "" {
-		if v.repair != v.marker || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-			return portworkload.VoterPublication{}, false
-		}
-	} else if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+	if v.awaitingRepairTemplate() ||
+		(v.repair == "" && sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
 		return portworkload.VoterPublication{}, false
 	}
 	source, err := strconv.ParseInt(v.generation, 10, 64)
