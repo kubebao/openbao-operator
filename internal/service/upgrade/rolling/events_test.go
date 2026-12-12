@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +23,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -180,25 +182,7 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 			},
 		},
 	}
-	staleTargetPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      targetPod,
-			Namespace: cluster.Namespace,
-			Labels: map[string]string{
-				appsv1.StatefulSetRevisionLabel: "rev-bad",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{
-				Name:  constants.ContainerBao,
-				Image: "openbao/openbao:2.4.0",
-			}},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodPending,
-		},
-	}
-
+	staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:2.4.0", false)
 	adoptRetryResetObjects(cluster, sts, staleJob, staleTargetPod)
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
@@ -217,11 +201,13 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 		voterRolloutGuard: renderingRetryGuard{},
 	}
 
-	err := manager.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
-	if err != nil {
-		t.Fatalf("prepareFailedUpgradeRetry() error = %v", err)
-	}
+	err := manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
+	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryRequested)
+	require.Empty(t, recorder.Events, "deleting a voter must not acknowledge the retry")
 
+	createRetryReplacement(t, manager, cluster, sts, staleTargetPod)
+	require.NoError(t, manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster)))
 	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryRequested)
 	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryAccepted)
 }

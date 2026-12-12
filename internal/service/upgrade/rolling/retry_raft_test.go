@@ -19,8 +19,11 @@ import (
 func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
 	t.Helper()
 	m, cluster, sts, observer := rollingRaftFixture(t, 2)
-	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-request"}}
+	require.NoError(t, m.client.Update(t.Context(), cluster))
+	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
+	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
+	seedUpgradeStatus(t, m.client, cluster)
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	require.NoError(t, m.client.Update(t.Context(), sts))
 	pod := &corev1.Pod{}

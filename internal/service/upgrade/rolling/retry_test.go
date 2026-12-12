@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -500,9 +501,8 @@ func TestPrepareFailedUpgradeRetry_DeletesStaleCompletedPod(t *testing.T) {
 	}
 
 	err := manager.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
-	if err != nil {
-		t.Fatalf("prepareFailedUpgradeRetry() error = %v, want nil", err)
-	}
+	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+	require.True(t, upgrade.RetryRequestPending(cluster))
 
 	remainingTargetPod := &corev1.Pod{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: currentTargetPod.Name, Namespace: cluster.Namespace}, remainingTargetPod); err != nil {
@@ -546,6 +546,18 @@ func retryPodForResetTest(namespace, name, revision, image string, ready bool) *
 			},
 		}
 	}
+	return pod
+}
+
+func createRetryReplacement(t *testing.T, m *Manager, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, original *corev1.Pod,
+) *corev1.Pod {
+	t.Helper()
+	require.True(t, apierrors.IsNotFound(m.client.Get(t.Context(), client.ObjectKeyFromObject(original), &corev1.Pod{})))
+	pod := retryPodForResetTest(cluster.Namespace, original.Name, sts.Status.UpdateRevision, sts.Spec.Template.Spec.Containers[0].Image, true)
+	pod.UID = "replacement"
+	adoptRetryResetObjects(cluster, sts, pod)
+	require.NoError(t, m.client.Create(t.Context(), pod))
 	return pod
 }
 
@@ -648,27 +660,7 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 					},
 				},
 			}
-			staleTargetPod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      targetPod,
-					Namespace: cluster.Namespace,
-					Labels: map[string]string{
-						appsv1.StatefulSetRevisionLabel: "rev-bad",
-					},
-				},
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{
-						{
-							Name:  constants.ContainerBao,
-							Image: "openbao/openbao:retry-image-does-not-exist",
-						},
-					},
-				},
-				Status: corev1.PodStatus{
-					Phase: corev1.PodPending,
-				},
-			}
-
+			staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:retry-image-does-not-exist", false)
 			adoptRetryResetObjects(cluster, sts, staleJob, staleTargetPod)
 			builder := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -689,6 +681,11 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 			}
 
 			err := mgr.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
+			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+			require.True(t, upgrade.RetryRequestPending(cluster))
+			require.NotNil(t, cluster.Status.Upgrade.Failure)
+			replacement := createRetryReplacement(t, mgr, cluster, sts, staleTargetPod)
+			err = mgr.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
 			if err != nil {
 				t.Fatalf("prepareFailedUpgradeRetry() unexpected error: %v", err)
 			}
@@ -728,11 +725,9 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				t.Fatalf("expected stale step-down job to be deleted, got err=%v", err)
 			}
 
-			deletedPod := &corev1.Pod{}
-			err = k8sClient.Get(context.Background(), types.NamespacedName{Name: targetPod, Namespace: cluster.Namespace}, deletedPod)
-			if !apierrors.IsNotFound(err) {
-				t.Fatalf("expected stale target pod to be deleted, got err=%v", err)
-			}
+			current := &corev1.Pod{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(replacement), current))
+			require.Equal(t, replacement.UID, current.UID)
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -45,6 +46,9 @@ type VoterRolloutGuard interface {
 	CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 	// When replacing is true, only the target is excluded from the health check.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
+	// CheckVoterRetry checks the original Pod selected from a validated retry
+	// checkpoint. Only an unavailable target can precede a stale higher ordinal.
+	CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error
 }
 
 // VoterRestartGuard requires Raft to confirm the probed leadership of the
