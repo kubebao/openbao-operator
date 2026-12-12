@@ -52,6 +52,21 @@ func TestVoterTemplateDefersScaleOnlyWhileRepairActive(t *testing.T) {
 	}
 }
 
+func TestMatchingVoterTemplateUsesReboundMarker(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	const fingerprint = "promoted-template"
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	sts.Annotations[constants.AnnotationVoterTemplateRepair] = "unpublished-correction"
+	require.NoError(t, m.client.Update(t.Context(), sts))
+
+	desired := sts.DeepCopy()
+	matched, err := m.prepareMatchingVoterTemplate(t.Context(), cluster, sts, desired, fingerprint)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Equal(t, fingerprint, desired.Annotations[constants.AnnotationVoterRolloutTemplate])
+}
+
 func TestFrozenVersionScaleDown(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -100,7 +115,7 @@ func TestFrozenVersionScaleDown(t *testing.T) {
 				cluster.Spec.Replicas = 1
 				desired.Spec.Replicas = ptr.To(int32(1))
 			}
-			require.Equal(t, tt.allow, voterTemplateScaleAllowed(cluster, sts, desired, "template"))
+			require.Equal(t, tt.allow, readVoterTemplate(sts).scaleAllowed(cluster, desired, "template"))
 		})
 	}
 }
