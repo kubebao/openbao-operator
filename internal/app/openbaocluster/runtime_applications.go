@@ -138,31 +138,35 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
 	}
-	// Resize can wait for Raft health. Apply changes to Autopilot's health
-	// thresholds before a resize requeue ends this pass.
-	workloadReconcilers = AppendInitAndAutopilotReconcilers(
-		workloadReconcilers,
-		config.OpenBao.InitManager,
-		config.OpenBao.Raft,
-		config.Kubernetes.APIReader,
-		config.Kubernetes.Recorder,
-		constants.RequeueShort,
-	)
-	workloadReconcilers = append(workloadReconcilers,
-		NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
-			VoterGuard: voterManager,
-			Leaders:    config.OpenBao.Raft,
-			Resources: StorageResourceRuntime{
-				Client:    config.Kubernetes.Client,
-				APIReader: config.Kubernetes.APIReader,
+	resize := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+		VoterGuard: voterManager,
+		Leaders:    config.OpenBao.Raft,
+		Resources: StorageResourceRuntime{
+			Client:    config.Kubernetes.Client,
+			APIReader: config.Kubernetes.APIReader,
+		},
+		Events: StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
+		Pods: StoragePodRuntime{
+			ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error) {
+				return clientForPod(ctx, cluster, podName)
 			},
-			Events: StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
-			Pods: StoragePodRuntime{
-				ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error) {
-					return clientForPod(ctx, cluster, podName)
+		},
+	})
+	if initManager := config.OpenBao.InitManager; initManager != nil {
+		workloadReconcilers = append(workloadReconcilers, initManager)
+		if config.OpenBao.Raft != nil {
+			resize = &autopilotAndResizeReconciler{
+				autopilot: &autopilotConfigReconciler{
+					autopilotRuntime:  config.OpenBao.Raft,
+					statefulSetReader: config.Kubernetes.APIReader,
+					recorder:          config.Kubernetes.Recorder,
+					requeueShort:      constants.RequeueShort,
 				},
-			},
-		}),
+				resize: resize,
+			}
+		}
+	}
+	workloadReconcilers = append(workloadReconcilers, resize,
 		&voterRolloutReconciler{manager: voterManager},
 	)
 

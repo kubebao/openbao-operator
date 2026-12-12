@@ -40,12 +40,24 @@ type voterPodObservation struct {
 	ReadySince metav1.Time `json:"readySince"`
 }
 
-// CheckVoterRollout checks actual voting membership, current Pod identities and
-// replication progress. replacing excludes only the Pod about to be disrupted.
+// CheckVoterRollout gates template rollouts and managed upgrades.
+func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
+	return m.checkVoterDisruption(ctx, logger, cluster, sts, target, replacing, nil)
+}
+
+// CheckVoterRestart also verifies the choice between step-down and deletion
+// against the same Raft configuration used to check the remaining voters.
+func (m *Manager) CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
+	return m.checkVoterDisruption(ctx, logger, cluster, sts, target, true, &isLeader)
+}
+
 // The first healthy observation is persisted. A later, changed Autopilot sample
 // must show that every remaining voter reached that observation's leader index.
 // This prevents cached pre-restart health from immediately releasing another Pod.
-func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client, reader client.Reader, membership portopenbao.RaftMembershipReader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
+func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target string, replacing bool, expectedLeader *bool,
+) error {
+	c, reader, membership := m.client, m.reader, m.raftMembership
 	replicas, err := portworkload.VoterReplicaCount(sts)
 	if err != nil {
 		return err
@@ -86,6 +98,9 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
 	}
+	if expectedLeader != nil && portopenbao.IsVoterLeader(configuration, target) != *expectedLeader {
+		return resetVoterObservation(ctx, c, sts, fmt.Errorf("leadership of %s differs between Raft and the Pod probe", target))
+	}
 	contextKey := rolloutDigest(struct {
 		StatefulSet, Revision, Template, Target, Leader string
 		Replacing                                       bool
@@ -106,6 +121,10 @@ func checkVoterRollout(ctx context.Context, logger logr.Logger, c client.Client,
 	if err != nil || rolloutDigest(confirmedPods) != rolloutDigest(pods) {
 		return resetVoterObservation(ctx, c, live, fmt.Errorf("voter Pod identities or readiness changed during Raft observation"))
 	}
+	return checkVoterProgress(ctx, c, live, contextKey, health)
+}
+
+func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.StatefulSet, contextKey string, health portopenbao.VoterRolloutHealth) error {
 	now := time.Now().UTC()
 	current := voterRolloutObservation{Context: contextKey, Followers: make(map[string]voterFollowerObservation, len(health.Followers)), LeaderIndex: health.LeaderIndex, ObservedAt: now}
 	for pod, peer := range health.Followers {
@@ -256,9 +275,4 @@ func resetVoterObservation(ctx context.Context, c client.Client, sts *appsv1.Sta
 		}
 	}
 	return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, reason)
-}
-
-// CheckVoterRollout gates template rollouts, managed upgrades and resize restarts.
-func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
-	return checkVoterRollout(ctx, logger, m.client, m.reader, m.raftMembership, cluster, sts, target, replacing)
 }

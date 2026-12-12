@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	openbao "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -482,16 +484,19 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 	}
 
 	for _, scenario := range []struct {
-		name         string
-		change       string
-		blueGreen    bool
-		wantStepDown bool
+		name           string
+		change         string
+		blueGreen      bool
+		unrelatedError bool
+		wantStepDown   bool
 	}{
 		{name: "guard uses three published voters during a scale request", wantStepDown: true},
 		{name: "idle blue-green revision", blueGreen: true, wantStepDown: true},
 		{name: "guard unavailable", change: "no guard"},
 		{name: "guard waiting", change: "wait"},
+		{name: "guard waiting with unrelated error", change: "wait", unrelatedError: true},
 		{name: "Raft reports a different leader", change: "moved"},
+		{name: "target redirects during authentication", change: "login redirect"},
 		{name: "target became a standby before step-down", change: "redirect"},
 		{name: "maintenance withdrawn", change: "maintenance"},
 		{name: "resize completed", change: "claim"},
@@ -512,6 +517,11 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				pod.Labels[labelOpenBaoRevision] = "blue"
 			}
 			sts := bindStorageRestartTestPod(cluster, pod, pvc, setName)
+			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: constants.ReasonStorageRestartRequired}
+			if scenario.unrelatedError {
+				previous.Reason = constants.ReasonVoterScaleDownCheckFailed
+			}
+			cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
 			if scenario.blueGreen {
 				sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 				sts.Status.CurrentRevision = "previous"
@@ -530,11 +540,14 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 						}, nil
 					},
 				},
-				Leaders: resizeLeaderRuntime(func(live *openbaov1alpha1.OpenBaoCluster, name string) portopenbao.LeaderStepDown {
+				Leaders: resizeLeaderRuntime(func(live *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
 					require.Equal(t, pod.Name, name)
 					require.EqualValues(t, 3, live.Spec.Replicas)
+					if scenario.change == "login redirect" {
+						return nil, portopenbao.NewAPIError("login", http.StatusTemporaryRedirect, nil)
+					}
 					if scenario.change == "moved" {
-						return nil
+						return nil, nil
 					}
 					return &openbao.MockClusterActions{StepDownLeaderFunc: func(context.Context) error {
 						require.True(t, guarded)
@@ -543,7 +556,7 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 						}
 						steppedDown = true
 						return nil
-					}}
+					}}, nil
 				}),
 			}
 			if scenario.change != "no guard" {
@@ -588,10 +601,15 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				require.ErrorContains(t, err, "guard is required")
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, scenario.change != "moved", guarded)
+				require.Equal(t, scenario.change != "moved" && scenario.change != "login redirect", guarded)
 				require.NotZero(t, res.RequeueAfter)
 			}
 			require.Equal(t, scenario.wantStepDown, steppedDown)
+			if scenario.unrelatedError {
+				require.Same(t, previous, cluster.Status.Workload.LastError)
+			} else if scenario.change == "wait" {
+				require.Nil(t, cluster.Status.Workload.LastError, "maintenance is enabled")
+			}
 			require.EqualValues(t, 1, cluster.Spec.Replicas)
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}))
 		})
@@ -625,6 +643,7 @@ func TestStorageResizeRestartReconciler_RequiresMaintenance(t *testing.T) {
 		},
 	}
 	markStorageTestPVC(cluster, pvc)
+	pvc.Finalizers = []string{"kubernetes.io/pvc-protection"}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc).Build()
 
@@ -638,6 +657,10 @@ func TestStorageResizeRestartReconciler_RequiresMaintenance(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), logr.Discard(), cluster)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), constants.ReasonStorageRestartRequired)
+
+	require.NoError(t, c.Delete(t.Context(), pvc))
+	_, err = r.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err, "a terminating claim cannot be restarted")
 }
 
 func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
@@ -707,24 +730,38 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(cluster, voterPVC, readPVC, voterPod, readPod, voterSet, readSet).Build()
 	var selectedPod string
-	r := NewStorageResizeRestartReconciler(
-		StorageResizeRestartDependencies{
-			Resources: StorageResourceRuntime{Client: c, APIReader: c},
-			Events:    StorageEventRuntime{Recorder: events.NewFakeRecorder(10)},
-			Pods: StoragePodRuntime{
-				ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error) {
-					selectedPod = podName
-					return &openbao.MockClusterActions{
-						IsLeaderFunc: func(ctx context.Context) (bool, error) { return false, nil },
-					}, nil
-				},
+	attempts := 0
+	raft := &runtimeRaftStub{autopilotRuntimeStub{reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+		attempts++
+		return operatorerrors.WrapTransientConnection(errors.New("Autopilot config unavailable"))
+	}}}
+	app := NewRuntimeApplications(RuntimeApplicationsConfig{
+		Kubernetes: RuntimeKubernetesConfig{Client: c, APIReader: c, Scheme: scheme},
+		OpenBao: RuntimeOpenBaoConfig{
+			InitManager: runtimeInitManagerStub{}, Raft: raft,
+			ClientForPod: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, podName string) (portopenbao.ClusterActions, error) {
+				require.Equal(t, 2, attempts)
+				selectedPod = podName
+				return &openbao.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) { return false, nil }}, nil
 			},
 		},
-	)
+	})
 
-	res, err := r.Reconcile(context.Background(), logr.Discard(), cluster)
+	// The fixtures already contain the StatefulSets and expanded claims.
+	// Run the production steps after storage provisioning.
+	cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
+	steps := app.config.WorkloadReconcilers[4:]
+	disabled := cluster.DeepCopy()
+	disabled.Spec.Maintenance.Enabled = false
+	res, err := runWorkloadSteps(t.Context(), logr.Discard(), disabled, steps, nil, app.config.WorkloadPolicy)
 	require.NoError(t, err)
-	require.NotZero(t, res.RequeueAfter)
+	require.Equal(t, constants.RequeueShort, res.RequeueAfter, "maintenance warning must preserve the Autopilot retry")
+	require.Equal(t, constants.ReasonStorageRestartRequired, disabled.Status.Workload.LastError.Reason)
+	require.Empty(t, selectedPod)
+
+	res, err = runWorkloadSteps(t.Context(), logr.Discard(), cluster, steps, nil, app.config.WorkloadPolicy)
+	require.NoError(t, err)
+	require.Equal(t, constants.RequeueShort, res.RequeueAfter)
 	require.Equal(t, resourceidentity.ReadReplicaStatefulSetName(cluster)+"-0", selectedPod)
 	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(readPod), &corev1.Pod{})))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(voterPod), &corev1.Pod{}))
@@ -924,10 +961,10 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 	}
 }
 
-type resizeLeaderRuntime func(*openbaov1alpha1.OpenBaoCluster, string) portopenbao.LeaderStepDown
+type resizeLeaderRuntime func(*openbaov1alpha1.OpenBaoCluster, string) (portopenbao.LeaderStepDown, error)
 
 func (r resizeLeaderRuntime) PrepareVoterStepDown(_ context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
-	return r(cluster, name), nil
+	return r(cluster, name)
 }
 
 type resizeVoterGuard struct {
@@ -935,14 +972,15 @@ type resizeVoterGuard struct {
 	check func(string) error
 }
 
-func (g resizeVoterGuard) CheckVoterRollout(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
+func (g resizeVoterGuard) CheckVoterRestart(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
 	g.t.Helper()
 	require.Equal(g.t, *sts.Spec.Replicas, cluster.Spec.Replicas)
 	require.NotEmpty(g.t, target)
-	require.True(g.t, replacing)
 	if g.check != nil {
+		require.True(g.t, isLeader)
 		return g.check(target)
 	}
+	require.False(g.t, isLeader)
 	return nil
 }
 

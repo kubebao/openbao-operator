@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	clusterapp "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
@@ -46,7 +47,7 @@ func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *ope
 // prevent the voter rollout reconciler from advancing the partition.
 func TestVoterResizeRestart(t *testing.T) {
 	t.Run("wait for the other voters", func(t *testing.T) {
-		f := newVoterResizeFixture(t, 0)
+		f := newVoterResizeFixture(t, 0, "voters-1")
 		sibling := &corev1.Pod{}
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: f.sts.Namespace, Name: "voters-2"}, sibling))
 		sibling.Status.Conditions[0].Status = corev1.ConditionFalse
@@ -71,8 +72,17 @@ func TestVoterResizeRestart(t *testing.T) {
 			"expected a healthy resize restart after fresh Raft observations, got %v", err)
 	})
 
+	t.Run("a standby probe disagrees with the Raft leader", func(t *testing.T) {
+		f := newVoterResizeFixture(t, 0, "voters-0")
+		f.reconcile()
+		f.requireTargetKept(t)
+		f.raft.index++ // Even a fresh sample cannot authorize deletion of the leader.
+		f.reconcile()
+		f.requireTargetKept(t)
+	})
+
 	t.Run("let the ordinary rollout advance", func(t *testing.T) {
-		f := newVoterResizeFixture(t, 2)
+		f := newVoterResizeFixture(t, 2, "voters-1")
 		f.reconcile()
 		f.requireTargetKept(t)
 		require.EqualValues(t, 2, *f.sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -98,7 +108,7 @@ func (f *voterResizeFixture) requireTargetKept(t *testing.T) {
 	require.Nil(t, pod.DeletionTimestamp)
 }
 
-func newVoterResizeFixture(t *testing.T, partition int32) *voterResizeFixture {
+func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voterResizeFixture {
 	t.Helper()
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)
@@ -155,7 +165,7 @@ func newVoterResizeFixture(t *testing.T, partition int32) *voterResizeFixture {
 	}
 
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
-	pvc := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, "data-voters-1")
+	pvc := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, "data-"+podName)
 	pvc.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
 	pvc.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)
 	require.NoError(t, creator.Create(ctx, pvc))
@@ -165,7 +175,7 @@ func newVoterResizeFixture(t *testing.T, partition int32) *voterResizeFixture {
 	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
 
 	target := &corev1.Pod{}
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "voters-1"}, target))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: podName}, target))
 	return &voterResizeFixture{sts: sts, target: target, raft: raft, reconcile: reconcile}
 }
 
@@ -174,9 +184,11 @@ func TestStorageResizeRestartRealAPI(t *testing.T) {
 	for _, scenario := range []struct {
 		name             string
 		changeAfterProbe bool
+		lockDuringCheck  bool
 	}{
 		{name: "restart observed Pod"},
 		{name: "reject changed Pod version", changeAfterProbe: true},
+		{name: "backup acquires the lock during the final claim read", lockDuringCheck: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			namespace := newTestNamespace(t)
@@ -260,14 +272,33 @@ func TestStorageResizeRestartRealAPI(t *testing.T) {
 					},
 				},
 			}
+			if scenario.lockDuringCheck {
+				deps.Resources.APIReader = interceptor.NewClient(operator, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+						obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+							updateClusterStatus(t, cluster.DeepCopy(), func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+								status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationBackup}
+							})
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+			}
 			result, err := clusterapp.ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, deps)
 			current := &corev1.Pod{}
 			getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), current)
-			if scenario.changeAfterProbe {
+			switch {
+			case scenario.lockDuringCheck:
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+				require.NoError(t, getErr)
+				require.Nil(t, current.DeletionTimestamp)
+			case scenario.changeAfterProbe:
 				require.True(t, apierrors.IsConflict(err), "expected delete precondition conflict, got %v", err)
 				require.NoError(t, getErr)
 				require.True(t, current.DeletionTimestamp.IsZero(), "Pod must not be deleted")
-			} else {
+			default:
 				require.NoError(t, err)
 				require.Positive(t, result.RequeueAfter)
 				require.True(t, apierrors.IsNotFound(getErr), "expected resized Pod to be deleted, got %v", getErr)

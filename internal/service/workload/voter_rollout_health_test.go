@@ -40,6 +40,10 @@ func (s *rolloutMembership) ReadRaftAutopilotState(context.Context, logr.Logger,
 	return s.state, s.err
 }
 
+func (s *rolloutMembership) guard(c client.Client) *Manager {
+	return NewManager(c, c.Scheme(), "").WithRaftMembershipReader(s)
+}
+
 func rolloutGateFixture(t *testing.T) (client.Client, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rolloutMembership) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -71,7 +75,7 @@ func TestVoterRolloutRequiresFreshProgressAfterReady(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	peer := observer.state.Servers["bao-2"]
 	peer.Healthy = false
@@ -101,7 +105,7 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -127,7 +131,7 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 
 func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.afterRead = func() {
 		pod := &corev1.Pod{}
@@ -138,17 +142,17 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 		pod.ResourceVersion = ""
 		require.NoError(t, c.Create(t.Context(), pod))
 	}
-	require.ErrorContains(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), "identities or readiness changed")
+	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), "identities or readiness changed")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 }
 
 func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.err = fmt.Errorf("permission denied")
-	require.ErrorContains(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), "permission denied")
+	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), "permission denied")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 }
@@ -157,7 +161,7 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
@@ -171,12 +175,12 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 
 func TestVoterRolloutAcceptsAdvancedFollowerIndex(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
 	peer.LastIndex++
 	observer.state.Servers["bao-2"] = peer
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.NoError(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true))
+	require.NoError(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true))
 }
 
 func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
@@ -193,7 +197,7 @@ func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
 
 	check := func() error {
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(ctx, logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
 	}
 	require.True(t, VoterRolloutOwnsReplacements(cluster, sts))
 	require.ErrorContains(t, check(), "updated revision on voter Pod bao-2")
@@ -231,7 +235,7 @@ func TestResizeOnDeferredPromotion(t *testing.T) {
 
 	check := func() error {
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(ctx, logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
 	}
 	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
 	require.ErrorContains(t, check(), "has not refreshed")

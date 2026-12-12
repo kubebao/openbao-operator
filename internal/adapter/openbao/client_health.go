@@ -9,8 +9,11 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-// A health response is a small JSON status object, not a stream.
-const maxHealthResponseBytes = 64 * 1024
+// Health returns a small JSON object. A successful step-down normally has no body.
+const (
+	maxHealthResponseBytes   = 64 * 1024
+	maxStepDownResponseBytes = 64 * 1024
+)
 
 // LeaderStatusResponse represents the response from GET /v1/sys/leader.
 type LeaderStatusResponse struct {
@@ -104,7 +107,9 @@ func (c *Client) prepareStepDown(ctx context.Context) (*preparedStepDown, error)
 }
 
 func (p *preparedStepDown) StepDownLeader(ctx context.Context) error {
-	statusCode, body, err := p.client.doAndReadAll(p.request.Clone(ctx), nil, "failed to execute step-down request")
+	statusCode, body, err := p.client.doAndReadResponse(
+		p.request.Clone(ctx), nil, "failed to execute step-down request", maxStepDownResponseBytes,
+	)
 	if err != nil {
 		return err
 	}

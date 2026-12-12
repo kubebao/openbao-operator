@@ -50,7 +50,7 @@ func nextPodNeedingFSResizeRestart(
 	claimsByPod := make(map[string]*corev1.PersistentVolumeClaim)
 	for i := range pvcs {
 		pvc := &pvcs[i]
-		if pvc.DeletionTimestamp != nil || !pvcHasFileSystemResizePending(pvc) {
+		if !pvcHasFileSystemResizePending(pvc) {
 			continue
 		}
 		if podName, ok := podNameForDataPVC(pvc.Name); ok && podName != "" {
@@ -213,7 +213,7 @@ func clientForPod(
 }
 
 func pvcHasFileSystemResizePending(pvc *corev1.PersistentVolumeClaim) bool {
-	if pvc == nil {
+	if pvc == nil || pvc.DeletionTimestamp != nil {
 		return false
 	}
 	for i := range pvc.Status.Conditions {
@@ -265,6 +265,32 @@ func isPodReady(pod *corev1.Pod) bool {
 // A Raft observation and a leader probe can outlive the resize request.
 // Confirm maintenance and the pending claim before disrupting the Pod.
 func (target *resizeRestartTarget) stillPending(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, stepDown bool) (bool, error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.claim), pvc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if pvc.UID != target.claim.UID || !pvcHasFileSystemResizePending(pvc) || !resourceownership.HasOwnerProof(pvc, cluster) {
+		return false, nil
+	}
+	owner := &appsv1.StatefulSet{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.owner), owner); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if owner.UID != target.owner.UID || owner.ResourceVersion != target.owner.ResourceVersion {
+		return false, nil
+	}
+	// Delete uses UID and resourceVersion preconditions for the target Pod.
+	if stepDown {
+		pod := &corev1.Pod{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(target.pod), pod); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if pod.UID != target.pod.UID || pod.ResourceVersion != target.pod.ResourceVersion {
+			return false, nil
+		}
+	}
+
+	// Read the operation lock last. Resize observes the lock but does not own it.
 	live := &openbaov1alpha1.OpenBaoCluster{}
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
 		return false, client.IgnoreNotFound(err)
@@ -275,28 +301,6 @@ func (target *resizeRestartTarget) stillPending(ctx context.Context, reader clie
 		resizeRestartBlocked(live) {
 		return false, nil
 	}
-	pvc := &corev1.PersistentVolumeClaim{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.claim), pvc); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	if pvc.UID != target.claim.UID || pvc.DeletionTimestamp != nil || !pvcHasFileSystemResizePending(pvc) || !resourceownership.HasOwnerProof(pvc, live) {
-		return false, nil
-	}
-	owner := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.owner), owner); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	if owner.UID != target.owner.UID || owner.ResourceVersion != target.owner.ResourceVersion {
-		return false, nil
-	}
-	if stepDown {
-		pod := &corev1.Pod{}
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(target.pod), pod); err != nil {
-			return false, client.IgnoreNotFound(err)
-		}
-		return pod.UID == target.pod.UID && pod.ResourceVersion == target.pod.ResourceVersion, nil
-	}
-	// Delete uses UID and resourceVersion preconditions for the target Pod.
 	return true, nil
 }
 

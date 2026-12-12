@@ -87,6 +87,9 @@ func (c *Client) JoinRaftCluster(ctx context.Context, leaderAPIAddr string, retr
 	return nil
 }
 
+// Both membership and Autopilot state include one record per peer.
+const maxRaftStateResponseBytes = 1024 * 1024
+
 // ReadRaftConfiguration reads the current Raft cluster configuration.
 func (c *Client) ReadRaftConfiguration(ctx context.Context) (*portopenbao.RaftConfigurationResponse, error) {
 	if err := c.requireAuth("raft configuration read"); err != nil {
@@ -101,7 +104,7 @@ func (c *Client) ReadRaftConfiguration(ctx context.Context) (*portopenbao.RaftCo
 		return nil, fmt.Errorf("failed to authorize raft configuration request: %w", err)
 	}
 
-	statusCode, body, err := c.doAndReadAll(req, nil, "failed to execute raft configuration request")
+	statusCode, body, err := c.doAndReadResponse(req, nil, "failed to execute raft configuration request", maxRaftStateResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +141,7 @@ func (c *Client) ReadRaftAutopilotState(ctx context.Context) (*portopenbao.RaftA
 		return nil, fmt.Errorf("failed to authorize raft autopilot state request: %w", err)
 	}
 
-	statusCode, body, err := c.doAndReadAll(req, nil, "failed to execute raft autopilot state request")
+	statusCode, body, err := c.doAndReadResponse(req, nil, "failed to execute raft autopilot state request", maxRaftStateResponseBytes)
 	if err != nil {
 		return nil, err
 	}

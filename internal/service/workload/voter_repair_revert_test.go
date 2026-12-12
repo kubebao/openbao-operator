@@ -79,7 +79,7 @@ func TestVoterRaftGuardUsesPublishedReplicaCount(t *testing.T) {
 			peer := observer.state.Servers["bao-2"]
 			peer.Healthy = false
 			observer.state.Servers["bao-2"] = peer
-			err := checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+			err := observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 			if actual != nil && *actual == 1 {
 				require.NoError(t, err)
 			} else {

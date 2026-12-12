@@ -6,13 +6,17 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_workload_types.go
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/config/builder.go
+  - internal/adapter/raft/autopilot.go
   - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/storage_pvc.go
+  - internal/app/openbaocluster/storage_resize_restart.go
   - internal/controller/openbaocluster/status_audit_file_storage.go
   - internal/controller/openbaocluster/status_condition_builders.go
   - internal/service/bootstrap/audit_file_storage.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_spec.go
+  - internal/service/workload/voter_rollout_health.go
 ---
 
 Choose the voter StorageClass and initial capacity before creating the `OpenBaoCluster`. The storage class cannot be
@@ -119,14 +123,19 @@ The operator restarts only Pods that belong to the cluster and mount the pending
 ownership, it leaves the Pod in place. If a verified resize Pod is terminating, the operator waits before restarting
 another Pod.
 
-The operator waits while a backup, restore, or upgrade holds the cluster operation lock. For a cluster with multiple
-voters, it also lets an ongoing voter rollout finish first.
+The operator checks the cluster operation lock before it acts. If a backup, restore, or upgrade holds the lock,
+the restart waits. Resize does not acquire the lock. Avoid starting these operations during a resize because they
+can acquire the lock after the check.
 
-Before it steps down a leader or restarts a voter in a multi-voter cluster, the operator checks that the other voters
-are Ready and that Raft membership matches the voter StatefulSet. It waits for fresh Autopilot observations to
-confirm that the remaining followers have caught up.
-If the target leads Raft, the operator requests a step-down and checks the voters again before restarting the Pod.
-If a restart stalls, check voter readiness, Raft health, and the operator's access to `sys/step-down`.
+In a multi-voter cluster, resize waits for an active voter rollout to finish. The operator checks that the other
+voters are Ready and that Raft membership matches the voter StatefulSet. It waits for fresh Autopilot observations
+to confirm that the remaining followers have caught up. If the Pod and Raft disagree about which voter leads the
+cluster, the operator waits. If the target leads Raft, the operator requests a step-down and checks the voters
+again before restarting the Pod.
+
+If a restart stalls in a multi-voter cluster, check voter readiness and Raft health. Verify that the operator can
+authenticate and has `read` access to `sys/storage/raft/configuration` and `sys/storage/raft/autopilot/state`.
+To step down a leader, the operator also needs `sudo` and `update` on `sys/step-down`.
 
 Plan for an outage when restarting a voter in a one- or two-voter cluster. The remaining voters cannot form a quorum.
 

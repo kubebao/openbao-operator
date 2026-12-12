@@ -77,6 +77,26 @@ func TestBootstrapResponsesAreBounded(t *testing.T) {
 			},
 		},
 		{
+			name: "raft configuration", limit: maxRaftStateResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				_, err := c.ReadRaftConfiguration(ctx)
+				return err
+			},
+		},
+		{
+			name: "autopilot state", limit: maxRaftStateResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				_, err := c.ReadRaftAutopilotState(ctx)
+				return err
+			},
+		},
+		{
+			name: "step-down", limit: maxStepDownResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				return c.StepDown(ctx)
+			},
+		},
+		{
 			name: "JWT login", limit: maxJWTLoginResponseBytes,
 			call: func(c *Client, ctx context.Context) error {
 				_, _, err := c.LoginJWT(ctx, "test-role", "test-jwt")

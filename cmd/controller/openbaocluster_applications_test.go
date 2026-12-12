@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,6 +45,40 @@ func TestRaftClientFactoryProviderBuildsAuthenticatedClient(t *testing.T) {
 	client, err := factory.NewWithToken("https://openbao.example.internal:8200", "test-token")
 	require.NoError(t, err)
 	require.NotNil(t, client)
+}
+
+func TestRaftPodClientRejectsRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/other" {
+			redirected.Add(1)
+			return
+		}
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+
+	for _, strategy := range []string{"token", portopenbao.JWTAuthStrategyInline, portopenbao.JWTAuthStrategyStandard} {
+		t.Run(strategy, func(t *testing.T) {
+			manager := openbao.NewClientManager(portopenbao.ClientConfig{JWTAuthStrategy: strategy})
+			defer manager.Close()
+			provider := raftClientFactoryProvider{clientManager: manager}
+			factory := provider.FactoryFor("cluster-uid", nil, "").WithoutRedirects()
+			var c raft.Client
+			var err error
+			if strategy == "token" {
+				c, err = factory.NewWithToken(server.URL, "test-token")
+			} else {
+				c, err = factory.NewWithJWT(t.Context(), server.URL, "test-role", "test-jwt")
+			}
+			if strategy != portopenbao.JWTAuthStrategyStandard {
+				require.NoError(t, err)
+				_, err = c.ReadRaftConfiguration(t.Context())
+			}
+			require.True(t, portopenbao.IsStatus(err, http.StatusTemporaryRedirect), "unexpected error: %v", err)
+		})
+	}
+	require.Zero(t, redirected.Load())
 }
 
 func TestOpenBaoClusterPodClientFactoryConfiguresPodEndpoint(t *testing.T) {

@@ -33,6 +33,10 @@ func (p raftClientFactoryProvider) FactoryFor(
 	return raftClientFactoryAdapter{factory: factory}
 }
 
+func (a raftClientFactoryAdapter) WithoutRedirects() raft.ClientFactory {
+	return raftClientFactoryAdapter{factory: a.factory.WithoutRedirects()}
+}
+
 func (a raftClientFactoryAdapter) NewWithJWT(
 	ctx context.Context,
 	baseURL string,

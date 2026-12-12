@@ -142,7 +142,7 @@ type StoragePodRuntime struct {
 
 // StorageResizeRestartDependencies provides dependencies for filesystem resize restarts.
 type StorageResizeRestartDependencies struct {
-	VoterGuard portworkload.VoterDisruptionGuard
+	VoterGuard portworkload.VoterRestartGuard
 	Leaders    StorageLeaderRuntime
 	Resources  StorageResourceRuntime
 	Events     StorageEventRuntime
@@ -193,10 +193,8 @@ func ReconcileStorageResizeRestart(
 	}
 	pvcList.Items = filterPVCsByOwnerProof(pvcList.Items, cluster)
 
-	if !anyPVCFileSystemResizePending(pvcList.Items) {
-		return recon.Result{}, nil
-	}
-	if cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled {
+	pending := anyPVCFileSystemResizePending(pvcList.Items)
+	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {
 		return recon.Result{}, operatorerrors.WithReason(
 			constants.ReasonStorageRestartRequired,
 			operatorerrors.WrapPermanentPrerequisitesMissing(fmt.Errorf(
@@ -205,7 +203,12 @@ func ReconcileStorageResizeRestart(
 		)
 	}
 
-	if resizeRestartBlocked(cluster) {
+	// A health wait can end the workload pass before it clears this warning.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonStorageRestartRequired {
+		status.LastError = nil
+	}
+	if !pending || resizeRestartBlocked(cluster) {
 		// Yield to the operation owner without blocking later workload steps.
 		return recon.Result{}, nil
 	}
@@ -280,7 +283,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 	if leader != nil {
 		logger.Info("Stepping down leader before filesystem resize restart", "pod", targetPod.Name)
 		if err := leader.StepDownLeader(ctx); err != nil {
-			if portopenbao.IsStatus(err, http.StatusTemporaryRedirect) {
+			if stepDownRedirected(err) {
 				// The selected Pod is now a standby. Recheck the voters next pass.
 				return recon.Result{RequeueAfter: storageRequeueShort}, nil
 			}
@@ -312,6 +315,11 @@ func (target *resizeRestartTarget) restartIfSafe(
 	return recon.Result{RequeueAfter: storageRequeueShort}, nil
 }
 
+func stepDownRedirected(err error) bool {
+	code, ok := portopenbao.StatusCode(err)
+	return ok && code >= http.StatusMultipleChoices && code < http.StatusBadRequest
+}
+
 // Authenticate before checking readiness so a slow login cannot invalidate
 // the final voter observation. Preparing the client does not transfer leadership.
 func (target *resizeRestartTarget) prepareVoterRestart(
@@ -338,6 +346,9 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 		}
 		var err error
 		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, live, target.pod.Name)
+		if stepDownRedirected(err) {
+			return nil, fmt.Errorf("%w: %s redirected step-down preparation", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
+		}
 		if err != nil {
 			return nil, operatorerrors.WrapTransientConnection(fmt.Errorf("prepare leader %s for restart: %w", target.pod.Name, err))
 		}
@@ -345,7 +356,7 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 			return nil, fmt.Errorf("%w: %s is no longer the Raft leader", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 	}
-	if err := deps.VoterGuard.CheckVoterRollout(ctx, logger, live, target.owner, target.pod.Name, true); err != nil {
+	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, live, target.owner, target.pod.Name, isLeader); err != nil {
 		return nil, err
 	}
 	return leader, nil
