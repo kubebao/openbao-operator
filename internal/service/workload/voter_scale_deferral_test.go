@@ -1,18 +1,24 @@
 package workload
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+const unpublishedVoterCorrection = "unpublished-correction"
 
 func TestVoterTemplateDefersScaleOnlyWhileRepairActive(t *testing.T) {
 	for _, active := range []bool{false, true} {
@@ -56,15 +62,50 @@ func TestMatchingVoterTemplateUsesReboundMarker(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	const fingerprint = "promoted-template"
 	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
-	sts.Annotations[constants.AnnotationVoterTemplateRepair] = "unpublished-correction"
+	sts.Annotations[constants.AnnotationVoterTemplateRepair] = unpublishedVoterCorrection
 	require.NoError(t, m.client.Update(t.Context(), sts))
 
 	desired := sts.DeepCopy()
-	matched, err := m.prepareMatchingVoterTemplate(t.Context(), cluster, sts, desired, fingerprint)
-	require.NoError(t, err)
-	require.True(t, matched)
+	require.NoError(t, m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint))
 	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 	require.Equal(t, fingerprint, desired.Annotations[constants.AnnotationVoterRolloutTemplate])
+}
+
+func TestVoterPublicationRechecksAfterRebindingRepair(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Replicas--
+	cluster.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{}}
+	const fingerprint = "published"
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	sts.Annotations[constants.AnnotationVoterTemplateRepair] = unpublishedVoterCorrection
+	desired := sts.DeepCopy()
+	delete(desired.Annotations, constants.AnnotationVoterRolloutTemplate)
+
+	// A pending scale prevents the matching repair from accepting the change.
+	// Simulate a concurrent edit before the retry hold reads the workload again.
+	live := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(sts).Build()
+	reader := interceptor.NewClient(live, interceptor.Funcs{
+		Get: func(
+			ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+		) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if obj.GetAnnotations()[constants.AnnotationVoterTemplateRepair] == fingerprint {
+				require.Equal(t, obj.GetResourceVersion(), sts.ResourceVersion, "use the result of the repair patch")
+				obj.SetResourceVersion("newer")
+			}
+			return nil
+		},
+	})
+	m := NewManager(live, testScheme, "").WithReader(reader)
+	err := m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint)
+	require.True(t, apierrors.IsConflict(err), "expected a conflict before the retry hold, got %v", err)
+	require.NotContains(t, desired.Annotations, constants.AnnotationVoterRolloutTemplate)
+	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterRetryHold)
 }
 
 func TestFrozenVersionScaleDown(t *testing.T) {

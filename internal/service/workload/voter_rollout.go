@@ -26,15 +26,19 @@ const (
 	voterRetryHoldValue   = "true"
 )
 
-// prepareVoterTemplateRollout freezes the live partition before publishing a
-// changed template. The template digest uses the rendered input, avoiding API
-// defaults and detecting field removals as well as additions.
-func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {
+// prepareVoterTemplateRollout protects the published voters before the caller
+// writes the ConfigMap and StatefulSet. Hash the rendered template before API
+// defaulting to detect field removals as well as additions.
+func (m *Manager) prepareVoterTemplateRollout(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec,
+	existing, desired *appsv1.StatefulSet,
+) error {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
 		return nil
 	}
-	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, existing, desired); err != nil {
+	template := readVoterTemplate(existing)
+	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, template, desired); err != nil {
 		return err
 	}
 	// A version change can also grow a single voter into a managed rollout.
@@ -44,49 +48,67 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		return nil
 	}
 	if spec.RestartAt != nil {
-		preserveFrozenVoterRestart(cluster, existing, desired)
+		template.preserveFrozenVoterRestart(cluster, desired)
 	}
 	data, err := json.Marshal(desired.Spec.Template)
 	if err != nil {
 		return err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
-	if accepted, err := m.prepareMatchingVoterTemplate(ctx, cluster, existing, desired, fingerprint); err != nil || accepted {
-		return err
-	}
-	template := readVoterTemplate(existing)
-	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.Failure != nil {
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue); err != nil {
+	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
+}
+
+func (m *Manager) prepareVoterPublication(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
+	desired *appsv1.StatefulSet, fingerprint string,
+) error {
+	existing := template.sts
+	action := template.planPublication(cluster, desired, fingerprint)
+	if action == rebindVoterRepair {
+		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
 			return err
 		}
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-		return nil
+		// The patch can activate a deferred marker. Use the returned object
+		// for both the scale decision and any subsequent write.
+		template = readVoterTemplate(existing)
+		action = template.planMatchingTemplate(cluster, desired, fingerprint)
 	}
-	// An idle BlueGreen -> RollingUpdate switch must retain the promoted Pods
-	// when their OnDelete template already differed before the switch.
-	if template.isIdlePromotion(cluster, desired) {
-		if err := m.deferPromotedVoterTemplate(ctx, cluster, existing, fingerprint); err != nil {
-			return err
-		}
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
-		return nil
-	}
-	// Raising a partition during replacement can recreate an already-upgraded
-	// Pod from currentRevision, implicitly downgrading it. Keep the old rollout
-	// and its config intact until it finishes before publishing a new template.
-	if cluster.Status.Upgrade != nil || (template.marker != "" && existing.Status.ObservedGeneration < existing.Generation) {
+
+	marker := fingerprint
+	var err error
+	switch action {
+	case waitForVoterRollout:
 		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	if template.repair != "" || template.hasDistinctRevisions() {
-		if template.marker == "" && template.publishedUpgrade(cluster) {
-			return m.restoreFrozenVoterPublication(ctx, cluster, existing, desired, fingerprint)
+	case keepVoterTemplate:
+		marker = template.marker
+	case holdVoterRetry:
+		err = m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue)
+	case deferVoterPromotion:
+		marker = deferredVoterTemplate + fingerprint
+		err = m.deferPromotedVoterTemplate(ctx, cluster, existing, marker)
+	case freezeVoterPartition:
+		err = m.lockVoterPartition(ctx, cluster, existing)
+	case restoreVoterMarkers:
+		return m.restoreFrozenVoterPublication(ctx, cluster, template, desired, fingerprint)
+	case withdrawVoterUpgrade:
+		// The full partition already protects the running version.
+	case activateDeferredVoterTemplate:
+		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, template.fingerprint); err != nil {
+			return err
 		}
-		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
+		return portworkload.ErrVoterTemplateRolloutPending
+	case repairVoterTemplate:
+		if err := m.requireVoterTemplateRepair(ctx, template); err != nil {
+			return err
+		}
+		err = m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint)
+	default:
+		return fmt.Errorf("unknown voter publication action %d", action)
 	}
-	if err := m.lockVoterPartition(ctx, cluster, existing); err != nil {
+	if err != nil {
 		return err
 	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = marker
 	return nil
 }
 
@@ -94,10 +116,11 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 // restore its markers before the first replacement, when API defaulting and
 // admission produce the exact template that is already on the StatefulSet.
 func (m *Manager) restoreFrozenVoterPublication(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
+	desired *appsv1.StatefulSet, fingerprint string,
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
-	template := readVoterTemplate(existing)
+	existing := template.sts
 	if existing.DeletionTimestamp != nil || template.repair != "" ||
 		(template.version != "" && template.version != cluster.Spec.Version) || !template.frozenAtCurrentRevision() ||
 		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas != *existing.Spec.Replicas ||
@@ -156,38 +179,16 @@ func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alph
 
 // The read pool can finish restarting or start draining while the upgrade is
 // frozen. Keep the published voter restart and fingerprint all other changes.
-func preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	template := readVoterTemplate(existing)
-	published := template.publishedUpgrade(cluster) && template.frozenAtCurrentRevision()
-	if !published && !template.needsFrozenRefresh(cluster) {
+func (v voterTemplate) preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) {
+	published := v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
+	if !published && !v.needsFrozenRefresh(cluster) {
 		return
 	}
-	if restartAt, ok := existing.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
+	if restartAt, ok := v.sts.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
 		desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = restartAt
 	} else {
 		delete(desired.Spec.Template.Annotations, constants.AnnotationRestartAt)
 	}
-}
-
-func (m *Manager) prepareMatchingVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
-	template := readVoterTemplate(existing)
-	if template.fingerprint != fingerprint {
-		return false, nil
-	}
-	// A publication failure can leave a hold for a template that never reached
-	// the StatefulSet. Rebind it on revert, keeping OnDelete so guarded repair
-	// can finish the published template before any pending scale.
-	if template.repair != "" && template.repair != fingerprint {
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
-			return false, err
-		}
-		template = readVoterTemplate(existing)
-	}
-	if !template.scaleAllowed(cluster, desired, fingerprint) {
-		return false, nil
-	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = template.marker
-	return true, nil
 }
 
 func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string) bool {
@@ -230,7 +231,9 @@ func (v voterTemplate) isIdlePromotion(cluster *openbaov1alpha1.OpenBaoCluster, 
 
 // Persist the deferred receipt with the full partition. A failed ConfigMap or
 // template publication can then resume without releasing the promoted Pods.
-func (m *Manager) deferPromotedVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, fingerprint string) error {
+func (m *Manager) deferPromotedVoterTemplate(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, marker string,
+) error {
 	if err := resourceownership.RequireOwnerProof("defer promoted voter template", existing, cluster); err != nil {
 		return err
 	}
@@ -241,7 +244,7 @@ func (m *Manager) deferPromotedVoterTemplate(ctx context.Context, cluster *openb
 	if locked.Annotations == nil {
 		locked.Annotations = map[string]string{}
 	}
-	locked.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	locked.Annotations[constants.AnnotationVoterRolloutTemplate] = marker
 	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
 	if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return fmt.Errorf("defer promoted voter template: %w", err)
