@@ -2,6 +2,7 @@ package workload
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -147,6 +148,44 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			count, refresh = VoterPublicationReplicas(cluster, sts, 5)
 			require.EqualValues(t, 5, count)
 			require.False(t, refresh)
+		})
+	}
+}
+
+func TestFrozenVoterUpgradeEvidence(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.CurrentVersion = previousVoterVersion
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = strings.Repeat("a", 64)
+	sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 2
+
+	// A full partition can protect a legacy template during recovery even
+	// when a voter is unavailable. AdminOps needs an exact target version.
+	for _, tt := range []struct {
+		name       string
+		version    string
+		generation int64
+		frozen     bool
+		accepted   bool
+	}{
+		{name: "legacy", generation: 1, frozen: true},
+		{name: "equivalent version", version: "v" + cluster.Spec.Version, generation: 1, frozen: true},
+		{name: "exact version", version: cluster.Spec.Version, generation: 1, frozen: true, accepted: true},
+		{name: "later edit", version: cluster.Spec.Version, generation: 2, accepted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster.Generation = tt.generation
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = tt.version
+			require.Equal(t, tt.frozen, FrozenVoterUpgrade(cluster, sts))
+			publication, ok := m.ObserveVoterUpgrade(cluster, sts)
+			require.Equal(t, tt.accepted, ok)
+			if ok {
+				require.EqualValues(t, 1, publication.Generation)
+			}
 		})
 	}
 }

@@ -48,12 +48,9 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 	}
 
 	rolling := portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate
-	if rolling && existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" &&
-		existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return statefulSetStrategyDecision{}
-	}
-	if rolling && cluster.Status.Upgrade != nil && existing.Annotations[constants.AnnotationVoterRetryHold] != "" &&
-		existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+	template := readVoterTemplate(existing)
+	if rolling && existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
+		(template.repair != "" || (cluster.Status.Upgrade != nil && template.retry != "")) {
 		return statefulSetStrategyDecision{}
 	}
 	if rolling && pendingVersionUpgrade(cluster) {
@@ -86,8 +83,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 	}
 
 	partition := int32(0)
-	if existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" &&
-		existing.Status.CurrentRevision != existing.Status.UpdateRevision {
+	if template.hasDistinctRevisions() {
 		// A promoted Blue workload can have a newer template than its healthy
 		// OnDelete pods. Keep those pods until the next orchestrated upgrade.
 		partition = cluster.Spec.Replicas

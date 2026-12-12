@@ -186,11 +186,12 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
-	retained := replacing && target != "" && frozenPromotedVoters(sts)
-	ordered := !retained && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && !blueGreenOnDelete(cluster, sts)
+	template := readVoterTemplate(sts)
+	retained := replacing && target != "" && template.frozenPromotion()
+	ordered := !retained && template.repair == "" && !blueGreenOnDelete(cluster, sts)
 	if action.retryPod != nil {
 		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
-			sts.Annotations[constants.AnnotationVoterRetryHold] != voterRetryHoldValue ||
+			template.retry != voterRetryHoldValue ||
 			sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
 			return nil, fmt.Errorf("waiting for the voter retry hold and checkpoint")
 		}

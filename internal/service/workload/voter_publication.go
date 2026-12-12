@@ -15,21 +15,88 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+// voterTemplate describes one StatefulSet snapshot. Its markers can be
+// incomplete. Use publication to validate them and read again after a write.
+type voterTemplate struct {
+	sts                        *appsv1.StatefulSet
+	marker, fingerprint        string
+	deferred                   bool
+	repair, retry              string
+	generation, version, image string
+}
+
+func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
+	a := sts.Annotations
+	marker := a[constants.AnnotationVoterRolloutTemplate]
+	fingerprint, deferred := strings.CutPrefix(marker, deferredVoterTemplate)
+	return voterTemplate{
+		sts: sts, marker: marker, fingerprint: fingerprint, deferred: deferred,
+		repair:     a[constants.AnnotationVoterTemplateRepair],
+		retry:      a[constants.AnnotationVoterRetryHold],
+		generation: a[constants.AnnotationClusterGeneration],
+		version:    a[constants.AnnotationVoterTemplateVersion],
+		image:      a[constants.AnnotationResolvedMainImage],
+	}
+}
+
+func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
+	return pendingVersionUpgrade(cluster) && v.generation == strconv.FormatInt(cluster.Generation, 10)
+}
+
+// A later edit can invalidate the generation without changing the owner of
+// the published version rollout. Only AdminOps can release those voters.
+func (v voterTemplate) changesVersion(cluster *api.OpenBaoCluster) bool {
+	current := cluster.Status.CurrentVersion
+	return v.version != "" && current != "" && !semver.SameVersion(v.version, current)
+}
+
+func (v voterTemplate) hasDistinctRevisions() bool {
+	s := &v.sts.Status
+	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
+}
+
+func (v voterTemplate) partitionFrozen() bool {
+	sts := v.sts
+	rolling := sts.Spec.UpdateStrategy.RollingUpdate
+	return v.retry == "" && sts.Spec.Replicas != nil &&
+		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
+		rolling != nil && rolling.Partition != nil && *rolling.Partition >= *sts.Spec.Replicas &&
+		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas &&
+		sts.Status.UpdatedReplicas == 0
+}
+
+func (v voterTemplate) frozenAtCurrentRevision() bool {
+	return v.partitionFrozen() && allReplicasCurrentAndReady(v.sts)
+}
+
+func allReplicasCurrentAndReady(sts *appsv1.StatefulSet) bool {
+	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
+}
+
+// A deferred promotion retains currentRevision under a full partition.
+func (v voterTemplate) frozenPromotion() bool {
+	return v.deferred && v.fingerprint != "" && v.repair == "" &&
+		v.hasDistinctRevisions() && v.frozenAtCurrentRevision()
+}
 
 // ObserveVoterUpgrade requires a published target version and fingerprint.
 // An ordinary OnDelete repair cannot supply evidence for a rolling upgrade.
 func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
-	publication, ok := observeVoterPublication(cluster, sts)
-	if !ok || sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
-		publication.Version != cluster.Spec.Version || len(publication.Fingerprint) != sha256.Size*2 {
+	if cluster == nil || sts == nil {
 		return portworkload.VoterPublication{}, false
 	}
-	if _, err := hex.DecodeString(publication.Fingerprint); err != nil {
+	template := readVoterTemplate(sts)
+	if template.repair != "" || template.version != cluster.Spec.Version || len(template.marker) != sha256.Size*2 {
 		return portworkload.VoterPublication{}, false
 	}
-	return publication, true
+	if _, err := hex.DecodeString(template.marker); err != nil {
+		return portworkload.VoterPublication{}, false
+	}
+	return template.publication(cluster)
 }
 
 // CheckVoterUpgradeConfig only observes the mounted configuration. Workload
@@ -46,35 +113,33 @@ func (m *Manager) CheckVoterUpgradeConfig(ctx context.Context, cluster *api.Open
 	return nil
 }
 
-func observeVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
-	if cluster == nil || sts == nil || sts.DeletionTimestamp != nil || sts.UID == "" ||
+func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
+	sts := v.sts
+	if sts.DeletionTimestamp != nil || sts.UID == "" ||
 		sts.Namespace != cluster.Namespace || sts.Name != portworkload.StableVoterStatefulSetName(cluster) ||
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation ||
 		sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" ||
 		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
 		return portworkload.VoterPublication{}, false
 	}
-	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
-	if marker == "" || strings.HasPrefix(marker, deferredVoterTemplate) || sts.Annotations[constants.AnnotationVoterRetryHold] != "" {
+	if v.marker == "" || v.deferred || v.retry != "" {
 		return portworkload.VoterPublication{}, false
 	}
-	repair := sts.Annotations[constants.AnnotationVoterTemplateRepair]
-	if repair != "" {
-		if repair != marker || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+	if v.repair != "" {
+		if v.repair != v.marker || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 			return portworkload.VoterPublication{}, false
 		}
 	} else if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return portworkload.VoterPublication{}, false
 	}
-	source, err := strconv.ParseInt(sts.Annotations[constants.AnnotationClusterGeneration], 10, 64)
-	image := sts.Annotations[constants.AnnotationResolvedMainImage]
-	if err != nil || source < 1 || source > cluster.Generation || image == "" || openBaoContainerImage(sts.Spec.Template.Spec.Containers) != image {
+	source, err := strconv.ParseInt(v.generation, 10, 64)
+	if err != nil || source < 1 || source > cluster.Generation ||
+		v.image == "" || openBaoContainerImage(sts.Spec.Template.Spec.Containers) != v.image {
 		return portworkload.VoterPublication{}, false
 	}
 	return portworkload.VoterPublication{
 		ClusterUID: cluster.UID, StatefulSetUID: sts.UID, Generation: source, Replicas: *sts.Spec.Replicas,
-		Revision: sts.Status.UpdateRevision, Fingerprint: marker, Image: image,
-		Version: sts.Annotations[constants.AnnotationVoterTemplateVersion],
+		Revision: sts.Status.UpdateRevision, Fingerprint: v.marker, Image: v.image, Version: v.version,
 	}, true
 }
 
