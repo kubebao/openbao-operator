@@ -15,16 +15,15 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Readers can run the target image before AdminOps releases a voter. Check
 // the live pool even if the withdrawal also removes it from the spec.
 func (m *Manager) guardReadPoolOnWithdrawal(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet,
 ) error {
-	if !readVoterTemplate(existing).withdrawalRequested(cluster) {
+	if !template.withdrawalRequested(cluster) {
 		return nil
 	}
 	held := fmt.Errorf("%w: cannot confirm that the read pool is on the original OpenBao image", portworkload.ErrVoterTemplateRolloutPending)
@@ -71,57 +70,26 @@ func readPoolOnOriginalImage(cluster *openbaov1alpha1.OpenBaoCluster, reads *app
 		reads.Status.Replicas == *reads.Spec.Replicas && allReplicasCurrentAndReady(reads)
 }
 
-func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) error {
-	template := readVoterTemplate(existing)
-	// Withdrawing an unstarted version change needs no Pod repair. Publish
-	// the running version under the existing full partition at the live count.
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == *existing.Spec.Replicas &&
-		template.withdrawalRequested(cluster) && template.canRefreshFrozenVoters(cluster) {
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-		return nil
-	}
-	// Complete the published replica count and version before changing either.
-	if *existing.Spec.Replicas != cluster.Spec.Replicas ||
-		(cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)) {
-		if template.deferred {
-			if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, template.fingerprint); err != nil {
-				return err
-			}
-		}
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	repair, err := m.voterTemplateNeedsRepair(ctx, template)
-	if err != nil {
-		return err
-	}
-	if !repair {
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
-		return err
-	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-	return nil
-}
-
-func (m *Manager) voterTemplateNeedsRepair(ctx context.Context, template voterTemplate) (bool, error) {
+// A new repair needs an unavailable voter. Keep any existing repair or
+// deferred promotion active even if all voters have since become Ready.
+func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voterTemplate) error {
 	if template.repair != "" || template.deferred {
-		return true, nil
+		return nil
 	}
 	sts := template.sts
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		pod := &corev1.Pod{}
 		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}, pod); err != nil {
 			if apierrors.IsNotFound(err) {
-				return false, nil
+				return portworkload.ErrVoterTemplateRolloutPending
 			}
-			return false, err
+			return err
 		}
 		if pod.DeletionTimestamp != nil || !isPodReady(pod) {
-			return true, nil
+			return nil
 		}
 	}
-	return false, nil
+	return portworkload.ErrVoterTemplateRolloutPending
 }
 
 // Keep OnDelete until all repaired voters pass the final Raft check.
