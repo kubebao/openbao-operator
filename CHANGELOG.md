@@ -2,6 +2,54 @@
 
 Release notes are generated and maintained via **release-please** based on **Conventional Commits**.
 
+## [0.7.1](https://github.com/kubebao/openbao-operator/compare/0.7.0...0.7.1) (2026-12-12)
+
+
+### Features
+
+* **argocd:** add health checks for OpenBaoCluster and OpenBaoRestore ([#1014](https://github.com/kubebao/openbao-operator/issues/1014)) ([bb83c59](https://github.com/kubebao/openbao-operator/commit/bb83c594e68b7937de269b332d70738c500d5d3a))
+* **security:** support external ML-DSA TLS ([#1007](https://github.com/kubebao/openbao-operator/issues/1007)) ([c2b2fb5](https://github.com/kubebao/openbao-operator/commit/c2b2fb5152210cc796e8245f6961f2ed1da413d5))
+
+
+### Bug Fixes
+
+* **admission:** bind Pod registration to workload identity ([#1037](https://github.com/kubebao/openbao-operator/issues/1037)) ([fd2df5d](https://github.com/kubebao/openbao-operator/commit/fd2df5db1a9d068e9a2f0effdfb6d29ed72d52c6))
+* **admission:** block direct scaling of managed StatefulSets ([#1025](https://github.com/kubebao/openbao-operator/issues/1025)) ([056d902](https://github.com/kubebao/openbao-operator/commit/056d902491d1f5784fa4916817a2fcb86b145439))
+* **admission:** require explicit CSI provisioner trust ([#1032](https://github.com/kubebao/openbao-operator/issues/1032)) ([df047a1](https://github.com/kubebao/openbao-operator/commit/df047a15c496b0e096106c56263a847486cbab5f))
+* **admission:** require maintenance for managed Pod debug containers ([#1024](https://github.com/kubebao/openbao-operator/issues/1024)) ([1592c8a](https://github.com/kubebao/openbao-operator/commit/1592c8aa11b845595d8bb6058fe5f097da99e5c7))
+* **auth:** accept mixed JWKS during signing key rollover ([#1006](https://github.com/kubebao/openbao-operator/issues/1006)) ([0d27e3e](https://github.com/kubebao/openbao-operator/commit/0d27e3e0adb911f1756b956843bd4122c852e61d))
+* **auth:** scope Kubernetes OIDC credentials to the API server origin ([#1021](https://github.com/kubebao/openbao-operator/issues/1021)) ([ad3ad5d](https://github.com/kubebao/openbao-operator/commit/ad3ad5d82190a34f1e43503f82a22424bd720047))
+* **backup:** report snapshot size from the backup Job ([#1031](https://github.com/kubebao/openbao-operator/issues/1031)) ([87e0589](https://github.com/kubebao/openbao-operator/commit/87e0589cc2db6c16bf614c1a70eefd0a1cfcbf3a))
+* **bootstrap:** normalize self-init paths before validation ([#1039](https://github.com/kubebao/openbao-operator/issues/1039)) ([2106afc](https://github.com/kubebao/openbao-operator/commit/2106afc77b5c98cc0d09358a965ae8519205ffb7))
+* **bootstrap:** protect voter creation and migration adoption ([#1041](https://github.com/kubebao/openbao-operator/issues/1041)) ([0f2c68b](https://github.com/kubebao/openbao-operator/commit/0f2c68befa4002b2293378547a7371527af8b8e0))
+* **bootstrap:** validate self-init profile values and data fields ([#1034](https://github.com/kubebao/openbao-operator/issues/1034)) ([48256f2](https://github.com/kubebao/openbao-operator/commit/48256f2126d47c1421f822f3a3ddf96b345e706e))
+* **bootstrap:** verify the initialization voter Pod ([#1040](https://github.com/kubebao/openbao-operator/issues/1040)) ([3f68135](https://github.com/kubebao/openbao-operator/commit/3f68135fcddbc02d320f6e9f9ec2cc5651d424f0))
+* **deps:** patch minimatch in release tooling ([#992](https://github.com/kubebao/openbao-operator/issues/992)) ([1a1e1a5](https://github.com/kubebao/openbao-operator/commit/1a1e1a5f6d1aee373ea05b1d05dd3bc0a6c3cf49))
+* **restore:** check resume access on the active voter ([#1027](https://github.com/kubebao/openbao-operator/issues/1027)) ([c4b2397](https://github.com/kubebao/openbao-operator/commit/c4b23977d4fa708df3201fb2c0d56c5fe10577e8))
+* **restore:** pass the mounted static token path to the executor ([#1042](https://github.com/kubebao/openbao-operator/issues/1042)) ([d2107c6](https://github.com/kubebao/openbao-operator/commit/d2107c65d90614d92a272601f091d5651e4ae3cb))
+* **security:** require owner proof for generated unseal and TLS Secrets ([#1029](https://github.com/kubebao/openbao-operator/issues/1029)) ([cd0f138](https://github.com/kubebao/openbao-operator/commit/cd0f1385bfdbb47d9204b883d936ad470aa3331d))
+* **storage:** confine audit PVC mounts to the audit directory ([#1036](https://github.com/kubebao/openbao-operator/issues/1036)) ([b1d5d19](https://github.com/kubebao/openbao-operator/commit/b1d5d1937e6faeb32e85bf338fd0958ff5e2de10))
+* **storage:** guard voter restarts during filesystem expansion ([#1048](https://github.com/kubebao/openbao-operator/issues/1048)) ([6c8618f](https://github.com/kubebao/openbao-operator/commit/6c8618fdbfb0922f98efad748e9633fc08a089da))
+* **storage:** isolate cloud credential TLS from storage targets ([#1030](https://github.com/kubebao/openbao-operator/issues/1030)) ([58696a5](https://github.com/kubebao/openbao-operator/commit/58696a54761177c34c86638d7312f7e8c35a390d))
+* **storage:** require HTTPS for Hardened Azure operations ([#1033](https://github.com/kubebao/openbao-operator/issues/1033)) ([51894ca](https://github.com/kubebao/openbao-operator/commit/51894ca02729bab25d29a554114afc0708ceab10))
+* **storage:** verify Pod ownership before resize restarts ([#1038](https://github.com/kubebao/openbao-operator/issues/1038)) ([02c946d](https://github.com/kubebao/openbao-operator/commit/02c946d246ddecaccf600d1e22e3824b790ee801))
+* **tls:** validate External TLS readiness ([#1012](https://github.com/kubebao/openbao-operator/issues/1012)) ([7ce1901](https://github.com/kubebao/openbao-operator/commit/7ce1901a51b5af756fff4037f16e9545770935ed))
+* **upgrade:** ignore a leading v when deciding to start a rolling upgrade ([#1018](https://github.com/kubebao/openbao-operator/issues/1018)) ([aff2532](https://github.com/kubebao/openbao-operator/commit/aff2532371c5c94054609eb7f22eaf3663362d69))
+* **upgrade:** preserve rolling completion until version is published ([#987](https://github.com/kubebao/openbao-operator/issues/987)) ([a328822](https://github.com/kubebao/openbao-operator/commit/a328822d5eba43b6d4ee43a42c949a4aa545d1b9))
+* **upgrade:** repair an unavailable voter first on rolling retry ([#1049](https://github.com/kubebao/openbao-operator/issues/1049)) ([dafd9f0](https://github.com/kubebao/openbao-operator/commit/dafd9f0de732067804a3cebde587b617afb66df0))
+* **upgrade:** retain the accepted voter template across deferred edits ([#1047](https://github.com/kubebao/openbao-operator/issues/1047)) ([edffddf](https://github.com/kubebao/openbao-operator/commit/edffddf9865eaab46a46d5a924373d658dc1f8e2))
+* **upgrade:** verify BlueGreen revision provenance ([#1035](https://github.com/kubebao/openbao-operator/issues/1035)) ([7233fad](https://github.com/kubebao/openbao-operator/commit/7233fada546b07b6a7c9c69f096c83b7fd78c33c))
+* **workload:** defer main configuration with the voter template ([#1044](https://github.com/kubebao/openbao-operator/issues/1044)) ([f7ab51c](https://github.com/kubebao/openbao-operator/commit/f7ab51c83612aadb871ab4fd7dd5c289018e385f))
+* **workload:** finish ordinary voter rollouts before scale-down ([#1045](https://github.com/kubebao/openbao-operator/issues/1045)) ([d1c3180](https://github.com/kubebao/openbao-operator/commit/d1c318006f0a1b64c97a7dbaa11cd3c387517d4e))
+* **workload:** keep voters frozen during a staged scale-down and upgrade ([#1043](https://github.com/kubebao/openbao-operator/issues/1043)) ([7824bb1](https://github.com/kubebao/openbao-operator/commit/7824bb165d03a310a5c7565984990ef762f89e03))
+* **workload:** resume reader scale-down before the first voter release ([#1052](https://github.com/kubebao/openbao-operator/issues/1052)) ([89e28e0](https://github.com/kubebao/openbao-operator/commit/89e28e0f7aa26fccf6ab3ef7aea486ab207de552))
+* **workload:** resume staged scale-down during a frozen voter upgrade ([#1046](https://github.com/kubebao/openbao-operator/issues/1046)) ([848a55f](https://github.com/kubebao/openbao-operator/commit/848a55fff39001bacef5f2f2e7b2708b4c10b842))
+
+
+### Performance Improvements
+
+* **upgrade:** combine final voter rollout confirmation ([#993](https://github.com/kubebao/openbao-operator/issues/993)) ([e0a1f64](https://github.com/kubebao/openbao-operator/commit/e0a1f6439597402d2d99805b6fd78a63a6eda8fc))
+
 ## [0.7.0](https://github.com/kubebao/openbao-operator/compare/0.6.3...0.7.0) (2026-11-22)
 
 ### ⚠ BREAKING CHANGES
