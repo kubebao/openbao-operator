@@ -4,7 +4,9 @@ package integration
 
 import (
 	"context"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -30,6 +32,16 @@ type resizeRaft struct {
 	*rolloutScaleDownRaft
 	readScaleDownRecorder
 	configReconciles int
+	stateErr         error
+}
+
+func (r *resizeRaft) ReadRaftAutopilotState(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*portopenbao.RaftAutopilotStateResponse, error) {
+	if r.stateErr != nil {
+		return nil, r.stateErr
+	}
+	return r.rolloutScaleDownRaft.ReadRaftAutopilotState(ctx, logger, cluster)
 }
 
 func (*resizeRaft) PrepareVoterStepDown(
@@ -64,6 +76,16 @@ func TestVoterResizeRestart(t *testing.T) {
 		f.reconcile() // A new controller with the same sample cannot release a voter.
 		f.requireTargetKept(t)
 		require.Equal(t, before+2, f.raft.configReconciles, "resize waits must allow Autopilot health thresholds to change")
+		require.NotEmpty(t, f.sts.Annotations[constants.AnnotationVoterRolloutObservation])
+
+		f.raft.stateErr = portopenbao.NewAPIError("Autopilot state", http.StatusTemporaryRedirect, nil)
+		require.Positive(t, f.reconcile())
+		f.requireTargetKept(t)
+		require.Empty(t, f.sts.Annotations[constants.AnnotationVoterRolloutObservation])
+		f.raft.stateErr = nil
+		f.raft.index++
+		f.reconcile() // The sample from before the redirect no longer counts.
+		f.requireTargetKept(t)
 		f.raft.index++
 		f.reconcile()
 		pod := &corev1.Pod{}
@@ -97,7 +119,7 @@ type voterResizeFixture struct {
 	sts       *appsv1.StatefulSet
 	target    *corev1.Pod
 	raft      *resizeRaft
-	reconcile func()
+	reconcile func() time.Duration
 }
 
 func (f *voterResizeFixture) requireTargetKept(t *testing.T) {
@@ -125,7 +147,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	operator := newControllerClient(t)
 	raft := &resizeRaft{rolloutScaleDownRaft: &rolloutScaleDownRaft{voters: 3, index: 2000}}
 	sts := &appsv1.StatefulSet{}
-	reconcile := func() {
+	reconcile := func() time.Duration {
 		t.Helper()
 		app := clusterapp.NewRuntimeApplications(clusterapp.RuntimeApplicationsConfig{
 			Kubernetes: clusterapp.RuntimeKubernetesConfig{
@@ -142,10 +164,11 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 			},
 		})
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-		_, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Nil(t, cluster.Status.Workload.LastError)
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), sts))
+		return result.RequeueAfter
 	}
 	reconcile()
 	sts.Status = appsv1.StatefulSetStatus{

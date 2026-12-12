@@ -43,8 +43,8 @@ func newClientFactoryWithState(template portopenbao.ClientConfig, state *clientS
 	}
 }
 
-// WithoutRedirects applies the Pod's redirect policy to every request, including
-// the JWT login that can run before NewWithJWT returns a client.
+// WithoutRedirects returns a factory that rejects HTTP redirects on every
+// request, including the JWT login that can run before NewWithJWT returns.
 func (f *ClientFactory) WithoutRedirects() *ClientFactory {
 	if f == nil {
 		return nil

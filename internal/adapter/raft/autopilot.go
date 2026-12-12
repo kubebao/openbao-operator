@@ -39,7 +39,6 @@ type Client interface {
 }
 
 type ClientFactory interface {
-	WithoutRedirects() ClientFactory
 	NewWithJWT(ctx context.Context, baseURL, role, jwtToken string) (Client, error)
 	NewWithToken(baseURL, token string) (Client, error)
 }
@@ -443,7 +442,7 @@ func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1
 
 	// Get client factory
 	clusterKey := string(cluster.UID)
-	factory := m.clientFactory(cluster, trust, baseURL)
+	factory := m.clientFactory(clusterKey, trust.CACert, trust.TLSServerName)
 	if factory == nil {
 		return nil, fmt.Errorf("client factory provider returned nil factory for cluster %s", clusterKey)
 	}
@@ -555,7 +554,7 @@ func (m *Manager) newOpenBaoClientWithToken(ctx context.Context, cluster *openba
 
 	// Create OpenBao client using the ClientManager for proper state isolation.
 	clusterKey := string(cluster.UID)
-	factory := m.clientFactory(cluster, trust, baseURL)
+	factory := m.clientFactory(clusterKey, trust.CACert, trust.TLSServerName)
 	if factory == nil {
 		return nil, fmt.Errorf("client factory provider returned nil factory for cluster %s", clusterKey)
 	}
@@ -568,17 +567,11 @@ func (m *Manager) newOpenBaoClientWithToken(ctx context.Context, cluster *openba
 	return client, nil
 }
 
-func (m *Manager) clientFactory(cluster *openbaov1alpha1.OpenBaoCluster, trust openbaotls.ClientTrustBundle, baseURL string) ClientFactory {
+func (m *Manager) clientFactory(clusterKey string, caCert []byte, tlsServerName string) ClientFactory {
 	if m == nil || m.clientFactoryProvider == nil {
 		return nil
 	}
-	factory := m.clientFactoryProvider.FactoryFor(string(cluster.UID), trust.CACert, trust.TLSServerName)
-	// Only the cluster Service may redirect. Pin Pod requests before creating
-	// an authenticated client because construction can perform JWT login.
-	if factory != nil && baseURL != autopilotBaseURL(cluster) {
-		return factory.WithoutRedirects()
-	}
-	return factory
+	return m.clientFactoryProvider.FactoryFor(clusterKey, caCert, tlsServerName)
 }
 
 // autopilotBaseURL returns a stable in-cluster address for performing Raft autopilot operations.

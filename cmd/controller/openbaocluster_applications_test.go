@@ -47,23 +47,32 @@ func TestRaftClientFactoryProviderBuildsAuthenticatedClient(t *testing.T) {
 	require.NotNil(t, client)
 }
 
-func TestRaftPodClientRejectsRedirects(t *testing.T) {
+func TestRaftClientFactoryRejectsRedirects(t *testing.T) {
 	var redirected atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/other" {
 			redirected.Add(1)
 			return
 		}
+		if r.Header.Get("X-Vault-No-Request-Forwarding") != "" {
+			t.Error("Raft reads and login must allow OpenBao to forward requests")
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/jwt-operator/login" {
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"test-token","lease_duration":60}}`))
+			return
+		}
 		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
 
+	// Use the factory the controller supplies to the Raft manager. The caller
+	// must be protected before it chooses a Service or a Pod address.
 	for _, strategy := range []string{"token", portopenbao.JWTAuthStrategyInline, portopenbao.JWTAuthStrategyStandard} {
 		t.Run(strategy, func(t *testing.T) {
 			manager := openbao.NewClientManager(portopenbao.ClientConfig{JWTAuthStrategy: strategy})
 			defer manager.Close()
 			provider := raftClientFactoryProvider{clientManager: manager}
-			factory := provider.FactoryFor("cluster-uid", nil, "").WithoutRedirects()
+			factory := provider.FactoryFor("cluster-uid", nil, "")
 			var c raft.Client
 			var err error
 			if strategy == "token" {
@@ -71,11 +80,15 @@ func TestRaftPodClientRejectsRedirects(t *testing.T) {
 			} else {
 				c, err = factory.NewWithJWT(t.Context(), server.URL, "test-role", "test-jwt")
 			}
-			if strategy != portopenbao.JWTAuthStrategyStandard {
-				require.NoError(t, err)
-				_, err = c.ReadRaftConfiguration(t.Context())
+			require.NoError(t, err)
+			_, err = c.ReadRaftConfiguration(t.Context())
+			assert.True(t, portopenbao.IsStatus(err, http.StatusTemporaryRedirect), "configuration: %v", err)
+			_, err = c.ReadRaftAutopilotState(t.Context())
+			assert.True(t, portopenbao.IsStatus(err, http.StatusTemporaryRedirect), "Autopilot state: %v", err)
+			if strategy == portopenbao.JWTAuthStrategyStandard {
+				_, err = factory.NewWithJWT(t.Context(), server.URL+"/redirect", "test-role", "test-jwt")
+				assert.True(t, portopenbao.IsStatus(err, http.StatusTemporaryRedirect), "JWT login: %v", err)
 			}
-			require.True(t, portopenbao.IsStatus(err, http.StatusTemporaryRedirect), "unexpected error: %v", err)
 		})
 	}
 	require.Zero(t, redirected.Load())

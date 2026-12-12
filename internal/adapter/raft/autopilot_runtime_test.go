@@ -362,12 +362,6 @@ type fakeScaleDownFactory struct {
 	client       Client
 	newWithToken int
 	baseURL      string
-	noRedirects  bool
-}
-
-func (f *fakeScaleDownFactory) WithoutRedirects() ClientFactory {
-	f.noRedirects = true
-	return f
 }
 
 func (f *fakeScaleDownFactory) NewWithJWT(_ context.Context, baseURL, _, _ string) (Client, error) {
@@ -412,7 +406,6 @@ func TestPrepareVoterStepDown(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, leader)
 	require.Equal(t, "https://cluster-0.cluster.ns.svc:8200", factory.baseURL)
-	require.True(t, factory.noRedirects)
 	require.Equal(t, []string{"read", "read", "prepare-local"}, c.calls)
 	require.NoError(t, leader.StepDownLeader(t.Context()))
 	require.Equal(t, []string{"read", "read", "prepare-local", "step-down"}, c.calls)
