@@ -179,6 +179,29 @@ func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bo
 	return sts != nil && readVoterTemplate(sts).frozenUpgrade(cluster)
 }
 
+// FrozenVoterPublicationForReadRecovery observes a version change before the
+// first voter release. The caller must match the publication to the execution.
+func FrozenVoterPublicationForReadRecovery(
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (portworkload.VoterPublication, bool) {
+	if cluster == nil || sts == nil || !cluster.Status.Initialized ||
+		portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+		return portworkload.VoterPublication{}, false
+	}
+	v := readVoterTemplate(sts)
+	published, ok := v.upgradePublication(cluster)
+	if !ok || published.Replicas != cluster.Spec.Replicas ||
+		!v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
+		return portworkload.VoterPublication{}, false
+	}
+	p := cluster.Status.Upgrade
+	if p != nil && (p.StartedAt.IsZero() || p.ExecutionID == "" || p.CurrentPartition != published.Replicas ||
+		len(p.CompletedPods) != 0 || p.LastStepDownTime != nil) {
+		return portworkload.VoterPublication{}, false
+	}
+	return published, true
+}
+
 func (v voterTemplate) frozenUpgrade(cluster *api.OpenBaoCluster) bool {
 	return v.publishedUpgrade(cluster) && (v.version == "" || semver.SameVersion(v.version, cluster.Spec.Version)) &&
 		v.observedFrozen(cluster)

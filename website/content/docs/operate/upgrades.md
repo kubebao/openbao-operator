@@ -9,6 +9,7 @@ verifiedBy:
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
+  - internal/service/upgrade/rolling_publication.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go

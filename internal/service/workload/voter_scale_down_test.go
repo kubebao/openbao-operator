@@ -181,8 +181,15 @@ func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 			cluster.Generation = tt.generation
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = tt.version
 			require.Equal(t, tt.frozen, FrozenVoterUpgrade(cluster, sts))
+			_, frozen := FrozenVoterPublicationForReadRecovery(cluster, sts)
+			require.False(t, frozen, "one voter is unavailable")
+			ready := sts.DeepCopy()
+			ready.Status.ReadyReplicas = *ready.Spec.Replicas
+			observed, frozen := FrozenVoterPublicationForReadRecovery(cluster, ready)
+			require.Equal(t, tt.accepted, frozen)
 			publication, ok := m.ObserveVoterUpgrade(cluster, sts)
 			require.Equal(t, tt.accepted, ok)
+			require.Equal(t, publication, observed)
 			if ok {
 				require.EqualValues(t, 1, publication.Generation)
 			}

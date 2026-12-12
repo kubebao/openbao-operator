@@ -3,7 +3,6 @@ package rolling
 import (
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -42,8 +41,6 @@ func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, star
 	return errors.New(timeout.Error)
 }
 
-const maxReadinessSeconds = int64((time.Duration(math.MaxInt64) - upgrade.DefaultHealthCheckTimeout) / time.Second)
-
 // Read the accepted budget before resume validation, even if the StatefulSet
 // is temporarily unavailable. A pending probe edit cannot change the deadline.
 func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Duration {
@@ -51,8 +48,8 @@ func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Dura
 		return upgrade.DefaultPodReadyTimeout
 	}
 	if progress := cluster.Status.Upgrade; progress != nil {
-		if attempt, ok := parseRollingAttempt(progress.ExecutionID); ok {
-			return time.Duration(attempt.ReadinessSeconds) * time.Second
+		if budget, ok := upgrade.RollingReadinessBudget(progress.ExecutionID); ok {
+			return budget
 		}
 	}
 	return readinessDeadline(cluster, cluster.Spec.Probes)
@@ -82,7 +79,7 @@ func readinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, probes *openbaov
 	}
 	seconds *= pods
 	// Saturate before converting seconds to nanoseconds for an oversized spec.
-	return time.Duration(min(seconds, maxReadinessSeconds)) * time.Second
+	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
 }
 
 func podRevisionTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {

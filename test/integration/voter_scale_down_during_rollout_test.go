@@ -32,19 +32,27 @@ const (
 
 type rolloutScaleDownRaft struct {
 	voterScaleDownRecorder
-	voters int
-	index  uint64
+	voters, readers int
+	configReads     int
+	index           uint64
 }
 
 func (r *rolloutScaleDownRaft) ReadRaftConfiguration(
 	_ context.Context, _ logr.Logger, cluster *api.OpenBaoCluster,
 ) (*bao.RaftConfigurationResponse, error) {
+	r.configReads++
 	cfg := bao.RaftConfiguration{Index: 7}
 	for i := range r.voters {
 		id := fmt.Sprintf("%s-%d", cluster.Name, i)
 		cfg.Servers = append(cfg.Servers, bao.RaftServer{
 			NodeID: id, Voter: true, Leader: i == 0,
 			Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
+		})
+	}
+	for i := range r.readers {
+		id := fmt.Sprintf("%s-%d", resourceidentity.ReadReplicaStatefulSetName(cluster), i)
+		cfg.Servers = append(cfg.Servers, bao.RaftServer{
+			NodeID: id, Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
 		})
 	}
 	return &bao.RaftConfigurationResponse{Config: cfg}, nil
@@ -62,6 +70,12 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 		state.Servers[id] = bao.RaftAutopilotServerState{
 			ID: id, NodeStatus: "alive", Healthy: true, LastContact: "1ms", LastIndex: r.index, LastTerm: 3,
 			Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
+		}
+	}
+	for i := range r.readers {
+		id := fmt.Sprintf("%s-%d", resourceidentity.ReadReplicaStatefulSetName(cluster), i)
+		state.Servers[id] = bao.RaftAutopilotServerState{
+			ID: id, Healthy: true, Address: fmt.Sprintf("%s.%s.%s.svc:8201", id, cluster.Name, cluster.Namespace),
 		}
 	}
 	return state, nil
