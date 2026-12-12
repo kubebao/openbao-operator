@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -24,7 +25,10 @@ import (
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-const scaleDownInitialVersion = "2.7.2"
+const (
+	scaleDownInitialVersion = "2.7.2"
+	scaleDownTargetVersion  = "2.7.3"
+)
 
 type rolloutScaleDownRaft struct {
 	voterScaleDownRecorder
@@ -116,14 +120,15 @@ func (f *voterScaleDownFixture) reconcile(t *testing.T) *appsv1.StatefulSet {
 }
 
 func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
-	const newVersion = "2.7.3"
+	const mirror = "mirror.example.com/openbao/openbao"
+	const taggedMirror = mirror + ":" + scaleDownInitialVersion
 	for _, tt := range []struct {
 		name        string
 		partition   int32
 		voters      int
 		loseConfig  bool
 		pendingEdit bool
-		mirror      bool
+		mirror      string
 		version     string
 		image       string
 		maintenance bool
@@ -132,13 +137,17 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 		{name: "before first replacement", partition: 3, voters: 3, want: 2},
 		{name: "after first replacement", partition: 2, voters: 3, want: 1},
 		{name: "defer a later configuration", partition: 2, voters: 3, pendingEdit: true, want: 1},
-		{name: "defer a version upgrade", partition: 2, voters: 3, version: newVersion,
-			image: "openbao/openbao:" + newVersion, want: 1},
-		{name: "defer a new image", partition: 3, voters: 3,
-			image: "mirror.example.com/openbao/openbao:" + scaleDownInitialVersion, want: 2},
-		{name: "finish mirror rollout before upgrade", partition: 2, voters: 3, mirror: true,
-			version: newVersion, image: "openbao/openbao:" + newVersion, want: 1},
-		{name: "finish mirror rollout before another image", partition: 1, voters: 3, mirror: true,
+		{name: "defer a version upgrade", partition: 2, voters: 3, version: scaleDownTargetVersion,
+			image: "openbao/openbao:" + scaleDownTargetVersion, want: 1},
+		{name: "defer a new image", partition: 3, voters: 3, image: taggedMirror, want: 2},
+		{name: "first mirror release before upgrade", partition: 3, voters: 3,
+			mirror:  mirror + "@sha256:" + strings.Repeat("a", 64),
+			version: scaleDownTargetVersion, image: "openbao/openbao:" + scaleDownTargetVersion, want: 2},
+		{name: "first mirror release before another image", partition: 3, voters: 3, mirror: mirror + ":stable",
+			image: "other.example.com/openbao/openbao:" + scaleDownInitialVersion, want: 2},
+		{name: "finish mirror rollout before upgrade", partition: 2, voters: 3, mirror: taggedMirror,
+			version: scaleDownTargetVersion, image: "openbao/openbao:" + scaleDownTargetVersion, want: 1},
+		{name: "finish mirror rollout before another image", partition: 1, voters: 3, mirror: taggedMirror,
 			image: "other.example.com/openbao/openbao:" + scaleDownInitialVersion, want: 0},
 		{name: "maintenance during an audit storage change", partition: 3, voters: 3, maintenance: true},
 		{name: "departing voter missing from Raft", partition: 2, voters: 2, want: 2},
@@ -151,16 +160,17 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			raft.voters = tt.voters
 			key := client.ObjectKeyFromObject(cluster)
 			reconcile := func() *appsv1.StatefulSet { return f.reconcile(t) }
-			if tt.mirror {
-				cluster.Spec.Image = "mirror.example.com/openbao/openbao:" + scaleDownInitialVersion
+			if tt.mirror != "" {
+				cluster.Spec.Image = tt.mirror
 			} else {
 				cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 			}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			published := reconcile()
 			simulateVoterRollout(t, operator, f.original, published, tt.partition, cluster.Status.CurrentVersion)
-			if tt.mirror {
+			if tt.mirror != "" {
 				require.Equal(t, cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
+				require.Equal(t, scaleDownInitialVersion, published.Annotations[constants.AnnotationVoterTemplateVersion])
 			}
 
 			configKey := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
@@ -364,21 +374,22 @@ func simulateVoterRollout(
 	before := sts.DeepCopy()
 	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = partition
 	require.NoError(t, operator.Patch(ctx, sts, client.MergeFrom(before)))
+	replicas := *sts.Spec.Replicas
 	sts.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: partition,
-		UpdatedReplicas: 3 - partition, CurrentRevision: "old", UpdateRevision: "new",
+		ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: partition,
+		UpdatedReplicas: replicas - partition, CurrentRevision: "old", UpdateRevision: "new",
 	}
 	require.NoError(t, k8sClient.Status().Update(ctx, sts))
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
 	owner := metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
-	for ordinal := int32(0); ordinal < 3; ordinal++ {
-		template, revision := old.Spec.Template.DeepCopy(), "old"
+	for ordinal := range replicas {
+		template, revision, registered := old.Spec.Template.DeepCopy(), "old", scaleDownInitialVersion
 		if ordinal >= partition {
-			template, revision = sts.Spec.Template.DeepCopy(), "new"
+			template, revision, registered = sts.Spec.Template.DeepCopy(), "new", version
 		}
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
 		template.Labels[appsv1.StatefulSetRevisionLabel] = revision
-		template.Labels[bao.LabelVersion] = version
+		template.Labels[bao.LabelVersion] = registered
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: sts.Namespace, Labels: template.Labels, Annotations: template.Annotations,

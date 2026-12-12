@@ -29,6 +29,25 @@ const (
 	verifyCurrentVoterImage
 )
 
+// VoterReplicasDuringRetry keeps the live count while infrastructure publishes
+// the generation AdminOps needs to finish a rolling retry under OnDelete.
+func VoterReplicasDuringRetry(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32) int32 {
+	if sts == nil || sts.Spec.Replicas == nil || requested >= *sts.Spec.Replicas || !voterRetryHeld(cluster, sts) {
+		return requested
+	}
+	return *sts.Spec.Replicas
+}
+
+func voterRetryHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	progress := cluster.Status.Upgrade
+	return cluster.Status.Initialized && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate &&
+		progress != nil && progress.Failure != nil && progress.TargetVersion == cluster.Spec.Version &&
+		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue &&
+		sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" &&
+		sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && sts.DeletionTimestamp == nil &&
+		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
+}
+
 // ReconcileVoterRolloutBeforeScaleDown reports whether to defer a requested
 // decrement. Finish an ordinary rollout at its published size before preparing
 // a peer removal. The rollout guard requires all published voters in Raft.
@@ -112,6 +131,10 @@ func planVoterScaleDown(
 		spec.SkipReconciliation || !observedVoterPublication(cluster, sts) {
 		return waitForVoterPublication
 	}
+	if version := sts.Annotations[constants.AnnotationVoterTemplateVersion]; version != "" &&
+		!semver.SameVersion(version, cluster.Status.CurrentVersion) {
+		return waitForVoterPublication
+	}
 	if repair != "" {
 		return continueVoterRollout
 	}
@@ -147,9 +170,9 @@ func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 	return image != "" && voterImage(sts.Spec.Template.Spec.Containers) == image
 }
 
-// A later request cannot distinguish a mirror change from a frozen upgrade.
-// If the images differ, require a released voter on the published image to
-// report the current version through OpenBao service registration.
+// Before the first release, only the published version can distinguish a
+// mirror change from a frozen upgrade. After a release, check the version
+// that OpenBao actually registered on the new image.
 func (m *Manager) currentVotersMatchPublication(
 	ctx context.Context, sts *appsv1.StatefulSet, currentVersion string,
 ) (bool, error) {
@@ -158,6 +181,8 @@ func (m *Manager) currentVotersMatchPublication(
 	}
 	published := sts.Annotations[constants.AnnotationResolvedMainImage]
 	rolling := sts.Spec.UpdateStrategy.RollingUpdate
+	firstRelease := semver.SameVersion(sts.Annotations[constants.AnnotationVoterTemplateVersion], currentVersion) &&
+		votersFrozenAtCurrentRevision(sts)
 	currentImage := ""
 	confirmed := false
 	for ordinal := range *sts.Spec.Replicas {
@@ -177,7 +202,7 @@ func (m *Manager) currentVotersMatchPublication(
 			}
 			currentImage = image
 		case sts.Status.UpdateRevision:
-			if image != published {
+			if firstRelease || image != published {
 				return false, nil
 			}
 			if registered && rolling != nil && rolling.Partition != nil && ordinal >= *rolling.Partition {
@@ -187,7 +212,7 @@ func (m *Manager) currentVotersMatchPublication(
 			return false, nil
 		}
 	}
-	return currentImage != "" && (currentImage == published || confirmed), nil
+	return currentImage != "" && (currentImage == published || firstRelease || confirmed), nil
 }
 
 // A missing registration cannot confirm an image change. A conflicting

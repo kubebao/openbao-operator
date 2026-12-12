@@ -42,6 +42,9 @@ func TestPlanVoterScaleDown(t *testing.T) {
 		{name: "unknown version", want: waitForVoterPublication, mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 			c.Status.CurrentVersion = ""
 		}},
+		{name: "frozen upgrade from an earlier request", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateVersion] = requestedVoterVersion
+		}},
 		{name: "unobserved write", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Generation++
 		}},
@@ -99,15 +102,67 @@ func TestPlanVoterScaleDown(t *testing.T) {
 	}
 }
 
-func TestCurrentVotersMatchPublication(t *testing.T) {
+func TestVoterReplicasDuringRetry(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		mirror bool
-		mutate func([]*corev1.Pod)
-		want   bool
+		mutate func(*api.OpenBaoCluster, *appsv1.StatefulSet)
+		want   int32
+	}{
+		{name: "hold for retry publication", want: 3},
+		{name: "no failure", want: 1, mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Status.Upgrade.Failure = nil
+		}},
+		{name: "different target", want: 1, mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Spec.Version = requestedVoterVersion
+		}},
+		{name: "unowned hold", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.OwnerReferences[0].UID = "unrelated-cluster"
+		}},
+		{name: "conflicting repair", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
+		}},
+		{name: "retry hold absent", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			delete(s.Annotations, constants.AnnotationVoterRetryHold)
+		}},
+		{name: "automatic replacement enabled", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Status.Upgrade = &api.UpgradeProgress{
+				TargetVersion: cluster.Spec.Version, Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"},
+			}
+			sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+			sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+			if tt.mutate != nil {
+				tt.mutate(cluster, sts)
+			}
+			require.Equal(t, tt.want, VoterReplicasDuringRetry(cluster, sts, 1))
+			require.EqualValues(t, 5, VoterReplicasDuringRetry(cluster, sts, 5))
+		})
+	}
+}
+
+func TestCurrentVotersMatchPublication(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		mirror  bool
+		frozen  bool
+		version string
+		mutate  func([]*corev1.Pod)
+		want    bool
 	}{
 		{name: "same image across revisions", want: true},
 		{name: "mirror confirmed by released voter", mirror: true, want: true},
+		{name: "mirror before first release", mirror: true, frozen: true, version: "v2.4.4", want: true},
+		{name: "no version before first release", mirror: true, frozen: true},
+		{name: "frozen new version", mirror: true, frozen: true, version: requestedVoterVersion},
+		{name: "unexpected replacement before first release", mirror: true, frozen: true, version: "2.4.4", mutate: func(pods []*corev1.Pod) {
+			pods[2].Labels[appsv1.StatefulSetRevisionLabel] = rolloutNewRevision
+			pods[2].Spec.Containers[0].Image = "published"
+		}},
 		{name: "updated voter has not registered", mirror: true, mutate: func(pods []*corev1.Pod) {
 			delete(pods[2].Labels, portopenbao.LabelVersion)
 		}},
@@ -158,12 +213,20 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m, cluster, sts, _ := voterTemplateFixture(t)
 			sts.Annotations[constants.AnnotationResolvedMainImage] = "published"
+			if tt.frozen {
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = tt.version
+				*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+				sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
+			}
 			pods := make([]*corev1.Pod, *sts.Spec.Replicas)
 			for i := range pods {
 				pods[i] = &corev1.Pod{}
 				key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, i)}
 				require.NoError(t, m.reader.Get(t.Context(), key, pods[i]))
 				pods[i].Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "published"}}
+				if tt.frozen {
+					pods[i].Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				}
 				if tt.mirror {
 					pods[i].Labels[portopenbao.LabelVersion] = "v" + cluster.Status.CurrentVersion
 					if pods[i].Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.CurrentRevision {

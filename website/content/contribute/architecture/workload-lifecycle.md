@@ -20,6 +20,7 @@ verifiedBy:
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/voter_scale_down.go
+  - test/integration/rolling_retry_target_test.go
   - test/integration/voter_scale_down_during_rollout_test.go
 ---
 
@@ -131,15 +132,18 @@ missing, the service can recreate it only from a matching render. The controller
 removal. When the check recovers, the controller clears its `VoterScaleDownCheckFailed` error, even if the rollout
 still needs another Raft observation. This check preserves errors from other workload steps.
 
-If a later request changes the version or image during a rolling update, the service checks the live voter Pods.
-Updated voters must use the published image. Voters on the current revision can still use the previous image if a
-ready voter released on the update revision reports the current OpenBao version through service registration.
-Without that evidence, the controller holds the image change. While scale-down waits, the controller keeps
-maintenance annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+If a later request changes the version or image, the service checks the live voter Pods. Before the first
+replacement, a full partition and the `openbao.org/voter-template-version` annotation on the StatefulSet distinguish
+a same-version image change from a frozen upgrade. This works with digest references and custom tags. Without a
+recorded version, an unreleased image change waits. After the first release, updated voters must use the published
+image. If the previous image differs, a ready voter on the update revision must report the current OpenBao version
+through service registration. While scale-down waits, the controller keeps maintenance annotations on owned
+StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
 During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
-published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. AdminOps
-retains control of retries after a failed upgrade.
+published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
+failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
+controls Pod resets and releases the retry hold after the Raft checks pass.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
