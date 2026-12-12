@@ -669,6 +669,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 			By("Changing the startup probe after the first voter starts upgrading")
 			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
+			observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
 			accepted := &appsv1.StatefulSet{}
 			var executionID string
 			Eventually(func(g Gomega) {
@@ -678,6 +680,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				executionID = updated.Status.Upgrade.ExecutionID
 				g.Expect(executionID).NotTo(BeEmpty())
 				g.Expect(admin.Get(ctx, key, accepted)).To(Succeed())
+				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
 				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
@@ -688,6 +691,13 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				updated.Spec.Probes.Startup.FailureThreshold = 181
 				g.Expect(admin.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+
+			// Start at a fresh post-patch partition. Watch independently of the
+			// secret reads, which can span several StatefulSet updates.
+			releaseCtx, stopRelease := context.WithCancel(ctx)
+			defer stopRelease()
+			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, executionID)
+			Expect(err).NotTo(HaveOccurred())
 
 			By("Monitoring rolling invariants during upgrade")
 			var (
@@ -718,7 +728,9 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 
 				if updated.Status.Upgrade == nil {
-					break // The probe edit already observed an active execution.
+					stopRelease()
+					Expect(<-release).To(Succeed(), "expected a voter release on the accepted template after the probe edit")
+					break
 				}
 
 				progress := updated.Status.Upgrade
