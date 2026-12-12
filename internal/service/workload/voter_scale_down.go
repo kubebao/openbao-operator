@@ -34,13 +34,15 @@ const (
 func VoterPublicationReplicas(
 	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32,
 ) (replicas int32, refreshOnly bool) {
-	if sts == nil || sts.Spec.Replicas == nil || requested > *sts.Spec.Replicas {
+	if sts == nil || sts.Spec.Replicas == nil {
 		return requested, false
 	}
-	if needsFrozenVoterRefresh(cluster, sts) {
+	// Validate the withdrawal before either pool can remove a peer, even on
+	// a single voter or while Kubernetes is observing the frozen template.
+	if voterUpgradeWithdrawalRequested(cluster, sts) || needsFrozenVoterRefresh(cluster, sts) {
 		return *sts.Spec.Replicas, true
 	}
-	if voterRetryHeld(cluster, sts) {
+	if requested <= *sts.Spec.Replicas && voterRetryHeld(cluster, sts) {
 		return *sts.Spec.Replicas, false
 	}
 	return requested, false
@@ -50,20 +52,22 @@ func needsFrozenVoterRefresh(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSe
 	if withdrawingFrozenVoterUpgrade(cluster, sts) {
 		return true
 	}
-	// A later replica edit invalidates the source generation. Revalidate the
-	// declared version and rendered template at the live count. Only a later
-	// pass that observes the new generation can prepare a peer removal.
+	// A replica edit or a return to the target after a blocked withdrawal
+	// invalidates the source generation. Revalidate at the live count.
 	return pendingVersionUpgrade(cluster) && !publishedVersionUpgrade(cluster, sts) &&
 		sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" && frozenVoterTarget(cluster, sts) &&
-		cluster.Spec.Replicas < *sts.Spec.Replicas && allVotersAtCurrentRevision(sts)
+		cluster.Spec.Replicas <= *sts.Spec.Replicas && allReplicasCurrentAndReady(sts)
 }
 
-// Restore the running version before acting on a pending scale-down. Once
-// AdminOps starts or a voter moves, this is no longer an unused publication.
+func voterUpgradeWithdrawalRequested(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return !skipVoterRollout(cluster) && voterTemplateChangesVersion(cluster, sts) &&
+		semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
+}
+
+// Restore the running version only while the partition still protects every voter.
 func withdrawingFrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return voterTemplateChangesVersion(cluster, sts) &&
-		semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version) &&
-		observedFrozenVoters(cluster, sts) && cluster.Spec.Replicas <= *sts.Spec.Replicas && allVotersAtCurrentRevision(sts)
+	return voterUpgradeWithdrawalRequested(cluster, sts) &&
+		observedFrozenVoters(cluster, sts) && cluster.Spec.Replicas <= *sts.Spec.Replicas && allReplicasCurrentAndReady(sts)
 }
 
 func voterRetryHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
@@ -219,7 +223,7 @@ func observedVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 		return false
 	}
 	image := sts.Annotations[constants.AnnotationResolvedMainImage]
-	return image != "" && voterImage(sts.Spec.Template.Spec.Containers) == image
+	return image != "" && openBaoContainerImage(sts.Spec.Template.Spec.Containers) == image
 }
 
 // Before the first release, only the published version can distinguish a
@@ -243,7 +247,7 @@ func (m *Manager) currentVotersMatchPublication(
 		if err := m.reader.Get(ctx, key, pod); err != nil {
 			return false, client.IgnoreNotFound(err)
 		}
-		image, registered := observedVoterImage(sts, pod, currentVersion)
+		image, registered := observedPodImage(sts, pod, currentVersion)
 		if image == "" {
 			return false, nil
 		}
@@ -269,17 +273,17 @@ func (m *Manager) currentVotersMatchPublication(
 
 // A missing registration cannot confirm an image change. A conflicting
 // registration invalidates the observation even when the image is unchanged.
-func observedVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion string) (image string, registered bool) {
+func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion string) (image string, registered bool) {
 	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
 	if pod.UID == "" || pod.DeletionTimestamp != nil ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
 		(version != "" && !semver.SameVersion(version, currentVersion)) {
 		return "", false
 	}
-	return voterImage(pod.Spec.Containers), version != "" && isPodReady(pod)
+	return openBaoContainerImage(pod.Spec.Containers), version != "" && isPodReady(pod)
 }
 
-func voterImage(containers []corev1.Container) string {
+func openBaoContainerImage(containers []corev1.Container) string {
 	for _, container := range containers {
 		if container.Name == constants.ContainerBao {
 			return container.Image

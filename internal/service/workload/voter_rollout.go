@@ -34,8 +34,13 @@ const (
 // defaults and detecting field removals as well as additions.
 func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate ||
-		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
+		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return nil
+	}
+	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, existing, desired); err != nil {
+		return err
+	}
+	if existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
 		return nil
 	}
 	if spec.RestartAt != nil {
@@ -76,6 +81,14 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		(existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" && existing.Status.CurrentRevision != existing.Status.UpdateRevision) {
 		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
 	}
+	if err := m.lockVoterPartition(ctx, cluster, existing); err != nil {
+		return err
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	return nil
+}
+
+func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
 		return err
@@ -100,7 +113,6 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		}
 		*existing = *locked.DeepCopy()
 	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
 }
 
@@ -179,10 +191,10 @@ func voterTemplateChangesVersion(cluster *openbaov1alpha1.OpenBaoCluster, sts *a
 // A frozen version change has two revisions but no replacements. Let the
 // prepared scale-down finish so AdminOps can validate the final voter count.
 func votersFrozenAtCurrentRevision(sts *appsv1.StatefulSet) bool {
-	return voterPartitionFrozen(sts) && allVotersAtCurrentRevision(sts)
+	return voterPartitionFrozen(sts) && allReplicasCurrentAndReady(sts)
 }
 
-func allVotersAtCurrentRevision(sts *appsv1.StatefulSet) bool {
+func allReplicasCurrentAndReady(sts *appsv1.StatefulSet) bool {
 	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
 }
 

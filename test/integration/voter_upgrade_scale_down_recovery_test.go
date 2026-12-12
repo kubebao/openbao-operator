@@ -24,12 +24,17 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
+func (f *voterScaleDownFixture) updateVersion(t *testing.T, version string) {
+	t.Helper()
+	f.cluster.Spec.Version = version
+	f.cluster.Spec.Image = "openbao/openbao:" + version
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+}
+
 func publishFrozenVoterUpgrade(t *testing.T, f *voterScaleDownFixture) *appsv1.StatefulSet {
 	t.Helper()
 	cluster := f.cluster
-	cluster.Spec.Version = scaleDownTargetVersion
-	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
-	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.updateVersion(t, scaleDownTargetVersion)
 	frozen := f.reconcile(t)
 	require.Equal(t, cluster.Spec.Replicas, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
 	reportVoterRollout(t, f.original, frozen, cluster.Spec.Replicas, scaleDownInitialVersion)
@@ -100,6 +105,19 @@ func (r *readScaleDownRecorder) PrepareReadReplicaScaleDown(
 	return nil
 }
 
+func (f *voterScaleDownFixture) reportReadyReadPool(t *testing.T) *appsv1.StatefulSet {
+	t.Helper()
+	cluster := f.cluster
+	reader := &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	require.Equal(t, cluster.Spec.Image, reader.Annotations[constants.AnnotationResolvedMainImage])
+	reportVoterRollout(t, reader, reader, 0, cluster.Spec.Version)
+	reader.Status.CurrentRevision, reader.Status.CurrentReplicas = reader.Status.UpdateRevision, *reader.Spec.Replicas
+	require.NoError(t, k8sClient.Status().Update(ctx, reader))
+	return reader
+}
+
 func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 5)
 	cluster := f.cluster
@@ -107,15 +125,9 @@ func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
 	reads := &readScaleDownRecorder{}
 	f.deps.ScaleDown.ReadReplicaRuntime = reads
 	frozen := publishFrozenVoterUpgrade(t, f)
+	original := f.reportReadyReadPool(t)
 	reader := &appsv1.StatefulSet{}
-	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
-	require.NoError(t, k8sClient.Get(ctx, key, reader))
-	reader.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: reader.Generation, Replicas: 2, ReadyReplicas: 2, CurrentReplicas: 2,
-		UpdatedReplicas: 2, CurrentRevision: "read", UpdateRevision: "read",
-	}
-	require.NoError(t, k8sClient.Status().Update(ctx, reader))
-	original := reader.DeepCopy()
+	key := client.ObjectKeyFromObject(original)
 
 	cluster.Spec.Replicas = 3
 	cluster.Spec.ReadReplicas.Replicas = 1
@@ -130,10 +142,105 @@ func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, key, reader))
 		require.Equal(t, original.Spec, reader.Spec)
 	}
+	for _, size := range []int32{4, 3} {
+		got := f.reconcile(t)
+		require.Equal(t, size, *got.Spec.Replicas)
+		got = f.reconcile(t) // The StatefulSet controller has not observed the decrement.
+		require.Equal(t, size, *got.Spec.Replicas)
+		require.Empty(t, reads.steps, "keep every read peer until the voter write succeeds")
+		require.NoError(t, k8sClient.Get(ctx, key, reader))
+		require.Equal(t, original.Spec, reader.Spec)
+		got.Status.ObservedGeneration = got.Generation
+		got.Status.CurrentReplicas, got.Status.ReadyReplicas, got.Status.Replicas = size, size, size
+		require.NoError(t, k8sClient.Status().Update(ctx, got))
+		f.raft.voters = int(size)
+	}
 	f.reconcile(t)
+	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, f.raft.steps)
 	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.EqualValues(t, 1, *reader.Spec.Replicas)
+}
+
+func TestFrozenVoterWithdrawalAfterReadUpgrade(t *testing.T) {
+	t.Run("with scale-down", func(t *testing.T) { testWithdrawalAfterReadUpgrade(t, 5, 3) })
+	t.Run("single voter", func(t *testing.T) { testWithdrawalAfterReadUpgrade(t, 1, 1) })
+}
+
+func testWithdrawalAfterReadUpgrade(t *testing.T, live, desired int32) {
+	t.Helper()
+	f := newVoterScaleDownFixture(t, live)
+	cluster := f.cluster
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	if live > 1 {
+		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-11T12:00:00Z"}
+	}
+	frozen := publishFrozenVoterUpgrade(t, f)
+	original := f.reportReadyReadPool(t)
+	reader := &appsv1.StatefulSet{}
+	key := client.ObjectKeyFromObject(original)
+
+	cluster.Spec.Replicas = desired
+	for _, spec := range []*api.ReadReplicaConfig{cluster.Spec.ReadReplicas, nil} {
+		cluster.Spec.ReadReplicas = spec
+		f.updateVersion(t, scaleDownInitialVersion)
+		got := f.reconcile(t)
+		require.Equal(t, frozen.Spec, got.Spec)
+		require.Empty(t, f.raft.steps)
+		require.Empty(t, reads.steps)
+		require.NoError(t, k8sClient.Get(ctx, key, reader))
+		require.Equal(t, original.Spec, reader.Spec)
+	}
+	// Returning to the target must not publish the deferred voter restart.
+	cluster.Spec.Replicas, cluster.Spec.ReadReplicas = live, &api.ReadReplicaConfig{Replicas: 1}
+	f.updateVersion(t, scaleDownTargetVersion)
+	resumed := f.reconcile(t)
+	require.Equal(t, strconv.FormatInt(cluster.Generation, 10), resumed.Annotations[constants.AnnotationClusterGeneration])
+	require.Equal(t, frozen.Spec.Template, resumed.Spec.Template)
+}
+
+func (f *voterScaleDownFixture) failStatefulSetApply(t *testing.T, name string) {
+	t.Helper()
+	const failure = "injected StatefulSet apply failure"
+	blocked := f.deps
+	blocked.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
+			opts ...client.ApplyOption,
+		) error {
+			if o, ok := obj.(client.Object); ok && o.GetName() == name &&
+				o.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+				return apierrors.NewServiceUnavailable(failure)
+			}
+			return c.Apply(ctx, obj, opts...)
+		},
+	})
+	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.ErrorContains(t, err, failure)
+}
+
+func TestFrozenVoterWithdrawalBeforeReadUpgrade(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	cluster := f.cluster
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.original = f.reconcile(t)
+	f.original.Status.ObservedGeneration = f.original.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, f.original))
+	reader := f.reportReadyReadPool(t)
+
+	// Fail the read publication after the voter template has been frozen.
+	f.updateVersion(t, scaleDownTargetVersion)
+	f.failStatefulSetApply(t, reader.Name)
+	frozen := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), frozen))
+	require.Equal(t, scaleDownTargetVersion, frozen.Annotations[constants.AnnotationVoterTemplateVersion])
+	reportVoterRollout(t, f.original, frozen, 5, scaleDownInitialVersion)
+
+	f.updateVersion(t, scaleDownInitialVersion)
+	require.Equal(t, f.original.Spec.Template, f.reconcile(t).Spec.Template)
+	require.Empty(t, f.raft.steps)
 }
 
 func TestFrozenVoterRefreshMaintenance(t *testing.T) {
@@ -168,9 +275,7 @@ func testFrozenVoterUpgradeWithdrawal(t *testing.T, replicas int32, replaced boo
 	cluster := f.cluster
 	frozen := publishFrozenVoterUpgrade(t, f)
 	cluster.Spec.Replicas = replicas
-	cluster.Spec.Version = scaleDownInitialVersion
-	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
-	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.updateVersion(t, scaleDownInitialVersion)
 
 	frozen.Status.ObservedGeneration--
 	require.NoError(t, k8sClient.Status().Update(ctx, frozen))
@@ -221,13 +326,10 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	t.Helper()
 	f := newVoterScaleDownFixture(t, 5)
 	cluster, operator, raft := f.cluster, f.operator, f.raft
-	deps := f.deps
 	key := client.ObjectKeyFromObject(cluster)
 	reconcile := func() *appsv1.StatefulSet { return f.reconcile(t) }
 	cluster.Spec.Replicas = 3
-	cluster.Spec.Version = scaleDownTargetVersion
-	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
-	require.NoError(t, k8sClient.Update(ctx, cluster))
+	f.updateVersion(t, scaleDownTargetVersion)
 	frozen := reconcile()
 	require.EqualValues(t, 4, *frozen.Spec.Replicas)
 	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
@@ -237,22 +339,9 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 
 	// Fail only the apply after Raft removed voter 3. Preserve any partition
 	// change made by the operator before that request.
-	const failure = "injected post-removal failure"
-	blocked := deps
-	blocked.Kubernetes.Client = interceptor.NewClient(operator, interceptor.Funcs{
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
-			opts ...client.ApplyOption,
-		) error {
-			if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
-				require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
-				raft.voters = 3
-				return apierrors.NewServiceUnavailable(failure)
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), cluster)
-	require.ErrorContains(t, err, failure)
+	f.failStatefulSetApply(t, key.Name)
+	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
+	raft.voters = 3
 	interrupted := &appsv1.StatefulSet{}
 	require.NoError(t, k8sClient.Get(ctx, key, interrupted))
 	require.EqualValues(t, 4, *interrupted.Spec.Replicas)

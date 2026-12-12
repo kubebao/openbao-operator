@@ -186,9 +186,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 
-	if err := r.guardAuditFileStorageScaleDown(cluster, voters,
-		guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec},
-	); err != nil {
+	reads := guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec}
+	if err := r.guardAuditFileStorageScaleDown(cluster, voters, reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	if currentSTSFound {
@@ -200,7 +199,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		stagedScaleDown = cluster.Status.Initialized && spec.Replicas > cluster.Spec.Replicas
 	}
 
-	if checkReadScaleDown {
+	votersOnly := refreshOnly || voters.deferReadScaleDown(reads)
+	if readCurrentSTSFound && !votersOnly {
 		declaredReadReplicas := readSpec.Replicas
 		appliedReplicas, err := r.handleReadReplicaScaleDownSafety(ctx, cluster, declaredReadReplicas, readCurrentSTS)
 		if err != nil {
@@ -238,8 +238,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, configContent, spec); err != nil {
 		return r.handleVoterWorkloadError(ctx, logger, cluster, err)
 	}
-	if refreshOnly {
-		// Observe the refreshed generation before preparing either decrement.
+	if votersOnly {
+		// Observe the voter publication before preparing a read removal.
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	wait, err = r.reconcileReadPool(ctx, logger, cluster, manager, spec,

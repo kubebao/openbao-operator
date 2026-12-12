@@ -73,15 +73,19 @@ current replica. Companion workloads must have matching current and update revis
 
 If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
 StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live
-replica count before removing a peer from either pool. If the template also changes, scale-down waits.
+replica count before removing a peer from either pool. If you reduce both pools, the operator waits for
+Kubernetes to report the final voter count before removing a read peer. If the template also changes, scale-down waits.
 You can still enable or disable maintenance during this hold. To resume, revert the additional template change
 on the `OpenBaoCluster` and reapply it after the upgrade. A pending voter restart can wait until the upgrade
 finishes, even if the read replicas have already restarted.
 
-To withdraw an upgrade before it starts, restore `spec.version` and `spec.image` to the running version and
-image. The partition must protect all voters, and every voter must be ready on the original revision.
-If you also reduce `spec.replicas`, the operator restores the template at the live voter count before
-it prepares the first decrement.
+Before you withdraw an upgrade, check both pools. The partition must protect every voter, and all voters must
+be ready on the original revision. The read StatefulSet and its Pods must still use the original OpenBao image.
+If the read pool has received the target image, keep the target version and image and let the upgrade finish.
+
+If these conditions hold and the upgrade has not started, restore `spec.version` and `spec.image` to the
+running version and image. If you also reduce `spec.replicas`, the operator restores the template at the live
+voter count before it prepares the first decrement.
 
 If the replica write fails after peer removal and the departing voter becomes unready or starts terminating,
 the operator can finish the interrupted decrement while the upgrade is frozen. The StatefulSet must reflect the
