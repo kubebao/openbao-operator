@@ -76,7 +76,7 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 	return m
 }
 
-// WithVoterRolloutGuard configures the shared Raft catch-up guard.
+// WithVoterRolloutGuard configures publication validation and Raft catch-up checks.
 func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *Manager {
 	m.voterRolloutGuard = guard
 	return m

@@ -40,6 +40,7 @@ func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
 	for _, object := range objects {
 		if sts, ok := object.(*appsv1.StatefulSet); ok {
 			sts.Spec.Replicas = ptr.To(int32(3))
+			setStartPublication(cluster, sts)
 		}
 	}
 	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(append(objects, cluster)...).
@@ -51,7 +52,7 @@ func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
 		}
 		return err
 	}})
-	m := &Manager{client: cached, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
+	m := &Manager{client: cached, reader: c, adminOpsMutator: testAdminOpsMutator(c), voterRolloutGuard: renderingRetryGuard{}}
 	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
 	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 	sts := &appsv1.StatefulSet{}

@@ -667,6 +667,28 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(voterRolloutStarted).To(BeTrue(), "expected voter rollout to start after the steady read pool converged")
 			}, 20*time.Minute, 5*time.Second).Should(Succeed())
 
+			By("Changing the startup probe after the first voter starts upgrading")
+			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
+			accepted := &appsv1.StatefulSet{}
+			var executionID string
+			Eventually(func(g Gomega) {
+				updated := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
+				executionID = updated.Status.Upgrade.ExecutionID
+				g.Expect(executionID).NotTo(BeEmpty())
+				g.Expect(admin.Get(ctx, key, accepted)).To(Succeed())
+				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
+				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
+				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
+				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
+				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically(">", 0))
+				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically("<", updated.Spec.Replicas))
+				before := updated.DeepCopy()
+				updated.Spec.Probes.Startup.FailureThreshold = 181
+				g.Expect(admin.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
+			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+
 			By("Monitoring rolling invariants during upgrade")
 			var (
 				seenUpgradeInProgress  bool
@@ -702,6 +724,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 				seenUpgradeInProgress = true
 				progress := updated.Status.Upgrade
+				Expect(progress.ExecutionID).To(Equal(executionID))
 				if progress.StartedAt != nil {
 					startedAtUnix := progress.StartedAt.UnixNano()
 					if lastUpgradeStartedAt == 0 || startedAtUnix != lastUpgradeStartedAt {
@@ -735,6 +758,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 				sts := &appsv1.StatefulSet{}
 				Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, sts)).To(Succeed())
+				if progress.CompletedAt == nil {
+					Expect(sts.UID).To(Equal(accepted.UID))
+					Expect(sts.Status.UpdateRevision).To(Equal(accepted.Status.UpdateRevision))
+					Expect(sts.Spec.Template).To(Equal(accepted.Spec.Template))
+				}
 				Expect(sts.Status.ReadyReplicas).To(BeNumerically(">=", updated.Spec.Replicas-1), "rolling upgrade should keep at least quorum available")
 
 				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, upgradeCluster.Name)
@@ -781,11 +809,13 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					constants.LabelOpenBaoCluster:   upgradeCluster.Name,
 					constants.LabelOpenBaoComponent: constants.ComponentOpenBaoCluster,
 				}))).To(Succeed())
-				g.Expect(podList.Items).NotTo(BeEmpty())
+				g.Expect(podList.Items).To(HaveLen(int(updated.Spec.Replicas) + 1))
 
 				for _, pod := range podList.Items {
 					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, targetVersion)
-					g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
+					g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(181)))
+					g.Expect(pod.DeletionTimestamp).To(BeNil())
+					g.Expect(isPodReady(&pod)).To(BeTrue())
 				}
 
 				readSts := &appsv1.StatefulSet{}

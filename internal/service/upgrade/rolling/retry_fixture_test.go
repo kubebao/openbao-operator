@@ -6,6 +6,8 @@ import (
 	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +18,10 @@ import (
 
 // Rendering and event tests isolate Raft IO. retry_raft_test uses the real guard.
 type renderingRetryGuard struct{}
+
+func (renderingRetryGuard) ObserveVoterUpgrade(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
+	return (&workloadsvc.Manager{}).ObserveVoterUpgrade(cluster, sts)
+}
 
 func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error {
 	return nil

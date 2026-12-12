@@ -139,7 +139,7 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	target rolloutTargetPod,
 	metrics *upgrade.Metrics,
 ) (bool, error) {
-	_, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
 		return false, err
 	}
@@ -148,6 +148,9 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 		return true, nil
 	}
 
+	if !m.executionTemplateObserved(sts, cluster) {
+		return false, fmt.Errorf("%w: waiting for the accepted voter template before leader transfer", errPartitionRetry)
+	}
 	leaderPodName, err := m.currentLeaderPodByLabel(ctx, cluster)
 	if err != nil {
 		logger.Info("Unable to determine current leader from pod labels; attempting safe step-down", "error", err)

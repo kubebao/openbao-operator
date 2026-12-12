@@ -126,6 +126,9 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
 		return false, fmt.Errorf("failed to get StatefulSet while checking upgrade convergence: %w", err)
 	}
+	if !m.executionTemplateObserved(sts, cluster) {
+		return false, nil
+	}
 
 	partition := int32(0)
 	if sts.Spec.UpdateStrategy.RollingUpdate != nil && sts.Spec.UpdateStrategy.RollingUpdate.Partition != nil {

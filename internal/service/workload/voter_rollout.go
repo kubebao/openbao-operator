@@ -40,7 +40,10 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, existing, desired); err != nil {
 		return err
 	}
-	if existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
+	// A version change can also grow a single voter into a managed rollout.
+	// Publish its fingerprint in the same apply as the new voter count.
+	growing := pendingVersionUpgrade(cluster) && desired.Spec.Replicas != nil && *desired.Spec.Replicas > 1
+	if existing.Spec.Replicas == nil || (*existing.Spec.Replicas <= 1 && !growing) {
 		return nil
 	}
 	if spec.RestartAt != nil {
@@ -79,10 +82,41 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
 		(existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" && existing.Status.CurrentRevision != existing.Status.UpdateRevision) {
+		if previous == "" && publishedVersionUpgrade(cluster, existing) {
+			return m.restoreFrozenVoterPublication(ctx, cluster, existing, desired, fingerprint)
+		}
 		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
 	}
 	if err := m.lockVoterPartition(ctx, cluster, existing); err != nil {
 		return err
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	return nil
+}
+
+// Older operators could freeze a version upgrade without a fingerprint. Only
+// restore its markers before the first replacement, when API defaulting and
+// admission produce the exact template that is already on the StatefulSet.
+func (m *Manager) restoreFrozenVoterPublication(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string,
+) error {
+	image := desired.Annotations[constants.AnnotationResolvedMainImage]
+	version := existing.Annotations[constants.AnnotationVoterTemplateVersion]
+	if existing.DeletionTimestamp != nil || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
+		(version != "" && version != cluster.Spec.Version) || !votersFrozenAtCurrentRevision(existing) ||
+		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas != *existing.Spec.Replicas ||
+		image == "" || image != existing.Annotations[constants.AnnotationResolvedMainImage] ||
+		!resourceownership.HasManagedControllerOwnerProof(existing, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	candidate := existing.DeepCopy()
+	candidate.Spec.Template = *desired.Spec.Template.DeepCopy()
+	patch := client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})
+	if err := m.client.Patch(ctx, candidate, patch, client.DryRunAll); err != nil {
+		return fmt.Errorf("check frozen voter template before restoring publication markers: %w", err)
+	}
+	if !apiequality.Semantic.DeepEqual(candidate.Spec.Template, existing.Spec.Template) {
+		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
