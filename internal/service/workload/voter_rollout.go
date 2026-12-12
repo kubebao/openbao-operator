@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -103,11 +104,14 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	return nil
 }
 
-// The read pool can finish restarting between decrements. Keep the published
-// restart annotation until AdminOps takes over, and fingerprint all other changes.
+// The read pool can finish restarting before the first decrement or between
+// decrements. Keep the published voter restart and fingerprint all other changes.
 func preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	if cluster.Spec.ReadReplicas == nil || !publishedVersionUpgrade(cluster, existing) ||
-		!votersFrozenAtCurrentRevision(existing) {
+	if cluster.Spec.ReadReplicas == nil {
+		return
+	}
+	published := publishedVersionUpgrade(cluster, existing) && votersFrozenAtCurrentRevision(existing)
+	if !published && !needsFrozenVoterRefresh(cluster, existing) {
 		return
 	}
 	if restartAt, ok := existing.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
@@ -142,9 +146,9 @@ func voterTemplateScaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, existing
 	if cluster.Spec.Replicas == current {
 		return true
 	}
-	// Reapplying an unchanged retry at the live count must preserve the Raft
-	// observation that AdminOps needs to authorize its next reset.
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current && voterRetryHeld(cluster, existing) {
+	// A matching template can record a new generation without shrinking the
+	// set, releasing a frozen voter or discarding a retry's Raft observation.
+	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current && holdVoterCountForPublication(cluster, existing) {
 		return true
 	}
 	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
@@ -164,11 +168,21 @@ func publishedVersionUpgrade(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv
 		sts.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
 }
 
+// A later edit can invalidate the generation without changing the owner of
+// the published version rollout. Only AdminOps can release those voters.
+func voterTemplateChangesVersion(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	return version != "" && cluster.Status.CurrentVersion != "" && !semver.SameVersion(version, cluster.Status.CurrentVersion)
+}
+
 // A frozen version change has two revisions but no replacements. Let the
 // prepared scale-down finish so AdminOps can validate the final voter count.
 func votersFrozenAtCurrentRevision(sts *appsv1.StatefulSet) bool {
-	return voterPartitionFrozen(sts) &&
-		sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
+	return voterPartitionFrozen(sts) && allVotersAtCurrentRevision(sts)
+}
+
+func allVotersAtCurrentRevision(sts *appsv1.StatefulSet) bool {
+	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
 }
 
 func voterPartitionFrozen(sts *appsv1.StatefulSet) bool {
@@ -277,7 +291,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil
 	}
-	if publishedVersionUpgrade(cluster, sts) {
+	if publishedVersionUpgrade(cluster, sts) || voterTemplateChangesVersion(cluster, sts) {
 		return recon.Result{}, nil // AdminOps owns the published version-change template.
 	}
 	if err := resourceownership.RequireOwnerProof("advance voter template rollout", sts, cluster); err != nil {

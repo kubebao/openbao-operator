@@ -71,10 +71,16 @@ ambiguous observations keep the workload unchanged. For a terminating victim, re
 highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the target workload can have one fewer
 current replica. Companion workloads must have matching current and update revisions.
 
-If a version change and scale-down overlap, the voter StatefulSet can have two revisions before any Pod changes.
-The operator can finish an interrupted decrement in this state when the departing voter is unready or terminating.
-The published version must match the cluster generation, the partition must still protect every voter, and no Pod
-can have moved to the new revision. Recovery preserves the template and partition. The upgrade starts separately.
+If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
+StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live
+replica count before removing a peer. If the template also changes, scale-down waits. To resume, revert the
+additional template change on the `OpenBaoCluster` and reapply it after the upgrade. A pending voter restart
+can wait until the upgrade finishes, even if the read replicas have already restarted.
+
+If the replica write fails after peer removal and the departing voter becomes unready or starts terminating,
+the operator can finish the interrupted decrement while the upgrade is frozen. The StatefulSet must reflect the
+current cluster generation. The partition must still protect every voter, and no Pod can have moved to the new
+revision. Recovery preserves the template and partition. The upgrade starts separately.
 
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so

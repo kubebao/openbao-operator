@@ -22,7 +22,7 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 	for _, change := range []string{
 		unchanged, "ordinary rollout", "active upgrade", "new generation", "unobserved generation",
 		"released partition", "one updated", "deferred template", "repair", "retry", "missing template",
-		"wrong image", "another voter unavailable", "victim ready", "stale victim", "missing retained member",
+		"wrong image", "wrong version", "another voter unavailable", "victim ready", "stale victim", "missing retained member",
 		"victim changes during observation", "version finishes during observation", "mixed read pool",
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -34,6 +34,7 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 			sts.Annotations[constants.AnnotationClusterGeneration] = "2"
 			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "published"
 			sts.Annotations[constants.AnnotationResolvedMainImage] = f.cluster.Spec.Image
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Spec.Version
 			sts.Spec.Template.Spec.Containers[0].Name = constants.ContainerBao
 			sts.Spec.Template.Spec.Containers[0].Image = f.cluster.Spec.Image
 			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
@@ -65,6 +66,8 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 				delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 			case "wrong image":
 				sts.Spec.Template.Spec.Containers[0].Image = "unpublished"
+			case "wrong version":
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Status.CurrentVersion
 			case "another voter unavailable":
 				sts.Status.ReadyReplicas--
 			case "victim ready":

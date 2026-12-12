@@ -29,13 +29,26 @@ const (
 	verifyCurrentVoterImage
 )
 
-// VoterReplicasDuringRetry keeps the live count while infrastructure publishes
-// the generation AdminOps needs to finish a rolling retry under OnDelete.
-func VoterReplicasDuringRetry(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32) int32 {
-	if sts == nil || sts.Spec.Replicas == nil || requested >= *sts.Spec.Replicas || !voterRetryHeld(cluster, sts) {
-		return requested
+// VoterPublicationReplicas keeps the live count when infrastructure must
+// publish the cluster generation before a retry or the next decrement.
+func VoterPublicationReplicas(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32) int32 {
+	if sts != nil && sts.Spec.Replicas != nil && requested < *sts.Spec.Replicas && holdVoterCountForPublication(cluster, sts) {
+		return *sts.Spec.Replicas
 	}
-	return *sts.Spec.Replicas
+	return requested
+}
+
+func holdVoterCountForPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return voterRetryHeld(cluster, sts) || needsFrozenVoterRefresh(cluster, sts)
+}
+
+func needsFrozenVoterRefresh(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	// A later replica edit invalidates the source generation. Revalidate the
+	// declared version and rendered template at the live count. Only a later
+	// pass that observes the new generation can prepare a peer removal.
+	return pendingVersionUpgrade(cluster) && !publishedVersionUpgrade(cluster, sts) &&
+		sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" && frozenVoterTarget(cluster, sts) &&
+		cluster.Spec.Replicas < *sts.Spec.Replicas && allVotersAtCurrentRevision(sts)
 }
 
 func voterRetryHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
@@ -138,8 +151,7 @@ func planVoterScaleDown(
 		spec.SkipReconciliation || !observedVoterPublication(cluster, sts) {
 		return waitForVoterPublication
 	}
-	if version := sts.Annotations[constants.AnnotationVoterTemplateVersion]; version != "" &&
-		!semver.SameVersion(version, cluster.Status.CurrentVersion) {
+	if voterTemplateChangesVersion(cluster, sts) {
 		return waitForVoterPublication
 	}
 	if repair != "" {
@@ -152,10 +164,15 @@ func planVoterScaleDown(
 	return continueVoterRollout
 }
 
-// FrozenVoterUpgrade identifies an observed version change with no replacements
-// released. A scale-down caller still has to prove which voters can be retained.
+// FrozenVoterUpgrade identifies an observed upgrade for this generation with
+// no replacements released. The caller must still verify the retained voters.
 func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return !skipVoterRollout(cluster) && publishedVersionUpgrade(cluster, sts) &&
+	return publishedVersionUpgrade(cluster, sts) && frozenVoterTarget(cluster, sts)
+}
+
+func frozenVoterTarget(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	return !skipVoterRollout(cluster) && (version == "" || semver.SameVersion(version, cluster.Spec.Version)) &&
 		sts.Name == portworkload.StableVoterStatefulSetName(cluster) && sts.Spec.Replicas != nil &&
 		sts.Status.CurrentRevision != sts.Status.UpdateRevision && voterPartitionFrozen(sts) &&
 		observedVoterPublication(cluster, sts)

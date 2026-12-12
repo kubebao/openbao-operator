@@ -167,7 +167,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	spec.Replicas = workloadsvc.VoterReplicasDuringRetry(cluster, currentSTS, spec.Replicas)
+	spec.Replicas = workloadsvc.VoterPublicationReplicas(cluster, currentSTS, spec.Replicas)
 	voters := guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec}
 	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
 	if err != nil {

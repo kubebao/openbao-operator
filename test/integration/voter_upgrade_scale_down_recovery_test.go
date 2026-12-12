@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -16,8 +17,69 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
+
+func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configurationChange=%t", changed), func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 5)
+			cluster := f.cluster
+			cluster.Spec.Version = scaleDownTargetVersion
+			cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			frozen := f.reconcile(t)
+			require.EqualValues(t, 5, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
+			reportVoterRollout(t, f.original, frozen, 5, scaleDownInitialVersion)
+
+			cluster.Spec.Replicas = 3
+			if changed {
+				cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			}
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			// Revalidate the rendered target before preparing a membership change.
+			refreshed := f.reconcile(t)
+			require.Empty(t, f.raft.steps)
+			require.Equal(t, frozen.Spec, refreshed.Spec)
+			if changed {
+				require.Equal(t, frozen.Annotations, refreshed.Annotations)
+				// Deferring a different template can still run the ordinary
+				// rollout step. Fresh Raft samples cannot release this upgrade.
+				manager := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
+				for range 2 {
+					_, err := manager.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+					require.NoError(t, err)
+					f.raft.index++
+				}
+				next := f.reconcile(t)
+				require.Empty(t, f.raft.steps)
+				require.Equal(t, frozen.Spec, next.Spec)
+
+				cluster.Spec.Configuration = nil
+				require.NoError(t, k8sClient.Update(ctx, cluster))
+				refreshed = f.reconcile(t)
+				require.Empty(t, f.raft.steps)
+				require.Equal(t, frozen.Spec, refreshed.Spec)
+			}
+			source := refreshed.Annotations[constants.AnnotationClusterGeneration]
+			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), source)
+			for _, size := range []int32{4, 3} {
+				applied := f.reconcile(t)
+				require.Equal(t, size, *applied.Spec.Replicas)
+				require.GreaterOrEqual(t, *applied.Spec.UpdateStrategy.RollingUpdate.Partition, size)
+				require.Equal(t, frozen.Spec.Template, applied.Spec.Template)
+				applied.Status.ObservedGeneration = applied.Generation
+				applied.Status.CurrentReplicas, applied.Status.ReadyReplicas, applied.Status.Replicas = size, size, size
+				require.NoError(t, k8sClient.Status().Update(ctx, applied))
+				f.raft.voters = int(size)
+			}
+			require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, f.raft.steps)
+		})
+	}
+}
 
 func TestInterruptedFrozenVoterScaleDown(t *testing.T) {
 	for _, terminating := range []bool{false, true} {

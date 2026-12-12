@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,15 +33,19 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 }
 
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
+	const restartAt = "2026-12-11T12:00:00Z"
 	t.Run("version change", func(t *testing.T) {
-		testVoterUpgradeDuringStagedScaleDown(t, "")
+		testVoterUpgradeDuringStagedScaleDown(t, "", false)
 	})
 	t.Run("read replica finishes restarting between decrements", func(t *testing.T) {
-		testVoterUpgradeDuringStagedScaleDown(t, "2026-12-11T12:00:00Z")
+		testVoterUpgradeDuringStagedScaleDown(t, restartAt, false)
+	})
+	t.Run("read replica finishes restarting before the replica edit", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, restartAt, true)
 	})
 }
 
-func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string) {
+func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, laterScaleDown bool) {
 	t.Helper()
 	const oldVersion, newVersion = "2.7.2", "2.7.3"
 	ns := newTestNamespace(t)
@@ -100,7 +105,9 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string) {
 	require.NoError(t, err)
 	defer stream.Stop()
 
-	cluster.Spec.Replicas = 3
+	if !laterScaleDown {
+		cluster.Spec.Replicas = 3
+	}
 	cluster.Spec.Version = newVersion
 	cluster.Spec.Image = "openbao/openbao:" + newVersion
 	if restartAt != "" {
@@ -108,9 +115,6 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string) {
 	}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	reconcile()
-	require.EqualValues(t, 4, *sts.Spec.Replicas)
-	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
-	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
 	if restartAt != "" {
 		read := &appsv1.StatefulSet{}
 		readKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
@@ -118,18 +122,29 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string) {
 		require.Equal(t, restartAt, read.Spec.Template.Annotations[constants.AnnotationRestartAt])
 		settle(read, "restarted")
 	}
-	sts.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: sts.Generation, Replicas: 4, ReadyReplicas: 4, CurrentReplicas: 4,
-		CurrentRevision: "old", UpdateRevision: "new",
+	reportFrozen := func(replicas int32) {
+		t.Helper()
+		require.Equal(t, replicas, *sts.Spec.Replicas)
+		sts.Status = appsv1.StatefulSetStatus{
+			ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: replicas,
+			CurrentRevision: "old", UpdateRevision: "new",
+		}
+		require.NoError(t, k8sClient.Status().Update(ctx, sts))
 	}
-	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	if laterScaleDown {
+		reportFrozen(5)
+		cluster.Spec.Replicas = 3
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+		reconcile()
+		require.Empty(t, raft.steps)
+		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
+		reconcile()
+	}
+	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
+	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+	reportFrozen(4)
 	reconcile()
-	require.EqualValues(t, 3, *sts.Spec.Replicas)
-	sts.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
-		CurrentRevision: "old", UpdateRevision: "new",
-	}
-	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	reportFrozen(3)
 	reconcile()
 	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
