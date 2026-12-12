@@ -424,6 +424,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			var err error
 			tenantFW, err = framework.NewSetup(ctx, "tenant-upgrade", operatorNamespace)
 			Expect(err).NotTo(HaveOccurred())
+			// Let the spec release its voter hold before tenant cleanup, even on failure.
+			DeferCleanup(cleanupUpgradeFixture, ctx, tenantFW)
 			tenantNamespace = tenantFW.Namespace
 			admin = tenantFW.Client
 
@@ -535,12 +537,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					Namespace: tenantNamespace,
 				}, readSvc)).To(Succeed())
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-		})
-
-		AfterAll(func() {
-			if tenantFW != nil {
-				cleanupUpgradeFixture(ctx, tenantFW)
-			}
 		})
 
 		AfterEach(func() {
