@@ -157,7 +157,8 @@ func scaleDownResumeRetainedPods(
 		}
 		if voterSTS.Status.CurrentRevision != voterSTS.Status.UpdateRevision {
 			// A drain to zero has no read readiness gate before voter release.
-			if desired < 1 || !workloadsvc.FrozenVotersForReadRecovery(cluster, voterSTS) {
+			publication, frozen := workloadsvc.FrozenVoterPublicationForReadRecovery(cluster, voterSTS)
+			if desired < 1 || !frozen || !upgrade.MatchesRollingPublication(cluster, voterSTS, publication) {
 				return nil, fmt.Errorf("voter revision transition prevents read-replica scale-down resume")
 			}
 			retained.frozen = voterSTS

@@ -13,6 +13,7 @@ verifiedBy:
   - internal/service/workload/pdb.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/service/upgrade/rolling_publication.go
   - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/workload/voter_scale_down.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
@@ -95,12 +96,17 @@ current cluster generation. The partition must still protect every voter, and no
 revision. Recovery preserves the template and partition. The upgrade starts separately.
 
 If the interrupted write affects a read replica, the voter revisions normally must match. A frozen rolling
-upgrade permits recovery with two voter revisions when you still request at least one reader. The published
-upgrade must match the current cluster generation and voter count. Every voter must remain Ready on the original
-revision under a full partition. Recovery can run before the upgrade starts or while it waits for readers at
-its initial checkpoint. After the Raft observations, the operator rechecks the voter StatefulSet, the retained
-Pods, and the identity of the departing reader. It updates only the reader count. The upgrade still waits for
-the read pool to converge before releasing a voter.
+upgrade permits recovery with two voter revisions when you still request at least one reader. The voter count
+must match the request. Every voter must remain Ready on the original revision under a full partition.
+
+Before the upgrade starts, the published voter template must match the current cluster generation. At the
+initial checkpoint, the operator verifies the voter publication recorded by the upgrade. A later change to
+the requested reader count can advance the generation without invalidating that publication. Older upgrades
+without a recorded publication still require the current generation.
+
+After the Raft observations, the operator rechecks the voter StatefulSet, the retained Pods, and the identity
+of the departing reader. It finishes only the interrupted decrement, even if you requested a further reduction.
+The upgrade still waits for the read pool to converge before releasing a voter.
 
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so

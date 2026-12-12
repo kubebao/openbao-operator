@@ -92,7 +92,7 @@ func TestRollingPublicationV1(t *testing.T) {
 			s.Annotations[constants.AnnotationClusterGeneration] = "4"
 		}},
 		{"malformed ID", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
-			c.Status.Upgrade.ExecutionID = rollingExecutionPrefix + "bad"
+			c.Status.Upgrade.ExecutionID = "vp1.bad"
 		}},
 		{"changed attempt", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 			c.Status.Upgrade.ExecutionID = strings.Replace(id, "attempt", "next", 1)

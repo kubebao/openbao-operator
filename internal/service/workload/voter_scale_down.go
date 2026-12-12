@@ -179,24 +179,27 @@ func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bo
 	return sts != nil && readVoterTemplate(sts).frozenUpgrade(cluster)
 }
 
-// FrozenVotersForReadRecovery allows an interrupted reader decrement before
-// the first voter release. AdminOps can already be waiting for the read pool
-// at its initial checkpoint. This observation never authorizes a voter write.
-func FrozenVotersForReadRecovery(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+// FrozenVoterPublicationForReadRecovery observes a version change before the
+// first voter release. The caller must match the publication to the execution.
+func FrozenVoterPublicationForReadRecovery(
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (portworkload.VoterPublication, bool) {
 	if cluster == nil || sts == nil || !cluster.Status.Initialized ||
 		portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
-		return false
+		return portworkload.VoterPublication{}, false
 	}
 	v := readVoterTemplate(sts)
 	published, ok := v.upgradePublication(cluster)
-	if !ok || published.Generation != cluster.Generation || published.Replicas != cluster.Spec.Replicas ||
+	if !ok || published.Replicas != cluster.Spec.Replicas ||
 		!v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
-		return false
+		return portworkload.VoterPublication{}, false
 	}
 	p := cluster.Status.Upgrade
-	return p == nil || (!p.StartedAt.IsZero() && p.ExecutionID != "" && p.FromVersion == cluster.Status.CurrentVersion &&
-		p.TargetVersion == published.Version && p.CurrentPartition == published.Replicas &&
-		len(p.CompletedPods) == 0 && p.LastStepDownTime == nil && p.Failure == nil && p.CompletedAt == nil)
+	if p != nil && (p.StartedAt.IsZero() || p.ExecutionID == "" || p.CurrentPartition != published.Replicas ||
+		len(p.CompletedPods) != 0 || p.LastStepDownTime != nil) {
+		return portworkload.VoterPublication{}, false
+	}
+	return published, true
 }
 
 func (v voterTemplate) frozenUpgrade(cluster *api.OpenBaoCluster) bool {

@@ -19,6 +19,8 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func (f *scaleDownResumeFixture) freezeVoters() {
@@ -152,9 +154,38 @@ func TestResumeReadScaleDownWithFrozenVoters(t *testing.T) {
 		resume    bool
 	}{
 		{name: "initial checkpoint", resume: true},
+		{name: "deferred edit after checkpoint", resume: true, setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Generation++
+			f.cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
+		}},
+		{name: "legacy checkpoint", resume: true, setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Status.Upgrade.ExecutionID = "legacy"
+		}},
+		{name: "new generation at legacy checkpoint", setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Status.Upgrade.ExecutionID = "legacy"
+			f.cluster.Generation++
+		}},
+		{name: "new generation before checkpoint", setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Status.Upgrade = nil
+			f.cluster.Generation++
+		}},
+		{name: "malformed binding", setup: func(f *scaleDownResumeFixture) { f.cluster.Status.Upgrade.ExecutionID = "vp1.bad" }},
+		{name: "changed publication at current generation", setup: func(f *scaleDownResumeFixture) {
+			f.voters.Spec.Template.Spec.Containers[0].Args = []string{"-log-level=debug"}
+		}},
+		{name: "changed publication with deferred edit", setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Generation++
+			f.voters.Status.UpdateRevision = "different-voter-revision"
+		}},
+		{name: "publication predates checkpoint", setup: func(f *scaleDownResumeFixture) {
+			f.voters.Annotations[constants.AnnotationClusterGeneration] = "1"
+		}},
+		{name: "changed requested image", setup: func(f *scaleDownResumeFixture) {
+			f.cluster.Generation++
+			f.cluster.Spec.Image = "mirror/openbao:new"
+		}},
 		{name: "before checkpoint", resume: true, setup: func(f *scaleDownResumeFixture) { f.cluster.Status.Upgrade = nil }},
 		{name: "drain", setup: func(f *scaleDownResumeFixture) { f.desired, f.cluster.Spec.ReadReplicas.Replicas = 0, 0 }},
-		{name: "new generation", setup: func(f *scaleDownResumeFixture) { f.cluster.Generation++ }},
 		{name: "invalid fingerprint", setup: func(f *scaleDownResumeFixture) {
 			f.voters.Annotations[constants.AnnotationVoterRolloutTemplate] = "unknown"
 		}},
@@ -176,6 +207,7 @@ func TestResumeReadScaleDownWithFrozenVoters(t *testing.T) {
 		{name: "failed upgrade", setup: func(f *scaleDownResumeFixture) {
 			f.cluster.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: "failed"}
 		}},
+		{name: "completed upgrade", setup: func(f *scaleDownResumeFixture) { f.cluster.Status.Upgrade.CompletedAt = &started }},
 		{name: "unhealthy member", setup: func(f *scaleDownResumeFixture) { delete(f.membership.health.Servers, f.voters.Name+"-1") }},
 		{name: "changed membership", setup: func(f *scaleDownResumeFixture) {
 			f.membership.read = func(n int) (*bao.RaftConfigurationResponse, error) {
@@ -232,8 +264,12 @@ func TestResumeReadScaleDownWithFrozenVoters(t *testing.T) {
 			f := newScaleDownResumeFixture(t, true, 2)
 			f.freezeVoters()
 			f.desired, f.cluster.Spec.ReadReplicas.Replicas = 1, 1
+			publication, observed := (&workload.Manager{}).ObserveVoterUpgrade(f.cluster, f.voters)
+			require.True(t, observed)
+			id := upgrade.NewRollingPublicationID(f.cluster, f.voters, publication, "initial", upgrade.DefaultPodReadyTimeout)
+			require.NotEmpty(t, id)
 			f.cluster.Status.Upgrade = &api.UpgradeProgress{
-				StartedAt: &started, ExecutionID: "initial", CurrentPartition: 3,
+				StartedAt: &started, ExecutionID: id, CurrentPartition: 3,
 				FromVersion: f.cluster.Status.CurrentVersion, TargetVersion: f.cluster.Spec.Version,
 			}
 			for _, obj := range f.objects {

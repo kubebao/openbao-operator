@@ -21,6 +21,7 @@ import (
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -182,37 +183,58 @@ func testFrozenVoterRefreshBeforeReadScaleDown(t *testing.T, disableReaders bool
 }
 
 func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
-	for _, checkpoint := range []bool{false, true} {
-		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		readers    int32
+		checkpoint bool
+	}{
+		{"before checkpoint", 2, false},
+		{"at checkpoint", 2, true},
+		{"further reduction after checkpoint", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 3)
 			cluster := f.cluster
-			cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+			cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: tc.readers}
 			reads := &readScaleDownRecorder{}
 			f.deps.ScaleDown.ReadReplicaRuntime = reads
 			publishFrozenVoterUpgrade(t, f)
 			reader := f.reportReadyReadPool(t)
-			cluster.Spec.ReadReplicas.Replicas = 1
+			next := tc.readers - 1
+			cluster.Spec.ReadReplicas.Replicas = next
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			f.reconcile(t) // Revalidate the voter publication at the new generation.
 			require.Empty(t, reads.steps)
 			f.failStatefulSetApply(t, reader.Name)
-			require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
-			f.raft.readers = 1
-			if checkpoint {
-				updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
-					core.SetUpgradeStarted(s, scaleDownInitialVersion, scaleDownTargetVersion, 3)
-					s.Upgrade.ExecutionID = "first-attempt"
-				})
-			}
+			require.Equal(t, [][2]int32{{tc.readers, next}}, reads.steps)
+			f.raft.readers = int(next)
 			frozen := &appsv1.StatefulSet{}
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), frozen))
 			require.NotEqual(t, frozen.Status.CurrentRevision, frozen.Status.UpdateRevision)
 			require.EqualValues(t, 3, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
+			if tc.checkpoint {
+				publication, ok := (&workload.Manager{}).ObserveVoterUpgrade(cluster, frozen)
+				require.True(t, ok)
+				id := upgrade.NewRollingPublicationID(cluster, frozen, publication, "first-attempt", upgrade.DefaultPodReadyTimeout)
+				require.NotEmpty(t, id)
+				updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+					core.SetUpgradeStarted(s, scaleDownInitialVersion, scaleDownTargetVersion, 3)
+					s.Upgrade.ExecutionID = id
+				})
+			}
 			key := client.ObjectKeyFromObject(reader)
 			require.NoError(t, k8sClient.Get(ctx, key, reader))
-			markDepartingPodUnavailable(t, f.operator, reader, checkpoint)
+			markDepartingPodUnavailable(t, f.operator, reader, tc.checkpoint)
+			if next > 1 {
+				// The new request must not skip the interrupted 3-to-2 write.
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				accepted := cluster.Generation
+				cluster.Spec.ReadReplicas.Replicas = 1
+				require.NoError(t, k8sClient.Update(ctx, cluster))
+				require.Equal(t, accepted+1, cluster.Generation)
+			}
 			want := reader.Spec.DeepCopy()
-			*want.Replicas = 1
+			*want.Replicas = next
 			before := f.raft.configReads
 			voters := f.reconcile(t)
 			recovered := &appsv1.StatefulSet{}
@@ -221,7 +243,7 @@ func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
 			require.Equal(t, reader.Annotations, recovered.Annotations)
 			require.Equal(t, frozen.ResourceVersion, voters.ResourceVersion)
 			require.Equal(t, 2, f.raft.configReads-before)
-			require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+			require.Equal(t, [][2]int32{{tc.readers, next}}, reads.steps)
 			require.Empty(t, f.raft.steps)
 		})
 	}
