@@ -69,7 +69,8 @@ address, health, and ready Pod.
 Recovery changes only the replica count, then requeues before applying other workload changes. Unavailable or
 ambiguous observations keep the workload unchanged. For a terminating victim, recovery requires the same
 highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the target workload can have one fewer
-current replica. Companion workloads must have matching current and update revisions.
+current replica. Companion workloads must have matching current and update revisions. If you remove
+`spec.readReplicas`, voter recovery still checks every reader in the live read StatefulSet until it drains.
 
 If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
 StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live

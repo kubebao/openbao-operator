@@ -19,8 +19,10 @@ import (
 
 func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 	const unchanged = "unchanged frozen publication"
+	const draining = "read pool removed from spec"
 	for _, change := range []string{
-		unchanged, "ordinary rollout", "active upgrade", "new generation", "unobserved generation",
+		unchanged, draining, "draining reader missing from Raft",
+		"ordinary rollout", "active upgrade", "new generation", "unobserved generation",
 		"released partition", "one updated", "deferred template", "repair", "retry", "missing template",
 		"wrong image", "wrong version", "another voter unavailable", "victim ready", "stale victim", "missing retained member",
 		"victim changes during observation", "version finishes during observation", "mixed read pool",
@@ -44,6 +46,11 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 			victim := scaleDownResumeVictim(t, f)
 			victim.UID = "victim-uid"
 			switch change {
+			case draining:
+				f.cluster.Spec.ReadReplicas = nil
+			case "draining reader missing from Raft":
+				f.cluster.Spec.ReadReplicas = nil
+				f.membership.config.Config.Servers = f.membership.config.Config.Servers[:2]
 			case "ordinary rollout":
 				f.cluster.Status.CurrentVersion = f.cluster.Spec.Version
 			case "active upgrade":
@@ -112,7 +119,7 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 				ScaleDown:  InfraScaleDownRuntime{Membership: f.membership},
 			}}
 			resumed, err := r.resumeRemovedPeerScaleDown(t.Context(), logr.Discard(), f.cluster, sts, f.desired, false)
-			if change == unchanged {
+			if change == unchanged || change == draining {
 				require.NoError(t, err)
 				require.True(t, resumed)
 				require.Equal(t, 2, f.membership.calls)

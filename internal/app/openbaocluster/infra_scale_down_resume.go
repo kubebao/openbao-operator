@@ -145,11 +145,13 @@ func scaleDownResumeRetainedPods(
 		if err := readyScaleDownResumePods(ctx, reader, sts, next, false, retained); err != nil {
 			return nil, err
 		}
-	} else if cluster.Spec.ReadReplicas != nil {
+	} else {
+		// Removing spec.readReplicas requests a drain. Until it finishes,
+		// the live StatefulSet still determines which readers must be in Raft.
 		readSTS := &appsv1.StatefulSet{}
 		key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 		if err := reader.Get(ctx, key, readSTS); err != nil {
-			if !apierrors.IsNotFound(err) || cluster.Spec.ReadReplicas.Replicas > 0 {
+			if !apierrors.IsNotFound(err) || readCurrentDesiredReplicas(cluster) > 0 {
 				return nil, fmt.Errorf("read retained read-replica workload: %w", err)
 			}
 		} else {
