@@ -23,6 +23,10 @@ func (renderingRetryGuard) ObserveVoterUpgrade(cluster *openbaov1alpha1.OpenBaoC
 	return (&workloadsvc.Manager{}).ObserveVoterUpgrade(cluster, sts)
 }
 
+func (renderingRetryGuard) CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
+	return nil
+}
+
 func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error {
 	return nil
 }

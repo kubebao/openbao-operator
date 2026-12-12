@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -52,10 +53,12 @@ func TestRollingPublicationV1(t *testing.T) {
 	cluster.Generation = 2
 	sts.Annotations[constants.AnnotationClusterGeneration] = "2"
 	m := &Manager{voterRolloutGuard: renderingRetryGuard{}}
-	id := m.rollingPublicationID(sts, cluster, "attempt", cluster.Generation)
-	require.Equal(t, "vp1.2.attempt.2f6694f4cc1a156818b95286a6227a73be275cc0f806f663e00c4b477c6aa98e", id)
+	id := m.newRollingPublicationID(sts, cluster, "attempt")
+	require.Equal(t, "vp1.2.600.attempt.aad5e60e0ce90e4e8c26f185423346446479bb290950d6841a95dce6354d0e0f", id)
 	cluster.Status.Upgrade.ExecutionID = id
 	require.True(t, m.executionTemplateObserved(sts, cluster))
+	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
+	require.Equal(t, 10*time.Minute, rollingReadinessDeadline(cluster), "a pending edit cannot extend the accepted deadline")
 
 	for _, tc := range []struct {
 		name   string
@@ -93,6 +96,9 @@ func TestRollingPublicationV1(t *testing.T) {
 		}},
 		{"changed attempt", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 			c.Status.Upgrade.ExecutionID = strings.Replace(id, "attempt", "next", 1)
+		}},
+		{"changed deadline", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Status.Upgrade.ExecutionID = strings.Replace(id, ".600.", ".1200.", 1)
 		}},
 		{"new version", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Spec.Version = "2.7.3" }},
 		{"new image", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Spec.Image = "mirror.example.org/openbao:2.6.2" }},

@@ -691,7 +691,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 			By("Monitoring rolling invariants during upgrade")
 			var (
-				seenUpgradeInProgress  bool
 				lastPartition          = upgradeCluster.Spec.Replicas
 				lastCompletedPodCount  = 0
 				lastUpgradeStartedAt   int64
@@ -701,8 +700,12 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 			monitorDeadline := time.Now().Add(20 * time.Minute)
 			for time.Now().Before(monitorDeadline) {
+				// Read progress last. Once the upgrade completes, workload
+				// reconciliation can immediately publish the deferred probe.
+				sts := &appsv1.StatefulSet{}
+				Expect(admin.Get(ctx, key, sts)).To(Succeed())
 				updated := &openbaov1alpha1.OpenBaoCluster{}
-				Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				Expect(admin.Get(ctx, key, updated)).To(Succeed())
 
 				// Cache-backed e2e reads can occasionally surface older snapshots while watches catch up.
 				// Ignore non-forward resourceVersions so monotonic checks evaluate ordered observations.
@@ -715,14 +718,9 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 
 				if updated.Status.Upgrade == nil {
-					if seenUpgradeInProgress {
-						break
-					}
-					time.Sleep(5 * time.Second)
-					continue
+					break // The probe edit already observed an active execution.
 				}
 
-				seenUpgradeInProgress = true
 				progress := updated.Status.Upgrade
 				Expect(progress.ExecutionID).To(Equal(executionID))
 				if progress.StartedAt != nil {
@@ -756,8 +754,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					seenOrdinals[ordinal] = struct{}{}
 				}
 
-				sts := &appsv1.StatefulSet{}
-				Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, sts)).To(Succeed())
 				if progress.CompletedAt == nil {
 					Expect(sts.UID).To(Equal(accepted.UID))
 					Expect(sts.Status.UpdateRevision).To(Equal(accepted.Status.UpdateRevision))
@@ -779,7 +775,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				time.Sleep(10 * time.Second)
 			}
 
-			Expect(seenUpgradeInProgress).To(BeTrue(), "rolling upgrade never entered in-progress state")
 			Expect(time.Now()).To(BeTemporally("<", monitorDeadline), "timed out waiting for rolling upgrade to complete")
 
 			Eventually(func(g Gomega) {

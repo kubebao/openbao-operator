@@ -118,8 +118,16 @@ func (m *Manager) restoreFrozenVoterPublication(
 	if !apiequality.Semantic.DeepEqual(candidate.Spec.Template, existing.Spec.Template) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-	return nil
+	// Publish only the missing markers against the version we compared. A
+	// normal apply would fetch a new resource version and could overwrite a
+	// concurrent template change. Reconcile the remaining fields next time.
+	marked := existing.DeepCopy()
+	marked.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	marked.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	if err := m.client.Patch(ctx, marked, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+		return fmt.Errorf("restore frozen voter publication markers: %w", err)
+	}
+	return portworkload.ErrVoterTemplateRolloutPending
 }
 
 func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {

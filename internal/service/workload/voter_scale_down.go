@@ -125,6 +125,9 @@ func (m *Manager) publishedVoterConfigAvailable(
 	config := &corev1.ConfigMap{}
 	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
 	if apierrors.IsNotFound(err) {
+		if render == nil {
+			return false, nil
+		}
 		content, err := render()
 		if err != nil {
 			return false, err

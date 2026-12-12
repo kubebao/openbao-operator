@@ -111,7 +111,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	executionID := string(uuid.NewUUID())
 	if replicas > 1 {
-		executionID = m.rollingPublicationID(sts, cluster, executionID, cluster.Generation)
+		executionID = m.newRollingPublicationID(sts, cluster, executionID)
 		if executionID == "" {
 			return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: waiting for the published voter upgrade template", errPartitionRetry))
 		}

@@ -6,9 +6,11 @@ import (
 	"math"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -40,13 +42,36 @@ func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, star
 	return errors.New(timeout.Error)
 }
 
-// The existing deadline is measured from upgrade start, not from each Pod.
-// Opt-in longer budgets must therefore cover the sequential voter rollout.
+const maxReadinessSeconds = int64((time.Duration(math.MaxInt64) - upgrade.DefaultHealthCheckTimeout) / time.Second)
+
+// Read the accepted budget before resume validation, even if the StatefulSet
+// is temporarily unavailable. A pending probe edit cannot change the deadline.
 func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Duration {
 	if cluster == nil {
 		return upgrade.DefaultPodReadyTimeout
 	}
-	extension := portworkload.StartupBudgetExtension(cluster.Spec.Probes)
+	if progress := cluster.Status.Upgrade; progress != nil {
+		if attempt, ok := parseRollingAttempt(progress.ExecutionID); ok {
+			return time.Duration(attempt.ReadinessSeconds) * time.Second
+		}
+	}
+	return readinessDeadline(cluster, cluster.Spec.Probes)
+}
+
+func publishedReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) time.Duration {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name == constants.ContainerBao && c.StartupProbe != nil {
+			return readinessDeadline(cluster, &openbaov1alpha1.ProbeConfig{
+				Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: c.StartupProbe.FailureThreshold},
+			})
+		}
+	}
+	return upgrade.DefaultPodReadyTimeout
+}
+
+// The deadline starts with the upgrade. Longer budgets cover sequential restarts.
+func readinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, probes *openbaov1alpha1.ProbeConfig) time.Duration {
+	extension := portworkload.StartupBudgetExtension(probes)
 	if extension <= 0 {
 		return upgrade.DefaultPodReadyTimeout
 	}
@@ -57,8 +82,7 @@ func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Dura
 	}
 	seconds *= pods
 	// Saturate before converting seconds to nanoseconds for an oversized spec.
-	maximumSeconds := int64((time.Duration(math.MaxInt64) - upgrade.DefaultHealthCheckTimeout) / time.Second)
-	return time.Duration(min(seconds, maximumSeconds)) * time.Second
+	return time.Duration(min(seconds, maxReadinessSeconds)) * time.Second
 }
 
 func podRevisionTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {

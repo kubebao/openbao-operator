@@ -41,6 +41,8 @@ type VoterPublication struct {
 type VoterRolloutGuard interface {
 	// ObserveVoterUpgrade validates the snapshot without reading or changing the workload.
 	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
+	// CheckVoterUpgradeConfig verifies the live ConfigMap against the accepted template.
+	CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 	// When replacing is true, only the target is excluded from the health check.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
 }

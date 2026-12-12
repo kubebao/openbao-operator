@@ -55,6 +55,9 @@ func (m *Manager) updateStatefulSetPartition(ctx context.Context, cluster *openb
 				return err
 			}
 		}
+		if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+			return err
+		}
 	}
 	newSts := sts.DeepCopy()
 	newSts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
@@ -153,6 +156,9 @@ func (m *Manager) checkPodRevisionUpdated(
 		// forever after a failed retry because the StatefulSet controller does not replace
 		// an already-existing stale pod on its own. Force a fresh recreate instead.
 		if repairStalePod && desiredImage != "" && podImage != desiredImage {
+			if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+				return false, err
+			}
 			if err := m.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) {
 				return false, fmt.Errorf("failed to delete stale pod %s while waiting for revision update: %w", podName, err)
 			}

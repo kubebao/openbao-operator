@@ -151,6 +151,9 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	if !m.executionTemplateObserved(sts, cluster) {
 		return false, fmt.Errorf("%w: waiting for the accepted voter template before leader transfer", errPartitionRetry)
 	}
+	if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+		return false, err
+	}
 	leaderPodName, err := m.currentLeaderPodByLabel(ctx, cluster)
 	if err != nil {
 		logger.Info("Unable to determine current leader from pod labels; attempting safe step-down", "error", err)

@@ -3,17 +3,21 @@
 package rolling
 
 import (
+	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -30,7 +34,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, env.Stop()) })
 	scheme := newScheme()
 	require.NoError(t, batchv1.AddToScheme(scheme))
-	live, err := client.New(cfg, client.Options{Scheme: scheme})
+	live, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 
 	ctx, logger := t.Context(), logr.Discard()
@@ -59,13 +63,37 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 		require.Equal(t, before.Spec, sts.Spec)
-		require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+		require.ErrorIs(t, publishAcceptedVoters(t, workload, cluster), portworkload.ErrVoterTemplateRolloutPending)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, before.Spec, sts.Spec)
 		require.Equal(t, before.Status.UpdateRevision, sts.Status.UpdateRevision)
 		require.Equal(t, before.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+		require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 		require.NoError(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling"))
 		require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
+	})
+
+	t.Run("concurrent change after template comparison", func(t *testing.T) {
+		cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-marker-conflict", 3)
+		delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
+		require.NoError(t, live.Update(ctx, sts))
+		interleaved := interceptor.NewClient(live, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+				if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) > 0 {
+					sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold = 99
+					return c.Update(ctx, sts)
+				}
+				return nil
+			},
+		})
+		err := publishAcceptedVoters(t, workloadsvc.NewManager(interleaved, scheme, ""), cluster)
+		require.True(t, apierrors.IsConflict(err), "expected a stale marker write to conflict, got %v", err)
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+		require.EqualValues(t, 99, sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold)
 	})
 
 	cluster, sts, stale := startPublishedRollingUpgrade(t, newManager(), workload)
@@ -93,10 +121,38 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	accepted := sts.DeepCopy()
 	execution := cluster.Status.Upgrade.ExecutionID
 	require.NotEmpty(t, cluster.Status.Upgrade.ExecutionID)
-	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 61}}
+	cluster.Spec.Probes = nil
 	require.NoError(t, live.Update(ctx, cluster))
 	require.NotEqual(t, accepted.Annotations[constants.AnnotationClusterGeneration], strconv.FormatInt(cluster.Generation, 10))
 
+	t.Run("deferred edit with changed configuration", func(t *testing.T) {
+		config := &corev1.ConfigMap{}
+		configKey := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
+		require.NoError(t, live.Get(ctx, configKey, config))
+		before := config.DeepCopy()
+		config.Data["config.hcl"] = "unpublished"
+		require.NoError(t, live.Update(ctx, config))
+		t.Cleanup(func() {
+			config.Data = before.Data
+			require.NoError(t, live.Update(ctx, config))
+		})
+		target, _, err := nextRolloutTargetPod(cluster)
+		require.NoError(t, err)
+		_, err = newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, target, nil)
+		require.ErrorIs(t, err, errPartitionRetry)
+		require.ErrorIs(t, newManager().updateStatefulSetPartition(ctx, cluster, sts, 2), errPartitionRetry)
+		_, err = newManager().waitForPodRevisionUpdated(ctx, logger, cluster, target.Name)
+		require.ErrorIs(t, err, errPartitionRetry)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: target.Name}, &corev1.Pod{}))
+	})
+
+	// Resume after the default deadline. The published threshold still gives
+	// these three voters an hour even though the pending edit removes it.
+	cluster.Status.Upgrade.StartedAt = ptr.To(metav1.NewTime(time.Now().Add(-12 * time.Minute)))
+	require.NoError(t, newManager().patchStatusSSA(ctx, cluster))
+	require.Equal(t, time.Hour, rollingReadinessDeadline(cluster))
+	require.NoError(t, markResumeUpgradeTimeout(cluster, "bao-1"))
+	require.NoError(t, failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)))
 	// Recreate the manager between samples. A repeated response cannot release a voter.
 	for step, contact := range []string{"1ms", "1ms", refreshedRaftContact} {
 		require.NoError(t, live.Get(ctx, key, cluster))
@@ -162,6 +218,7 @@ func publishRollingUpgrade(
 	require.NoError(t, live.Status().Update(ctx, sts))
 	cluster.Spec.Replicas = 3
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.2", "openbao/openbao:2.7.2"
+	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 	require.NoError(t, live.Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	require.NoError(t, live.Get(ctx, key, sts))

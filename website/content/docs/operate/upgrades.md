@@ -139,13 +139,15 @@ unavailable voter first, then replaces other outdated voters under the Raft gate
 template to replace a deferred BlueGreen-to-RollingUpdate template without recreating Pods from the old current
 revision. It restores `RollingUpdate` only after all voters have the correction and fresh Raft health.
 
-When a rolling upgrade starts with multiple voters, the operator records which voter template it accepted.
-If you edit a startup probe during the upgrade, the voters finish the version change with the accepted template.
-The operator then rolls out the probe change separately. Each replacement still requires fresh Raft health checks.
+When a rolling upgrade starts with multiple voters, the operator records the accepted voter template and its
+readiness deadline. If you edit a startup probe during the upgrade, the voters finish the version change with
+the original template and deadline. The operator then rolls out the probe change separately. Before releasing
+a voter, the operator checks that the mounted ConfigMap still matches the template and verifies Raft health.
 
-Keep the requested version, image, and voter count unchanged until the upgrade finishes. If the StatefulSet
-identity, update revision, or stored template changes unexpectedly, the operator holds the upgrade. Check the
-`RollingPartitionRetry` events and restore the expected workload before continuing.
+Keep the requested version, image, and voter count unchanged until the upgrade finishes. If the operator holds
+the upgrade, check the `RollingPartitionRetry` events. On the original StatefulSet, correct any drift in the
+template or its configuration. A replacement StatefulSet has a different UID. Reapplying the original manifest
+cannot resume that attempt. If the attempt fails, follow [Recover a held rolling failure](#recover-a-held-rolling-failure).
 
 Install the operator update on a settled cluster. Single-voter upgrades, retries, and attempts started by an
 older operator still require the template to reflect the current cluster generation.

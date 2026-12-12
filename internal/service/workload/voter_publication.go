@@ -1,8 +1,10 @@
 package workload
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -27,6 +30,20 @@ func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.Sta
 		return portworkload.VoterPublication{}, false
 	}
 	return publication, true
+}
+
+// CheckVoterUpgradeConfig only observes the mounted configuration. Workload
+// reconciliation owns recovery when the published bytes can be reproduced.
+func (m *Manager) CheckVoterUpgradeConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	name := resourceidentity.ConfigMapNameWithRevision(cluster, portworkload.StableVoterRevision(cluster))
+	available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, name, nil)
+	if err != nil {
+		return err
+	}
+	if !available {
+		return fmt.Errorf("waiting for ConfigMap %s to match the published voter template", name)
+	}
+	return nil
 }
 
 func observeVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
