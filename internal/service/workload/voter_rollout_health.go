@@ -181,31 +181,11 @@ func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.State
 func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, action voterDisruption,
 ) ([]voterPodObservation, error) {
-	target, replacing := action.target, action.replacing
-	if sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
-		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
+	rule, err := action.revisionRule(cluster, sts)
+	if err != nil {
+		return nil, err
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
-	template := readVoterTemplate(sts)
-	retained := replacing && target != "" && template.frozenPromotion()
-	ordered := !retained && template.repair == "" && !template.blueGreenOnDelete(cluster)
-	if action.retryPod != nil {
-		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
-			template.retry != voterRetryHoldValue ||
-			sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
-			return nil, fmt.Errorf("waiting for the voter retry hold and checkpoint")
-		}
-		ordered = isPodReady(action.retryPod)
-	}
-	targetOrdinal := int32(-1)
-	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
-		if fmt.Sprintf("%s-%d", sts.Name, ordinal) == target {
-			targetOrdinal = ordinal
-		}
-	}
-	if target != "" && targetOrdinal < 0 {
-		return nil, fmt.Errorf("target %s is outside the voter StatefulSet", target)
-	}
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
 		pod := &corev1.Pod{}
@@ -216,12 +196,8 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		if err != nil {
 			return nil, err
 		}
-		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if retained && revision != sts.Status.CurrentRevision {
-			return nil, fmt.Errorf("waiting for the retained revision on voter Pod %s", name)
-		}
-		if (target == "" || (ordered && ordinal > targetOrdinal)) && revision != sts.Status.UpdateRevision {
-			return nil, fmt.Errorf("waiting for the updated revision on voter Pod %s", name)
+		if err := rule.check(sts, ordinal, name, pod.Labels[appsv1.StatefulSetRevisionLabel]); err != nil {
+			return nil, err
 		}
 		pods = append(pods, observation)
 	}
