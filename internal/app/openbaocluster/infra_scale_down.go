@@ -17,12 +17,25 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 )
 
+func (s guardedStatefulSet) shrinking() bool {
+	return s.found && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
+}
+
+// Voter recovery needs every declared read peer. Wait for Kubernetes to
+// observe the last voter decrement before preparing a read removal.
+func (voters guardedStatefulSet) deferReadScaleDown(reads guardedStatefulSet) bool {
+	if !reads.shrinking() || !voters.found || voters.sts.Spec.Replicas == nil {
+		return false
+	}
+	return voters.shrinking() || voters.sts.Status.Replicas > *voters.sts.Spec.Replicas
+}
+
 // Finish a published rollout or an interrupted decrement before preparing a
 // new removal. Neither path publishes a pending template.
 func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
 ) (bool, error) {
-	if !voters.found || voters.sts.Spec.Replicas == nil || voters.spec.Replicas >= *voters.sts.Spec.Replicas {
+	if !voters.shrinking() {
 		return false, nil
 	}
 	manager := r.newWorkloadManager().
@@ -63,9 +76,7 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 // guardAuditFileStorageScaleDown checks both templates before either pool can remove a new peer.
 // The interrupted-decrement path does not apply templates and runs before this guard.
 func (r *infraReconciler) guardAuditFileStorageScaleDown(cluster *openbaov1alpha1.OpenBaoCluster, sets ...guardedStatefulSet) error {
-	if !slices.ContainsFunc(sets, func(s guardedStatefulSet) bool {
-		return s.found && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
-	}) {
+	if !slices.ContainsFunc(sets, guardedStatefulSet.shrinking) {
 		return nil
 	}
 	if err := configuration.ValidateAuditFileStorage(cluster); err != nil {

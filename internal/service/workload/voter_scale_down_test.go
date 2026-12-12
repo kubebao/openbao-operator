@@ -14,6 +14,8 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+const previousVoterVersion = "2.4.3"
+
 func TestPlanVoterScaleDown(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -25,7 +27,7 @@ func TestPlanVoterScaleDown(t *testing.T) {
 			s.Status.CurrentRevision = s.Status.UpdateRevision
 		}},
 		{name: "frozen version", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			c.Status.CurrentVersion = "2.4.3"
+			c.Status.CurrentVersion = previousVoterVersion
 			s.Annotations[constants.AnnotationClusterGeneration] = "2"
 			*s.Spec.UpdateStrategy.RollingUpdate.Partition = 3
 			s.Status.Replicas, s.Status.CurrentReplicas, s.Status.ReadyReplicas = 3, 3, 3
@@ -139,8 +141,53 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(cluster, sts)
 			}
-			require.Equal(t, tt.want, VoterReplicasDuringRetry(cluster, sts, 1))
-			require.EqualValues(t, 5, VoterReplicasDuringRetry(cluster, sts, 5))
+			count, refresh := VoterPublicationReplicas(cluster, sts, 1)
+			require.Equal(t, tt.want, count)
+			require.False(t, refresh)
+			count, refresh = VoterPublicationReplicas(cluster, sts, 5)
+			require.EqualValues(t, 5, count)
+			require.False(t, refresh)
+		})
+	}
+}
+
+func TestFrozenVoterPublicationReplicas(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		change  func(*appsv1.StatefulSet)
+		refresh bool
+	}{
+		{name: "same target at an earlier generation", refresh: true},
+		{name: "unknown target", change: func(s *appsv1.StatefulSet) {
+			delete(s.Annotations, constants.AnnotationVoterTemplateVersion)
+		}},
+		{name: "different target", change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateVersion] = requestedVoterVersion
+		}},
+		{name: "another cluster", change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "other-cluster" }},
+		{name: "unobserved write", change: func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{name: "unready voter", change: func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- }},
+		{name: "partition released", change: func(s *appsv1.StatefulSet) { *s.Spec.UpdateStrategy.RollingUpdate.Partition-- }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Generation++
+			cluster.Spec.Replicas = 1
+			cluster.Status.CurrentVersion = previousVoterVersion
+			sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+			sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+			*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
+			if tt.change != nil {
+				tt.change(sts)
+			}
+			require.False(t, FrozenVoterUpgrade(cluster, sts), "a stale generation cannot authorize recovery")
+			count, refresh := VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+			require.Equal(t, tt.refresh, refresh)
+			require.Equal(t, tt.refresh, count == *sts.Spec.Replicas)
 		})
 	}
 }

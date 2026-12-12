@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -33,8 +34,13 @@ const (
 // defaults and detecting field removals as well as additions.
 func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate ||
-		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
+		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return nil
+	}
+	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, existing, desired); err != nil {
+		return err
+	}
+	if existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
 		return nil
 	}
 	if spec.RestartAt != nil {
@@ -75,6 +81,14 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		(existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" && existing.Status.CurrentRevision != existing.Status.UpdateRevision) {
 		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
 	}
+	if err := m.lockVoterPartition(ctx, cluster, existing); err != nil {
+		return err
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	return nil
+}
+
+func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
 		return err
@@ -99,15 +113,14 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		}
 		*existing = *locked.DeepCopy()
 	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
 }
 
-// The read pool can finish restarting between decrements. Keep the published
-// restart annotation until AdminOps takes over, and fingerprint all other changes.
+// The read pool can finish restarting or start draining while the upgrade is
+// frozen. Keep the published voter restart and fingerprint all other changes.
 func preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	if cluster.Spec.ReadReplicas == nil || !publishedVersionUpgrade(cluster, existing) ||
-		!votersFrozenAtCurrentRevision(existing) {
+	published := publishedVersionUpgrade(cluster, existing) && votersFrozenAtCurrentRevision(existing)
+	if !published && !needsFrozenVoterRefresh(cluster, existing) {
 		return
 	}
 	if restartAt, ok := existing.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
@@ -142,9 +155,10 @@ func voterTemplateScaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, existing
 	if cluster.Spec.Replicas == current {
 		return true
 	}
-	// Reapplying an unchanged retry at the live count must preserve the Raft
-	// observation that AdminOps needs to authorize its next reset.
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current && voterRetryHeld(cluster, existing) {
+	// A matching template can record a new generation without shrinking the
+	// set, releasing a frozen voter or discarding a retry's Raft observation.
+	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
+		(voterRetryHeld(cluster, existing) || needsFrozenVoterRefresh(cluster, existing)) {
 		return true
 	}
 	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
@@ -164,16 +178,30 @@ func publishedVersionUpgrade(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv
 		sts.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
 }
 
+// A later edit can invalidate the generation without changing the owner of
+// the published version rollout. Only AdminOps can release those voters.
+func voterTemplateChangesVersion(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	return version != "" && cluster.Status.CurrentVersion != "" && !semver.SameVersion(version, cluster.Status.CurrentVersion)
+}
+
 // A frozen version change has two revisions but no replacements. Let the
 // prepared scale-down finish so AdminOps can validate the final voter count.
 func votersFrozenAtCurrentRevision(sts *appsv1.StatefulSet) bool {
+	return voterPartitionFrozen(sts) && allReplicasCurrentAndReady(sts)
+}
+
+func allReplicasCurrentAndReady(sts *appsv1.StatefulSet) bool {
+	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
+}
+
+func voterPartitionFrozen(sts *appsv1.StatefulSet) bool {
 	current := *sts.Spec.Replicas
 	rolling := sts.Spec.UpdateStrategy.RollingUpdate
 	return sts.Annotations[constants.AnnotationVoterRetryHold] == "" &&
 		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
 		rolling != nil && rolling.Partition != nil && *rolling.Partition >= current &&
-		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == current &&
-		sts.Status.ReadyReplicas == current && sts.Status.CurrentReplicas == current && sts.Status.UpdatedReplicas == 0
+		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == current && sts.Status.UpdatedReplicas == 0
 }
 
 func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
@@ -273,7 +301,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil
 	}
-	if publishedVersionUpgrade(cluster, sts) {
+	if publishedVersionUpgrade(cluster, sts) || voterTemplateChangesVersion(cluster, sts) {
 		return recon.Result{}, nil // AdminOps owns the published version-change template.
 	}
 	if err := resourceownership.RequireOwnerProof("advance voter template rollout", sts, cluster); err != nil {

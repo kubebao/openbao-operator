@@ -22,6 +22,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -41,9 +42,11 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 	for i, tc := range []struct {
 		name        string
 		readReplica bool
+		draining    bool
 		race        string
 	}{
 		{name: "voter recovery"},
+		{name: "voter recovery while disabling read replicas", draining: true},
 		{name: "read-replica recovery", readReplica: true},
 		{name: "concurrent workload change", race: "update"},
 		{name: "same-name workload replacement", race: "replacement"},
@@ -54,6 +57,9 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 				readers = 1
 			}
 			f := newScaleDownResumeFixture(t, tc.readReplica, readers)
+			if tc.draining {
+				f.addWorkload(t, resourceidentity.ReadReplicaStatefulSetName(f.cluster), 2, false, false)
+			}
 			ns := fmt.Sprintf("scale-down-resume-%d", i)
 			require.NoError(t, live.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
 			createScaleDownResumeAPIFixture(t, live, f, ns)

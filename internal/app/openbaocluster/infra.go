@@ -167,7 +167,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	spec.Replicas = workloadsvc.VoterReplicasDuringRetry(cluster, currentSTS, spec.Replicas)
+	var refreshOnly bool
+	spec.Replicas, refreshOnly = workloadsvc.VoterPublicationReplicas(cluster, currentSTS, spec.Replicas)
 	voters := guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec}
 	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
 	if err != nil {
@@ -180,13 +181,13 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	if readCurrentSTSFound && r.handleInterruptedScaleDown(ctx, logger, cluster, readCurrentSTS, readSpec.Replicas, true) {
+	checkReadScaleDown := readCurrentSTSFound && !refreshOnly
+	if checkReadScaleDown && r.handleInterruptedScaleDown(ctx, logger, cluster, readCurrentSTS, readSpec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 
-	if err := r.guardAuditFileStorageScaleDown(cluster, voters,
-		guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec},
-	); err != nil {
+	reads := guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec}
+	if err := r.guardAuditFileStorageScaleDown(cluster, voters, reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	if currentSTSFound {
@@ -198,7 +199,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		stagedScaleDown = cluster.Status.Initialized && spec.Replicas > cluster.Spec.Replicas
 	}
 
-	if readCurrentSTSFound {
+	votersOnly := refreshOnly || voters.deferReadScaleDown(reads)
+	if readCurrentSTSFound && !votersOnly {
 		declaredReadReplicas := readSpec.Replicas
 		appliedReplicas, err := r.handleReadReplicaScaleDownSafety(ctx, cluster, declaredReadReplicas, readCurrentSTS)
 		if err != nil {
@@ -234,24 +236,19 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, configContent, spec); err != nil {
-		return r.handleVoterWorkloadError(logger, cluster, err)
+		return r.handleVoterWorkloadError(ctx, logger, cluster, err)
 	}
-	if readSpec.SkipReconciliation {
-		shouldRequeue, err := r.reconcileDisabledReadReplicas(ctx, logger, cluster, readSpec, readCurrentSTS, readCurrentSTSFound)
-		if err != nil {
-			return recon.Result{}, r.mapManagerReconcileError(err)
-		}
-		if shouldRequeue {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
-	} else {
-		readConfigContent, err := manager.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, spec))
-		if err != nil {
-			return recon.Result{}, err
-		}
-		if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, readConfigContent, readSpec); err != nil {
-			return recon.Result{}, r.mapManagerReconcileError(err)
-		}
+	if votersOnly {
+		// Observe the voter publication before preparing a read removal.
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	}
+	wait, err = r.reconcileReadPool(ctx, logger, cluster, manager, spec,
+		guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec})
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if wait {
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if stagedScaleDown {
 		logger.Info(
@@ -275,6 +272,27 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 
 	return recon.Result{}, nil
+}
+
+func (r *infraReconciler) reconcileReadPool(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	manager *bootstrapmanager.Manager, voters workloadsvc.StatefulSetSpec, reads guardedStatefulSet,
+) (bool, error) {
+	if reads.spec.SkipReconciliation {
+		wait, err := r.reconcileDisabledReadReplicas(ctx, logger, cluster, reads.spec, reads.sts, reads.found)
+		if err != nil {
+			return false, r.mapManagerReconcileError(err)
+		}
+		return wait, nil
+	}
+	content, err := manager.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, voters))
+	if err != nil {
+		return false, err
+	}
+	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, content, reads.spec); err != nil {
+		return false, r.mapManagerReconcileError(err)
+	}
+	return false, nil
 }
 
 func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace, name string) (*appsv1.StatefulSet, bool, error) {
@@ -358,8 +376,15 @@ func selectorString(labels map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-func (r *infraReconciler) handleVoterWorkloadError(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, err error) (recon.Result, error) {
+func (r *infraReconciler) handleVoterWorkloadError(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, err error,
+) (recon.Result, error) {
 	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+		if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+			if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+				return recon.Result{}, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr)
+			}
+		}
 		logger.Info("Deferring the new voter template until the current rollout finishes")
 		if r.deps.Events.Recorder != nil {
 			r.deps.Events.Recorder.Eventf(cluster, nil, "Normal", constants.ReasonVoterRolloutWaiting,

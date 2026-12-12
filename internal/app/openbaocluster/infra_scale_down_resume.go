@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // handleInterruptedScaleDown returns true when recovery completed or must wait.
@@ -67,7 +68,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	if sts.UID != observed.UID || sts.ResourceVersion != observed.ResourceVersion {
 		return false, fmt.Errorf("workload changed before scale-down resume")
 	}
-	terminatingVictim, err := scaleDownResumeTargetVictim(ctx, reader, cluster, sts)
+	observedVictim, err := scaleDownResumeTargetVictim(ctx, reader, cluster, sts, readReplica)
 	if err != nil {
 		return false, err
 	}
@@ -93,13 +94,13 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	if err := r.validateScaleDownResumeCluster(cluster, confirmedCluster, sts.Name, desired, readReplica); err != nil {
 		return false, err
 	}
-	if terminatingVictim != nil {
-		confirmedVictim, err := readScaleDownResumeTerminatingVictim(ctx, reader, sts)
+	if observedVictim != nil {
+		confirmedVictim, err := scaleDownResumeTargetVictim(ctx, reader, confirmedCluster, sts, readReplica)
 		if err != nil {
 			return false, err
 		}
-		if confirmedVictim.UID != terminatingVictim.UID {
-			return false, fmt.Errorf("terminating scale-down victim changed during observation")
+		if confirmedVictim == nil || confirmedVictim.UID != observedVictim.UID {
+			return false, fmt.Errorf("scale-down victim changed during observation")
 		}
 	}
 	if err := patchResumedReplicaCount(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
@@ -144,11 +145,13 @@ func scaleDownResumeRetainedPods(
 		if err := readyScaleDownResumePods(ctx, reader, sts, next, false, retained); err != nil {
 			return nil, err
 		}
-	} else if cluster.Spec.ReadReplicas != nil {
+	} else {
+		// Removing spec.readReplicas requests a drain. Until it finishes,
+		// the live StatefulSet still determines which readers must be in Raft.
 		readSTS := &appsv1.StatefulSet{}
 		key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 		if err := reader.Get(ctx, key, readSTS); err != nil {
-			if !apierrors.IsNotFound(err) || cluster.Spec.ReadReplicas.Replicas > 0 {
+			if !apierrors.IsNotFound(err) || readCurrentDesiredReplicas(cluster) > 0 {
 				return nil, fmt.Errorf("read retained read-replica workload: %w", err)
 			}
 		} else {
@@ -167,42 +170,51 @@ func validateScaleDownResumeWorkload(cluster *openbaov1alpha1.OpenBaoCluster, st
 	if err := validateScaleDownResumeWorkloadIdentity(cluster, sts); err != nil {
 		return err
 	}
-	if sts.Status.CurrentReplicas != *sts.Spec.Replicas {
-		return fmt.Errorf("workload current replica count is not settled for scale-down resume")
+	if sts.Status.CurrentRevision != sts.Status.UpdateRevision || sts.Status.CurrentReplicas != *sts.Spec.Replicas {
+		return fmt.Errorf("companion workload is not settled for scale-down resume")
 	}
 	return nil
 }
 
-// Only the target can have one fewer current replica. StatefulSet status omits
-// terminating Pods from CurrentReplicas but retains them in Replicas. Pin the
-// exact highest ordinal so another missing or stale Pod cannot explain the gap.
+// Only the target can have one fewer current replica. A frozen version can also
+// have two revisions without a replacement. Pin the highest ordinal in both cases.
 func scaleDownResumeTargetVictim(
 	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+	readReplica bool,
 ) (*corev1.Pod, error) {
 	if err := validateScaleDownResumeWorkloadIdentity(cluster, sts); err != nil {
 		return nil, err
 	}
-	if sts.Status.CurrentReplicas == *sts.Spec.Replicas {
+	mixed := sts.Status.CurrentRevision != sts.Status.UpdateRevision
+	if mixed && (readReplica || !workloadsvc.FrozenVoterUpgrade(cluster, sts) ||
+		sts.Status.ReadyReplicas != *sts.Spec.Replicas-1) {
+		return nil, fmt.Errorf("scale-down target has an unconfirmed version transition")
+	}
+	deficit := *sts.Spec.Replicas - sts.Status.CurrentReplicas
+	if !mixed && deficit == 0 {
 		return nil, nil
 	}
-	if *sts.Spec.Replicas < 1 || sts.Status.CurrentReplicas != *sts.Spec.Replicas-1 {
+	if *sts.Spec.Replicas < 1 || deficit < 0 || deficit > 1 {
 		return nil, fmt.Errorf("workload current replica deficit is not one terminating scale-down victim")
 	}
-	return readScaleDownResumeTerminatingVictim(ctx, reader, sts)
+	return readScaleDownResumeVictim(ctx, reader, sts)
 }
 
-func readScaleDownResumeTerminatingVictim(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet) (*corev1.Pod, error) {
+func readScaleDownResumeVictim(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet) (*corev1.Pod, error) {
 	pod := &corev1.Pod{}
 	key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, *sts.Spec.Replicas-1)}
 	if err := reader.Get(ctx, key, pod); err != nil {
-		return nil, fmt.Errorf("read terminating scale-down victim: %w", err)
+		return nil, fmt.Errorf("read scale-down victim: %w", err)
 	}
 	owner := metav1.GetControllerOfNoCopy(pod)
-	if pod.UID == "" || pod.DeletionTimestamp.IsZero() || owner == nil ||
+	if pod.DeletionTimestamp.IsZero() && (sts.Status.CurrentReplicas < *sts.Spec.Replicas || isPodReady(pod)) {
+		return nil, fmt.Errorf("scale-down victim does not account for the observed replica deficit")
+	}
+	if pod.UID == "" || owner == nil ||
 		owner.UID != sts.UID || owner.Name != sts.Name || owner.Kind != "StatefulSet" ||
 		owner.APIVersion != appsv1.SchemeGroupVersion.String() ||
 		pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
-		return nil, fmt.Errorf("scale-down victim lacks current terminating identity, ownership or revision")
+		return nil, fmt.Errorf("scale-down victim lacks current identity, ownership or revision")
 	}
 	return pod, nil
 }
@@ -216,7 +228,6 @@ func validateScaleDownResumeWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoClu
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 0 ||
 		sts.Spec.ServiceName != resourceidentity.HeadlessServiceName(cluster) ||
 		sts.Status.ObservedGeneration < sts.Generation || (*sts.Spec.Replicas > 0 && sts.Status.CurrentRevision == "") ||
-		sts.Status.CurrentRevision != sts.Status.UpdateRevision ||
 		sts.Status.Replicas != *sts.Spec.Replicas {
 		return fmt.Errorf("workload identity or observed revision is not current for scale-down resume")
 	}
