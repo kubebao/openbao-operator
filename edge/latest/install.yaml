@@ -10550,10 +10550,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-d1c318006f0a
+          value: edge-848a55fff390
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:5e0b7508ebce44d4ced1ffeb13c351f74d8304a41f657aa9e69b358faca14acd
+        image: ghcr.io/kubebao/openbao-operator@sha256:d9d7bc98c7a32c114422735ed5b6fef1740e89ff7a2b210572f084d7a75d6ea9
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10676,8 +10676,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-d1c318006f0a
-        image: ghcr.io/kubebao/openbao-operator@sha256:5e0b7508ebce44d4ced1ffeb13c351f74d8304a41f657aa9e69b358faca14acd
+          value: edge-848a55fff390
+        image: ghcr.io/kubebao/openbao-operator@sha256:d9d7bc98c7a32c114422735ed5b6fef1740e89ff7a2b210572f084d7a75d6ea9
         livenessProbe:
           httpGet:
             path: /healthz
