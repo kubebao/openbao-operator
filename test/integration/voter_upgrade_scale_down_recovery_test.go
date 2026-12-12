@@ -21,6 +21,7 @@ import (
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -178,6 +179,52 @@ func testFrozenVoterRefreshBeforeReadScaleDown(t *testing.T, disableReaders bool
 	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.EqualValues(t, 1, *reader.Spec.Replicas)
+}
+
+func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 3)
+			cluster := f.cluster
+			cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+			reads := &readScaleDownRecorder{}
+			f.deps.ScaleDown.ReadReplicaRuntime = reads
+			publishFrozenVoterUpgrade(t, f)
+			reader := f.reportReadyReadPool(t)
+			cluster.Spec.ReadReplicas.Replicas = 1
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			f.reconcile(t) // Revalidate the voter publication at the new generation.
+			require.Empty(t, reads.steps)
+			f.failStatefulSetApply(t, reader.Name)
+			require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+			f.raft.readers = 1
+			if checkpoint {
+				updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+					core.SetUpgradeStarted(s, scaleDownInitialVersion, scaleDownTargetVersion, 3)
+					s.Upgrade.ExecutionID = "first-attempt"
+				})
+			}
+			frozen := &appsv1.StatefulSet{}
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), frozen))
+			require.NotEqual(t, frozen.Status.CurrentRevision, frozen.Status.UpdateRevision)
+			require.EqualValues(t, 3, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
+			key := client.ObjectKeyFromObject(reader)
+			require.NoError(t, k8sClient.Get(ctx, key, reader))
+			markDepartingPodUnavailable(t, f.operator, reader, checkpoint)
+			want := reader.Spec.DeepCopy()
+			*want.Replicas = 1
+			before := f.raft.configReads
+			voters := f.reconcile(t)
+			recovered := &appsv1.StatefulSet{}
+			require.NoError(t, k8sClient.Get(ctx, key, recovered))
+			require.Equal(t, *want, recovered.Spec)
+			require.Equal(t, reader.Annotations, recovered.Annotations)
+			require.Equal(t, frozen.ResourceVersion, voters.ResourceVersion)
+			require.Equal(t, 2, f.raft.configReads-before)
+			require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+			require.Empty(t, f.raft.steps)
+		})
+	}
 }
 
 func TestFrozenVoterWithdrawalAfterReadUpgrade(t *testing.T) {
@@ -364,7 +411,7 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	require.NoError(t, k8sClient.Get(ctx, key, interrupted))
 	require.EqualValues(t, 4, *interrupted.Spec.Replicas)
 	require.GreaterOrEqual(t, *interrupted.Spec.UpdateStrategy.RollingUpdate.Partition, int32(4))
-	markDepartingVoterUnavailable(t, operator, interrupted, terminating)
+	markDepartingPodUnavailable(t, operator, interrupted, terminating)
 
 	resumed := reconcile()
 	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
@@ -375,7 +422,7 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	require.Nil(t, cluster.Status.Upgrade)
 }
 
-func markDepartingVoterUnavailable(t *testing.T, operator client.Client, sts *appsv1.StatefulSet, terminating bool) {
+func markDepartingPodUnavailable(t *testing.T, operator client.Client, sts *appsv1.StatefulSet, terminating bool) {
 	t.Helper()
 	key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, *sts.Spec.Replicas-1)}
 	victim := &corev1.Pod{}

@@ -13,6 +13,7 @@ verifiedBy:
   - internal/service/workload/pdb.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/workload/voter_scale_down.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
@@ -69,8 +70,8 @@ address, health, and ready Pod.
 Recovery changes only the replica count, then requeues before applying other workload changes. Unavailable or
 ambiguous observations keep the workload unchanged. For a terminating victim, recovery requires the same
 highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the target workload can have one fewer
-current replica. Companion workloads must have matching current and update revisions. If you remove
-`spec.readReplicas`, voter recovery still checks every reader in the live read StatefulSet until it drains.
+current replica. During voter recovery, the read StatefulSet must have matching current and update revisions.
+If you remove `spec.readReplicas`, voter recovery still checks every reader in the live read StatefulSet until it drains.
 
 If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
 StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live
@@ -93,6 +94,14 @@ the operator can finish the interrupted decrement while the upgrade is frozen. T
 current cluster generation. The partition must still protect every voter, and no Pod can have moved to the new
 revision. Recovery preserves the template and partition. The upgrade starts separately.
 
+If the interrupted write affects a read replica, the voter revisions normally must match. A frozen rolling
+upgrade permits recovery with two voter revisions when you still request at least one reader. The published
+upgrade must match the current cluster generation and voter count. Every voter must remain Ready on the original
+revision under a full partition. Recovery can run before the upgrade starts or while it waits for readers at
+its initial checkpoint. After the Raft observations, the operator rechecks the voter StatefulSet, the retained
+Pods, and the identity of the departing reader. It updates only the reader count. The upgrade still waits for
+the read pool to converge before releasing a voter.
+
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so
 recovery treats zero as unavailable metadata. A changed index still blocks recovery when either observation
@@ -104,7 +113,7 @@ change that is reverted between reads.
 time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160). Interrupted voter recovery
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
 from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
-recovery. Read-replica recovery retains every voter and requires the voter workload to be settled and healthy.
+recovery. Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A

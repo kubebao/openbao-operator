@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"strings"
@@ -73,7 +74,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 		return false, err
 	}
 	next := *sts.Spec.Replicas - 1
-	retained, err := scaleDownResumeRetainedPods(ctx, reader, cluster, sts, next, readReplica)
+	retained, err := scaleDownResumeRetainedPods(ctx, reader, cluster, sts, desired, readReplica)
 	if err != nil {
 		return false, err
 	}
@@ -84,7 +85,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 		return false, fmt.Errorf("interrupted voter scale down requires a retained pre-decrement majority; manual recovery is required")
 	}
 	victim := fmt.Sprintf("%s-%d", sts.Name, *sts.Spec.Replicas-1)
-	if err := r.confirmScaleDownResumeMembership(ctx, logger, cluster, victim, retained); err != nil {
+	if err := r.confirmScaleDownResumeMembership(ctx, logger, cluster, victim, retained.roles); err != nil {
 		return false, err
 	}
 	confirmedCluster := &openbaov1alpha1.OpenBaoCluster{}
@@ -93,6 +94,17 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	}
 	if err := r.validateScaleDownResumeCluster(cluster, confirmedCluster, sts.Name, desired, readReplica); err != nil {
 		return false, err
+	}
+	if retained.frozen != nil {
+		// The replica patch only protects the read StatefulSet. Confirm the
+		// voter freeze and Pod identities again after the Raft observations.
+		current, err := scaleDownResumeRetainedPods(ctx, reader, confirmedCluster, sts, desired, readReplica)
+		if err != nil {
+			return false, err
+		}
+		if cluster.Status.CurrentVersion != confirmedCluster.Status.CurrentVersion || !retained.sameFrozenTopology(current) {
+			return false, fmt.Errorf("voter publication or Pod identity changed during read-replica scale-down observation")
+		}
 	}
 	if observedVictim != nil {
 		confirmedVictim, err := scaleDownResumeTargetVictim(ctx, reader, confirmedCluster, sts, readReplica)
@@ -110,10 +122,23 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	return true, nil
 }
 
+type scaleDownResumeTopology struct {
+	roles   map[string]bool
+	frozen  *appsv1.StatefulSet
+	podUIDs map[string]types.UID
+}
+
+func (t *scaleDownResumeTopology) sameFrozenTopology(other *scaleDownResumeTopology) bool {
+	return t.frozen != nil && other.frozen != nil && t.frozen.UID == other.frozen.UID &&
+		t.frozen.ResourceVersion == other.frozen.ResourceVersion && maps.Equal(t.podUIDs, other.podUIDs)
+}
+
 func scaleDownResumeRetainedPods(
 	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, next int32, readReplica bool,
-) (map[string]bool, error) {
+	sts *appsv1.StatefulSet, desired int32, readReplica bool,
+) (*scaleDownResumeTopology, error) {
+	retained := &scaleDownResumeTopology{roles: make(map[string]bool)}
+	next := *sts.Spec.Replicas - 1
 	voterSTS := sts
 	if readReplica {
 		if sts.Name != resourceidentity.ReadReplicaStatefulSetName(cluster) {
@@ -124,26 +149,43 @@ func scaleDownResumeRetainedPods(
 		if err := reader.Get(ctx, key, voterSTS); err != nil {
 			return nil, fmt.Errorf("read voter workload for scale-down resume: %w", err)
 		}
-		if err := validateScaleDownResumeWorkload(cluster, voterSTS); err != nil {
+		if err := validateScaleDownResumeWorkloadIdentity(cluster, voterSTS); err != nil {
 			return nil, err
 		}
 		if !statefulSetSettledAtReplicas(voterSTS, *voterSTS.Spec.Replicas) {
 			return nil, fmt.Errorf("voter workload is not settled for read-replica scale-down resume")
 		}
+		if voterSTS.Status.CurrentRevision != voterSTS.Status.UpdateRevision {
+			// A drain to zero has no read readiness gate before voter release.
+			if desired < 1 || !workloadsvc.FrozenVotersForReadRecovery(cluster, voterSTS) {
+				return nil, fmt.Errorf("voter revision transition prevents read-replica scale-down resume")
+			}
+			retained.frozen = voterSTS
+			retained.podUIDs = make(map[string]types.UID)
+		}
 	} else if sts.Name != upgrade.StableVoterStatefulSetName(cluster) || next < 1 {
 		return nil, fmt.Errorf("voter resume requires the active workload and at least one retained voter")
 	}
-	retained := make(map[string]bool)
 	voters := *voterSTS.Spec.Replicas
 	if !readReplica {
 		voters = next
 	}
-	if err := readyScaleDownResumePods(ctx, reader, voterSTS, voters, true, retained); err != nil {
+	if err := retained.addReadyPods(ctx, reader, voterSTS, voters, true); err != nil {
 		return nil, err
 	}
 	if readReplica {
-		if err := readyScaleDownResumePods(ctx, reader, sts, next, false, retained); err != nil {
+		if err := retained.addReadyPods(ctx, reader, sts, next, false); err != nil {
 			return nil, err
+		}
+		// Target validation already pins a terminating reader that accounts
+		// for a replica deficit. Also pin an unavailable reader that Kubernetes
+		// still counts as current while the upgrade waits for this write.
+		if retained.frozen != nil && sts.Status.CurrentReplicas == *sts.Spec.Replicas {
+			victim, err := readScaleDownResumeVictim(ctx, reader, sts)
+			if err != nil {
+				return nil, err
+			}
+			retained.podUIDs[victim.Name] = victim.UID
 		}
 	} else {
 		// Removing spec.readReplicas requests a drain. Until it finishes,
@@ -158,7 +200,7 @@ func scaleDownResumeRetainedPods(
 			if err := validateScaleDownResumeWorkload(cluster, readSTS); err != nil {
 				return nil, err
 			}
-			if err := readyScaleDownResumePods(ctx, reader, readSTS, *readSTS.Spec.Replicas, false, retained); err != nil {
+			if err := retained.addReadyPods(ctx, reader, readSTS, *readSTS.Spec.Replicas, false); err != nil {
 				return nil, err
 			}
 		}
@@ -234,9 +276,9 @@ func validateScaleDownResumeWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoClu
 	return nil
 }
 
-func readyScaleDownResumePods(
+func (t *scaleDownResumeTopology) addReadyPods(
 	ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, replicas int32,
-	voter bool, retained map[string]bool,
+	voter bool,
 ) error {
 	for ordinal := int32(0); ordinal < replicas; ordinal++ {
 		pod := &corev1.Pod{}
@@ -251,7 +293,13 @@ func readyScaleDownResumePods(
 			pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
 			return fmt.Errorf("retained Pod %s lacks current ownership, revision or readiness", pod.Name)
 		}
-		retained[pod.Name] = voter
+		if t.frozen != nil {
+			if pod.UID == "" {
+				return fmt.Errorf("retained Pod %s lacks a UID", pod.Name)
+			}
+			t.podUIDs[pod.Name] = pod.UID
+		}
+		t.roles[pod.Name] = voter
 	}
 	return nil
 }

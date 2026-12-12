@@ -171,16 +171,21 @@ func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 		generation int64
 		frozen     bool
 		accepted   bool
+		reader     bool
 	}{
 		{name: "legacy", generation: 1, frozen: true},
 		{name: "equivalent version", version: "v" + cluster.Spec.Version, generation: 1, frozen: true},
-		{name: "exact version", version: cluster.Spec.Version, generation: 1, frozen: true, accepted: true},
+		{name: "exact version", version: cluster.Spec.Version, generation: 1, frozen: true, accepted: true, reader: true},
 		{name: "later edit", version: cluster.Spec.Version, generation: 2, accepted: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster.Generation = tt.generation
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = tt.version
 			require.Equal(t, tt.frozen, FrozenVoterUpgrade(cluster, sts))
+			require.False(t, FrozenVotersForReadRecovery(cluster, sts), "one voter is unavailable")
+			ready := sts.DeepCopy()
+			ready.Status.ReadyReplicas = *ready.Spec.Replicas
+			require.Equal(t, tt.reader, FrozenVotersForReadRecovery(cluster, ready))
 			publication, ok := m.ObserveVoterUpgrade(cluster, sts)
 			require.Equal(t, tt.accepted, ok)
 			if ok {

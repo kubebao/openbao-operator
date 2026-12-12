@@ -179,6 +179,26 @@ func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bo
 	return sts != nil && readVoterTemplate(sts).frozenUpgrade(cluster)
 }
 
+// FrozenVotersForReadRecovery allows an interrupted reader decrement before
+// the first voter release. AdminOps can already be waiting for the read pool
+// at its initial checkpoint. This observation never authorizes a voter write.
+func FrozenVotersForReadRecovery(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if cluster == nil || sts == nil || !cluster.Status.Initialized ||
+		portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+		return false
+	}
+	v := readVoterTemplate(sts)
+	published, ok := v.upgradePublication(cluster)
+	if !ok || published.Generation != cluster.Generation || published.Replicas != cluster.Spec.Replicas ||
+		!v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
+		return false
+	}
+	p := cluster.Status.Upgrade
+	return p == nil || (!p.StartedAt.IsZero() && p.ExecutionID != "" && p.FromVersion == cluster.Status.CurrentVersion &&
+		p.TargetVersion == published.Version && p.CurrentPartition == published.Replicas &&
+		len(p.CompletedPods) == 0 && p.LastStepDownTime == nil && p.Failure == nil && p.CompletedAt == nil)
+}
+
 func (v voterTemplate) frozenUpgrade(cluster *api.OpenBaoCluster) bool {
 	return v.publishedUpgrade(cluster) && (v.version == "" || semver.SameVersion(v.version, cluster.Spec.Version)) &&
 		v.observedFrozen(cluster)

@@ -55,6 +55,7 @@ func (s *scaleDownMembershipStub) ReadRaftAutopilotState(context.Context, logr.L
 
 type scaleDownResumeFixture struct {
 	cluster     *openbaov1alpha1.OpenBaoCluster
+	voters      *appsv1.StatefulSet
 	sts         *appsv1.StatefulSet
 	objects     []client.Object
 	membership  *scaleDownMembershipStub
@@ -79,8 +80,8 @@ func newScaleDownResumeFixture(t *testing.T, readReplica bool, readers int32) *s
 		},
 	}
 	f.objects = append(f.objects, cluster)
-	voters := f.addWorkload(t, cluster.Name, 3, true, !readReplica)
-	f.sts = voters
+	f.voters = f.addWorkload(t, cluster.Name, 3, true, !readReplica)
+	f.sts = f.voters
 	if readReplica {
 		cluster.Spec.Replicas = 3
 		f.desired = 0

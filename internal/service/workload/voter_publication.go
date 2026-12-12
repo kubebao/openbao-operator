@@ -102,14 +102,17 @@ func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.Sta
 	if cluster == nil || sts == nil {
 		return portworkload.VoterPublication{}, false
 	}
-	template := readVoterTemplate(sts)
-	if template.repair != "" || template.version != cluster.Spec.Version || len(template.marker) != sha256.Size*2 {
+	return readVoterTemplate(sts).upgradePublication(cluster)
+}
+
+func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
+	if v.repair != "" || v.version != cluster.Spec.Version || len(v.marker) != sha256.Size*2 {
 		return portworkload.VoterPublication{}, false
 	}
-	if _, err := hex.DecodeString(template.marker); err != nil {
+	if _, err := hex.DecodeString(v.marker); err != nil {
 		return portworkload.VoterPublication{}, false
 	}
-	return template.publication(cluster)
+	return v.publication(cluster)
 }
 
 // CheckVoterUpgradeConfig only observes the mounted configuration. Workload
