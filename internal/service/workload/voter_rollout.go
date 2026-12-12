@@ -148,7 +148,8 @@ func voterTemplateScaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, existing
 	}
 	// A matching template can record a new generation without shrinking the
 	// set, releasing a frozen voter or discarding a retry's Raft observation.
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current && holdVoterCountForPublication(cluster, existing) {
+	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
+		(voterRetryHeld(cluster, existing) || needsFrozenVoterRefresh(cluster, existing)) {
 		return true
 	}
 	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {

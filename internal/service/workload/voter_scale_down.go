@@ -29,26 +29,41 @@ const (
 	verifyCurrentVoterImage
 )
 
-// VoterPublicationReplicas keeps the live count when infrastructure must
-// publish the cluster generation before a retry or the next decrement.
-func VoterPublicationReplicas(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32) int32 {
-	if sts != nil && sts.Spec.Replicas != nil && requested < *sts.Spec.Replicas && holdVoterCountForPublication(cluster, sts) {
-		return *sts.Spec.Replicas
+// VoterPublicationReplicas keeps the live count for retry or revalidation.
+// A frozen refresh must finish before either pool can remove a peer.
+func VoterPublicationReplicas(
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32,
+) (replicas int32, refreshOnly bool) {
+	if sts == nil || sts.Spec.Replicas == nil || requested > *sts.Spec.Replicas {
+		return requested, false
 	}
-	return requested
-}
-
-func holdVoterCountForPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return voterRetryHeld(cluster, sts) || needsFrozenVoterRefresh(cluster, sts)
+	if needsFrozenVoterRefresh(cluster, sts) {
+		return *sts.Spec.Replicas, true
+	}
+	if voterRetryHeld(cluster, sts) {
+		return *sts.Spec.Replicas, false
+	}
+	return requested, false
 }
 
 func needsFrozenVoterRefresh(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if withdrawingFrozenVoterUpgrade(cluster, sts) {
+		return true
+	}
 	// A later replica edit invalidates the source generation. Revalidate the
 	// declared version and rendered template at the live count. Only a later
 	// pass that observes the new generation can prepare a peer removal.
 	return pendingVersionUpgrade(cluster) && !publishedVersionUpgrade(cluster, sts) &&
 		sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" && frozenVoterTarget(cluster, sts) &&
 		cluster.Spec.Replicas < *sts.Spec.Replicas && allVotersAtCurrentRevision(sts)
+}
+
+// Restore the running version before acting on a pending scale-down. Once
+// AdminOps starts or a voter moves, this is no longer an unused publication.
+func withdrawingFrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return voterTemplateChangesVersion(cluster, sts) &&
+		semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version) &&
+		observedFrozenVoters(cluster, sts) && cluster.Spec.Replicas <= *sts.Spec.Replicas && allVotersAtCurrentRevision(sts)
 }
 
 func voterRetryHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
@@ -172,7 +187,11 @@ func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bo
 
 func frozenVoterTarget(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
-	return !skipVoterRollout(cluster) && (version == "" || semver.SameVersion(version, cluster.Spec.Version)) &&
+	return (version == "" || semver.SameVersion(version, cluster.Spec.Version)) && observedFrozenVoters(cluster, sts)
+}
+
+func observedFrozenVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return !skipVoterRollout(cluster) &&
 		sts.Name == portworkload.StableVoterStatefulSetName(cluster) && sts.Spec.Replicas != nil &&
 		sts.Status.CurrentRevision != sts.Status.UpdateRevision && voterPartitionFrozen(sts) &&
 		observedVoterPublication(cluster, sts)

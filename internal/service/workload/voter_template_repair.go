@@ -19,6 +19,13 @@ import (
 )
 
 func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) error {
+	// Withdrawing an unstarted version change needs no Pod repair. Publish
+	// the running version under the existing full partition at the live count.
+	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == *existing.Spec.Replicas &&
+		withdrawingFrozenVoterUpgrade(cluster, existing) {
+		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+		return nil
+	}
 	// Complete the published replica count and version before changing either.
 	if *existing.Spec.Replicas != cluster.Spec.Replicas ||
 		(cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)) {

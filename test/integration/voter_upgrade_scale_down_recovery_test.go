@@ -20,20 +20,28 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
+
+func publishFrozenVoterUpgrade(t *testing.T, f *voterScaleDownFixture) *appsv1.StatefulSet {
+	t.Helper()
+	cluster := f.cluster
+	cluster.Spec.Version = scaleDownTargetVersion
+	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	frozen := f.reconcile(t)
+	require.Equal(t, cluster.Spec.Replicas, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
+	reportVoterRollout(t, f.original, frozen, cluster.Spec.Replicas, scaleDownInitialVersion)
+	return frozen
+}
 
 func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("configurationChange=%t", changed), func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 5)
 			cluster := f.cluster
-			cluster.Spec.Version = scaleDownTargetVersion
-			cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
-			require.NoError(t, k8sClient.Update(ctx, cluster))
-			frozen := f.reconcile(t)
-			require.EqualValues(t, 5, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
-			reportVoterRollout(t, f.original, frozen, 5, scaleDownInitialVersion)
+			frozen := publishFrozenVoterUpgrade(t, f)
 
 			cluster.Spec.Replicas = 3
 			if changed {
@@ -78,6 +86,126 @@ func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 			}
 			require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, f.raft.steps)
 		})
+	}
+}
+
+type readScaleDownRecorder struct {
+	steps [][2]int32
+}
+
+func (r *readScaleDownRecorder) PrepareReadReplicaScaleDown(
+	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32,
+) error {
+	r.steps = append(r.steps, [2]int32{from, to})
+	return nil
+}
+
+func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	cluster := f.cluster
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	frozen := publishFrozenVoterUpgrade(t, f)
+	reader := &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	reader.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: reader.Generation, Replicas: 2, ReadyReplicas: 2, CurrentReplicas: 2,
+		UpdatedReplicas: 2, CurrentRevision: "read", UpdateRevision: "read",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, reader))
+	original := reader.DeepCopy()
+
+	cluster.Spec.Replicas = 3
+	cluster.Spec.ReadReplicas.Replicas = 1
+	// Neither the conflicting edit nor the successful refresh authorizes a removal.
+	for _, config := range []*api.OpenBaoConfiguration{{LogLevel: "debug"}, nil} {
+		cluster.Spec.Configuration = config
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+		got := f.reconcile(t)
+		require.Empty(t, reads.steps)
+		require.Empty(t, f.raft.steps)
+		require.Equal(t, frozen.Spec, got.Spec)
+		require.NoError(t, k8sClient.Get(ctx, key, reader))
+		require.Equal(t, original.Spec, reader.Spec)
+	}
+	f.reconcile(t)
+	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	require.EqualValues(t, 1, *reader.Spec.Replicas)
+}
+
+func TestFrozenVoterRefreshMaintenance(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	frozen := publishFrozenVoterUpgrade(t, f)
+	f.cluster.Spec.Replicas = 3
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	checkMaintenanceDuringVoterHold(t, f.cluster, frozen, func() *appsv1.StatefulSet { return f.reconcile(t) })
+	require.Empty(t, f.raft.steps)
+}
+
+func TestFrozenVoterUpgradeWithdrawal(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		replicas int32
+		replaced bool
+	}{
+		{name: "live count", replicas: 5},
+		{name: "scale-down pending", replicas: 3},
+		{name: "replacement observed", replicas: 5, replaced: true},
+		{name: "replacement observed with scale-down", replicas: 3, replaced: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testFrozenVoterUpgradeWithdrawal(t, tt.replicas, tt.replaced)
+		})
+	}
+}
+
+func testFrozenVoterUpgradeWithdrawal(t *testing.T, replicas int32, replaced bool) {
+	t.Helper()
+	f := newVoterScaleDownFixture(t, 5)
+	cluster := f.cluster
+	frozen := publishFrozenVoterUpgrade(t, f)
+	cluster.Spec.Replicas = replicas
+	cluster.Spec.Version = scaleDownInitialVersion
+	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+
+	frozen.Status.ObservedGeneration--
+	require.NoError(t, k8sClient.Status().Update(ctx, frozen))
+	stale := f.reconcile(t)
+	require.Equal(t, frozen.Spec, stale.Spec)
+	stale.Status.ObservedGeneration = stale.Generation
+	if replaced {
+		stale.Status.CurrentReplicas--
+		stale.Status.UpdatedReplicas++
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, stale))
+	got := f.reconcile(t)
+	require.Empty(t, f.raft.steps)
+	require.Nil(t, cluster.Status.Upgrade)
+	if replaced {
+		require.Equal(t, frozen.Spec, got.Spec)
+		require.Equal(t, scaleDownTargetVersion, got.Annotations[constants.AnnotationVoterTemplateVersion])
+		return
+	}
+	require.Equal(t, cluster.Spec.Version, got.Annotations[constants.AnnotationVoterTemplateVersion])
+	require.Equal(t, f.original.Spec.Template, got.Spec.Template)
+	require.Equal(t, frozen.Spec.UpdateStrategy, got.Spec.UpdateStrategy)
+	require.EqualValues(t, 5, *got.Spec.Replicas)
+	if replicas < *got.Spec.Replicas {
+		// The controller must observe the restored template before a decrement.
+		got = f.reconcile(t)
+		require.Empty(t, f.raft.steps)
+		got.Status.ObservedGeneration = got.Generation
+		got.Status.UpdateRevision = got.Status.CurrentRevision
+		got.Status.UpdatedReplicas = *got.Spec.Replicas
+		require.NoError(t, k8sClient.Status().Update(ctx, got))
+		next := f.reconcile(t)
+		require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
+		require.EqualValues(t, 4, *next.Spec.Replicas)
+		require.Equal(t, f.original.Spec.Template, next.Spec.Template)
 	}
 }
 

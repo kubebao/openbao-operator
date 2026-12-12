@@ -193,6 +193,9 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				cluster.Spec.Image = tt.image
 			}
 			if tt.maintenance {
+				cluster.Spec.AuditFileStorage = &api.AuditFileStorageConfig{
+					Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
+				}
 				checkMaintenanceDuringVoterHold(t, cluster, published, reconcile)
 				require.Empty(t, raft.steps)
 				return
@@ -344,9 +347,6 @@ func checkMaintenanceDuringVoterHold(
 	t *testing.T, cluster *api.OpenBaoCluster, published *appsv1.StatefulSet, reconcile func() *appsv1.StatefulSet,
 ) {
 	t.Helper()
-	cluster.Spec.AuditFileStorage = &api.AuditFileStorageConfig{
-		Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit-data",
-	}
 	for _, enabled := range []bool{true, false} {
 		cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: enabled}
 		require.NoError(t, k8sClient.Update(ctx, cluster))
