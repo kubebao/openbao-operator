@@ -124,41 +124,12 @@ func (m *Manager) voterTemplateNeedsRepair(ctx context.Context, template voterTe
 	return false, nil
 }
 
-// OnDelete keeps each existing revision in place while a correction is staged.
-// Repair an unavailable old revision first, then the highest remaining ordinal.
-// The desired revision is the durable receipt for each replacement: a slow new
-// Pod is never deleted again, including after a lost delete response or restart.
-func (m *Manager) reconcileVoterTemplateRepair(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (recon.Result, error) {
-	if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-	var target *corev1.Pod
-	for ordinal := *sts.Spec.Replicas - 1; ordinal >= 0; ordinal-- {
-		pod := &corev1.Pod{}
-		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-			}
-			return recon.Result{}, err
-		}
-		if pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision {
-			continue
-		}
-		ready := pod.DeletionTimestamp == nil && isPodReady(pod)
-		if target == nil || !ready {
-			target = pod
-		}
-		if !ready {
-			break
-		}
-	}
+// Keep OnDelete until all repaired voters pass the final Raft check.
+func (m *Manager) reconcileVoterTemplateRepair(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target *corev1.Pod,
+) (recon.Result, error) {
 	if target != nil {
-		if target.DeletionTimestamp != nil {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		}
-		if err := m.CheckVoterRollout(ctx, logger, cluster, sts, target.Name, true); err != nil {
-			return m.voterRolloutHeld(logger, cluster, target.Name, err)
-		}
 		if err := m.client.Delete(ctx, target, client.Preconditions{UID: &target.UID, ResourceVersion: &target.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
 			return recon.Result{}, err
 		}

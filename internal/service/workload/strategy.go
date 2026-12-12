@@ -55,8 +55,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 	}
 	if rolling && pendingVersionUpgrade(cluster) {
 		partition := frozenVoterPartition(cluster, existing)
-		if current := existing.Spec.UpdateStrategy.RollingUpdate; current != nil &&
-			current.Partition != nil && *current.Partition == partition {
+		if template.partition != nil && *template.partition == partition {
 			return statefulSetStrategyDecision{}
 		}
 		return statefulSetStrategyDecision{

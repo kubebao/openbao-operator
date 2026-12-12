@@ -149,28 +149,25 @@ func planVoterScaleDown(
 		return checkScaleDownSafety
 	}
 	template := readVoterTemplate(sts)
-	if template.retry != "" {
-		return waitForVoterPublication
-	}
-	// A repair owns its OnDelete hold until it has checked every replacement
-	// and restored RollingUpdate, even if the revisions already match.
-	if template.repair == "" && sts.Status.CurrentRevision == sts.Status.UpdateRevision {
+	if !template.hasReplacementHold() && sts.Status.CurrentRevision == sts.Status.UpdateRevision {
 		return checkScaleDownSafety
 	}
-	if template.publishedUpgrade(cluster) {
-		if !spec.SkipReconciliation && template.frozenTarget(cluster) && template.image == getContainerImage(cluster, spec.Image) {
+	if template.retry != "" || spec.SkipReconciliation || skipVoterRollout(cluster) ||
+		cluster.Status.CurrentVersion == "" {
+		return waitForVoterPublication
+	}
+	sameImage := template.image == getContainerImage(cluster, spec.Image)
+	if !template.workloadOwnsRollout(cluster) {
+		// Only an observed upgrade with no voters released can proceed to safety checks.
+		if sameImage && template.frozenUpgrade(cluster) {
 			return checkScaleDownSafety
 		}
 		return waitForVoterPublication
 	}
-	if _, observed := template.publication(cluster); !observed || skipVoterRollout(cluster) ||
-		cluster.Status.CurrentVersion == "" || spec.SkipReconciliation || template.changesVersion(cluster) {
+	if _, observed := template.publication(cluster); !observed {
 		return waitForVoterPublication
 	}
-	if template.repair != "" {
-		return continueVoterRollout
-	}
-	if pendingVersionUpgrade(cluster) || template.image != getContainerImage(cluster, spec.Image) {
+	if template.repair == "" && (pendingVersionUpgrade(cluster) || !sameImage) {
 		return verifyCurrentVoterImage
 	}
 	return continueVoterRollout
@@ -179,15 +176,12 @@ func planVoterScaleDown(
 // FrozenVoterUpgrade identifies an observed upgrade for this generation with
 // no replacements released. The caller must still verify the retained voters.
 func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	if sts == nil {
-		return false
-	}
-	template := readVoterTemplate(sts)
-	return template.publishedUpgrade(cluster) && template.frozenTarget(cluster)
+	return sts != nil && readVoterTemplate(sts).frozenUpgrade(cluster)
 }
 
-func (v voterTemplate) frozenTarget(cluster *api.OpenBaoCluster) bool {
-	return (v.version == "" || semver.SameVersion(v.version, cluster.Spec.Version)) && v.observedFrozen(cluster)
+func (v voterTemplate) frozenUpgrade(cluster *api.OpenBaoCluster) bool {
+	return v.publishedUpgrade(cluster) && (v.version == "" || semver.SameVersion(v.version, cluster.Spec.Version)) &&
+		v.observedFrozen(cluster)
 }
 
 func (v voterTemplate) observedFrozen(cluster *api.OpenBaoCluster) bool {
@@ -205,7 +199,6 @@ func (m *Manager) currentVotersMatchPublication(
 		return false, nil
 	}
 	template := readVoterTemplate(sts)
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
 	firstRelease := semver.SameVersion(template.version, currentVersion) && template.frozenAtCurrentRevision()
 	currentImage := ""
 	confirmed := false
@@ -229,7 +222,7 @@ func (m *Manager) currentVotersMatchPublication(
 			if firstRelease || image != template.image {
 				return false, nil
 			}
-			if registered && rolling != nil && rolling.Partition != nil && ordinal >= *rolling.Partition {
+			if registered && template.ordinalReleased(ordinal) {
 				confirmed = true
 			}
 		default:
