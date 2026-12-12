@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
@@ -234,29 +233,8 @@ path "sys/storage/raft/remove-peer" {
 		Expect(err).NotTo(HaveOccurred())
 		controllerUser := fmt.Sprintf("system:serviceaccount:%s:openbao-operator-controller", operatorNamespace)
 		controllerGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated"}
-		setHold := func(callCtx context.Context, held bool) error {
-			return e2ehelpers.RunWithImpersonation(callCtx, cfg, f.Client.Scheme(), controllerUser, controllerGroups,
-				func(controller client.Client) error {
-					return scaleRecoverySetFinalizer(callCtx, controller, victimKey, victimUID, holdFinalizer, held)
-				})
-		}
-		// Register cleanup before adding the finalizer. Never release a replacement
-		// Pod or another actor's finalizers, including after a failed assertion.
-		DeferCleanup(func() {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			pod := &corev1.Pod{}
-			if err := f.Client.Get(cleanupCtx, victimKey, pod); apierrors.IsNotFound(err) {
-				return
-			} else {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			if pod.UID == victimUID {
-				Expect(setHold(cleanupCtx, false)).To(Succeed())
-			}
-		})
 		By("holding and deleting only the removed victim through the controller principal")
-		Expect(setHold(ctx, true)).To(Succeed())
+		releasePod := holdFixturePod(ctx, cfg, f.Client, victimPod, holdFinalizer)
 		Expect(e2ehelpers.RunWithImpersonation(ctx, cfg, f.Client.Scheme(), controllerUser, controllerGroups,
 			func(controller client.Client) error {
 				return controller.Delete(ctx, victimPod, client.Preconditions{UID: &victimUID})
@@ -322,7 +300,7 @@ path "sys/storage/raft/remove-peer" {
 			g.Expect(observed.Spec.Template).To(Equal(initial.Spec.Template), "recovery must not apply a different image or template")
 		}, 3*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 		By("releasing only the test finalizer and waiting for retained members to settle")
-		Expect(setHold(ctx, false)).To(Succeed())
+		Expect(releasePod(ctx)).To(Succeed())
 		Eventually(func(g Gomega) {
 			observed := &appsv1.StatefulSet{}
 			g.Expect(f.Client.Get(ctx, workloadKey, observed)).To(Succeed())
@@ -421,41 +399,4 @@ export BAO_TOKEN
 		return "", fmt.Errorf("authenticated Raft client failed: %s", result.Logs)
 	}
 	return strings.TrimSpace(result.Logs), nil
-}
-
-// scaleRecoverySetFinalizer changes only this fixture's finalizer on the pinned
-// Pod. Both UID and resourceVersion protect the metadata-only patch.
-func scaleRecoverySetFinalizer(ctx context.Context, c client.Client, key client.ObjectKey, uid types.UID, finalizer string, held bool) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		pod := &corev1.Pod{}
-		if err := c.Get(ctx, key, pod); err != nil {
-			if !held && apierrors.IsNotFound(err) {
-				return nil
-			}
-			return err
-		}
-		if pod.UID != uid || uid == "" {
-			return fmt.Errorf("scale-down victim identity changed before finalizer update")
-		}
-		finalizers := make([]string, 0, len(pod.Finalizers)+1)
-		for _, existing := range pod.Finalizers {
-			if existing != finalizer {
-				finalizers = append(finalizers, existing)
-			}
-		}
-		if held {
-			finalizers = append(finalizers, finalizer)
-		}
-		payload, err := json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{
-			"uid": string(uid), "resourceVersion": pod.ResourceVersion, "finalizers": finalizers,
-		}})
-		if err != nil {
-			return err
-		}
-		if err := c.Patch(ctx, pod, client.RawPatch(types.MergePatchType, payload)); !held && apierrors.IsNotFound(err) {
-			return nil
-		} else {
-			return err
-		}
-	})
 }
