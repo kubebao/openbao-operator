@@ -377,6 +377,12 @@ func TestBuildStatefulSet_ResolvedMainImageMatchesTemplate(t *testing.T) {
 			if _, exists := sts.Spec.Template.Annotations[constants.AnnotationResolvedMainImage]; exists {
 				t.Fatal("resolved image marker must be StatefulSet metadata only")
 			}
+			if got := sts.Annotations[constants.AnnotationVoterTemplateVersion]; got != cluster.Spec.Version {
+				t.Fatalf("published voter version = %q, want %q", got, cluster.Spec.Version)
+			}
+			if _, exists := sts.Spec.Template.Annotations[constants.AnnotationVoterTemplateVersion]; exists {
+				t.Fatal("published voter version must be StatefulSet metadata only")
+			}
 		})
 	}
 }

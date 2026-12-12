@@ -19,6 +19,9 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
+  - internal/service/workload/voter_scale_down.go
+  - test/integration/rolling_retry_target_test.go
+  - test/integration/voter_scale_down_during_rollout_test.go
 ---
 
 The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
@@ -118,6 +121,33 @@ later Autopilot changes after initialization. It yields while an upgrade owns th
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
+
+### Scale down during a voter rollout
+
+If a scale-down request arrives during an ordinary rolling template change, the infrastructure step asks the workload
+service to continue the published rollout at the StatefulSet's current replica count. This also applies before the
+first Pod changes, when all voters can still be ready on the previous revision. Before releasing a voter, the service
+checks the mounted ConfigMap against the published hash and verifies membership and fresh Raft health. If the map is
+missing, the service can recreate it only from a matching render. The controller requeues without preparing a peer
+removal. When the check recovers, the controller clears its `VoterScaleDownCheckFailed` error, even if the rollout
+still needs another Raft observation. This check preserves errors from other workload steps.
+
+If a later request changes the version or image, the service checks the live voter Pods. Before the first
+replacement, a full partition and the `openbao.org/voter-template-version` annotation on the StatefulSet distinguish
+a same-version image change from a frozen upgrade. This works with digest references and custom tags. Without a
+recorded version, an unreleased image change waits. After the first release, updated voters must use the published
+image. If the previous image differs, a ready voter on the update revision must report the current OpenBao version
+through service registration. While scale-down waits, the controller keeps maintenance annotations on owned
+StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+
+During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
+published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
+failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
+controls Pod resets and releases the retry hold after the Raft checks pass.
+
+Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
+before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
+controls when the version rollout starts.
 
 ## Reconcile approved policies
 

@@ -23,7 +23,10 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-const deferredVoterTemplate = "deferred:"
+const (
+	deferredVoterTemplate = "deferred:"
+	voterRetryHoldValue   = "true"
+)
 
 // prepareVoterTemplateRollout freezes the live partition before publishing a
 // changed template. The template digest uses the rendered input, avoiding API
@@ -47,7 +50,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	previous := existing.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.Failure != nil {
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, "true"); err != nil {
+		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue); err != nil {
 			return err
 		}
 		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
@@ -137,6 +140,11 @@ func (m *Manager) prepareMatchingVoterTemplate(ctx context.Context, cluster *ope
 func voterTemplateScaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) bool {
 	current := *existing.Spec.Replicas
 	if cluster.Spec.Replicas == current {
+		return true
+	}
+	// Reapplying an unchanged retry at the live count must preserve the Raft
+	// observation that AdminOps needs to authorize its next reset.
+	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current && voterRetryHeld(cluster, existing) {
 		return true
 	}
 	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
@@ -255,6 +263,12 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 		}
 		return recon.Result{}, err
 	}
+	return m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
+}
+
+func (m *Manager) reconcilePublishedVoterRollout(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (recon.Result, error) {
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +24,7 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
@@ -139,6 +141,91 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 			require.NotNil(t, stored.Status.Upgrade.Failure)
 			require.Equal(t, "initial-execution", stored.Status.Upgrade.ExecutionID)
 			require.True(t, upgrade.RetryRequestPending(stored))
+		})
+	}
+}
+
+func TestScaleDownRetryPublication(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		replicas  int32
+		partition int32
+	}{
+		{name: "settled", replicas: 3},
+		{name: "mixed", replicas: 5, partition: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, tt.replicas)
+			cluster := f.cluster
+			cluster.Spec.Version = scaleDownTargetVersion
+			cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
+				JWTAuthRole: "upgrade", Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-now"},
+			}
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			sts := f.reconcile(t)
+			simulateVoterRollout(t, f.operator, f.original, sts, tt.partition, cluster.Spec.Version)
+			if tt.partition == 0 {
+				sts.Status.CurrentRevision = sts.Status.UpdateRevision
+				sts.Status.CurrentReplicas = tt.replicas
+				require.NoError(t, k8sClient.Status().Update(ctx, sts))
+			}
+			mutate := adminopsstatus.NewMutator(f.operator, f.operator)
+			require.NoError(t, mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+				obj.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					ExecutionID: "failed-execution", CurrentPartition: tt.partition,
+					FromVersion: obj.Status.CurrentVersion, TargetVersion: obj.Spec.Version,
+					Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady},
+				}
+				return nil
+			}, adminops.RespectOwnership))
+			key := client.ObjectKeyFromObject(cluster)
+			retry := func() error {
+				t.Helper()
+				require.NoError(t, k8sClient.Get(ctx, key, cluster))
+				guard := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
+				manager := rolling.NewManager(f.operator, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+					WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(guard)
+				_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+				require.NoError(t, k8sClient.Get(ctx, key, sts))
+				return err
+			}
+			require.ErrorContains(t, retry(), "has not observed the rendered retry target")
+			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, k8sClient.Status().Update(ctx, sts))
+
+			// A replica edit advances the generation while AdminOps owns OnDelete.
+			require.NoError(t, k8sClient.Get(ctx, key, cluster))
+			cluster.Spec.Replicas = tt.replicas - 2
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			held := f.reconcile(t)
+			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), held.Annotations[constants.AnnotationClusterGeneration])
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, held.Spec.UpdateStrategy.Type)
+			require.Equal(t, tt.replicas, *held.Spec.Replicas)
+			require.ErrorContains(t, retry(), "awaiting a fresh Autopilot observation")
+			observation := sts.Annotations[constants.AnnotationVoterRolloutObservation]
+			require.NotEmpty(t, observation)
+			require.Equal(t, observation, f.reconcile(t).Annotations[constants.AnnotationVoterRolloutObservation])
+			f.raft.index++
+			err := retry()
+			require.Empty(t, f.raft.steps)
+			require.Equal(t, tt.replicas, *sts.Spec.Replicas)
+			if tt.partition > 0 {
+				require.ErrorContains(t, err, "waiting for the reset voter")
+				require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+				pod := &corev1.Pod{}
+				key.Name += "-1"
+				require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, pod)))
+				return
+			}
+			// Envtest has no OpenBao server for the health check after retry acceptance.
+			require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+			require.NoError(t, k8sClient.Get(ctx, key, cluster))
+			require.False(t, upgrade.RetryRequestPending(cluster))
+			require.NotEqual(t, "failed-execution", cluster.Status.Upgrade.ExecutionID)
 		})
 	}
 }

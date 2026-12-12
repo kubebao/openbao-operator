@@ -167,7 +167,13 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	if currentSTSFound && r.handleInterruptedScaleDown(ctx, logger, cluster, currentSTS, spec.Replicas, false) {
+	spec.Replicas = workloadsvc.VoterReplicasDuringRetry(cluster, currentSTS, spec.Replicas)
+	voters := guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec}
+	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	readCurrentSTS, readCurrentSTSFound, err := r.observeStatefulSet(ctx, cluster.Namespace, readSpec.Name)
@@ -178,8 +184,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 
-	if err := r.guardAuditFileStorageScaleDown(cluster,
-		guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec},
+	if err := r.guardAuditFileStorageScaleDown(cluster, voters,
 		guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec},
 	); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)

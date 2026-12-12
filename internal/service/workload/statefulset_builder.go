@@ -73,6 +73,9 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 		constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
 		constants.AnnotationResolvedMainImage: getContainerImage(cluster, spec.Image),
 	}
+	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
+		statefulSetAnnotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	}
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
 		statefulSetAnnotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
 	}

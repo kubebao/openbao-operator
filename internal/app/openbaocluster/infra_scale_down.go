@@ -11,10 +11,54 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 )
+
+// Finish a published rollout or an interrupted decrement before preparing a
+// new removal. Neither path publishes a pending template.
+func (r *infraReconciler) reconcileBeforeVoterScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+) (bool, error) {
+	if !voters.found || voters.sts.Spec.Replicas == nil || voters.spec.Replicas >= *voters.sts.Spec.Replicas {
+		return false, nil
+	}
+	manager := r.newWorkloadManager().
+		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
+		WithRecorder(r.deps.Events.Recorder)
+	render := func() (string, error) {
+		return configuration.Render(cluster, configuration.RenderOptions{})
+	}
+	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
+	if wait || err != nil {
+		// This hold precedes audit storage validation. Keep maintenance
+		// available for recreation without applying the pending template.
+		if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+			if syncErr := manager.ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+				err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
+			}
+		}
+	}
+	if err != nil {
+		err = r.mapManagerReconcileError(err)
+		if _, classified := operatorerrors.Reason(err); !classified {
+			err = operatorerrors.WithReason(constants.ReasonVoterScaleDownCheckFailed, err)
+		}
+		return true, err
+	}
+	// A normal rollout wait ends the workload pass early. Clear only the
+	// error from this check. Later reconcilers have not run yet.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonVoterScaleDownCheckFailed {
+		status.LastError = nil
+	}
+	if wait {
+		return true, nil
+	}
+	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
+}
 
 // guardAuditFileStorageScaleDown checks both templates before either pool can remove a new peer.
 // The interrupted-decrement path does not apply templates and runs before this guard.
