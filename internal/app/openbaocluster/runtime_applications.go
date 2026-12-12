@@ -58,6 +58,7 @@ type RuntimeRaft interface {
 	initmanagerport.AutopilotRuntime
 	initmanagerport.ScaleDownRuntime
 	initmanagerport.ReadReplicaScaleDownRuntime
+	StorageLeaderRuntime
 	StatusMembershipRuntime
 }
 
@@ -91,6 +92,8 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}
 	}
 
+	voterManager := workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
+		WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder)
 	workloadReconcilers := []SubReconciler{
 		NewTerminalPodCleanupReconciler(config.Kubernetes.Client, config.Kubernetes.APIReader),
 		NewCertificatesReconciler(CertificatesDependencies{
@@ -134,31 +137,38 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
-		NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
-			Resources: StorageResourceRuntime{
-				Client:    config.Kubernetes.Client,
-				APIReader: config.Kubernetes.APIReader,
-			},
-			Events: StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
-			Pods: StoragePodRuntime{
-				ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error) {
-					return clientForPod(ctx, cluster, podName)
-				},
-			},
-		}),
 	}
-	workloadReconcilers = AppendInitAndAutopilotReconcilers(
-		workloadReconcilers,
-		config.OpenBao.InitManager,
-		config.OpenBao.Raft,
-		config.Kubernetes.APIReader,
-		config.Kubernetes.Recorder,
-		constants.RequeueShort,
-	)
-	workloadReconcilers = append(workloadReconcilers, &voterRolloutReconciler{
-		manager: workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
-			WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder),
+	resize := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+		VoterGuard: voterManager,
+		Leaders:    config.OpenBao.Raft,
+		Resources: StorageResourceRuntime{
+			Client:    config.Kubernetes.Client,
+			APIReader: config.Kubernetes.APIReader,
+		},
+		Events: StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
+		Pods: StoragePodRuntime{
+			ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error) {
+				return clientForPod(ctx, cluster, podName)
+			},
+		},
 	})
+	if initManager := config.OpenBao.InitManager; initManager != nil {
+		workloadReconcilers = append(workloadReconcilers, initManager)
+		if config.OpenBao.Raft != nil {
+			resize = &autopilotAndResizeReconciler{
+				autopilot: &autopilotConfigReconciler{
+					autopilotRuntime:  config.OpenBao.Raft,
+					statefulSetReader: config.Kubernetes.APIReader,
+					recorder:          config.Kubernetes.Recorder,
+					requeueShort:      constants.RequeueShort,
+				},
+				resize: resize,
+			}
+		}
+	}
+	workloadReconcilers = append(workloadReconcilers, resize,
+		&voterRolloutReconciler{manager: voterManager},
+	)
 
 	return NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,

@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -34,6 +35,7 @@ type Client interface {
 	ReadRaftAutopilotState(ctx context.Context) (*portopenbao.RaftAutopilotStateResponse, error)
 	RemoveRaftPeer(ctx context.Context, serverID string) error
 	StepDownLeader(ctx context.Context) error
+	PrepareLocalStepDown(ctx context.Context) (portopenbao.LeaderStepDown, error)
 }
 
 type ClientFactory interface {
@@ -104,7 +106,7 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 		}
 
 		// Use ClientManager for JWT authentication (SelfInit)
-		client, err = m.newOpenBaoClient(ctx, cluster)
+		client, err = m.newOpenBaoClient(ctx, cluster, autopilotBaseURL(cluster))
 		if err != nil {
 			return fmt.Errorf("failed to create OpenBao client for autopilot config: %w", err)
 		}
@@ -126,13 +128,39 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 			return nil
 		}
 
-		client, err = m.newOpenBaoClientWithToken(ctx, cluster, string(rootToken))
+		client, err = m.newOpenBaoClientWithToken(ctx, cluster, autopilotBaseURL(cluster), string(rootToken))
 		if err != nil {
 			return fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
 		}
 	}
 
 	return m.configureAutopilotWithClient(ctx, logger, client, cluster)
+}
+
+// PrepareVoterStepDown binds the authenticated request to the selected Pod.
+// A nil client means leadership has changed.
+// The caller must recheck the restart request before invoking StepDownLeader.
+func (m *Manager) PrepareVoterStepDown(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target string,
+) (portopenbao.LeaderStepDown, error) {
+	if cluster == nil || !strings.HasPrefix(target, cluster.Name+"-") || len(validation.IsDNS1123Label(target)) != 0 {
+		return nil, fmt.Errorf("a valid cluster Pod name is required for leader step-down")
+	}
+	podURL := fmt.Sprintf("https://%s.%s.%s.svc:%d", target, cluster.Name, cluster.Namespace, portAPI)
+	c, err := m.newAuthenticatedRaftClient(ctx, cluster, podURL)
+	if err != nil {
+		return nil, fmt.Errorf("authenticate for leader step-down: %w", err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	config, err := c.ReadRaftConfiguration(readCtx)
+	if err != nil {
+		return nil, fmt.Errorf("confirm leader before step-down: %w", err)
+	}
+	if !portopenbao.IsVoterLeader(config, target) {
+		return nil, nil
+	}
+	return c.PrepareLocalStepDown(ctx)
 }
 
 // PrepareScaleDown stages a single safe scale-down step by reconciling the
@@ -156,7 +184,7 @@ func (m *Manager) PrepareScaleDown(
 		return fmt.Errorf("statefulset name is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster, autopilotBaseURL(cluster))
 	if err != nil {
 		return fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
@@ -226,7 +254,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 		return fmt.Errorf("statefulset name is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster, autopilotBaseURL(cluster))
 	if err != nil {
 		return fmt.Errorf("failed to create authenticated OpenBao client for read-replica scale down: %w", err)
 	}
@@ -276,7 +304,7 @@ func (m *Manager) ReadRaftConfiguration(
 		return nil, fmt.Errorf("cluster is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster, autopilotBaseURL(cluster))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client for raft membership read: %w", err)
 	}
@@ -306,7 +334,7 @@ func (m *Manager) ReadRaftAutopilotState(
 		return nil, fmt.Errorf("cluster is required")
 	}
 
-	client, err := m.newScaleDownClient(ctx, cluster)
+	client, err := m.newAuthenticatedRaftClient(ctx, cluster, autopilotBaseURL(cluster))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client for raft autopilot state read: %w", err)
 	}
@@ -329,7 +357,7 @@ func (m *Manager) ReadRaftAutopilotState(
 // This is called after cluster initialization with the root token.
 func (m *Manager) ConfigureAutopilot(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, rootToken string) error {
 	// Create authenticated client with root token
-	client, err := m.newOpenBaoClientWithToken(ctx, cluster, rootToken)
+	client, err := m.newOpenBaoClientWithToken(ctx, cluster, autopilotBaseURL(cluster), rootToken)
 	if err != nil {
 		return fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
 	}
@@ -401,14 +429,11 @@ func (m *Manager) configureAutopilotWithClient(ctx context.Context, logger logr.
 	return nil
 }
 
-// newOpenBaoClient constructs an authenticated OpenBao client for talking to the pod-0 instance
-// using JWT authentication via ClientManager.
-func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (Client, error) {
+// newOpenBaoClient uses the selected controller JWT for this cluster.
+func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, baseURL string) (Client, error) {
 	if strings.TrimSpace(cluster.Name) == "" || strings.TrimSpace(cluster.Namespace) == "" {
 		return nil, fmt.Errorf("cluster name and namespace are required")
 	}
-
-	baseURL := autopilotBaseURL(cluster)
 
 	trust, err := m.getClientTrustBundle(ctx, cluster)
 	if err != nil {
@@ -440,14 +465,14 @@ func (m *Manager) newOpenBaoClient(ctx context.Context, cluster *openbaov1alpha1
 	return client, nil
 }
 
-func (m *Manager) newScaleDownClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (Client, error) {
+func (m *Manager) newAuthenticatedRaftClient(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, baseURL string) (Client, error) {
 	if cluster == nil {
 		return nil, fmt.Errorf("cluster is required")
 	}
 
 	if cluster.Spec.ControllerJWTMode == openbaov1alpha1.ControllerJWTModeTarget ||
 		(cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled) {
-		return m.newOpenBaoClient(ctx, cluster)
+		return m.newOpenBaoClient(ctx, cluster, baseURL)
 	}
 
 	secretName := cluster.Name + suffixRootToken
@@ -461,7 +486,7 @@ func (m *Manager) newScaleDownClient(ctx context.Context, cluster *openbaov1alph
 		return nil, fmt.Errorf("root token Secret %s/%s is missing token data", cluster.Namespace, secretName)
 	}
 
-	client, err := m.newOpenBaoClientWithToken(ctx, cluster, string(rootToken))
+	client, err := m.newOpenBaoClientWithToken(ctx, cluster, baseURL, string(rootToken))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
 	}
@@ -517,12 +542,10 @@ func (m *Manager) wrapScaleDownPermissionError(cluster *openbaov1alpha1.OpenBaoC
 }
 
 // newOpenBaoClientWithToken creates an authenticated OpenBao client with the given token.
-func (m *Manager) newOpenBaoClientWithToken(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, token string) (Client, error) {
+func (m *Manager) newOpenBaoClientWithToken(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, baseURL, token string) (Client, error) {
 	if strings.TrimSpace(cluster.Name) == "" || strings.TrimSpace(cluster.Namespace) == "" {
 		return nil, fmt.Errorf("cluster name and namespace are required to build OpenBao client")
 	}
-
-	baseURL := autopilotBaseURL(cluster)
 
 	trust, err := m.getClientTrustBundle(ctx, cluster)
 	if err != nil {

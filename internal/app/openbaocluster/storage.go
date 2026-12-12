@@ -2,7 +2,9 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -16,6 +18,9 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 const (
@@ -117,10 +122,14 @@ func ReconcileStorage(
 	return recon.Result{}, nil
 }
 
-// StoragePodClient exposes pod-targeted OpenBao API actions needed for storage restarts.
+// StoragePodClient checks leadership at a specific Pod without credentials.
 type StoragePodClient interface {
 	IsLeader(ctx context.Context) (bool, error)
-	StepDownLeader(ctx context.Context) error
+}
+
+// StorageLeaderRuntime prepares an authenticated step-down only for the current leader.
+type StorageLeaderRuntime interface {
+	PrepareVoterStepDown(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (portopenbao.LeaderStepDown, error)
 }
 
 // StoragePodClientFactory constructs pod-targeted OpenBao API clients.
@@ -133,9 +142,11 @@ type StoragePodRuntime struct {
 
 // StorageResizeRestartDependencies provides dependencies for filesystem resize restarts.
 type StorageResizeRestartDependencies struct {
-	Resources StorageResourceRuntime
-	Events    StorageEventRuntime
-	Pods      StoragePodRuntime
+	VoterGuard portworkload.VoterRestartGuard
+	Leaders    StorageLeaderRuntime
+	Resources  StorageResourceRuntime
+	Events     StorageEventRuntime
+	Pods       StoragePodRuntime
 }
 
 type storageResizeRestartReconciler struct {
@@ -182,29 +193,58 @@ func ReconcileStorageResizeRestart(
 	}
 	pvcList.Items = filterPVCsByOwnerProof(pvcList.Items, cluster)
 
-	if cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled {
-		if anyPVCFileSystemResizePending(pvcList.Items) {
-			return recon.Result{}, operatorerrors.WithReason(
-				constants.ReasonStorageRestartRequired,
-				operatorerrors.WrapPermanentPrerequisitesMissing(fmt.Errorf(
-					"PVC filesystem resize is pending and requires a pod restart; enable spec.maintenance.enabled=true to allow the operator to perform controlled restarts, or restart the pods manually",
-				)),
-			)
-		}
+	pending := anyPVCFileSystemResizePending(pvcList.Items)
+	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {
+		return recon.Result{}, operatorerrors.WithReason(
+			constants.ReasonStorageRestartRequired,
+			operatorerrors.WrapPermanentPrerequisitesMissing(fmt.Errorf(
+				"PVC filesystem resize is pending and requires a pod restart; enable spec.maintenance.enabled=true to allow the operator to perform controlled restarts, or restart the pods manually",
+			)),
+		)
+	}
+
+	// A health wait can end the workload pass before it clears this warning.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonStorageRestartRequired {
+		status.LastError = nil
+	}
+	if !pending || resizeRestartBlocked(cluster) {
+		// Yield to the operation owner without blocking later workload steps.
 		return recon.Result{}, nil
 	}
 
-	if cluster.Status.Phase == openbaov1alpha1.ClusterPhaseUpgrading ||
-		(cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Phase != "" && cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle) {
-		return recon.Result{RequeueAfter: storageRequeueShort}, nil
-	}
-
-	targetPod, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, pvcList.Items)
+	target, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, pvcList.Items)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	if targetPod == nil {
+	if target == nil {
 		return recon.Result{}, nil
+	}
+
+	return target.restartIfSafe(ctx, logger, cluster, apiReader, deps)
+}
+
+func (target *resizeRestartTarget) restartIfSafe(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	apiReader client.Reader,
+	deps StorageResizeRestartDependencies,
+) (recon.Result, error) {
+	targetPod, sts := target.pod, target.owner
+	voter := sts.Name == portworkload.StableVoterStatefulSetName(cluster)
+	var replicas int32
+	if voter {
+		published, err := portworkload.VoterReplicaCount(sts)
+		if err != nil {
+			return recon.Result{RequeueAfter: storageRequeueShort}, nil
+		}
+		replicas = published
+		// Let the ordinary rollout owner finish an in-flight replacement. A
+		// requeue here would skip the rollout reconciler on every pass.
+		if replicas > 1 && workloadsvc.VoterRolloutOwnsReplacements(cluster, sts) {
+			return recon.Result{}, nil
+		}
 	}
 
 	if !targetPod.DeletionTimestamp.IsZero() || !isPodReady(targetPod) {
@@ -220,18 +260,41 @@ func ReconcileStorageResizeRestart(
 	if err != nil {
 		return recon.Result{}, operatorerrors.WrapTransientConnection(fmt.Errorf("failed to check leadership for pod %s: %w", targetPod.Name, err))
 	}
+	if isLeader && !voter {
+		return recon.Result{RequeueAfter: storageRequeueShort}, nil
+	}
 
-	if isLeader {
-		if cluster.Spec.Replicas > 1 {
-			logger.Info("Pod requires filesystem resize restart but is leader; stepping down first", "pod", targetPod.Name)
-			if err := actions.StepDownLeader(ctx); err != nil {
-				return recon.Result{}, operatorerrors.WrapTransientConnection(fmt.Errorf("failed to step down leader %s before restart: %w", targetPod.Name, err))
+	leader, err := target.prepareVoterRestart(ctx, logger, cluster, deps, replicas, isLeader)
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+		logger.Info("Waiting for voters before filesystem resize restart", "pod", targetPod.Name, "reason", err.Error())
+		return recon.Result{RequeueAfter: storageRequeueShort}, nil
+	}
+	if err != nil {
+		return recon.Result{}, err
+	}
+	ok, err := target.stillPending(ctx, apiReader, cluster, leader != nil)
+	if err != nil {
+		return recon.Result{}, fmt.Errorf("confirm filesystem resize restart for %s: %w", targetPod.Name, err)
+	}
+	if !ok {
+		return recon.Result{RequeueAfter: storageRequeueShort}, nil
+	}
+
+	if leader != nil {
+		logger.Info("Stepping down leader before filesystem resize restart", "pod", targetPod.Name)
+		if err := leader.StepDownLeader(ctx); err != nil {
+			if stepDownRedirected(err) {
+				// The selected Pod is now a standby. Recheck the voters next pass.
+				return recon.Result{RequeueAfter: storageRequeueShort}, nil
 			}
-			if deps.Events.Recorder != nil {
-				deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizeLeaderStepDown, eventReasonPVCResizeLeaderStepDown, "Leader %s stepped down to complete filesystem resize", targetPod.Name)
-			}
-			return recon.Result{RequeueAfter: storageRequeueShort}, nil
+			return recon.Result{}, operatorerrors.WrapTransientConnection(fmt.Errorf("failed to step down leader %s before restart: %w", targetPod.Name, err))
 		}
+		if deps.Events.Recorder != nil {
+			deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizeLeaderStepDown, eventReasonPVCResizeLeaderStepDown, "Requested leader step-down for %s to complete filesystem resize", targetPod.Name)
+		}
+		return recon.Result{RequeueAfter: storageRequeueShort}, nil
+	}
+	if isLeader {
 		logger.Info("Pod requires filesystem resize restart and is leader in a single-replica cluster; restarting without step-down", "pod", targetPod.Name)
 	}
 
@@ -250,6 +313,53 @@ func ReconcileStorageResizeRestart(
 	}
 
 	return recon.Result{RequeueAfter: storageRequeueShort}, nil
+}
+
+func stepDownRedirected(err error) bool {
+	code, ok := portopenbao.StatusCode(err)
+	return ok && code >= http.StatusMultipleChoices && code < http.StatusBadRequest
+}
+
+// Authenticate before checking readiness so a slow login cannot invalidate
+// the final voter observation. Preparing the client does not transfer leadership.
+func (target *resizeRestartTarget) prepareVoterRestart(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	deps StorageResizeRestartDependencies,
+	replicas int32,
+	isLeader bool,
+) (portopenbao.LeaderStepDown, error) {
+	if replicas <= 1 {
+		return nil, nil // Read replicas and single voters require no Raft check.
+	}
+	if deps.VoterGuard == nil {
+		return nil, fmt.Errorf("voter rollout guard is required for a filesystem resize restart")
+	}
+	// A pending scale request must not change the voter set we verify.
+	live := cluster.DeepCopy()
+	live.Spec.Replicas = replicas
+	var leader portopenbao.LeaderStepDown
+	if isLeader {
+		if deps.Leaders == nil {
+			return nil, fmt.Errorf("authenticated leader step-down is required for a filesystem resize restart")
+		}
+		var err error
+		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, live, target.pod.Name)
+		if stepDownRedirected(err) {
+			return nil, fmt.Errorf("%w: %s redirected step-down preparation", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
+		}
+		if err != nil {
+			return nil, operatorerrors.WrapTransientConnection(fmt.Errorf("prepare leader %s for restart: %w", target.pod.Name, err))
+		}
+		if leader == nil {
+			return nil, fmt.Errorf("%w: %s is no longer the Raft leader", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
+		}
+	}
+	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, live, target.owner, target.pod.Name, isLeader); err != nil {
+		return nil, err
+	}
+	return leader, nil
 }
 
 func filterPVCsByOwnerProof(pvcs []corev1.PersistentVolumeClaim, cluster *openbaov1alpha1.OpenBaoCluster) []corev1.PersistentVolumeClaim {

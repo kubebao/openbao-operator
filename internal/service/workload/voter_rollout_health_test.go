@@ -40,6 +40,10 @@ func (s *rolloutMembership) ReadRaftAutopilotState(context.Context, logr.Logger,
 	return s.state, s.err
 }
 
+func (s *rolloutMembership) guard(c client.Client) *Manager {
+	return NewManager(c, c.Scheme(), "").WithRaftMembershipReader(s)
+}
+
 func rolloutGateFixture(t *testing.T) (client.Client, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rolloutMembership) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -71,7 +75,7 @@ func TestVoterRolloutRequiresFreshProgressAfterReady(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	peer := observer.state.Servers["bao-2"]
 	peer.Healthy = false
@@ -101,7 +105,7 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -127,7 +131,7 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 
 func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.afterRead = func() {
 		pod := &corev1.Pod{}
@@ -138,17 +142,17 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 		pod.ResourceVersion = ""
 		require.NoError(t, c.Create(t.Context(), pod))
 	}
-	require.ErrorContains(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), "identities or readiness changed")
+	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), "identities or readiness changed")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 }
 
 func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.err = fmt.Errorf("permission denied")
-	require.ErrorContains(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), "permission denied")
+	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), "permission denied")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 }
@@ -157,7 +161,7 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true)
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true)
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
@@ -171,10 +175,78 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 
 func TestVoterRolloutAcceptsAdvancedFollowerIndex(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
 	peer.LastIndex++
 	observer.state.Servers["bao-2"] = peer
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.NoError(t, checkVoterRollout(t.Context(), logr.Discard(), c, c, observer, cluster, sts, "bao-1", true))
+	require.NoError(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, "bao-1", true))
+}
+
+func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
+	ctx := t.Context()
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	require.NoError(t, c.Update(ctx, sts))
+	sts.Status.CurrentRevision = "previous"
+	require.NoError(t, c.Status().Update(ctx, sts))
+	pod := &corev1.Pod{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+	require.NoError(t, c.Update(ctx, pod))
+
+	check := func() error {
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
+	}
+	require.True(t, VoterRolloutOwnsReplacements(cluster, sts))
+	require.ErrorContains(t, check(), "updated revision on voter Pod bao-2")
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
+	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+	require.ErrorContains(t, check(), "has not refreshed")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastIndex++
+	observer.state.Servers["bao-2"] = peer
+	require.NoError(t, check())
+}
+
+func TestResizeOnDeferredPromotion(t *testing.T) {
+	ctx := t.Context()
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
+		Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))},
+	}
+	sts.Annotations = map[string]string{constants.AnnotationVoterRolloutTemplate: deferredVoterTemplate + "template"}
+	require.NoError(t, c.Update(ctx, sts))
+	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = 3, 3, 3
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "pending-after-handoff"
+	require.NoError(t, c.Status().Update(ctx, sts))
+	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
+	for _, hold := range []string{constants.AnnotationVoterTemplateRepair, constants.AnnotationVoterRetryHold} {
+		held := sts.DeepCopy()
+		held.Annotations[hold] = voterRetryHoldValue
+		require.True(t, VoterRolloutOwnsReplacements(cluster, held))
+	}
+	released := sts.DeepCopy()
+	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
+	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
+
+	check := func() error {
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
+	}
+	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+	require.ErrorContains(t, check(), "has not refreshed")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastIndex++
+	observer.state.Servers["bao-2"] = peer
+	require.NoError(t, check())
+	// Even a lower ordinal must still run the retained revision.
+	pod := &corev1.Pod{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-0"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	require.NoError(t, c.Update(ctx, pod))
+	require.ErrorContains(t, check(), "retained revision on voter Pod bao-0")
 }

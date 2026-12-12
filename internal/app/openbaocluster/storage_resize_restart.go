@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -34,20 +35,26 @@ func anyPVCFileSystemResizePending(pvcs []corev1.PersistentVolumeClaim) bool {
 	return false
 }
 
+type resizeRestartTarget struct {
+	claim *corev1.PersistentVolumeClaim
+	pod   *corev1.Pod
+	owner *appsv1.StatefulSet
+}
+
 func nextPodNeedingFSResizeRestart(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pvcs []corev1.PersistentVolumeClaim,
-) (*corev1.Pod, error) {
-	claimsByPod := make(map[string]string)
+) (*resizeRestartTarget, error) {
+	claimsByPod := make(map[string]*corev1.PersistentVolumeClaim)
 	for i := range pvcs {
 		pvc := &pvcs[i]
 		if !pvcHasFileSystemResizePending(pvc) {
 			continue
 		}
 		if podName, ok := podNameForDataPVC(pvc.Name); ok && podName != "" {
-			claimsByPod[podName] = pvc.Name
+			claimsByPod[podName] = pvc
 		}
 	}
 
@@ -78,7 +85,7 @@ func nextPodNeedingFSResizeRestart(
 		return candidates[i] < candidates[j]
 	})
 
-	var followerCandidate, leaderCandidate *corev1.Pod
+	var followerCandidate, leaderCandidate *resizeRestartTarget
 	for _, candidatePodName := range candidates {
 		pod := &corev1.Pod{}
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
@@ -97,30 +104,31 @@ func nextPodNeedingFSResizeRestart(
 			}
 		}
 
-		verified, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, claimsByPod[candidatePodName])
+		owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, claimsByPod[candidatePodName].Name)
 		if err != nil {
 			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 				return nil, operatorerrors.WrapTransientKubernetesAPI(err)
 			}
 			return nil, err
 		}
-		if !verified {
+		if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
 			continue
 		}
+		target := &resizeRestartTarget{pod: pod, owner: owner, claim: claimsByPod[candidatePodName]}
 		// A verified resize Pod can still report Ready after deletion starts.
 		// Return it so reconciliation waits rather than restarting another Pod.
 		if !pod.DeletionTimestamp.IsZero() {
-			return pod, nil
+			return target, nil
 		}
 
 		active, present, _ := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelActive)
 		if present && active {
-			leaderCandidate = pod
+			leaderCandidate = target
 			continue
 		}
 
 		if followerCandidate == nil {
-			followerCandidate = pod
+			followerCandidate = target
 		}
 	}
 
@@ -137,28 +145,31 @@ func verifyResizeRestartTarget(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pod *corev1.Pod,
 	claimName string,
-) (bool, error) {
+) (*appsv1.StatefulSet, error) {
 	if pod.UID == "" || pod.ResourceVersion == "" ||
 		pod.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
 		pod.Labels[constants.LabelOpenBaoCluster] != cluster.Name ||
 		!podMountsResizeDataClaim(pod, claimName) {
-		return false, nil
+		return nil, nil
 	}
 
 	owner := metav1.GetControllerOfNoCopy(pod)
 	stsGVK := appsv1.SchemeGroupVersion.WithKind("StatefulSet")
 	if owner == nil || owner.APIVersion != stsGVK.GroupVersion().String() || owner.Kind != stsGVK.Kind ||
 		owner.Name == "" || owner.UID == "" {
-		return false, nil
+		return nil, nil
 	}
 
 	sts := &appsv1.StatefulSet{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: owner.Name}, sts); err != nil {
-		return false, client.IgnoreNotFound(fmt.Errorf("read StatefulSet owner of PVC resize restart Pod %s/%s: %w", pod.Namespace, pod.Name, err))
+		return nil, client.IgnoreNotFound(fmt.Errorf("read StatefulSet owner of PVC resize restart Pod %s/%s: %w", pod.Namespace, pod.Name, err))
 	}
-	return sts.DeletionTimestamp.IsZero() &&
-		resourceownership.HasExactControllerOwnerReference(pod, sts, stsGVK) &&
-		resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")), nil
+	if !sts.DeletionTimestamp.IsZero() ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, stsGVK) ||
+		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return nil, nil
+	}
+	return sts, nil
 }
 
 func podMountsResizeDataClaim(pod *corev1.Pod, claimName string) bool {
@@ -202,7 +213,7 @@ func clientForPod(
 }
 
 func pvcHasFileSystemResizePending(pvc *corev1.PersistentVolumeClaim) bool {
-	if pvc == nil {
+	if pvc == nil || pvc.DeletionTimestamp != nil {
 		return false
 	}
 	for i := range pvc.Status.Conditions {
@@ -249,4 +260,58 @@ func isPodReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// A Raft observation and a leader probe can outlive the resize request.
+// Confirm maintenance and the pending claim before disrupting the Pod.
+func (target *resizeRestartTarget) stillPending(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, stepDown bool) (bool, error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.claim), pvc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if pvc.UID != target.claim.UID || !pvcHasFileSystemResizePending(pvc) || !resourceownership.HasOwnerProof(pvc, cluster) {
+		return false, nil
+	}
+	owner := &appsv1.StatefulSet{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.owner), owner); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if owner.UID != target.owner.UID || owner.ResourceVersion != target.owner.ResourceVersion {
+		return false, nil
+	}
+	// Delete uses UID and resourceVersion preconditions for the target Pod.
+	if stepDown {
+		pod := &corev1.Pod{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(target.pod), pod); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if pod.UID != target.pod.UID || pod.ResourceVersion != target.pod.ResourceVersion {
+			return false, nil
+		}
+	}
+
+	// Read the operation lock last. Resize observes the lock but does not own it.
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil ||
+		portworkload.StableVoterStatefulSetName(live) != portworkload.StableVoterStatefulSetName(cluster) ||
+		!live.Status.Initialized || live.Spec.Paused || live.Spec.Maintenance == nil || !live.Spec.Maintenance.Enabled ||
+		resizeRestartBlocked(live) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// A restore hold or an operation lock can change without a new generation.
+func resizeRestartBlocked(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if cluster.Annotations[constants.AnnotationRestoreHold] != "" || cluster.Status.OperationLock != nil {
+		return true
+	}
+	if recovery := cluster.Status.BreakGlass; recovery != nil && recovery.Active && cluster.Spec.BreakGlassAck != recovery.Nonce {
+		return true
+	}
+	return cluster.Status.Upgrade != nil || cluster.Status.Phase == openbaov1alpha1.ClusterPhaseUpgrading ||
+		(cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Phase != "" && cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle)
 }

@@ -353,16 +353,24 @@ func (c *fakeScaleDownClient) StepDownLeader(context.Context) error {
 	return c.stepDownErr
 }
 
+func (c *fakeScaleDownClient) PrepareLocalStepDown(context.Context) (portopenbao.LeaderStepDown, error) {
+	c.calls = append(c.calls, "prepare-local")
+	return c, nil
+}
+
 type fakeScaleDownFactory struct {
 	client       Client
 	newWithToken int
+	baseURL      string
 }
 
-func (f *fakeScaleDownFactory) NewWithJWT(context.Context, string, string, string) (Client, error) {
+func (f *fakeScaleDownFactory) NewWithJWT(_ context.Context, baseURL, _, _ string) (Client, error) {
+	f.baseURL = baseURL
 	return f.client, nil
 }
 
-func (f *fakeScaleDownFactory) NewWithToken(string, string) (Client, error) {
+func (f *fakeScaleDownFactory) NewWithToken(baseURL, _ string) (Client, error) {
+	f.baseURL = baseURL
 	f.newWithToken++
 	return f.client, nil
 }
@@ -379,6 +387,28 @@ func (p *fakeScaleDownFactoryProvider) FactoryFor(clusterKey string, caCert []by
 	p.caCert = append([]byte(nil), caCert...)
 	p.tlsServerName = tlsServerName
 	return p.factory
+}
+
+func TestPrepareVoterStepDown(t *testing.T) {
+	c := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{
+		Config: portopenbao.RaftConfiguration{Servers: []portopenbao.RaftServer{
+			{NodeID: "cluster-0", Voter: true, Leader: true},
+			{NodeID: "cluster-1", Voter: true},
+		}},
+	}}
+	mgr, cluster := newMaintenanceTestManager(c)
+	factory := &fakeScaleDownFactory{client: c}
+	mgr.clientFactoryProvider = &fakeScaleDownFactoryProvider{factory: factory}
+	leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-1")
+	require.NoError(t, err)
+	require.Nil(t, leader)
+	leader, err = mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
+	require.NoError(t, err)
+	require.NotNil(t, leader)
+	require.Equal(t, "https://cluster-0.cluster.ns.svc:8200", factory.baseURL)
+	require.Equal(t, []string{"read", "read", "prepare-local"}, c.calls)
+	require.NoError(t, leader.StepDownLeader(t.Context()))
+	require.Equal(t, []string{"read", "read", "prepare-local", "step-down"}, c.calls)
 }
 
 func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
@@ -899,10 +929,13 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 			return "", issuanceErr
 		})
 		mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: factory}, provider)
-		_, err := mgr.newScaleDownClient(context.Background(), cluster)
+		_, err := mgr.newAuthenticatedRaftClient(context.Background(), cluster, autopilotBaseURL(cluster))
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("scale-down error = %v, want issuance error", err)
 		}
+		leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
+		require.ErrorIs(t, err, issuanceErr)
+		require.Nil(t, leader)
 		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("Autopilot error = %v, want issuance error", err)
@@ -934,9 +967,9 @@ func TestNewOpenBaoClientsUseClusterUID(t *testing.T) {
 				}
 				var err error
 				if jwt {
-					_, err = manager.newOpenBaoClient(t.Context(), cluster)
+					_, err = manager.newOpenBaoClient(t.Context(), cluster, autopilotBaseURL(cluster))
 				} else {
-					_, err = manager.newOpenBaoClientWithToken(t.Context(), cluster, "test-token")
+					_, err = manager.newOpenBaoClientWithToken(t.Context(), cluster, autopilotBaseURL(cluster), "test-token")
 				}
 				require.NoError(t, err)
 				require.Equal(t, string(uid), provider.clusterKey)

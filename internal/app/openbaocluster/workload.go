@@ -68,37 +68,27 @@ func DefaultWorkloadResultPolicy() WorkloadResultPolicy {
 	}
 }
 
-// AppendInitAndAutopilotReconcilers appends init and optional autopilot reconcilers.
-func AppendInitAndAutopilotReconcilers(
-	reconcilers []SubReconciler,
-	initMgr initmanagerport.Manager,
-	autopilotRuntime initmanagerport.AutopilotRuntime,
-	statefulSetReader client.Reader,
-	recorder events.EventRecorder,
-	requeueShort time.Duration,
-) []SubReconciler {
-	if initMgr == nil {
-		return reconcilers
+// A resize can depend on updated Autopilot thresholds. A configuration retry
+// must still let independent resizes run and delay the next rollout step.
+type autopilotAndResizeReconciler struct {
+	autopilot *autopilotConfigReconciler
+	resize    SubReconciler
+}
+
+func (r *autopilotAndResizeReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	config, err := r.autopilot.Reconcile(ctx, logger, cluster)
+	if err != nil {
+		return recon.Result{}, err
 	}
+	resize, err := r.resize.Reconcile(ctx, logger, cluster)
+	return earlierWorkloadRetry(config, resize), err
+}
 
-	reconcilers = append(reconcilers, initMgr)
-
-	// Add autopilot config reconciler for Day 2 operations when an autopilot runtime is available.
-	if autopilotRuntime != nil {
-		reconcilers = append(reconcilers, &autopilotConfigReconciler{
-			autopilotRuntime:  autopilotRuntime,
-			statefulSetReader: statefulSetReader,
-			recorder:          recorder,
-			requeueShort: func() time.Duration {
-				if requeueShort > 0 {
-					return requeueShort
-				}
-				return 5 * time.Second
-			}(),
-		})
+func earlierWorkloadRetry(a, b recon.Result) recon.Result {
+	if b.RequeueAfter > 0 && (a.RequeueAfter <= 0 || b.RequeueAfter < a.RequeueAfter) {
+		return b
 	}
-
-	return reconcilers
+	return a
 }
 
 // policyConfigReconciler reports failures without stopping workload reconciliation.
@@ -140,9 +130,7 @@ func RunWorkloadReconcilers(
 	// Otherwise missing operational permissions could prevent their own repair.
 	if policyReconciler != nil {
 		policyResult, _ := policyReconciler.Reconcile(ctx, logger, cluster)
-		if policyResult.RequeueAfter > 0 && (result.RequeueAfter <= 0 || policyResult.RequeueAfter < result.RequeueAfter) {
-			result.RequeueAfter = policyResult.RequeueAfter
-		}
+		result = earlierWorkloadRetry(result, policyResult)
 	}
 	if statusErr := PatchWorkloadOwnedFields(ctx, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {
 		return recon.Result{}, statusErr
@@ -166,7 +154,8 @@ func runWorkloadSteps(
 			}
 			cluster.Status.Workload.LastError = controllerErrorStatus(err)
 			if handled, ok := workloadResultForError(err, cluster.Status.Workload.LastError, policy); ok {
-				return handled, nil
+				// A maintenance warning can coincide with an Autopilot retry.
+				return earlierWorkloadRetry(handled, result), nil
 			}
 			return recon.Result{}, err
 		}

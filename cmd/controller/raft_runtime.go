@@ -30,7 +30,9 @@ func (p raftClientFactoryProvider) FactoryFor(
 		return nil
 	}
 
-	return raftClientFactoryAdapter{factory: factory}
+	// Pin both Service and Pod requests before JWT login. OpenBao can still
+	// forward Raft reads internally. Only a Pod-local step-down forbids that.
+	return raftClientFactoryAdapter{factory: factory.WithoutRedirects()}
 }
 
 func (a raftClientFactoryAdapter) NewWithJWT(

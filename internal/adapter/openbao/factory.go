@@ -14,7 +14,8 @@ import (
 //
 // Callers remain responsible for sourcing CA material (mounted files, Kubernetes Secrets, etc.).
 type ClientFactory struct {
-	template portopenbao.ClientConfig
+	template         portopenbao.ClientConfig
+	disableRedirects bool
 
 	mu        sync.RWMutex
 	clients   map[string]*http.Client
@@ -40,6 +41,17 @@ func newClientFactoryWithState(template portopenbao.ClientConfig, state *clientS
 		jwtTokens:   jwtTokens,
 		clientState: state,
 	}
+}
+
+// WithoutRedirects returns a factory that rejects HTTP redirects on every
+// request, including the JWT login that can run before NewWithJWT returns.
+func (f *ClientFactory) WithoutRedirects() *ClientFactory {
+	if f == nil {
+		return nil
+	}
+	local := newClientFactoryWithState(f.template, f.clientState)
+	local.disableRedirects = true
+	return local
 }
 
 // New constructs an unauthenticated client for the provided baseURL.
@@ -84,6 +96,9 @@ func (f *ClientFactory) New(baseURL string) (*Client, error) {
 		return nil, err
 	}
 	client.httpClient = httpClient
+	if f.disableRedirects {
+		return client.withoutRedirects(), nil
+	}
 	return client, nil
 }
 
@@ -93,12 +108,17 @@ func (f *ClientFactory) NewWithoutRedirects(baseURL string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient := *client.httpClient
+	return client.withoutRedirects(), nil
+}
+
+func (c *Client) withoutRedirects() *Client {
+	local := *c
+	httpClient := *c.httpClient
 	httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	client.httpClient = &httpClient
-	return client, nil
+	local.httpClient = &httpClient
+	return &local
 }
 
 // NewWithToken constructs an authenticated client for the provided baseURL and token.

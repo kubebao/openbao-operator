@@ -46,3 +46,9 @@ type VoterRolloutGuard interface {
 	// When replacing is true, only the target is excluded from the health check.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
 }
+
+// VoterRestartGuard requires Raft to confirm the probed leadership of the
+// restart target as well as the health of the remaining voters.
+type VoterRestartGuard interface {
+	CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error
+}

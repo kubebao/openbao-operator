@@ -11,12 +11,17 @@ type RestoreOptions struct {
 	Force bool
 }
 
+// LeaderStepDown requests an election through an authenticated client.
+type LeaderStepDown interface {
+	StepDownLeader(ctx context.Context) error
+}
+
 // ClusterActions defines the contract for performing cluster-level OpenBao operations.
 type ClusterActions interface {
+	LeaderStepDown
 	IsSealed(ctx context.Context) (bool, error)
 	IsHealthy(ctx context.Context) (bool, error)
 	IsLeader(ctx context.Context) (bool, error)
-	StepDownLeader(ctx context.Context) error
 	Snapshot(ctx context.Context, writer io.Writer) error
 	LoginJWT(ctx context.Context, role, jwtToken string) (string, int, error)
 	// Restore submits once without following redirects. Success means request
