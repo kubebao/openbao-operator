@@ -31,6 +31,10 @@ func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *open
 	return nil
 }
 
+func (renderingRetryGuard) CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error {
+	return nil
+}
+
 func adoptRetryResetObjects(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, objects ...client.Object) {
 	if cluster.Spec.Replicas < 1 {
 		cluster.Spec.Replicas = 1

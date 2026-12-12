@@ -9,6 +9,7 @@ verifiedBy:
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
+  - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go
 ---
@@ -194,12 +195,20 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
 }"
 {{< /command >}}
 
-During retry preparation, the operator holds the voter StatefulSet under `OnDelete`. This also allows a corrected
-Pod template to be staged after a failed upgrade. The retry repairs voters one at a time and waits for Raft catch-up
-between replacements. Controller restarts preserve the reset progress. A Pod that recovers without a reset is kept.
-After all voters have the requested template and fresh Raft health, the operator restores `RollingUpdate` and
-acknowledges the retry request. A repair can replace the leader; clients must retry through a brief leadership
-change. Check `status.adminOps.lastError` when retry preparation waits.
+For a multi-voter retry, the operator sets the voter StatefulSet to `OnDelete` and stages the corrected Pod template.
+It records the original Pod UIDs and checks readiness before each replacement. If one of those voters is unavailable,
+the operator repairs it first. Otherwise, it starts with the highest ordinal that needs repair.
+
+Raft and Autopilot must agree on a healthy leader and the voting members, including the unavailable voter.
+If Raft has removed that voter, the retry waits for membership to match the voter StatefulSet again.
+All other voters must be Ready and pass the Raft health and catch-up checks. If two voters are unavailable,
+restore one before the retry can proceed. Before deleting a Pod, the operator also verifies that the mounted
+ConfigMap matches the published template.
+
+The operator replaces one voter at a time. A controller restart preserves progress. The retry keeps a Pod that
+recovers on the requested template. After all voters have that template and fresh Raft health observations,
+the operator restores `RollingUpdate` and acknowledges the retry request. A repair can replace the leader.
+Clients must retry through a brief leadership change. Check `status.adminOps.lastError` when retry preparation waits.
 
 Before resetting failed Pods, the operator waits for the StatefulSet to reflect the current cluster generation
 and for the StatefulSet controller to observe that template. The Bao container image must match the resolved

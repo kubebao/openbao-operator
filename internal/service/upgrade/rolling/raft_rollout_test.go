@@ -35,6 +35,7 @@ type rollingMembershipStub struct {
 	configuration *portopenbao.RaftConfigurationResponse
 	state         *portopenbao.RaftAutopilotStateResponse
 	observations  int
+	afterRead     func()
 }
 
 func (s *rollingMembershipStub) ReadRaftConfiguration(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
@@ -42,6 +43,9 @@ func (s *rollingMembershipStub) ReadRaftConfiguration(context.Context, logr.Logg
 }
 func (s *rollingMembershipStub) ReadRaftAutopilotState(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
 	s.observations++
+	if s.afterRead != nil {
+		s.afterRead()
+	}
 	return s.state, nil
 }
 

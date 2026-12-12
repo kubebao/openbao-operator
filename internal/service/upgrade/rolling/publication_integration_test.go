@@ -27,7 +27,8 @@ import (
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
+func newRollingTestAPI(t *testing.T) client.WithWatch {
+	t.Helper()
 	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../../../config/crd/bases"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	require.NoError(t, err)
@@ -36,7 +37,12 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	live, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
+	return live
+}
 
+func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
+	live := newRollingTestAPI(t)
+	scheme := live.Scheme()
 	ctx, logger := t.Context(), logr.Discard()
 	_, _, _, observer := rollingRaftFixture(t, 2)
 	workload := workloadsvc.NewManager(live, scheme, "").WithRaftMembershipReader(observer)
@@ -157,7 +163,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	for step, contact := range []string{"1ms", "1ms", refreshedRaftContact} {
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.ErrorIs(t, publishAcceptedVoters(t, workload, cluster), portworkload.ErrVoterTemplateRolloutPending)
-		_, err = workload.ReconcileVoterRollout(ctx, logger, cluster)
+		_, err := workload.ReconcileVoterRollout(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

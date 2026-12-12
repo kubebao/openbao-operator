@@ -1,6 +1,8 @@
 package rolling
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -8,19 +10,41 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
 	t.Helper()
 	m, cluster, sts, observer := rollingRaftFixture(t, 2)
-	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-request"}}
+	require.NoError(t, m.client.Update(t.Context(), cluster))
+	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
+	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
+	seedUpgradeStatus(t, m.client, cluster)
+	const content = "fixture"
+	config := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resourceidentity.ConfigMapName(cluster), Namespace: cluster.Namespace,
+			OwnerReferences: sts.OwnerReferences,
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		},
+		Data: map[string]string{"config.hcl": content},
+	}
+	require.NoError(t, m.client.Create(t.Context(), config))
+	sts.Spec.Template.Annotations = map[string]string{"openbao.org/config-hash": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}
+	sts.Spec.Template.Spec.Volumes = []corev1.Volume{{
+		Name: constants.VolumeConfig,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: config.Name},
+		}},
+	}}
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	require.NoError(t, m.client.Update(t.Context(), sts))
 	pod := &corev1.Pod{}
