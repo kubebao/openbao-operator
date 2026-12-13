@@ -17,6 +17,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 func newRevisionInferenceStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, rev, image string, replicas int32) *appsv1.StatefulSet {
@@ -194,6 +195,6 @@ func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
 	set.Spec.Ordinals = &appsv1.StatefulSetOrdinals{Start: 5}
 	for _, ordinal := range []int32{4, 5, 6, 7} {
 		pod := newRevisionInferencePod(set, ordinal, true)
-		require.Equal(t, ordinal == 5 || ordinal == 6, isRevisionPod(pod, set), pod.Name)
+		require.Equal(t, ordinal == 5 || ordinal == 6, resourceownership.IsStatefulSetPod(pod, set), pod.Name)
 	}
 }

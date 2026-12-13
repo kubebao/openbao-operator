@@ -7,6 +7,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // A replacement after a frozen promotion requires currentRevision on every
@@ -37,7 +38,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	if action.target == "" {
 		return voterRevisionRule{firstUpdated: 0}, nil
 	}
-	ordinal, ok := statefulSetPodOrdinal(sts.Name, action.target)
+	ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, action.target)
 	if !ok || ordinal >= int64(*sts.Spec.Replicas) {
 		return voterRevisionRule{}, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
 	}

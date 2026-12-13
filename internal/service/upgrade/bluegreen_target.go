@@ -1,6 +1,9 @@
 package upgrade
 
-import openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+import (
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
+)
 
 // BlueGreenCompletionVersion identifies the promoted version that Status must
 // publish before AdminOps can start another upgrade or change strategy.
@@ -16,11 +19,19 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return bg.GreenVersion
 	}
 
+	current, requested := cluster.Status.CurrentVersion, cluster.Spec.Version
+	if current == "" || current == requested {
+		return ""
+	}
+	// Editing only the optional v prefix changes the revision hash. Let
+	// Status update the spelling before AdminOps can start another upgrade.
+	if semver.SameVersion(current, requested) {
+		return requested
+	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active
 	// revision can establish that the current request already became Blue.
-	if cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion != cluster.Spec.Version &&
-		bg.BlueRevision == OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas) {
-		return cluster.Spec.Version
+	if bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+		return requested
 	}
 	return ""
 }

@@ -233,13 +233,19 @@ From `Cleanup` onward, the operator refuses `spec.upgrade.requests.rollback` and
 after the current upgrade completes. The operator records Green's target image, version, and replica count and Blue's
 original replica count in `status.blueGreen`. Changes to `spec.replicas` do not change the active upgrade's cleanup
 checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
-replica counts from the existing StatefulSets; it stops if those inputs cannot be recovered.
+replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.
+
+If the recorded target version is missing, the operator uses `spec.version` only when the requested version, image,
+and replica count identify the promoted revision. Otherwise, it keeps the upgrade lock in `Cleanup` or
+`RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
 
 After promotion and read replica recovery, `status.blueGreen.phase` can return to `Idle` before
 `status.currentVersion` changes. The operator keeps the promoted version in `status.blueGreen.greenVersion`
 until `status.currentVersion` records it. A later edit to `spec.version` does not replace that target.
 If the observed Pod version conflicts with the promoted version, the operator waits. Check the version
-labels on the active Pods before requesting another upgrade or switching strategies.
+labels on the active Pods before requesting another upgrade or switching strategies. OpenBao replaces
+the `+` in build metadata with `-` in the Kubernetes label. For example, `2.7.3-build.5` matches a recorded
+target of `v2.7.3+build.5`. Adding or removing only the leading `v` does not start another promotion.
 
 When inferring the active BlueGreen revision, the operator counts matching, non-terminating Pods from StatefulSets
 with verified ownership by the current cluster. Pending Pods count toward the total. Only Pods that are both

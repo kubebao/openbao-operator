@@ -29,7 +29,7 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 	// Check the promoted target before generic Pod-label correction. A
 	// conflicting observation cannot authorize a different version.
 	if target := upgrade.BlueGreenCompletionVersion(cluster); target != "" {
-		if observedVersion != "" && !semver.SameVersion(observedVersion, target) {
+		if observedVersion != "" && !matchesBlueGreenVersionLabel(observedVersion, target) {
 			logger.V(1).Info("Waiting for Pods to report the promoted BlueGreen version",
 				"observedVersion", observedVersion, "targetVersion", target)
 			return
@@ -69,10 +69,9 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 	if observedVersion == "" || cluster.Status.CurrentVersion == observedVersion {
 		return
 	}
-	// Probe labels can omit the leading v. Preserve the acknowledged
-	// spelling across later Status passes, including image and replica edits.
+	// Preserve the acknowledged spelling across later Status passes.
 	if upgrade.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
-		semver.SameVersion(cluster.Status.CurrentVersion, observedVersion) {
+		matchesBlueGreenVersionLabel(observedVersion, cluster.Status.CurrentVersion) {
 		return
 	}
 
@@ -96,6 +95,12 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 	logger.Info("Corrected CurrentVersion from running pod labels",
 		"fromVersion", from,
 		"toVersion", observedVersion)
+}
+
+// OpenBao replaces the build separator with a hyphen in its Kubernetes
+// registration label. Only convert the recorded version for this comparison.
+func matchesBlueGreenVersionLabel(observed, target string) bool {
+	return semver.SameVersion(observed, target) || semver.SameVersion(observed, strings.Replace(target, "+", "-", 1))
 }
 
 // ShouldWarnSelfInitDisabled reports whether status reconciliation should emit

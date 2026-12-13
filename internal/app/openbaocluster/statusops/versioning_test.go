@@ -270,3 +270,29 @@ func TestReconcileCurrentVersion_PublishesOnlyPromotedTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestBlueGreenVersionRegistration(t *testing.T) {
+	const target = "v2.7.3+build.5"
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Spec.Version = "2.7.4"
+	cluster.Status.Initialized = true
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	cluster.Status.CurrentVersion = "2.7.2"
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", GreenVersion: target,
+	}
+	publish := func(label string) string {
+		ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, label)
+		return cluster.Status.CurrentVersion
+	}
+	assert.Equal(t, "2.7.2", publish("2.7.3-build.6"))
+	assert.Equal(t, "2.7.2", publish("2.7.3"))
+	assert.Equal(t, target, publish("2.7.3-build.5"))
+	cluster.Status.BlueGreen.GreenVersion = ""
+	assert.Equal(t, target, publish("2.7.3-build.5"))
+
+	// A later edit to only the prefix can use the requested spelling.
+	cluster.Status.CurrentVersion = "v2.7.3"
+	cluster.Spec.Version = "2.7.3"
+	assert.Equal(t, "2.7.3", publish("2.7.3"))
+}

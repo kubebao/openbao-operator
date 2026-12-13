@@ -137,7 +137,7 @@ func (m *Manager) onDeleteVotersUseTemplate(ctx context.Context, sts *appsv1.Sta
 			return false, client.IgnoreNotFound(err)
 		}
 		volume, found := findVolume(pod.Spec.Volumes, configVolumeName)
-		if !isRevisionPod(pod, sts) || pod.UID == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) ||
+		if !resourceownership.IsStatefulSetPod(pod, sts) || pod.UID == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) ||
 			pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision ||
 			pod.Annotations[configHashAnnotation] != sts.Spec.Template.Annotations[configHashAnnotation] ||
 			!found || !apiequality.Semantic.DeepEqual(volume.ConfigMap, expected.ConfigMap) {

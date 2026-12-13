@@ -4,13 +4,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -66,7 +64,7 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 			continue
 		}
 		entry := bySet[owner.Name]
-		if entry == nil || !isRevisionPod(pod, entry.set) {
+		if entry == nil || !resourceownership.IsStatefulSetPod(pod, entry.set) {
 			continue
 		}
 		entry.total++
@@ -137,35 +135,6 @@ func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *apps
 		}
 	}
 	return "", ""
-}
-
-func isRevisionPod(pod *corev1.Pod, set *appsv1.StatefulSet) bool {
-	if !resourceownership.HasExactControllerOwnerReference(pod, set, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
-		return false
-	}
-	ordinal, ok := statefulSetPodOrdinal(set.Name, pod.Name)
-	if !ok {
-		return false
-	}
-	start := int64(0)
-	if set.Spec.Ordinals != nil {
-		start = int64(set.Spec.Ordinals.Start)
-	}
-	return ordinal >= start && ordinal-start < int64(ptr.Deref(set.Spec.Replicas, 1))
-}
-
-// statefulSetPodOrdinal accepts only the canonical decimal suffix. The caller
-// checks the ordinal against the range it manages.
-func statefulSetPodOrdinal(setName, podName string) (int64, bool) {
-	suffix, ok := strings.CutPrefix(podName, setName+"-")
-	if !ok {
-		return 0, false
-	}
-	ordinal, err := strconv.ParseUint(suffix, 10, 32)
-	if err != nil || strconv.FormatUint(ordinal, 10) != suffix {
-		return 0, false
-	}
-	return int64(ordinal), true
 }
 
 func isPodReady(pod *corev1.Pod) bool {

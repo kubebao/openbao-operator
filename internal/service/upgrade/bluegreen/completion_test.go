@@ -7,17 +7,22 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
-	for _, name := range []string{"legacy", "new version", "change strategy", "recovered label"} {
+	for _, name := range []string{"legacy", "new version", "change strategy", "recovered label", "prefix removed"} {
 		t.Run(name, func(t *testing.T) {
 			cluster := newBlueGreenCluster()
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
@@ -27,6 +32,9 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 			bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 			target := cluster.Spec.Version
 			switch name {
+			case "prefix removed":
+				cluster.Status.CurrentVersion = "v" + target
+				bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Status.CurrentVersion, cluster.Spec.Image, cluster.Spec.Replicas)
 			case "recovered label":
 				// Recovery can read a Pod version without the requested v prefix.
 				bg.GreenVersion = target
@@ -43,7 +51,7 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 				cluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			}
 			scheme := newBlueGreenTestScheme(t)
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster).Build()
 			_, err := upgrade.NewStrategyTransitionManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, openbaov1alpha1.UpdateStrategyBlueGreen, cluster.Status.AcceptedUpgradeStrategy)
@@ -81,4 +89,90 @@ func TestBlueGreenReleaseFailurePreservesCompletionInputs(t *testing.T) {
 	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
 	require.ErrorIs(t, err, interrupted)
 	require.Equal(t, before, cluster.Status.BlueGreen)
+}
+
+func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
+	cluster := newPhaseMachineCluster()
+	manager := &Manager{}
+	bg := cluster.Status.BlueGreen
+	bg.Phase = openbaov1alpha1.PhaseCleanup
+	bg.GreenRevision = manager.calculateRevision(cluster)
+	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
+	require.Equal(t, cluster.Spec.Version, bg.GreenVersion)
+}
+
+func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
+	for _, name := range []string{
+		"missing label", "invalid label", "previous controller", "terminating voter",
+		"different cluster", "out of range", "conflicting versions", "read replica",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newPhaseMachineCluster()
+			bg := cluster.Status.BlueGreen
+			bg.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
+			bg.BlueRevision, bg.GreenRevision = bg.GreenRevision, ""
+			cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+				Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder,
+			}
+			sts := executionTestStatefulSet(cluster, bg.BlueRevision, 3, cluster.Spec.Image)
+			sts.UID = "promoted-uid"
+			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+			require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
+			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
+			pod := newRevisionPod(cluster, bg.BlueRevision, sts.Name+"-0")
+			pod.UID = "voter-uid"
+			pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+			pod.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
+			pod.Labels[portopenbao.LabelVersion] = cluster.Spec.Version
+			cluster.Spec.Version, cluster.Spec.Image = "2.6.0", "openbao:2.6.0"
+			before, voter := sts.DeepCopy(), pod.DeepCopy()
+			objects := []client.Object{before, voter}
+			switch name {
+			case "missing label":
+				delete(voter.Labels, portopenbao.LabelVersion)
+			case "invalid label":
+				voter.Labels[portopenbao.LabelVersion] = "unknown"
+			case "read replica":
+				voter.Labels = resourceidentity.ReadReplicaPodSelectorLabels(cluster)
+				voter.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
+			case "previous controller":
+				voter.OwnerReferences[0].UID = "retired-uid"
+			case "terminating voter":
+				now := metav1.Now()
+				voter.DeletionTimestamp, voter.Finalizers = &now, []string{"example.com/wait"}
+			case "different cluster":
+				before.OwnerReferences[0].UID = "previous-cluster"
+			case "out of range":
+				voter.Name = sts.Name + "-3"
+			case "conflicting versions":
+				other := voter.DeepCopy()
+				other.Name, other.UID = sts.Name+"-1", "other-uid"
+				other.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
+				objects = append(objects, other)
+			}
+			reconcile := func(objects ...client.Object) {
+				t.Helper()
+				c := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).
+					WithStatusSubresource(cluster).WithObjects(cluster).WithObjects(objects...).Build()
+				manager := &Manager{client: c, reader: c}
+				require.NoError(t, manager.ensureExecutionState(t.Context(), cluster))
+				_, err := manager.handlePhaseRestoringReadReplicas(t.Context(), logr.Discard(), cluster)
+				require.NoError(t, err)
+			}
+			reconcile(objects...)
+			require.Equal(t, openbaov1alpha1.PhaseRestoringReadReplicas, bg.Phase)
+			require.NotNil(t, cluster.Status.OperationLock)
+			require.Empty(t, bg.GreenVersion)
+			require.NotEmpty(t, bg.GreenImage)
+			require.EqualValues(t, 3, bg.GreenReplicas)
+
+			// A restarted manager must retry even after it recovered the image and counts.
+			reconcile(sts, pod)
+			require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
+			require.Nil(t, cluster.Status.OperationLock)
+			require.Equal(t, "2.5.0", bg.GreenVersion)
+		})
+	}
 }

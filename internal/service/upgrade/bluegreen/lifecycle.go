@@ -140,7 +140,14 @@ func (m *Manager) finalizeCompletedBlueGreenUpgrade(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	promoteGreenToBlue bool,
 ) (phaseOutcome, error) {
-	completedVersion := cluster.Status.BlueGreen.GreenVersion
+	completedVersion, err := m.promotedVersion(ctx, cluster)
+	if err != nil {
+		return phaseOutcome{}, fmt.Errorf("recover promoted OpenBao version: %w", err)
+	}
+	if completedVersion == "" {
+		logger.Info("Waiting for the promoted voters to report their OpenBao version")
+		return requeueAfterOutcome(constants.RequeueShort), nil
+	}
 	if err := m.finalizeUpgradeTerminalState(ctx, logger, cluster, promoteGreenToBlue); err != nil {
 		logger.Error(err, "Failed to finalize blue/green terminal state")
 		return phaseOutcome{}, err
