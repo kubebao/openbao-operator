@@ -7191,8 +7191,9 @@ spec:
                       (if upgrade in progress).
                     type: string
                   greenVersion:
-                    description: GreenVersion is the version selected for the in-flight
-                      target.
+                    description: |-
+                      GreenVersion is the version selected for Green. After promotion it
+                      remains set in Idle until status.currentVersion records that version.
                     type: string
                   jobFailureCount:
                     description: |-

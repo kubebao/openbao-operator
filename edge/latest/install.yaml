@@ -7191,8 +7191,9 @@ spec:
                       (if upgrade in progress).
                     type: string
                   greenVersion:
-                    description: GreenVersion is the version selected for the in-flight
-                      target.
+                    description: |-
+                      GreenVersion is the version selected for Green. After promotion it
+                      remains set in Idle until status.currentVersion records that version.
                     type: string
                   jobFailureCount:
                     description: |-
@@ -10550,10 +10551,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-a43bb9caa00e
+          value: edge-2948c5e4ec89
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:bbc0c16f1d9840c6618658bc8209003c2c38015d8108e3ca5b08c94cca69583d
+        image: ghcr.io/kubebao/openbao-operator@sha256:9e0445425c92b801a7bb4da0e7c65db65505c3259f903e8d56cf8fb96d1c1f9d
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10676,8 +10677,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-a43bb9caa00e
-        image: ghcr.io/kubebao/openbao-operator@sha256:bbc0c16f1d9840c6618658bc8209003c2c38015d8108e3ca5b08c94cca69583d
+          value: edge-2948c5e4ec89
+        image: ghcr.io/kubebao/openbao-operator@sha256:9e0445425c92b801a7bb4da0e7c65db65505c3259f903e8d56cf8fb96d1c1f9d
         livenessProbe:
           httpGet:
             path: /healthz
