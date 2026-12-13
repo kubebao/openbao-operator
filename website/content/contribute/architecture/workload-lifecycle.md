@@ -18,6 +18,10 @@ verifiedBy:
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
   - internal/service/workload/compute.go
+  - internal/service/workload/voter_config.go
+  - cmd/bao-config-init/render.go
+  - config/policy/openbao-lock-controller-statefulset-mutations.yaml
+  - test/integration/voter_startup_config_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
@@ -65,10 +69,31 @@ workload is applied.
 | Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
-The workload service checks whether it can update the voter Pod template before it writes the main ConfigMap.
-If an upgrade defers a template change, the workload service leaves an existing ConfigMap unchanged, even if a
-previous operator version wrote different configuration. If the ConfigMap is missing, the service recreates it
-only when the rendered HCL matches the hash in the published Pod template.
+The workload service decides whether to publish a voter template and checks the required TLS Secret and
+shared volume claims before staging the new HCL in the main ConfigMap. It then applies the StatefulSet.
+A full partition can still recreate a voter from
+`currentRevision`, so the previous template must continue to select its own input after either write.
+
+The first configuration uses `config.hcl`. When the HCL changes, the new voter template projects
+`config-<sha256>.hcl` from the same ConfigMap to `config.hcl`. The digest covers the source before Pod-specific
+substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap name, file path and permissions
+fixed. The init container checks the digest when the template supplies it. Older init images read the same path.
+
+The workload service retains earlier sources until Kubernetes observes the StatefulSet generation and all
+requested replicas are updated and Ready. A rolling update also requires matching revisions and all replicas
+at `currentRevision`. For BlueGreen voters, `OnDelete` can leave `currentRevision` unchanged after every Pod
+has been replaced. The service checks that each live Pod belongs to the StatefulSet, runs `updateRevision`
+and mounts the accepted configuration. It rechecks the StatefulSet generation and revision before cleanup.
+
+If the API rejects a repair while both revisions are live, the service removes only the key it just added.
+It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
+leaves the key in place. During a hold, the service restores a missing key only if the render matches the
+published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
+
+When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
+existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
+size limit. If a StatefulSet status update causes a conflict, infrastructure checks the workload identity,
+metadata and spec again before retrying only the replica write.
 
 The services share three contracts:
 

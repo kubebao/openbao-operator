@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -15,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func (s guardedStatefulSet) shrinking() bool {
@@ -43,6 +46,80 @@ func planReadPool(voters, reads guardedStatefulSet, refreshOnly bool) readPoolAc
 	default:
 		return reconcileReads
 	}
+}
+
+// Check both templates before either pool can remove a peer. If staging
+// two voter sources could block publication, return the pool that needs a
+// separate write. The Raft safety check sets its one-step replica count.
+func (r *infraReconciler) planReplicaOnlyDecrement(
+	cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
+) (*guardedStatefulSet, error) {
+	if err := r.guardAuditFileStorageScaleDown(cluster, *voters, *reads); err != nil {
+		return nil, err
+	}
+	if !cluster.Status.Initialized || voters.sts == nil || voters.spec.SkipReconciliation {
+		return nil, nil
+	}
+	target := voters
+	if !voters.shrinking() {
+		if action != reconcileReads || !reads.shrinking() {
+			return nil, nil
+		}
+		target = reads
+	}
+	if !statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
+		return nil, nil
+	}
+	content, err := configuration.Render(cluster, configuration.RenderOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if !workloadsvc.VoterConfigChanged(voters.sts, content) {
+		return nil, nil
+	}
+	if err := validateScaleDownWorkloadIdentity(cluster, target.sts); err != nil {
+		return nil, err
+	}
+	return target, nil
+}
+
+// Commit the prepared count on the accepted template. The next pass can
+// stage the new configuration without stranding a removed peer.
+func (r *infraReconciler) applyReplicaOnlyDecrement(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
+) (recon.Result, error) {
+	// A status update during peer removal must not strand the prepared
+	// decrement. Retry only the replica write, never the Raft operation.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live, err := r.observeStatefulSet(ctx, cluster.Namespace, target.spec)
+		if err != nil {
+			return err
+		}
+		if !samePreparedWorkload(target.sts, live.sts) {
+			return fmt.Errorf("StatefulSet %s changed during peer removal", target.sts.Name)
+		}
+		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
+	})
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
+		}
+	}
+	return recon.Result{RequeueAfter: infraRequeueShort}, nil
+}
+
+// A status write changes resourceVersion and can change managedFields.
+// Keep the original UID, generation, owner, annotations and entire spec pinned.
+func samePreparedWorkload(prepared, live *appsv1.StatefulSet) bool {
+	if live == nil {
+		return false
+	}
+	meta := prepared.ObjectMeta
+	meta.ResourceVersion, meta.ManagedFields = live.ResourceVersion, live.ManagedFields
+	return equality.Semantic.DeepEqual(meta, live.ObjectMeta) && equality.Semantic.DeepEqual(prepared.Spec, live.Spec)
 }
 
 // Finish a published rollout or an interrupted decrement before preparing a

@@ -7,9 +7,10 @@ const (
 	EnvPodIP    = "POD_IP"
 
 	// OpenBao configuration and service registration
-	EnvBaoAPIAddr      = "BAO_API_ADDR"
-	EnvBaoK8sPodName   = "BAO_K8S_POD_NAME"
-	EnvBaoK8sNamespace = "BAO_K8S_NAMESPACE"
+	EnvConfigSourceHash = "BAO_CONFIG_SOURCE_HASH"
+	EnvBaoAPIAddr       = "BAO_API_ADDR"
+	EnvBaoK8sPodName    = "BAO_K8S_POD_NAME"
+	EnvBaoK8sNamespace  = "BAO_K8S_NAMESPACE"
 
 	// Backup executor (cluster context)
 	EnvClusterNamespace = "CLUSTER_NAMESPACE"

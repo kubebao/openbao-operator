@@ -9,6 +9,8 @@ verifiedBy:
   - website/content/docs/get-started/install.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
+  - internal/service/workload/voter_config.go
+  - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - .github/workflows/release.yml
 ---
 
@@ -35,6 +37,14 @@ Take and verify a current backup for every managed production cluster. An operat
 
 Before upgrading to a release with stricter bootstrap request validation, follow the
 [self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade).
+
+Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
+with the controller. An older StatefulSet mutation policy can reject the first configuration change.
+The controller preserves the installed volume until the HCL changes. The next configuration rollout selects
+a digest-specific key in the same ConfigMap. Existing init images can still read the file at the original path.
+Tools that read `data["config.hcl"]` directly must
+[use the key selected by the Pod](../troubleshoot/#recover-a-voter-configuration-source).
+After the rollout, an older controller that writes only `config.hcl` can remove the keys that voters need.
 
 ## Upgrade a Helm installation
 

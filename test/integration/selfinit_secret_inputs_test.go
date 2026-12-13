@@ -91,7 +91,8 @@ func TestSelfInitSecretInputAdmission(t *testing.T) {
 	}
 }
 
-func TestSelfInitSecretInputsRemovedAfterInitialization(t *testing.T) {
+func installStatefulSetMutationPolicy(t *testing.T) {
+	t.Helper()
 	for name, object := range map[string]client.Object{
 		"openbao-lock-controller-statefulset-mutations.yaml":         &admissionv1.ValidatingAdmissionPolicy{},
 		"openbao-lock-controller-statefulset-mutations-binding.yaml": &admissionv1.ValidatingAdmissionPolicyBinding{},
@@ -102,6 +103,10 @@ func TestSelfInitSecretInputsRemovedAfterInitialization(t *testing.T) {
 		require.NoError(t, k8sClient.Create(ctx, object))
 		t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), object) })
 	}
+}
+
+func TestSelfInitSecretInputsRemovedAfterInitialization(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
 	namespace := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
 	cluster := secretInputCluster(namespace, "bootstrap-lifecycle")

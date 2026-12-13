@@ -22,13 +22,17 @@ import (
 )
 
 type voterScaleDownRecorder struct {
-	steps [][2]int32
+	steps        [][2]int32
+	afterRemoval func()
 }
 
 func (r *voterScaleDownRecorder) PrepareScaleDown(
 	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32,
 ) error {
 	r.steps = append(r.steps, [2]int32{from, to})
+	if r.afterRemoval != nil {
+		r.afterRemoval()
+	}
 	return nil
 }
 
