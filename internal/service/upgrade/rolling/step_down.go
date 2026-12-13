@@ -135,10 +135,24 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 }
 
 func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
+	progress := cluster.Status.Upgrade
+	checkAttempt := func(live *api.OpenBaoCluster) error {
+		if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused {
+			return rollingAttemptChanged()
+		}
+		if legacyCleanupRetry(live) != legacyCleanupRetry(cluster) ||
+			upgrade.StableVoterRevision(live) != upgrade.StableVoterRevision(cluster) ||
+			!equality.Semantic.DeepEqual(live.Status.Upgrade, progress) ||
+			(progress.CompletedAt != nil && live.Status.CurrentVersion != progress.TargetVersion) {
+			return rollingAttemptChanged()
+		}
+		return nil
+	}
 	// Completion runs before normal lock acquisition. A restore may have
 	// taken over the lock since the controller recorded the checkpoint.
-	if cluster.Status.Upgrade.CompletedAt != nil && !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
-		lock, err := core.AcquireUpgradeLockWithReader(ctx, m.jobReader(), m.client, logger, cluster, "retire completed upgrade step-down")
+	if progress.CompletedAt != nil && !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		lock, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.jobReader(), m.client, logger, cluster,
+			"retire completed upgrade step-down", checkAttempt)
 		if err != nil {
 			return fmt.Errorf("acquire lock for rolling upgrade cleanup: %w", err)
 		}
@@ -152,11 +166,10 @@ func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, clu
 		if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
 			return fmt.Errorf("confirm rolling upgrade before retiring %s: %w", jobKey, err)
 		}
-		if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused ||
-			!core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) ||
-			legacyCleanupRetry(live) != legacyCleanupRetry(cluster) ||
-			upgrade.StableVoterRevision(live) != upgrade.StableVoterRevision(cluster) ||
-			!equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+		if err := checkAttempt(live); err != nil {
+			return err
+		}
+		if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) {
 			return rollingAttemptChanged()
 		}
 		if err := m.client.Delete(ctx, job, client.Preconditions{UID: &job.UID, ResourceVersion: &job.ResourceVersion},

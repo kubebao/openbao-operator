@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
@@ -101,7 +103,7 @@ func TestFailedRollingUpgradeHoldsRestoreUntilStepDownRetires(t *testing.T) {
 			controller := newControllerClient(t)
 			key := client.ObjectKeyFromObject(cluster)
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
-			require.NoError(t, core.AcquireUpgradeOperationLockWithReader(ctx, k8sClient, controller, cluster, "upgrade"))
+			requireRollingUpgradeLock(t, controller, cluster)
 			job, pod := createActiveStepDown(t, controller, cluster)
 			updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 				s.Upgrade.CurrentPartition, s.Upgrade.CompletedPods = tc.partition, tc.completed
@@ -180,7 +182,7 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 		}
 		return nil
 	}, adminops.RespectOwnership))
-	require.NoError(t, core.AcquireUpgradeOperationLockWithReader(ctx, k8sClient, controller, cluster, "upgrade"))
+	requireRollingUpgradeLock(t, controller, cluster)
 	job, pod := createActiveStepDown(t, controller, cluster)
 	// Exercise lock takeover and release without running a restore executor.
 	lock := opslifecycle.OperationLock{Operation: api.ClusterOperationRestore, Holder: "restore"}
@@ -207,6 +209,34 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 	require.Nil(t, job.DeletionTimestamp)
 
 	require.NoError(t, opslifecycle.ReleaseWithReader(ctx, k8sClient, controller, cluster, lock))
+	// Pause after the lock read. The optimistic patch must conflict, and
+	// its retry must leave the paused cluster unlocked.
+	paused := false
+	racing := interceptor.NewClient(controller, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption,
+		) error {
+			if !paused {
+				live := cluster.DeepCopy()
+				live.Spec.Paused = true
+				require.NoError(t, k8sClient.Update(ctx, live))
+				paused = true
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	manager := rolling.NewManager(racing, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").WithReader(k8sClient)
+	_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.True(t, cluster.Spec.Paused)
+	require.Nil(t, cluster.Status.OperationLock)
+	require.Equal(t, checkpoint, cluster.Status.Upgrade)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job))
+	require.Nil(t, job.DeletionTimestamp)
+
+	cluster.Spec.Paused = false
+	require.NoError(t, k8sClient.Update(ctx, cluster))
 	require.ErrorIs(t, reconcile(), operatorerrors.ErrTransientKubernetesAPI)
 	require.True(t, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
 	require.Equal(t, checkpoint, cluster.Status.Upgrade)
@@ -216,6 +246,13 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 	require.Nil(t, cluster.Status.Upgrade)
 	require.NoError(t, reconcile())
 	require.Nil(t, cluster.Status.OperationLock)
+}
+
+func requireRollingUpgradeLock(t *testing.T, controller client.Client, cluster *api.OpenBaoCluster) {
+	t.Helper()
+	lock, err := core.AcquireUpgradeLockWithReader(ctx, k8sClient, controller, logr.Discard(), cluster, "upgrade")
+	require.NoError(t, err)
+	require.False(t, lock.Blocked)
 }
 
 func createActiveStepDown(

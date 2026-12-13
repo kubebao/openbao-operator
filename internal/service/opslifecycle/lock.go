@@ -22,6 +22,9 @@ type OperationLock struct {
 type AcquireOptions struct {
 	Message string
 	Force   bool
+	// Check validates the operation's checkpoint on the fresh cluster before
+	// each acquisition or renewal, including retries after a patch conflict.
+	Check func(*openbaov1alpha1.OpenBaoCluster) error
 	// ForceIf permits replacement of the current foreign lock when it returns
 	// true. The function runs after each fresh read, including conflict retries.
 	ForceIf func(*openbaov1alpha1.OperationLockStatus) bool
@@ -97,6 +100,11 @@ func AcquireWithReaderResult(
 	err := mutateOperationLockStatus(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != cluster.UID {
 			return fmt.Errorf("cluster UID changed before operation lock acquisition")
+		}
+		if opts.Check != nil {
+			if err := opts.Check(obj); err != nil {
+				return err
+			}
 		}
 		if backup := obj.Status.Backup; backup != nil && backup.Retention != nil && backup.Retention.Active != nil {
 			return &HeldError{Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup-retention",

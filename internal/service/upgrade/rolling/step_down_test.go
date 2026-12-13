@@ -133,6 +133,8 @@ func TestFailedUpgradeRetiresOnlyUnfinishedStepDowns(t *testing.T) {
 	}
 }
 
+const supersedingExecutionID = "newer"
+
 func TestRollingLateReleasePreservesNewAttempt(t *testing.T) {
 	cluster := retryExecutionCluster()
 	cluster.Spec.Upgrade.Requests = nil
@@ -148,7 +150,7 @@ func TestRollingLateReleasePreservesNewAttempt(t *testing.T) {
 				changed = true
 				fresh := &api.OpenBaoCluster{}
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), fresh))
-				fresh.Status.Upgrade.ExecutionID = "newer"
+				fresh.Status.Upgrade.ExecutionID = supersedingExecutionID
 				fresh.Status.Upgrade.Failure = nil
 				require.NoError(t, c.Status().Update(ctx, fresh))
 			}
@@ -160,7 +162,7 @@ func TestRollingLateReleasePreservesNewAttempt(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-	require.Equal(t, "newer", cluster.Status.Upgrade.ExecutionID)
+	require.Equal(t, supersedingExecutionID, cluster.Status.Upgrade.ExecutionID)
 	require.True(t, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
 }
 
@@ -176,7 +178,7 @@ func TestStepDownRetirementPreservesUnrelatedWork(t *testing.T) {
 		{"other holder", upgradeWaitForRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) {
 			c.Status.OperationLock.Operation = api.ClusterOperationRestore
 		}},
-		{"new attempt", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) { c.Status.Upgrade.ExecutionID = "newer" }},
+		{"new attempt", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) { c.Status.Upgrade.ExecutionID = supersedingExecutionID }},
 		{"handled retry", upgradeRetarget, func(c *api.OpenBaoCluster, j *batchv1.Job) {
 			upgrade.MarkRetryRequestHandled(&c.Status, upgrade.RetryRequestValue(c))
 			j.CreationTimestamp = metav1.Time{}
@@ -233,4 +235,36 @@ func TestRollingCompletionRetiresEarlierStepDownBeforeClearingProgress(t *testin
 	require.NoError(t, err)
 	require.Nil(t, cluster.Status.Upgrade)
 	require.False(t, upgrade.RetryRequestPending(cluster))
+}
+
+func TestRollingCompletionRejectsStaleLockAcquisition(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*api.OpenBaoCluster)
+	}{
+		{"paused", func(c *api.OpenBaoCluster) { c.Spec.Paused = true }},
+		{"new attempt", func(c *api.OpenBaoCluster) { c.Status.Upgrade.ExecutionID = supersedingExecutionID }},
+		{"retired checkpoint", func(c *api.OpenBaoCluster) { c.Status.Upgrade = nil }},
+		{"changed version", func(c *api.OpenBaoCluster) { c.Status.CurrentVersion = c.Status.Upgrade.FromVersion }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := retryExecutionCluster()
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			progress := cluster.Status.Upgrade
+			progress.CompletedAt, progress.Failure = ptr.To(metav1.Now()), nil
+			progress.CurrentPartition, progress.CompletedPods = 0, []int32{2, 1, 0}
+			job := runningStepDown(cluster, "execution-2")
+			live := cluster.DeepCopy()
+			tc.change(live)
+			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+				WithObjects(live, job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+			m := &Manager{client: c, reader: c}
+			err := m.retireStepDownJobs(t.Context(), logr.Discard(), cluster, upgradeIdle)
+			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), live))
+			require.Nil(t, live.Status.OperationLock)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(job), job))
+			require.Nil(t, job.DeletionTimestamp)
+		})
+	}
 }
