@@ -233,10 +233,6 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			return false, fmt.Errorf("failed to create backup Job %s/%s: %w", cluster.Namespace, jobName, backupCreateError(err))
 		}
 
-		if attempt.ManualTrigger != "" {
-			m.recordManualTriggerAccepted(logger, cluster, attempt.ManualTrigger)
-		}
-		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s", attempt.ScheduledTime.UTC().Format(time.RFC3339))
 		logger.Info("Backup Job created", "job", jobName, "backupKey", backupKey)
 		logging.LogAuditEvent(logger, logging.EventBackupJobCreated, map[string]string{
 			"cluster_namespace": cluster.Namespace,

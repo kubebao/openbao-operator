@@ -49,8 +49,14 @@ func TestRecordBackupAttemptPersistsStatus(t *testing.T) {
 		Build()
 
 	manager := newBackupManager(k8sClient)
-	if err := manager.recordBackupAttempt(context.Background(), cluster, now, scheduled, nextScheduled, "manual-1"); err != nil {
+	advanced, err := manager.recordBackupAttempt(context.Background(), cluster, backupAttemptReceipt{
+		Time: now, ScheduledTime: scheduled, NextScheduled: nextScheduled, ManualTrigger: "manual-1",
+	})
+	if err != nil {
 		t.Fatalf("recordBackupAttempt() error = %v", err)
+	}
+	if !advanced {
+		t.Fatal("first receipt did not advance the attempt")
 	}
 	if cluster.Status.Backup == nil {
 		t.Fatal("cluster.Status.Backup = nil, want initialized")

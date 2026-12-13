@@ -125,13 +125,11 @@ func TestManualBackupSubmissionEvents(t *testing.T) {
 				require.Empty(t, recorder.Events)
 				return
 			}
+			expectEventContains(t, recorder, "Normal", ReasonBackupIdentityConfiguration)
+			expectEventContains(t, recorder, "Normal", ReasonBackupJobCreated)
 			expectEventContains(t, recorder, "Normal", ReasonBackupManualTriggerAccepted)
 			expectEventContains(t, recorder, "Normal", ReasonBackupStarted)
-			for len(recorder.Events) > 0 {
-				event := <-recorder.Events
-				require.NotContains(t, event, ReasonBackupManualTriggerAccepted)
-				require.NotContains(t, event, ReasonBackupStarted)
-			}
+			require.Empty(t, recorder.Events)
 		})
 	}
 }

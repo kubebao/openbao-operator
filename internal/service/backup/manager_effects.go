@@ -203,14 +203,14 @@ func (m *Manager) applyCreateBackup(
 
 	metrics.SetInProgress(true)
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: cluster.Namespace}}
-	receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
 	}
 	if receipt == nil && !manualTrigger {
 		// A legacy Job proves this scheduled occurrence already exists, but
 		// cannot prove which manual request its creator observed.
-		if err := m.recordBackupAttempt(ctx, cluster, attempt.Time, attempt.ScheduledTime, attempt.NextScheduled, ""); err != nil {
+		if _, err := m.recordBackupAttempt(ctx, cluster, attempt); err != nil {
 			return recon.Result{}, err
 		}
 	}
@@ -241,7 +241,7 @@ func (m *Manager) applyObserveBackup(
 			}
 		}
 	}
-	receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -251,7 +251,7 @@ func (m *Manager) applyObserveBackup(
 		}
 	}
 	if receipt != nil && receipt.ManualTrigger != "" && receipt.ManualTrigger == observation.manualTriggerToken {
-		if err := m.skipManualTriggerForActiveJob(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
+		if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
 			return recon.Result{}, err
 		}
 	}
@@ -287,7 +287,7 @@ func (m *Manager) applyFinalizeBackup(
 		observation.ownsLock = true
 	}
 	if observation.ownsLock {
-		receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+		receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 		if err != nil {
 			return recon.Result{}, err
 		}

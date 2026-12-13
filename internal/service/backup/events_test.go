@@ -194,6 +194,6 @@ func TestEnsureBackupJob_EmitsIdentityConfigurationEvent(t *testing.T) {
 		t.Fatal("inProgress = false, want true")
 	}
 
-	expectAnyEventContains(t, recorder, 3, "Normal", ReasonBackupIdentityConfiguration)
+	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupIdentityConfiguration)
 	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupJobCreated)
 }

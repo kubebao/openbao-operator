@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -32,7 +33,9 @@ func newIntegrationBackupManager(t *testing.T) *backup.Manager {
 	return newIntegrationBackupManagerWithClient(t, newControllerClient(t))
 }
 
-func newIntegrationBackupManagerWithClient(t *testing.T, controllerClient client.Client) *backup.Manager {
+func newIntegrationBackupManagerWithClient(
+	t *testing.T, controllerClient client.Client, recorder ...events.EventRecorder,
+) *backup.Manager {
 	t.Helper()
 	return backup.NewManager(
 		controllerClient,
@@ -40,6 +43,7 @@ func newIntegrationBackupManagerWithClient(t *testing.T, controllerClient client
 		portopenbao.ClientConfig{},
 		security.NewImageVerifier(logr.Discard(), k8sClient, nil),
 		"",
+		recorder...,
 	).WithReader(k8sClient).WithAdminOpsStatusMutator(adminopsstatus.NewMutator(k8sClient, k8sClient))
 }
 
