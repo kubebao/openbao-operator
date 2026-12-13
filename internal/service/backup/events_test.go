@@ -170,6 +170,7 @@ func TestEnsureBackupJob_EmitsIdentityConfigurationEvent(t *testing.T) {
 
 	cluster := newTestClusterWithBackup("backup-identity", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+	reserveTestBackup(cluster, backupJobName(cluster, scheduled))
 
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := newTestClient(t, cluster)
@@ -193,6 +194,6 @@ func TestEnsureBackupJob_EmitsIdentityConfigurationEvent(t *testing.T) {
 		t.Fatal("inProgress = false, want true")
 	}
 
-	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupIdentityConfiguration)
+	expectAnyEventContains(t, recorder, 3, "Normal", ReasonBackupIdentityConfiguration)
 	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupJobCreated)
 }

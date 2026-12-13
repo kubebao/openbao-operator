@@ -210,6 +210,11 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			return false, fmt.Errorf("failed to prepare backup Job ownership %s/%s: %w", cluster.Namespace, jobName, err)
 		}
 
+		// Preparation can outlive the reservation or a change to the target.
+		// Recheck both on every attempt to mark the Job for submission.
+		if err := m.markBackupSubmission(ctx, cluster, jobName); err != nil {
+			return false, fmt.Errorf("mark backup Job submission: %w", err)
+		}
 		if err := m.client.Create(ctx, job); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				if _, readErr := opslifecycle.ReadManagedJob(
@@ -228,6 +233,10 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			return false, fmt.Errorf("failed to create backup Job %s/%s: %w", cluster.Namespace, jobName, backupCreateError(err))
 		}
 
+		if attempt.ManualTrigger != "" {
+			m.recordManualTriggerAccepted(logger, cluster, attempt.ManualTrigger)
+		}
+		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s", attempt.ScheduledTime.UTC().Format(time.RFC3339))
 		logger.Info("Backup Job created", "job", jobName, "backupKey", backupKey)
 		logging.LogAuditEvent(logger, logging.EventBackupJobCreated, map[string]string{
 			"cluster_namespace": cluster.Namespace,

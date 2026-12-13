@@ -687,18 +687,24 @@ func TestBuildBackupJob_UsesDefaultExecutorImage(t *testing.T) {
 	}
 }
 
+func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: backupOperationLockHolder, Message: backupJobLockMessage(name),
+	}
+}
+
 func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 	ctx := context.Background()
 	logger := logr.Discard()
-	k8sClient := newTestClient(t)
+	cluster := newTestClusterWithBackup("test-cluster", "default")
+	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+	jobName := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, jobName)
+	k8sClient := newTestClient(t, cluster)
 	manager := withTestAdminOpsStatusPersistence(
 		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
 		k8sClient,
 	)
-
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
 
 	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
 	if err != nil {
@@ -727,9 +733,11 @@ func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
 	jobName := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, jobName)
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(testScheme).
+		WithStatusSubresource(cluster).
 		WithObjects(cluster).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -768,9 +776,11 @@ func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
 		Namespace: cluster.Namespace,
 	}}
 	firstJobRead := true
+	reserveTestBackup(cluster, jobName)
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(testScheme).
+		WithStatusSubresource(cluster).
 		WithObjects(cluster, foreignJob).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
