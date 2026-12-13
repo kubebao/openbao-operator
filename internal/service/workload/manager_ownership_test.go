@@ -36,25 +36,6 @@ func TestDeleteStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
 	}
 }
 
-func TestScaleStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	err := mgr.ScaleStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}, 0)
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("ScaleStatefulSetIfExists() error = %v, want owner proof error", err)
-	}
-
-	stored := &appsv1.StatefulSet{}
-	if getErr := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); getErr != nil {
-		t.Fatalf("expected unowned StatefulSet to remain: %v", getErr)
-	}
-	if stored.Spec.Replicas == nil || *stored.Spec.Replicas != 3 {
-		t.Fatalf("stored StatefulSet replicas = %v, want 3", stored.Spec.Replicas)
-	}
-}
-
 func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
 	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
@@ -80,21 +61,10 @@ func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	}
 }
 
-func TestStatefulSetMutationAllowsOwnedStatefulSet(t *testing.T) {
+func TestDeleteStatefulSetIfExistsAllowsOwnedStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
+	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 0)
 	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	if err := mgr.ScaleStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}, 0); err != nil {
-		t.Fatalf("ScaleStatefulSetIfExists() error = %v", err)
-	}
-	stored := &appsv1.StatefulSet{}
-	if err := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); err != nil {
-		t.Fatalf("get scaled StatefulSet: %v", err)
-	}
-	if stored.Spec.Replicas == nil || *stored.Spec.Replicas != 0 {
-		t.Fatalf("stored StatefulSet replicas = %v, want 0", stored.Spec.Replicas)
-	}
 
 	if err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}); err != nil {
 		t.Fatalf("DeleteStatefulSetIfExists() error = %v", err)
@@ -161,12 +131,10 @@ func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
 			desired := live.DeepCopy()
 			desired.Spec.Replicas = int32Ptr(2)
 			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
-			spec := StatefulSetSpec{Name: live.Name}
-			require.ErrorIs(t, mgr.ScaleStatefulSetIfExists(t.Context(), logr.Discard(), cluster, spec, 2), changed)
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
 			require.EqualValues(t, 3, *stored.Spec.Replicas)
-			require.NoError(t, mgr.ScaleStatefulSetIfExists(t.Context(), logr.Discard(), cluster, spec, 4))
+			require.False(t, mgr.needsScaleDownCheck(live, 4))
 		})
 	}
 }

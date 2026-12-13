@@ -103,49 +103,9 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	return nil
 }
 
-func (m *Manager) ScaleDownStatefulSetIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
-	return m.ScaleStatefulSetIfExists(ctx, logger, cluster, spec, 0)
-}
-
 func (m *Manager) DeleteStatefulSetIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
 	name := statefulSetNameForSpec(cluster, spec)
 	return m.deleteOwnedObjectIfExists(ctx, logger, cluster, name, &appsv1.StatefulSet{}, "StatefulSet", "statefulset", spec.Pool)
-}
-
-func (m *Manager) ScaleStatefulSetIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, replicas int32) error {
-	name := statefulSetNameForSpec(cluster, spec)
-	if name == "" {
-		return nil
-	}
-
-	statefulSet := &appsv1.StatefulSet{}
-	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, statefulSet); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to get StatefulSet %s/%s for staged scale down: %w", cluster.Namespace, name, err)
-	}
-
-	if statefulSet.Spec.Replicas != nil && *statefulSet.Spec.Replicas == replicas {
-		return nil
-	}
-	if err := resourceownership.RequireOwnerProof("scale workload StatefulSet", statefulSet, cluster); err != nil {
-		return err
-	}
-
-	if m.needsScaleDownCheck(statefulSet, replicas) {
-		if err := m.checkScaleDown(ctx, cluster); err != nil {
-			return err
-		}
-	}
-	updated := statefulSet.DeepCopy()
-	updated.Spec.Replicas = int32Ptr(replicas)
-	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(statefulSet, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("failed to scale StatefulSet %s/%s to %d replicas: %w", cluster.Namespace, name, replicas, err)
-	}
-
-	logger.Info("Scaled StatefulSet", "statefulset", name, "pool", spec.Pool, "replicas", replicas)
-	return nil
 }
 
 func (m *Manager) DeleteConfigMapIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {

@@ -6,6 +6,7 @@ import (
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 func (r *infraReconciler) reconcileDisabledReadReplicas(
@@ -15,11 +16,13 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(
 	readSpec := reads.spec
 
 	if reads.sts != nil {
-		if readSpec.Replicas != 0 || !statefulSetSettledAtReplicas(reads.sts, 0) {
-			if err := workloadManager.ScaleStatefulSetIfExists(ctx, logger, cluster, readSpec, readSpec.Replicas); err != nil {
+		if reads.shrinking() {
+			if err := resourceownership.RequireOwnerProof("scale workload StatefulSet", reads.sts, cluster); err != nil {
 				return false, err
 			}
-
+			return true, r.patchPreparedDecrement(ctx, cluster, reads)
+		}
+		if readSpec.Replicas != 0 || !statefulSetSettledAtReplicas(reads.sts, 0) {
 			logger.Info(
 				"Read replicas are disabled; waiting for read StatefulSet to drain before cleanup",
 				"statefulset", readSpec.Name,

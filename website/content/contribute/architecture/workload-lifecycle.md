@@ -9,6 +9,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra.go
   - internal/adapter/raft/autopilot.go
   - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
@@ -19,6 +20,8 @@ verifiedBy:
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
+  - internal/service/restore/manager_validation.go
+  - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
   - internal/service/workload/voter_config.go
   - cmd/bao-config-init/render.go
@@ -203,12 +206,17 @@ counts selected for this reconciliation.
 
 Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
 The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
-or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. A replica-only
-patch repeats the check on each conflict retry.
+or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. Draining disabled
+readers and deferring a voter configuration change use the same replica-only patch. A status conflict retries
+only the patch. Each retry verifies the original StatefulSet identity and spec and rechecks the cluster.
 
 New and interrupted reductions require the same cluster UID, generation, pool selection, and operation identity.
 A restore lock blocks both paths before the restore hold appears. These reads and the subsequent writes are
 separate requests. A check cannot cancel an action that Raft has already accepted.
+
+Before holding an existing cluster, Restore checks its StatefulSets against the pool names and counts used
+by managed `Resume`. A count mismatch fails the prepared request and releases the lock. This lets the workload
+controller finish an interrupted decrement without waiting for administrator recovery.
 
 The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
 upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.

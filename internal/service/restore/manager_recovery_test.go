@@ -24,6 +24,41 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+func TestPreparedRestoreRechecksPoolsBeforeCommitment(t *testing.T) {
+	t.Run("temporary read error", func(t *testing.T) {
+		f := newRestoreRecoveryFixture(t)
+		unavailable := apierrors.NewTimeoutError("read pool", 1)
+		f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.StatefulSet); ok {
+					return unavailable
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		require.ErrorIs(t, f.step(t), unavailable)
+		f.requireLockHeld(t)
+		require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+		require.Zero(t, f.jobCreates)
+		f.client = f.base
+		require.NoError(t, f.step(t))
+		require.Equal(t, 1, f.jobCreates)
+	})
+	t.Run("missing reader after interrupted hold", func(t *testing.T) {
+		f := newRestoreRecoveryFixture(t)
+		m := NewManager(f.client, f.scheme, nil, nil, "")
+		require.NoError(t, m.holdTarget(t.Context(), f.restore(t), f.cluster(t)))
+		cluster := f.cluster(t)
+		cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+		require.NoError(t, f.base.Update(t.Context(), cluster))
+		require.NoError(t, f.step(t))
+		require.Equal(t, openbaov1alpha1.RestorePhaseFailed, f.restore(t).Status.Phase)
+		require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+		require.Nil(t, f.cluster(t).Status.OperationLock)
+		require.Zero(t, f.jobCreates)
+	})
+}
+
 func TestRestoreCreationRecoversWithFreshManager(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -252,6 +287,13 @@ func preparedRestoreRequest() *openbaov1alpha1.OpenBaoRestore {
 	return r
 }
 
+func restoreTestVoterPool(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.StatefulSet {
+	return managedVoterStatefulSetForCluster(&appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
+	}, cluster)
+}
+
 func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) *restoreRecoveryFixture {
 	t.Helper()
 	f := &restoreRecoveryFixture{scheme: runtime.NewScheme()}
@@ -271,10 +313,7 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 		Operation: openbaov1alpha1.ClusterOperationRestore,
 		Holder:    constants.ControllerNameOpenBaoRestore + "/" + r.Name,
 	}
-	sts := managedVoterStatefulSetForCluster(&appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 2},
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-	}, cluster)
+	sts := restoreTestVoterPool(cluster)
 	f.key, f.clusterKey = client.ObjectKeyFromObject(r), client.ObjectKeyFromObject(cluster)
 	f.base = fake.NewClientBuilder().WithScheme(f.scheme).WithObjects(r, cluster, sts).
 		WithStatusSubresource(r, cluster, &batchv1.Job{}, sts).WithReturnManagedFields().

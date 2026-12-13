@@ -100,9 +100,23 @@ func (r *infraReconciler) planScaleDown(
 func (r *infraReconciler) applyReplicaOnlyDecrement(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
 ) (recon.Result, error) {
+	if err := r.patchPreparedDecrement(ctx, cluster, target); err != nil {
+		return recon.Result{}, err
+	}
+	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
+		}
+	}
+	return recon.Result{RequeueAfter: infraRequeueShort}, nil
+}
+
+func (r *infraReconciler) patchPreparedDecrement(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
+) error {
 	// A status update during peer removal must not strand the prepared
 	// decrement. Retry only the replica write, never the Raft operation.
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		live, err := r.observeStatefulSet(ctx, cluster.Namespace, target.spec)
 		if err != nil {
 			return err
@@ -115,15 +129,6 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 		}
 		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
 	})
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
-		}
-	}
-	return recon.Result{RequeueAfter: infraRequeueShort}, nil
 }
 
 // A status write changes resourceVersion and can change managedFields.

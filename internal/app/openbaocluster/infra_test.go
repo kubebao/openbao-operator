@@ -498,6 +498,11 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	}
 
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
+	unowned := reads.sts.DeepCopy()
+	unowned.OwnerReferences = nil
+	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
+	assert.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
+
 	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)

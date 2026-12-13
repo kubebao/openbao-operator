@@ -9,9 +9,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -47,13 +46,23 @@ func newRestoreScaleDown(t *testing.T, reader bool) *restoreScaleDownFixture {
 		require.NoError(t, k8sClient.Update(ctx, c))
 		f.reportSettledPool(t, f.reconcile(t))
 		target = f.reportReadyReadPool(t)
+	} else {
+		require.NoError(t, k8sClient.Update(ctx, c))
+		f.reportSettledPool(t, target)
+	}
+	return &restoreScaleDownFixture{voterScaleDownFixture: f, target: target}
+}
+
+func (f *restoreScaleDownFixture) requestScaleDown(t *testing.T) {
+	t.Helper()
+	c := f.cluster
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+	if c.Spec.ReadReplicas != nil {
 		c.Spec.ReadReplicas.Replicas = 1
 	} else {
-		f.reportSettledPool(t, target)
 		c.Spec.Replicas = 1
 	}
 	require.NoError(t, k8sClient.Update(ctx, c))
-	return &restoreScaleDownFixture{voterScaleDownFixture: f, target: target}
 }
 
 func (f *restoreScaleDownFixture) restorePass(t *testing.T) {
@@ -112,33 +121,21 @@ func TestScaleDownWaitsForRestoreRelease(t *testing.T) {
 			f := newRestoreScaleDown(t, pool == "reader")
 			c := f.cluster
 			f.prepareRestore(t)
-			f.expectWait(t, getRestoreModelCluster(t, c.Namespace, c.Name))
-			f.expectWait(t, c)
-			require.Empty(t, f.raft.steps)
-
 			f.restorePass(t)
 			require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
-			held := getRestoreModelCluster(t, c.Namespace, c.Name)
-			require.Equal(t, string(f.request.UID), held.Annotations[constants.AnnotationRestoreHold])
+			// A count edit after commitment cannot cancel a submitted restore.
+			f.requestScaleDown(t)
+			require.Equal(t, string(f.request.UID), c.Annotations[constants.AnnotationRestoreHold])
 			f.expectWait(t, c)
-			f.expectWait(t, held)
+			f.restorePass(t)
+			require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
 			require.Empty(t, f.raft.steps)
 
-			// Simulate Job termination and the managed restart. Restore owns release.
-			markRestoreModelJobStatus(t, c.Namespace, f.request.Name, 1, 0)
+			// A terminal Job with no submission claim lets Restore release the hold.
+			markRestoreModelJobStatus(t, c.Namespace, f.request.Name, 0, 1)
 			f.restorePass(t)
-			require.Equal(t, api.RestorePhaseUnknown, f.request.Status.Phase)
-			f.request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(f.request.UID) + "/Resume"}
-			require.NoError(t, k8sClient.Update(ctx, f.request))
-			now := metav1.Now()
-			f.request.Status.Restart = &api.RestoreRestartStatus{
-				Pods: []api.RestoreRestartPod{{Name: c.Name + "-0", UID: "original", StatefulSetUID: "sts"}}, CompletedAt: &now,
-			}
-			require.NoError(t, f.operator.Status().Update(ctx, f.request))
-			f.restorePass(t)
-			require.True(t, meta.IsStatusConditionTrue(
-				f.request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType,
-			))
+			require.Equal(t, api.RestorePhaseFailed, f.request.Status.Phase)
+			require.Equal(t, api.RestoreExecutionStageTerminalObserved, f.request.Status.Execution.Stage)
 			f.reconcile(t)
 			require.Empty(t, c.Annotations[constants.AnnotationRestoreHold])
 			require.Nil(t, c.Status.OperationLock)
@@ -154,6 +151,7 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 	for _, pool := range []string{"voter", "reader"} {
 		t.Run(pool, func(t *testing.T) {
 			f := newRestoreScaleDown(t, pool == "reader")
+			f.requestScaleDown(t)
 			observed := f.cluster
 			observed.Finalizers = nil
 			require.NoError(t, k8sClient.Update(ctx, observed))
@@ -184,6 +182,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 		{name: "voter"},
 		{name: "reader", reader: true},
 		{name: "disabled readers", reader: true, drain: true},
+		{name: "disabled reader patch conflict", reader: true, drain: true, conflict: true},
 		{name: "voter ownership read", duringApply: true},
 		{name: "reader ownership read", reader: true, duringApply: true},
 		{name: "voter replica patch conflict", conflict: true},
@@ -191,6 +190,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRestoreScaleDown(t, tc.reader)
+			f.requestScaleDown(t)
 			if tc.drain {
 				f.cluster.Spec.ReadReplicas = nil
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
@@ -208,12 +208,22 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 			require.Equal(t, [][2]int32{{n, n - 1}}, f.raft.steps)
 			require.NotNil(t, f.request)
 
-			// Cancel the prepared restore. The departing Pod is now unready
-			// and both membership observations show the removal succeeded.
-			require.NoError(t, k8sClient.Delete(ctx, f.request, client.Preconditions{UID: &f.request.UID}))
-			r := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
-			mgr := restore.NewManager(f.operator, k8sScheme, nil, nil, "").WithReader(k8sClient)
-			reconcileRestoreModel(t, mgr, r, "release prepared restore")
+			// Both a stale pre-lock observation and a fresh Prepared lock must
+			// leave the count intact. Restore must then give the workload a turn.
+			if !tc.conflict && !tc.duringApply {
+				f.expectWait(t, f.cluster)
+				f.expectWait(t, getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name))
+			}
+			f.restorePass(t)
+			require.Equal(t, api.RestorePhaseFailed, f.request.Status.Phase)
+			require.Contains(t, f.request.Status.Message, f.target.Name)
+			require.Equal(t, api.RestoreExecutionStagePrepared, f.request.Status.Execution.Stage)
+			require.Nil(t, f.request.Status.Execution.CommittedAt)
+			key := client.ObjectKey{Namespace: f.request.Namespace, Name: f.request.Status.Execution.JobName}
+			require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &batchv1.Job{})))
+			live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+			require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
+			require.Nil(t, live.Status.OperationLock)
 			f.raft.afterRemoval = nil
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), f.target))
 			if !tc.conflict {
@@ -254,8 +264,10 @@ func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
 func (f *restoreScaleDownFixture) prepareRestoreDuringPatch(t *testing.T) {
 	t.Helper()
 	// An HCL change selects the replica-only write on the accepted template.
-	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
-	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	if f.target == f.original || f.cluster.Spec.ReadReplicas != nil {
+		f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+		require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	}
 	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
 			patch client.Patch, opts ...client.PatchOption,
@@ -273,4 +285,47 @@ func (f *restoreScaleDownFixture) prepareRestoreDuringPatch(t *testing.T) {
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
+}
+
+func TestScaleDownDisabledReadersRetriesStatusConflict(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	f := newVoterScaleDownFixture(t, 3)
+	c := f.cluster
+	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	publishFrozenVoterUpgrade(t, f)
+	reader := f.reportReadyReadPool(t)
+	c.Spec.ReadReplicas = nil
+	require.NoError(t, k8sClient.Update(ctx, c))
+	frozen := f.reconcile(t) // Revalidate the voter publication at the new generation.
+	require.NotEqual(t, frozen.Status.CurrentRevision, frozen.Status.UpdateRevision)
+	require.Empty(t, reads.steps)
+
+	attempts := 0
+	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption,
+		) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok && obj.GetName() == reader.Name {
+				attempts++
+				if attempts == 1 {
+					require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+					markDepartingPodUnavailable(t, f.operator, reader, false)
+					err := cl.Patch(ctx, obj, patch, opts...)
+					require.True(t, apierrors.IsConflict(err), "expected status conflict, got %v", err)
+					return err
+				}
+			}
+			return cl.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	voters := f.reconcile(t)
+	require.Equal(t, frozen.Spec, voters.Spec)
+	require.Equal(t, 2, attempts)
+	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+	stored := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(reader), stored))
+	require.EqualValues(t, 1, *stored.Spec.Replicas)
+	require.Equal(t, reader.Spec.Template, stored.Spec.Template)
 }
