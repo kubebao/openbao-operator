@@ -13,6 +13,8 @@ verifiedBy:
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go
+  - internal/service/upgrade/raftops/pod_client.go
+  - internal/app/openbaocluster/statusops/versioning.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -238,6 +240,9 @@ replica counts from the existing StatefulSets. It stops if it cannot recover tho
 If the recorded target version is missing, the operator uses `spec.version` only when the requested version, image,
 and replica count identify the promoted revision. Otherwise, it keeps the upgrade lock in `Cleanup` or
 `RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
+If a version label contains a hyphen, it can identify either a prerelease or a build. The operator reads
+`/v1/sys/health` on those voters to distinguish them. If a read fails or the versions disagree, check
+the operator's connectivity to the promoted Pods and verify that the voters run the same build.
 
 After promotion and read replica recovery, `status.blueGreen.phase` can return to `Idle` before
 `status.currentVersion` changes. The operator keeps the promoted version in `status.blueGreen.greenVersion`

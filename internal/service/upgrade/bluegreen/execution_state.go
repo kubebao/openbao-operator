@@ -3,6 +3,7 @@ package bluegreen
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +19,7 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // ensureExecutionState recovers inputs for operations started by older operators.
@@ -123,17 +125,41 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 	if err := m.executionReader().List(ctx, &pods, client.InNamespace(cluster.Namespace), selector); err != nil {
 		return "", fmt.Errorf("list promoted voters: %w", err)
 	}
+	// Bound the entire pass even if several voters respond slowly.
+	ctx, cancel := context.WithTimeout(ctx, portopenbao.DefaultRequestTimeout)
+	defer cancel()
+	return promotedVoterVersion(sts, pods.Items, func(name string) (string, error) {
+		return raftops.ReadClusterPodVersion(ctx, m.executionReader(), cluster, name)
+	})
+}
+
+func promotedVoterVersion(
+	sts *appsv1.StatefulSet, pods []corev1.Pod, readVersion func(string) (string, error),
+) (string, error) {
 	var version string
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	for i := range pods {
+		pod := &pods[i]
 		label := pod.Labels[portopenbao.LabelVersion]
 		if label == "" || pod.DeletionTimestamp != nil || pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) {
 			continue
 		}
-		if _, err := semver.Parse(label); err != nil || (version != "" && !semver.SameVersion(version, label)) {
+		// A hyphen can introduce a prerelease or represent a build separator.
+		// Only the server can distinguish those versions from the same label.
+		reported := label
+		if strings.Contains(label, "-") {
+			full, err := readVersion(pod.Name)
+			if err != nil {
+				return "", err
+			}
+			if !portopenbao.MatchesVersionLabel(label, full) {
+				return "", nil
+			}
+			reported = full
+		}
+		if _, err := semver.Parse(reported); err != nil || (version != "" && !semver.SameVersion(version, reported)) {
 			return "", nil
 		}
-		version = label
+		version = reported
 	}
 	return version, nil
 }

@@ -296,3 +296,21 @@ func TestBlueGreenVersionRegistration(t *testing.T) {
 	cluster.Spec.Version = "2.7.3"
 	assert.Equal(t, "2.7.3", publish("2.7.3"))
 }
+
+func TestVersionRegistrationAfterStrategyChange(t *testing.T) {
+	for _, tt := range []struct{ current, label, want string }{
+		{"2.7.3-rc.1+build.5", "2.7.3-rc.1-build.5", "2.7.3-rc.1+build.5"},
+		{"2.7.3-rc.1+build.5", "2.7.4", "2.7.4"},
+		{"v2.7.3", "2.7.3", "2.7.3"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.CurrentVersion = tt.current
+			cluster.Spec.Version = tt.current
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, tt.label)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+		})
+	}
+}

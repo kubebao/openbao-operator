@@ -12,10 +12,10 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return ""
 	}
 	bg := cluster.Status.BlueGreen
-	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle || bg.BlueRevision == "" || bg.GreenRevision != "" {
+	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle || bg.GreenRevision != "" {
 		return ""
 	}
-	if bg.GreenVersion != "" {
+	if bg.BlueRevision != "" && bg.GreenVersion != "" {
 		return bg.GreenVersion
 	}
 
@@ -23,14 +23,14 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if current == "" || current == requested {
 		return ""
 	}
-	// Editing only the optional v prefix changes the revision hash. Let
-	// Status update the spelling before AdminOps can start another upgrade.
+	// A prefix edit also applies to the original unrevisioned voters after
+	// switching from RollingUpdate. Let Status update the spelling first.
 	if semver.SameVersion(current, requested) {
 		return requested
 	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active
 	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	if bg.BlueRevision != "" && bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""
