@@ -335,6 +335,60 @@ func TestScaleDownTwoToOneDuringMaintenanceEdit(t *testing.T) {
 	require.Empty(t, stored.Annotations[constants.AnnotationMaintenance])
 }
 
+func TestScaleDownTwoToOneRetriesFinalRead(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	for _, tc := range []struct {
+		name  string
+		pause bool
+		want  int32
+	}{
+		{"same reduction", false, 1},
+		{"pause during timeout", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 2)
+			f.reportSettledPool(t, f.original)
+			f.cluster.Spec.Replicas = 1
+			f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			var workloads, clusters int
+			f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption,
+				) error {
+					if len(f.raft.steps) == 0 {
+						return c.Get(ctx, key, obj, opts...)
+					}
+					switch obj.(type) {
+					case *appsv1.StatefulSet:
+						workloads++
+					case *api.OpenBaoCluster:
+						clusters++
+						if clusters == 1 {
+							f.raft.voters = 1
+							markDepartingPodUnavailable(t, f.operator, f.original, false)
+							if tc.pause {
+								live := getRestoreModelCluster(t, key.Namespace, key.Name)
+								live.Spec.Paused = true
+								require.NoError(t, k8sClient.Update(ctx, live))
+							}
+							return apierrors.NewTimeoutError("read after voter removal", 0)
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			stored := f.reconcile(t)
+			require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+			require.Equal(t, 2, workloads)
+			require.Equal(t, 2, clusters)
+			require.Equal(t, tc.want, *stored.Spec.Replicas)
+			require.Equal(t, f.original.Spec.Template, stored.Spec.Template)
+		})
+	}
+}
+
 func TestScaleDownTwoToOneWithLegacyOwner(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
 	f := newVoterScaleDownFixture(t, 2)

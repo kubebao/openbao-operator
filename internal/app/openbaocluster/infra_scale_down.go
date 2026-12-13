@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -123,9 +124,16 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 func (r *infraReconciler) patchPreparedDecrement(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet, action scaleDownAction,
 ) error {
-	// A status update during peer removal must not strand the prepared
-	// decrement. Retry only the replica write, never the Raft operation.
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	// Only this pass can prove the second voter's removal. Share the
+	// conflict budget with transient reads, without repeating a Raft action.
+	retryable := func(err error) bool {
+		return ctx.Err() == nil && (apierrors.IsConflict(err) ||
+			(action == finishTwoToOne && errors.Is(err, errTransientInfraRead)))
+	}
+	return retry.OnError(retry.DefaultRetry, retryable, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		live, err := r.observeStatefulSet(ctx, cluster.Namespace, target.spec)
 		if err != nil {
 			return err

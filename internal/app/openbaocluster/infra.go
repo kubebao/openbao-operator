@@ -304,8 +304,19 @@ func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace stri
 	case apierrors.IsNotFound(err):
 		return guardedStatefulSet{spec: spec}, nil
 	default:
-		return guardedStatefulSet{}, operatorerrors.WrapTransientKubernetesAPI(err)
+		return guardedStatefulSet{}, infraReadError(err)
 	}
+}
+
+var errTransientInfraRead = errors.New("temporary Kubernetes read failure")
+
+func infraReadError(err error) error {
+	// Reconciliation requeues any failed read. Only a transient API or
+	// connection failure can justify another read in the current pass.
+	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
+		err = fmt.Errorf("%w: %w", errTransientInfraRead, err)
+	}
+	return operatorerrors.WrapTransientKubernetesAPI(err)
 }
 
 // guardedStatefulSet pairs the live StatefulSet, if present, with the spec

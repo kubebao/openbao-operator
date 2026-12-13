@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -200,6 +202,39 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
 	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestScaleDownPreparedReadRetries(t *testing.T) {
+	timeout := apierrors.NewTimeoutError("temporary read failure", 0)
+	for _, tc := range []struct {
+		name   string
+		action scaleDownAction
+		err    error
+		reads  int
+	}{
+		{"API timeout", finishTwoToOne, timeout, retry.DefaultRetry.Steps},
+		{"connection lost", finishTwoToOne, io.ErrUnexpectedEOF, retry.DefaultRetry.Steps},
+		{"permanent failure", finishTwoToOne, apierrors.NewUnauthorized("denied"), 1},
+		{"unknown failure", finishTwoToOne, errors.New("unexpected read failure"), 1},
+		{"no removal confirmation", requireSameOperation, timeout, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			*f.sts.Spec.Replicas = 2
+			reads := 0
+			c := f.client(t, interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					reads++
+					return tc.err
+				},
+			})
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
+			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), f.cluster, "", "")}
+			err := r.patchPreparedDecrement(t.Context(), f.cluster, target, tc.action)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.reads, reads)
+		})
+	}
 }
 
 func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {

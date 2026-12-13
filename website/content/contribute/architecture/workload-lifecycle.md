@@ -214,7 +214,8 @@ The adapter repeats the check after remote reads, before changing Autopilot, req
 or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. Draining disabled
 readers and deferring a voter configuration change use the same replica-only patch. Each retry checks the
 cluster, StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource
-version and preserves unrelated annotations. A conflict retries only the patch.
+version and preserves unrelated annotations. A conflict retries the checks and the patch without repeating
+the Raft action.
 
 New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
 operation identity.
@@ -227,7 +228,8 @@ the exact controller reference and matching management labels. This check ends t
 maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.
 
 Only the pass that receives confirmation of the second voter's removal can finish the replica-only patch
-across a lock change. If the lock was free or a backup held it, the patch can proceed when the lock is
+across a lock change. In that pass, transient errors reading the StatefulSet or cluster use the same
+retry limit as patch conflicts. If the lock was free or a backup held it, the patch can proceed when the lock is
 free, a backup holds it, or a restore has reserved it. The two observations can refer to different backups.
 An upgrade lock must keep the same holder and acquisition time. A pause or restore hold blocks the patch.
 

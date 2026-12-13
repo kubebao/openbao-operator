@@ -12,7 +12,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -96,7 +95,7 @@ func (r *infraReconciler) currentScaleDownCluster(
 		if apierrors.IsNotFound(err) {
 			return nil, errScaleDownChanged
 		}
-		return nil, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("read current cluster before scale down: %w", err))
+		return nil, infraReadError(fmt.Errorf("read current cluster before scale down: %w", err))
 	}
 	if observed.UID == "" || current.UID != observed.UID ||
 		!current.DeletionTimestamp.IsZero() || current.Status.Initialized != observed.Status.Initialized || current.Spec.Paused ||
