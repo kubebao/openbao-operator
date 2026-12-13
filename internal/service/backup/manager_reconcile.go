@@ -71,6 +71,10 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		return recon.Result{}, err
 	}
 	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decideBackup(observation))
+	if errors.Is(err, errBackupSubmissionDeferred) {
+		// Do not schedule a restore test from the rejected source observation.
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}

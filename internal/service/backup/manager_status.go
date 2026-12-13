@@ -17,7 +17,11 @@ func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.O
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
+	uid := cluster.UID
 	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != uid {
+			return fmt.Errorf("cluster identity changed while updating backup status")
+		}
 		// RestoreTest has a separate compare-and-set writer. Ordinary backup
 		// observations must preserve a reservation made by another reconcile.
 		currentBackup := obj.Status.Backup

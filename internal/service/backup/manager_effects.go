@@ -141,6 +141,9 @@ func (m *Manager) applyBlockedBackup(
 	}
 }
 
+// A rejected submission invalidates the observation for the rest of this pass.
+var errBackupSubmissionDeferred = errors.New("backup submission needs a fresh observation")
+
 func (m *Manager) applyCreateBackup(
 	ctx context.Context,
 	logger logr.Logger,
@@ -178,11 +181,14 @@ func (m *Manager) applyCreateBackup(
 	if _, err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
 		if errors.Is(err, errBackupSubmissionBlocked) {
 			metrics.SetInProgress(false)
-			return recon.Result{RequeueAfter: constants.RequeueStandard}, m.releaseBackupLock(ctx, logger, cluster, "after blocked submission")
+			if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after blocked submission"); releaseErr != nil {
+				return recon.Result{}, releaseErr
+			}
+			return recon.Result{RequeueAfter: constants.RequeueStandard}, errBackupSubmissionDeferred
 		}
 		if errors.Is(err, errBackupOperationChanged) {
-			// A different operation now owns the lock. Leave it untouched.
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+			// The reservation is gone or belongs to a different operation.
+			return recon.Result{RequeueAfter: constants.RequeueShort}, errBackupSubmissionDeferred
 		}
 		ensureErr := fmt.Errorf("failed to ensure backup Job: %w", err)
 		if backupSubmissionUncertain(err) {

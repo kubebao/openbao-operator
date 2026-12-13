@@ -13,6 +13,31 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+func TestBackupVerificationFailurePreservesReplacementStatus(t *testing.T) {
+	for _, policy := range []string{"Block", "Warn"} {
+		t.Run(policy, func(t *testing.T) {
+			original := newTestClusterWithBackup("source", "test")
+			original.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			original.Spec.OperatorImageVerification = &api.ImageVerificationConfig{Enabled: true, FailurePolicy: policy}
+			original.Status.Backup.LastBackupName = "original.snap"
+			reserveTestBackup(original, testBackupJobName)
+			replacement := newTestClusterWithBackup(original.Name, original.Namespace)
+			replacement.UID = "replacement"
+			replacement.Status.Backup.LastBackupName = "replacement.snap"
+			c := newTestClient(t, replacement)
+
+			// A missing verifier fails during Job preparation, before submission.
+			_, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), original,
+				testBackupJobName, testBackupAttempt(time.Now()))
+			require.Error(t, err)
+			require.Equal(t, constants.ReasonBackupExecutorImageVerificationFailed, original.Status.Backup.LastFailureReason)
+			var stored api.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(replacement), &stored))
+			require.Equal(t, replacement.Status.Backup, stored.Status.Backup)
+		})
+	}
+}
+
 func TestBackupSubmissionRequiresSameReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -86,6 +111,7 @@ func TestManualBackupSubmissionEvents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newTestClusterWithBackup("events-"+tc.name, "default")
+			cluster.Status.Initialized = true
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
 			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request"}
 			live := cluster.DeepCopy()
@@ -93,9 +119,7 @@ func TestManualBackupSubmissionEvents(t *testing.T) {
 			manager := newBackupManager(newTestClient(t, live))
 			recorder := events.NewFakeRecorder(10)
 			manager.recorder = recorder
-			now := time.Now().UTC().Truncate(time.Second)
-			_, err := manager.applyCreateBackup(t.Context(), logr.Discard(), cluster, NewMetrics(cluster.Namespace, cluster.Name),
-				backupObservation{manualTriggerToken: "request", now: now, scheduledTime: now, nextSchedule: now.Add(time.Hour)})
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			if tc.paused {
 				require.Empty(t, recorder.Events)

@@ -9,6 +9,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
+  - internal/service/backup/manager_status.go
   - internal/service/backup/job.go
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
@@ -213,8 +214,9 @@ kubectl -n <namespace> annotate openbaocluster <name> \
 
 The controller reserves the backup operation before it prepares a new Job. When it records submission intent,
 it checks that the reservation still belongs to that Job. If the cluster is deleting, paused or on hold for a
-restore, the controller releases its reservation and leaves the manual request pending. A later change to the
-cluster cannot cancel a submission already in progress.
+restore, the controller releases its reservation and leaves the manual request pending. If another operation
+took the lock, the controller leaves that lock in place. In both cases, the controller ends the pass before
+scheduling a restore test. A later change to the cluster cannot cancel a submission already in progress.
 
 For a new backup Job, the controller records the request value in `status.backup.lastHandledManualTrigger`
 before clearing the annotation. After a restart, recovery verifies that the Job belongs to the current Cluster UID
