@@ -2187,6 +2187,7 @@
       "pentest"
     ],
     "steps": [
+      "waiting for the operator to publish the target voter pool",
       "waiting for restore validation to select JWT authentication",
       "checking the restore Job uses JWT authentication and excludes the static token"
     ],

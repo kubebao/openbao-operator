@@ -314,5 +314,6 @@ Covers: `restore-target-jwt-precedence`
 Labels: `security`, `critical`, `tokens`, `pentest`
 
 Recorded checkpoints:
+- waiting for the operator to publish the target voter pool
 - waiting for restore validation to select JWT authentication
 - checking the restore Job uses JWT authentication and excludes the static token
