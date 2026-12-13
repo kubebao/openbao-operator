@@ -73,15 +73,21 @@ const (
 )
 
 func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.OperationLockStatus) bool {
-	if live != nil && live.Operation == openbaov1alpha1.ClusterOperationRestore {
-		// Only the pass that removed the second voter can finish its count
-		// during a new reservation. The restore hold still blocks every write.
-		return action == finishTwoToOne && before == nil
+	// A backup does not change the voter pool. If Raft confirmed removal of
+	// the second voter, the count patch can finish as a backup starts or ends.
+	// A new restore reservation also permits this patch until the hold appears.
+	switch {
+	case before == nil && live == nil:
+		return true
+	case before == nil:
+		return action == finishTwoToOne && (live.Operation == openbaov1alpha1.ClusterOperationBackup ||
+			live.Operation == openbaov1alpha1.ClusterOperationRestore)
+	case live == nil:
+		return action == finishTwoToOne && before.Operation == openbaov1alpha1.ClusterOperationBackup
+	default:
+		return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
+			before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
 	}
-	if before == nil || live == nil {
-		return before == live
-	}
-	return before.Operation == live.Operation && before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
 }
 
 // Recheck the decision even when the generation is unchanged. Restore takes

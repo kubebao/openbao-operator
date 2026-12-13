@@ -262,6 +262,35 @@ func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestScaleDownBackupLockChanges(t *testing.T) {
+	backup := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup"}
+	reacquired := backup.DeepCopy()
+	reacquired.AcquiredAt = &metav1.Time{Time: time.Unix(100, 0)}
+	other := backup.DeepCopy()
+	other.Holder = "replacement-backup"
+	restore := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore"}
+	upgrade := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: "upgrade"}
+	for _, tc := range []struct {
+		name         string
+		before, live *openbaov1alpha1.OperationLockStatus
+		canFinish    bool
+	}{
+		{"backup starts", nil, backup, true},
+		{"backup ends", backup, nil, true},
+		{"backup reacquired", backup, reacquired, false},
+		{"different backup holder", backup, other, false},
+		{"upgrade replaces backup", backup, upgrade, false},
+		{"backup replaces upgrade", upgrade, backup, false},
+		{"restore takes over backup", backup, restore, false},
+		{"backup replaces restore", restore, backup, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.False(t, requireSameOperation.permitsLock(tc.before, tc.live))
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsLock(tc.before, tc.live))
+		})
+	}
+}
+
 func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -280,8 +309,10 @@ func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
 			c.Generation++
 		}},
 		{"paused", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true }},
-		{"another operation", func(c *openbaov1alpha1.OpenBaoCluster) {
-			c.Status.OperationLock.Operation = openbaov1alpha1.ClusterOperationBackup
+		{"upgrade starts", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+				Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: "upgrade",
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

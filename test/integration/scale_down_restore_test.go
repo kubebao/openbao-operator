@@ -17,6 +17,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/restore"
 )
 
@@ -224,6 +225,61 @@ func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
 			require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
 			f.restorePass(t)
 			require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
+		})
+	}
+}
+
+func TestScaleDownTwoToOneDuringBackup(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	for _, tc := range []struct {
+		name                   string
+		release, alreadyAbsent bool
+		want                   int32
+	}{
+		{name: "backup starts", want: 1},
+		{name: "backup ends", release: true, want: 1},
+		{name: "peer already absent", alreadyAbsent: true, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 2)
+			f.reportSettledPool(t, f.original)
+			f.cluster.Spec.Replicas = 1
+			f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+			f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
+			require.NoError(t, k8sClient.Update(ctx, f.cluster))
+
+			// The backup manager has its own observation of the cluster.
+			target := f.cluster.DeepCopy()
+			lock := opslifecycle.OperationLock{Operation: api.ClusterOperationBackup, Holder: "backup"}
+			acquire := func() {
+				t.Helper()
+				err := opslifecycle.AcquireWithReader(ctx, k8sClient, f.operator, target, lock, opslifecycle.AcquireOptions{})
+				require.NoError(t, err)
+			}
+			if tc.release {
+				acquire()
+			}
+			f.raft.alreadyAbsent = tc.alreadyAbsent
+			f.raft.afterPrepare = func() {
+				if tc.release {
+					require.NoError(t, opslifecycle.ReleaseWithReader(ctx, k8sClient, f.operator, target, lock))
+				} else {
+					acquire()
+				}
+				markDepartingPodUnavailable(t, f.operator, f.original, false)
+			}
+
+			stored := f.reconcile(t)
+			require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+			require.Equal(t, tc.want, *stored.Spec.Replicas)
+			require.Equal(t, f.original.Spec.Template, stored.Spec.Template)
+			require.NotContains(t, stored.Annotations, constants.AnnotationMaintenance)
+			live := getRestoreModelCluster(t, target.Namespace, target.Name)
+			if tc.release {
+				require.Nil(t, live.Status.OperationLock)
+			} else {
+				require.True(t, lock.IsHeldBy(live.Status.OperationLock))
+			}
 		})
 	}
 }

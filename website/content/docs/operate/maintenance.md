@@ -74,10 +74,10 @@ specifies the old count when the operator checks the [restore target](../restore
 request fails before Job creation. Scaling can resume once the operator releases the lock. If the first
 release fails, restore cleanup retries it.
 
-When scaling from two voters to one, the controller that receives confirmation of peer removal can still
-write the new count if a restore acquires the free lock or an unrelated setting changes. The same
-reduction must still be requested. This exception ends when the restore hold appears or the reconciliation
-ends. A later reconciliation cannot use the same confirmation.
+When scaling from two voters to one, the controller can finish writing the new count after Raft confirms
+peer removal. A backup can acquire or release the lock, a restore can acquire a free lock, or an unrelated
+setting can change during this step. The cluster must still request the same reduction. A pause or restore
+hold blocks the write. A later reconciliation cannot use the same confirmation.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
