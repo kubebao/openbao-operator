@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +40,10 @@ func renderConfig(templatePath, outputPath, hostname, podIP, selfInitPath string
 	content, err := readValidatedFile(templatePath)
 	if err != nil {
 		return fmt.Errorf("failed to open template file %q: %w", templatePath, err)
+	}
+
+	if hash := os.Getenv(constants.EnvConfigSourceHash); hash != "" && fmt.Sprintf("%x", sha256.Sum256(content)) != hash {
+		return fmt.Errorf("configuration source does not match the SHA-256 digest in the Pod template")
 	}
 
 	rendered := replacePlaceholders(string(content), hostname, resolvedPodIP)

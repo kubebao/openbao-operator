@@ -1,10 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 const testListenerTemplate = `
@@ -281,4 +287,23 @@ func TestCopyWrapper(t *testing.T) {
 	if string(copiedContent) != string(wrapperContent) {
 		t.Errorf("copied content does not match source: got %q, want %q", string(copiedContent), string(wrapperContent))
 	}
+}
+
+func TestRenderConfigChecksSourceBeforeSubstitution(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.hcl")
+	rendered := filepath.Join(dir, "out", "config.hcl")
+	require.NoError(t, os.WriteFile(path, []byte(testListenerTemplate), 0o600))
+	t.Setenv(constants.EnvConfigSourceHash, fmt.Sprintf("%x", sha256.Sum256([]byte(testListenerTemplate))))
+
+	require.NoError(t, os.WriteFile(path, []byte("different source"), 0o600))
+	err := renderConfig(path, rendered, "voter-0", "10.0.0.5", "")
+	require.ErrorContains(t, err, "does not match")
+	require.NoFileExists(t, rendered)
+
+	require.NoError(t, os.WriteFile(path, []byte(testListenerTemplate), 0o600))
+	require.NoError(t, renderConfig(path, rendered, "voter-0", "10.0.0.5", ""))
+	got, err := os.ReadFile(rendered)
+	require.NoError(t, err)
+	require.Equal(t, strings.ReplaceAll(testListenerTemplate, "${HOSTNAME}", "voter-0"), string(got))
 }

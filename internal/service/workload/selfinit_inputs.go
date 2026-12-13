@@ -39,7 +39,7 @@ func addSelfInitSecretInputs(pod *corev1.PodSpec, inputs []initmanager.SecretInp
 		Name: selfInitInputsVolumeName, MountPath: constants.PathSelfInitInputs, ReadOnly: true,
 	}
 	for i := range pod.InitContainers {
-		if pod.InitContainers[i].Name != "bao-config-init" {
+		if pod.InitContainers[i].Name != configInitContainerName {
 			continue
 		}
 		pod.InitContainers[i].VolumeMounts = append(pod.InitContainers[i].VolumeMounts, mount)
@@ -62,7 +62,7 @@ func removeSelfInitSecretInputs(pod *corev1.PodSpec) {
 	})
 	removeMount := func(m corev1.VolumeMount) bool { return m.Name == selfInitInputsVolumeName }
 	for i := range pod.InitContainers {
-		if pod.InitContainers[i].Name != "bao-config-init" {
+		if pod.InitContainers[i].Name != configInitContainerName {
 			continue
 		}
 		pod.InitContainers[i].VolumeMounts = slices.DeleteFunc(slices.Clone(pod.InitContainers[i].VolumeMounts), removeMount)

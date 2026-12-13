@@ -1,0 +1,189 @@
+package workload
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+)
+
+var voterConfigKeyPattern = regexp.MustCompile(`^config-[a-f0-9]{64}\.hcl$`)
+
+func voterConfigKey(hash string) string {
+	return "config-" + hash + ".hcl"
+}
+
+// Keep the original key only while it still identifies the same bytes.
+func nextVoterConfigKey(sts *appsv1.StatefulSet, key, hash string) string {
+	if key == configFileName && sts.Spec.Template.Annotations[configHashAnnotation] == hash {
+		return key
+	}
+	return voterConfigKey(hash)
+}
+
+// mountedVoterConfigKey resolves the file that the init container reads. A
+// template without an items list reads the original config.hcl key directly.
+func mountedVoterConfigKey(sts *appsv1.StatefulSet, name string) (string, bool) {
+	v, ok := statefulSetVolume(sts, configVolumeName)
+	if !ok || v.ConfigMap == nil || v.ConfigMap.Name != name || ptr.Deref(v.ConfigMap.Optional, false) {
+		return "", false
+	}
+	items := v.ConfigMap.Items
+	if len(items) == 0 {
+		return configFileName, true
+	}
+	key := voterConfigKey(sts.Spec.Template.Annotations[configHashAnnotation])
+	return key, voterConfigKeyPattern.MatchString(key) && len(items) == 1 &&
+		items[0] == (corev1.KeyToPath{Key: key, Path: configFileName})
+}
+
+// Keep installed templates unchanged until their first HCL edit. After that
+// edit, even a revert selects the source by digest. Older init images still
+// read the same path and need no knowledge of the ConfigMap layout.
+func bindVoterConfig(existing, desired *appsv1.StatefulSet, name string) {
+	oldKey, ok := mountedVoterConfigKey(existing, name)
+	hash := desired.Spec.Template.Annotations[configHashAnnotation]
+	key := nextVoterConfigKey(existing, oldKey, hash)
+	if !ok || key == configFileName {
+		return
+	}
+	pod := &desired.Spec.Template.Spec
+	// The locked volumes still refer to the observed template.
+	pod.Volumes = slices.Clone(pod.Volumes)
+	for i := range pod.Volumes {
+		v := &pod.Volumes[i]
+		if v.Name == configVolumeName {
+			v.ConfigMap = v.ConfigMap.DeepCopy()
+			v.ConfigMap.Items = []corev1.KeyToPath{{Key: key, Path: configFileName}}
+		}
+	}
+	for i := range pod.InitContainers {
+		c := &pod.InitContainers[i]
+		if c.Name == configInitContainerName {
+			c.Env = append(c.Env, corev1.EnvVar{Name: constants.EnvConfigSourceHash, Value: hash})
+		}
+	}
+}
+
+// Until the StatefulSet controller reports a complete rollout, currentRevision
+// can still create an old voter, even if every running Pod is Ready.
+func voterConfigSettled(sts *appsv1.StatefulSet) bool {
+	s := sts.Status
+	return sts.DeletionTimestamp == nil && sts.Spec.Replicas != nil && s.ObservedGeneration >= sts.Generation &&
+		s.CurrentRevision != "" && s.CurrentRevision == s.UpdateRevision &&
+		s.Replicas == *sts.Spec.Replicas && s.UpdatedReplicas == s.Replicas && allReplicasCurrentAndReady(sts)
+}
+
+// Read sources and write preconditions together. ApplyObserved rejects a
+// stale update if another writer adds a source after this read.
+func (m *Manager) voterConfigForWrite(
+	ctx context.Context, cluster *api.OpenBaoCluster, name string,
+) (*corev1.ConfigMap, error) {
+	cm := workloadConfigMap(cluster, name, make(map[string]string))
+	observed := &corev1.ConfigMap{}
+	err := m.reader.Get(ctx, client.ObjectKeyFromObject(cm), observed)
+	if apierrors.IsNotFound(err) {
+		return cm, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := resourceownership.RequireOwnerProof("publish voter configuration", observed, cluster); err != nil {
+		return nil, err
+	}
+	if observed.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("waiting for voter ConfigMap %s to finish deletion", name)
+	}
+	cm.UID, cm.ResourceVersion, cm.ManagedFields = observed.UID, observed.ResourceVersion, observed.ManagedFields
+	for k, source := range observed.Data {
+		if k == configFileName || voterConfigKeyPattern.MatchString(k) {
+			cm.Data[k] = source
+		}
+	}
+	return cm, nil
+}
+
+func (m *Manager) applyVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, cm *corev1.ConfigMap) error {
+	if err := resourceapply.PrepareOwned(cm, cluster, m.scheme); err != nil {
+		return err
+	}
+	_, err := resourceapply.ApplyObserved(ctx, m.client, cm, "")
+	return err
+}
+
+func (m *Manager) publishVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster,
+	existing *appsv1.StatefulSet, name, content string,
+) error {
+	if err := resourceownership.RequireOwnerProof("publish voter configuration", existing, cluster); err != nil {
+		return err
+	}
+	key, ok := mountedVoterConfigKey(existing, name)
+	if !ok {
+		return fmt.Errorf("cannot identify the voter configuration mounted from ConfigMap %s", name)
+	}
+	cm, err := m.voterConfigForWrite(ctx, cluster, name)
+	if err != nil {
+		return err
+	}
+	hash := computeConfigHash(content)
+	accepted := existing.Spec.Template.Annotations[configHashAnnotation]
+	active := map[string]string{nextVoterConfigKey(existing, key, hash): content}
+	if accepted != hash {
+		old, found := cm.Data[key]
+		if !found || computeConfigHash(old) != accepted {
+			return fmt.Errorf("restore ConfigMap %s key %s matching the accepted voter configuration %s before changing it",
+				name, key, accepted)
+		}
+		active[key] = old
+	}
+	maps.Copy(cm.Data, active)
+	if len(cm.Data) > len(active) && voterConfigSettled(existing) {
+		// A newer publication can land between the StatefulSet and ConfigMap
+		// reads. Recheck the settled generation before dropping any sources.
+		live := &appsv1.StatefulSet{}
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
+			return err
+		}
+		if live.UID != existing.UID || live.Generation != existing.Generation || !voterConfigSettled(live) {
+			return fmt.Errorf("voter StatefulSet %s changed before configuration cleanup", existing.Name)
+		}
+		cm.Data = active
+	}
+	return m.applyVoterConfig(ctx, cluster, cm)
+}
+
+// A hold permits recovery only if the render reproduces the accepted source.
+// Retain the inputs for other revisions and never fall back to another key.
+func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster,
+	sts *appsv1.StatefulSet, name, content string,
+) error {
+	key, ok := mountedVoterConfigKey(sts, name)
+	if !ok || sts.Spec.Template.Annotations[configHashAnnotation] != computeConfigHash(content) {
+		return nil
+	}
+	cm, err := m.voterConfigForWrite(ctx, cluster, name)
+	if err != nil {
+		return err
+	}
+	if _, found := cm.Data[key]; found {
+		return nil
+	}
+	if err := resourceownership.RequireManagedControllerOwnerProof("restore voter configuration", sts, cluster,
+		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return err
+	}
+	cm.Data[key] = content
+	return m.applyVoterConfig(ctx, cluster, cm)
+}

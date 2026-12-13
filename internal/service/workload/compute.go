@@ -177,6 +177,10 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	}
 
 	configName := configMapNameForSpec(cluster, spec)
+	// A fresh, held restore target has a separate single-voter handoff.
+	// Its Resume operation owns the switch to the managed configuration.
+	managedVoter := existingFound && spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter &&
+		cluster.Annotations[constants.AnnotationRestoreOrigin] == ""
 	// StatefulSet.spec.volumeClaimTemplates are effectively immutable once the StatefulSet exists.
 	// Keep them identical to the existing object; storage expansion is reconciled by patching the PVCs directly.
 	if existingFound {
@@ -187,6 +191,10 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		}
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
+		}
+
+		if managedVoter {
+			bindVoterConfig(existingSTS, desired, configName)
 		}
 
 		// Apply the workload-owned strategy change before the template. A failed
@@ -204,7 +212,12 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 			return err
 		}
 	}
-	if err := m.ensureConfigMapWithName(ctx, cluster, configName, configContent); err != nil {
+	if managedVoter {
+		err = m.publishVoterConfig(ctx, cluster, existingSTS, configName, configContent)
+	} else {
+		err = m.ensureConfigMapWithName(ctx, cluster, configName, configContent)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, name, err)
 	}
 	if err := m.checkStatefulSetPrerequisites(ctx, cluster, spec); err != nil {

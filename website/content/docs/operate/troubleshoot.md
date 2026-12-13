@@ -10,6 +10,10 @@ verifiedBy:
   - internal/controller/openbaocluster/status_gateway_integration.go
   - internal/controller/openbaocluster/status_acme_integration.go
   - internal/service/networking
+  - internal/service/workload/voter_config.go
+  - internal/service/workload/voter_scale_down.go
+  - cmd/bao-config-init/render.go
+  - test/integration/voter_startup_config_test.go
 ---
 
 Diagnose the failing boundary before changing the resource. `status.phase` is a summary; condition `reason` and
@@ -67,6 +71,40 @@ For Kubernetes API egress, some CNIs enforce NetworkPolicy after destination NAT
 On Cilium, configure `spec.network.apiServerEgress` with `mode: Cilium` and the actual API backend port. Check [node identity matching](../../configure/network/#restore-kubernetes-api-access-with-cilium),
 even when `APIServerNetworkReady=True`.
 See [Configure network policy](../../configure/network/) and [Expose OpenBao](../../configure/expose/).
+
+## Recover a voter configuration source
+
+If a voter reports `FailedMount` for a missing ConfigMap key or `bao-config-init` reports a digest mismatch,
+keep the remaining voters running. During a rollout, the affected Pod can use an earlier revision than the
+StatefulSet template.
+
+1. Find the affected Pod's revision, expected SHA-256 digest, ConfigMap and key. Replace `<namespace>` and
+   `<pod>` with the Pod's namespace and name. The command requires `jq`.
+
+   {{< command label="inspect" title="Identify the source selected by the voter" >}}
+   kubectl -n <namespace> get pod <pod> -o json | jq -r '
+     (.spec.volumes[] | select(.name == "config") | .configMap) as $cm |
+     [.metadata.labels["controller-revision-hash"], .metadata.annotations["openbao.org/config-hash"],
+      $cm.name, ($cm.items[0].key // "config.hcl")] | @tsv'
+   {{< /command >}}
+
+2. Use the reported `<configmap>` and `<key>` to check the source. This command requires Python 3.
+   It prints the digest without printing the HCL. A missing key produces a lookup error.
+
+   {{< command label="verify" title="Hash the exact source before Pod-specific substitution" >}}
+   kubectl -n <namespace> get configmap <configmap> -o json |
+     python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.load(sys.stdin)["data"][sys.argv[1]].encode()).hexdigest())' '<key>'
+   {{< /command >}}
+
+3. If the Pod and StatefulSet template expect the same digest, revert pending configuration edits on the
+   `OpenBaoCluster` to the last accepted settings. The operator can recreate a missing key when those settings
+   reproduce the digest. Wait for the digest to match and the voter to become Ready before retrying the edit.
+4. If the missing source belongs to an earlier revision, or the digest still differs, preserve the current
+   ConfigMap and locate the matching source in a verified backup. Escalate with the revision, key and digest.
+   Do not copy the latest source into an earlier key or restart other voters to force progress.
+
+All retained sources share the ConfigMap size limit of 1 MiB. If staging exceeds that limit, revert the pending
+edit and reduce its size before retrying. Do not remove earlier keys to make room.
 
 ## Escalate deliberately
 

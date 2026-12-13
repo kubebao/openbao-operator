@@ -159,7 +159,7 @@
       },
       "validations": [
         {
-          "expression": "!variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.handoff \u0026\u0026\n  object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)",
+          "expression": "!variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.voter_config_selection \u0026\u0026\n  object.spec.template.spec.volumes.filter(v, v.name != 'config') ==\n    oldObject.spec.template.spec.volumes.filter(v, v.name != 'config')) ||\n(variables.handoff \u0026\u0026\n  object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)",
           "message": "OpenBao controller cannot modify StatefulSet volumes."
         },
         {
@@ -206,8 +206,24 @@
           "expression": "request.userInfo.username == variables.controller_principal"
         },
         {
+          "name": "same_cluster",
+          "expression": "object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026 oldObject.metadata.ownerReferences.exists(o,\n  o.apiVersion == 'kubebao.org/v1alpha1' \u0026\u0026 o.kind == 'OpenBaoCluster' \u0026\u0026 o.controller)"
+        },
+        {
+          "name": "old_config",
+          "expression": "oldObject.spec.template.spec.volumes.filter(v, v.name == 'config')"
+        },
+        {
+          "name": "new_config",
+          "expression": "object.spec.template.spec.volumes.filter(v, v.name == 'config')"
+        },
+        {
+          "name": "voter_config_selection",
+          "expression": "variables.same_cluster \u0026\u0026 oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' \u0026\u0026 object.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' \u0026\u0026 variables.old_config.size() == 1 \u0026\u0026 variables.new_config.size() == 1 \u0026\u0026 has(variables.old_config[0].configMap) \u0026\u0026 has(variables.new_config[0].configMap) \u0026\u0026 variables.old_config[0].configMap.name == variables.new_config[0].configMap.name \u0026\u0026 variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode \u0026\u0026 !has(variables.old_config[0].configMap.optional) \u0026\u0026 !has(variables.new_config[0].configMap.optional) \u0026\u0026 object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') \u0026\u0026 has(variables.new_config[0].configMap.items) \u0026\u0026 variables.new_config[0].configMap.items.size() == 1 \u0026\u0026 variables.new_config[0].configMap.items.all(i,\n  i.key == 'config-' + object.spec.template.metadata.annotations['openbao.org/config-hash'] + '.hcl' \u0026\u0026\n  i.path == 'config.hcl' \u0026\u0026 !has(i.mode))"
+        },
+        {
           "name": "bootstrap_input_cleanup",
-          "expression": "object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026 oldObject.metadata.ownerReferences.exists(o,\n  o.apiVersion == 'kubebao.org/v1alpha1' \u0026\u0026 o.kind == 'OpenBaoCluster' \u0026\u0026 o.controller) \u0026\u0026\noldObject.spec.template.spec.volumes.exists(v,\n  v.name == 'self-init-inputs' \u0026\u0026 has(v.projected) \u0026\u0026\n  v.projected.sources.all(s, has(s.secret) \u0026\u0026 has(s.secret.optional) \u0026\u0026 s.secret.optional)) \u0026\u0026\nobject.spec.template.spec.volumes ==\n  oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs')"
+          "expression": "variables.same_cluster \u0026\u0026 oldObject.spec.template.spec.volumes.exists(v,\n  v.name == 'self-init-inputs' \u0026\u0026 has(v.projected) \u0026\u0026\n  v.projected.sources.all(s, has(s.secret) \u0026\u0026 has(s.secret.optional) \u0026\u0026 s.secret.optional)) \u0026\u0026\n(object.spec.template.spec.volumes ==\n  oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs') ||\n  (variables.voter_config_selection \u0026\u0026\n    object.spec.template.spec.volumes.filter(v, v.name != 'config') ==\n      oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs' \u0026\u0026 v.name != 'config')))"
         },
         {
           "name": "api_volumes",
@@ -247,7 +263,7 @@
         },
         "validations": [
           {
-            "expression": "!variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.handoff \u0026\u0026\n\n  object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)",
+            "expression": "!variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.voter_config_selection \u0026\u0026\n\n  object.spec.template.spec.volumes.filter(v, v.name != 'config') ==\n    oldObject.spec.template.spec.volumes.filter(v, v.name != 'config')) ||\n(variables.handoff \u0026\u0026\n\n  object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)",
             "message": "OpenBao controller cannot modify StatefulSet volumes."
           },
           {
@@ -294,8 +310,24 @@
             "expression": "request.userInfo.username == variables.controller_principal"
           },
           {
+            "name": "same_cluster",
+            "expression": "object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026 oldObject.metadata.ownerReferences.exists(o,\n\n  o.apiVersion == 'kubebao.org/v1alpha1' \u0026\u0026 o.kind == 'OpenBaoCluster' \u0026\u0026 o.controller)"
+          },
+          {
+            "name": "old_config",
+            "expression": "oldObject.spec.template.spec.volumes.filter(v, v.name == 'config')"
+          },
+          {
+            "name": "new_config",
+            "expression": "object.spec.template.spec.volumes.filter(v, v.name == 'config')"
+          },
+          {
+            "name": "voter_config_selection",
+            "expression": "variables.same_cluster \u0026\u0026 oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' \u0026\u0026 object.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' \u0026\u0026 variables.old_config.size() == 1 \u0026\u0026 variables.new_config.size() == 1 \u0026\u0026 has(variables.old_config[0].configMap) \u0026\u0026 has(variables.new_config[0].configMap) \u0026\u0026 variables.old_config[0].configMap.name == variables.new_config[0].configMap.name \u0026\u0026 variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode \u0026\u0026 !has(variables.old_config[0].configMap.optional) \u0026\u0026 !has(variables.new_config[0].configMap.optional) \u0026\u0026 object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') \u0026\u0026 has(variables.new_config[0].configMap.items) \u0026\u0026 variables.new_config[0].configMap.items.size() == 1 \u0026\u0026 variables.new_config[0].configMap.items.all(i,\n\n  i.key == 'config-' + object.spec.template.metadata.annotations['openbao.org/config-hash'] + '.hcl' \u0026\u0026\n  i.path == 'config.hcl' \u0026\u0026 !has(i.mode))"
+          },
+          {
             "name": "bootstrap_input_cleanup",
-            "expression": "object.metadata.ownerReferences == oldObject.metadata.ownerReferences \u0026\u0026 oldObject.metadata.ownerReferences.exists(o,\n\n  o.apiVersion == 'kubebao.org/v1alpha1' \u0026\u0026 o.kind == 'OpenBaoCluster' \u0026\u0026 o.controller) \u0026\u0026\noldObject.spec.template.spec.volumes.exists(v,\n\n  v.name == 'self-init-inputs' \u0026\u0026 has(v.projected) \u0026\u0026\n  v.projected.sources.all(s, has(s.secret) \u0026\u0026 has(s.secret.optional) \u0026\u0026 s.secret.optional)) \u0026\u0026\nobject.spec.template.spec.volumes ==\n\n  oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs')"
+            "expression": "variables.same_cluster \u0026\u0026 oldObject.spec.template.spec.volumes.exists(v,\n\n  v.name == 'self-init-inputs' \u0026\u0026 has(v.projected) \u0026\u0026\n  v.projected.sources.all(s, has(s.secret) \u0026\u0026 has(s.secret.optional) \u0026\u0026 s.secret.optional)) \u0026\u0026\n(object.spec.template.spec.volumes ==\n\n  oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs') ||\n  (variables.voter_config_selection \u0026\u0026\n    object.spec.template.spec.volumes.filter(v, v.name != 'config') ==\n      oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs' \u0026\u0026 v.name != 'config')))"
           },
           {
             "name": "api_volumes",

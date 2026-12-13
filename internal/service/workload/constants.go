@@ -14,7 +14,8 @@ const (
 	utilsVolumeName          = "utils"
 	acmeCacheVolumeName      = "acme-cache"
 	kubeAPIAccessVolumeName  = "kube-api-access"
-	configFileName           = "config.hcl"
+	configInitContainerName  = "bao-config-init"
+	configFileName           = constants.OpenBaoConfigFileName
 	configTemplatePath       = "/etc/bao/config/config.hcl"
 	configInitTemplatePath   = "/etc/bao/config-init/config.hcl"
 	openBaoConfigMountPath   = constants.PathConfig
@@ -26,7 +27,7 @@ const (
 	serviceAccountMountPath  = "/var/run/secrets/kubernetes.io/serviceaccount"
 	kubeRootCAConfigMapName  = "kube-root-ca.crt"
 	openBaoBinaryName        = constants.BinaryBao
-	configHashAnnotation     = "openbao.org/config-hash"
+	configHashAnnotation     = constants.AnnotationConfigHash
 
 	envAWSAccessKeyID          = "AWS_ACCESS_KEY_ID"
 	envAWSSecretAccessKey      = "AWS_SECRET_ACCESS_KEY" // #nosec G101 -- environment variable name, not a secret value

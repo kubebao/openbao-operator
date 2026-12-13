@@ -18,6 +18,10 @@ verifiedBy:
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
   - internal/service/workload/compute.go
+  - internal/service/workload/voter_config.go
+  - cmd/bao-config-init/render.go
+  - config/policy/openbao-lock-controller-statefulset-mutations.yaml
+  - test/integration/voter_startup_config_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
@@ -65,10 +69,20 @@ workload is applied.
 | Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
-The workload service checks whether it can update the voter Pod template before it writes the main ConfigMap.
-If an upgrade defers a template change, the workload service leaves an existing ConfigMap unchanged, even if a
-previous operator version wrote different configuration. If the ConfigMap is missing, the service recreates it
-only when the rendered HCL matches the hash in the published Pod template.
+The workload service decides whether to publish a voter template before it writes the main ConfigMap.
+It stages the new HCL before applying the StatefulSet. A full partition can still recreate a voter from
+`currentRevision`, so the previous template must continue to select its own input after either write.
+
+The first configuration uses `config.hcl`. When the HCL changes, the new voter template projects
+`config-<sha256>.hcl` from the same ConfigMap to `config.hcl`. The digest covers the source before Pod-specific
+substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap name, file path and permissions
+fixed. The init container checks the digest when the template supplies it. Older init images read the same path.
+
+The workload service retains earlier sources until Kubernetes observes the StatefulSet generation, both revisions
+match and all requested replicas are current, updated and Ready. It checks the generation again before cleanup.
+A rejected template write leaves a staged key that the previous template does not select. During a template
+hold, the service can restore a missing source only when the render matches the published digest. It leaves an
+existing entry unchanged. Read replicas and the initial single-voter restore handoff use their own publication paths.
 
 The services share three contracts:
 

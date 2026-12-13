@@ -114,32 +114,35 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 func (m *Manager) publishedVoterConfigAvailable(
 	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
 ) (bool, error) {
-	volume, ok := statefulSetVolume(sts, configVolumeName)
-	if !ok || volume.ConfigMap == nil || volume.ConfigMap.Name != name {
+	key, ok := mountedVoterConfigKey(sts, name)
+	if !ok {
 		return false, nil
 	}
 	config := &corev1.ConfigMap{}
 	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
-	if apierrors.IsNotFound(err) {
-		if render == nil {
-			return false, nil
-		}
-		content, err := render()
-		if err != nil {
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if err == nil {
+		if err := resourceownership.RequireManagedControllerOwnerProof("observe voter configuration", config, cluster,
+			api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 			return false, err
 		}
-		return false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
+		if config.DeletionTimestamp != nil {
+			return false, nil
+		}
+		if content, found := config.Data[key]; found {
+			return computeConfigHash(content) == sts.Spec.Template.Annotations[configHashAnnotation], nil
+		}
 	}
+	if render == nil {
+		return false, nil
+	}
+	content, err := render()
 	if err != nil {
 		return false, err
 	}
-	if err := resourceownership.RequireManagedControllerOwnerProof("observe voter configuration", config, cluster,
-		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
-		return false, err
-	}
-	content, ok := config.Data[configFileName]
-	hash := sts.Spec.Template.Annotations[configHashAnnotation]
-	return ok && config.DeletionTimestamp == nil && computeConfigHash(content) == hash, nil
+	return false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
 }
 
 func planVoterScaleDown(

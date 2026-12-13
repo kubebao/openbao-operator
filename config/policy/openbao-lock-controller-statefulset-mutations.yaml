@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-controller-statefulset-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:02f9f8c7614b9be65de3855f8f3cb555eacd5fa80192f6a1153045b8b8fd2a26
+    openbao.org/admission-policy-fingerprint: sha256:f51be87c3ca98fa454a04c73c4c96ced1b71eaeb8e785da67d8effc08743b0e0
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -25,18 +25,46 @@ spec:
     - name: is_controller
       expression: >-
         request.userInfo.username == variables.controller_principal
+    - name: same_cluster
+      expression: >-
+        object.metadata.ownerReferences == oldObject.metadata.ownerReferences &&
+        oldObject.metadata.ownerReferences.exists(o,
+          o.apiVersion == 'kubebao.org/v1alpha1' && o.kind == 'OpenBaoCluster' && o.controller)
+    # Select one source in the existing voter ConfigMap. Keep the volume
+    # name, ConfigMap, file path and permissions fixed across revisions.
+    - name: old_config
+      expression: oldObject.spec.template.spec.volumes.filter(v, v.name == 'config')
+    - name: new_config
+      expression: object.spec.template.spec.volumes.filter(v, v.name == 'config')
+    - name: voter_config_selection
+      expression: >-
+        variables.same_cluster &&
+        oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' &&
+        object.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' &&
+        variables.old_config.size() == 1 && variables.new_config.size() == 1 &&
+        has(variables.old_config[0].configMap) && has(variables.new_config[0].configMap) &&
+        variables.old_config[0].configMap.name == variables.new_config[0].configMap.name &&
+        variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode &&
+        !has(variables.old_config[0].configMap.optional) && !has(variables.new_config[0].configMap.optional) &&
+        object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') &&
+        has(variables.new_config[0].configMap.items) &&
+        variables.new_config[0].configMap.items.size() == 1 &&
+        variables.new_config[0].configMap.items.all(i,
+          i.key == 'config-' + object.spec.template.metadata.annotations['openbao.org/config-hash'] + '.hcl' &&
+          i.path == 'config.hcl' && !has(i.mode))
     # Bootstrap cleanup can remove only the optional Secret input projection.
     # It cannot add or redirect a dependency, executable, argument, or mount.
     - name: bootstrap_input_cleanup
       expression: >-
-        object.metadata.ownerReferences == oldObject.metadata.ownerReferences &&
-        oldObject.metadata.ownerReferences.exists(o,
-          o.apiVersion == 'kubebao.org/v1alpha1' && o.kind == 'OpenBaoCluster' && o.controller) &&
+        variables.same_cluster &&
         oldObject.spec.template.spec.volumes.exists(v,
           v.name == 'self-init-inputs' && has(v.projected) &&
           v.projected.sources.all(s, has(s.secret) && has(s.secret.optional) && s.secret.optional)) &&
-        object.spec.template.spec.volumes ==
-          oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs')
+        (object.spec.template.spec.volumes ==
+          oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs') ||
+          (variables.voter_config_selection &&
+            object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
+              oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs' && v.name != 'config')))
     # Resume can add only the normal Kubernetes API projection. This cannot
     # select another Secret, ConfigMap, ServiceAccount, or token audience.
     - name: api_volumes
@@ -77,6 +105,9 @@ spec:
         !variables.is_controller ||
         object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes ||
         variables.bootstrap_input_cleanup ||
+        (variables.voter_config_selection &&
+          object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
+            oldObject.spec.template.spec.volumes.filter(v, v.name != 'config')) ||
         (variables.handoff &&
           object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)
       message: OpenBao controller cannot modify StatefulSet volumes.

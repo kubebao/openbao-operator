@@ -3,8 +3,6 @@
 package integration
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"strconv"
 	"testing"
 
@@ -56,10 +54,7 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, key, sts))
 		require.NoError(t, k8sClient.Get(ctx, configKey, cm))
 		requireIntegrationOwnerProof(t, cm, cluster)
-		hcl := cm.Data[constants.OpenBaoConfigFileName]
-		require.NotEmpty(t, hcl)
-		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(hcl))),
-			sts.Spec.Template.Annotations[constants.AnnotationConfigHash])
+		voterStartupSource(t, sts, cm)
 		return sts, cm
 	}
 
@@ -120,8 +115,21 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 		s.CurrentVersion = newVersion
 		s.Upgrade = nil
 	})
+	// A completed upgrade can still recreate an old Pod before the next
+	// rollout. Recover its accepted input before staging a different one.
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorContains(t, err, "restore ConfigMap")
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, configKey, &corev1.ConfigMap{})))
+	cluster.Spec.Configuration = nil
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	recovered, _ := reconcile()
+	recovered.Status.ObservedGeneration = recovered.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, recovered))
+	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, cluster))
 	updated, changed := reconcile()
 	require.NotContains(t, config.Data[constants.OpenBaoConfigFileName], `"debug"`)
-	require.Contains(t, changed.Data[constants.OpenBaoConfigFileName], `"debug"`)
+	require.Contains(t, voterStartupSource(t, updated, changed), `"debug"`)
 	require.Equal(t, strconv.FormatInt(cluster.Generation, 10), updated.Annotations[constants.AnnotationClusterGeneration])
 }

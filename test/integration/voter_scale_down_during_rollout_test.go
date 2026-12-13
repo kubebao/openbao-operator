@@ -233,7 +233,12 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, config.Data, observed.Data)
+			if tt.loseConfig {
+				require.Equal(t, voterStartupSource(t, published, config), voterStartupSource(t, published, observed))
+				require.NotContains(t, observed.Data, constants.OpenBaoConfigFileName, "cannot reconstruct the previous revision")
+			} else {
+				require.Equal(t, config.Data, observed.Data)
+			}
 			if tt.voters != 3 {
 				return
 			}

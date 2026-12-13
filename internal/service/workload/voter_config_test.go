@@ -5,12 +5,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
@@ -43,7 +45,7 @@ func TestRestoreHeldVoterConfig(t *testing.T) {
 			if tt.otherName {
 				name += "-other"
 			}
-			other := workloadConfigMap(cluster, name, "other")
+			other := workloadConfigMap(cluster, name, map[string]string{configFileName: "other"})
 			require.NoError(t, resourceapply.PrepareOwned(other, cluster, testScheme))
 			builder := fake.NewClientBuilder().WithScheme(testScheme)
 			if tt.existing {
@@ -78,4 +80,89 @@ func TestRestoreHeldVoterConfig(t *testing.T) {
 			require.Equal(t, tt.want, got.Data[configFileName])
 		})
 	}
+}
+
+func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
+	const accepted = "accepted"
+	ctx := t.Context()
+	cluster := newMinimalCluster("bao", "ns")
+	name := resourceidentity.ConfigMapName(cluster)
+	old, err := buildStatefulSet(cluster, "previous", true, "", "", "")
+	require.NoError(t, err)
+	sts, err := buildStatefulSet(cluster, accepted, true, "", "", "")
+	require.NoError(t, err)
+	require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
+	bindVoterConfig(old, sts, name)
+	hash := computeConfigHash(accepted)
+	key := voterConfigKey(hash)
+	require.Contains(t, sts.Spec.Template.Spec.InitContainers[0].Env, corev1.EnvVar{Name: constants.EnvConfigSourceHash, Value: hash})
+	for _, tc := range []struct {
+		name string
+		data map[string]string
+		ok   bool
+	}{
+		{"correct projection", map[string]string{configFileName: "previous", key: accepted}, true},
+		{"missing key", map[string]string{configFileName: accepted}, false},
+		{"damaged key", map[string]string{configFileName: accepted, key: "different"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := workloadConfigMap(cluster, name, tc.data)
+			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cm).Build()
+			m := NewManager(c, testScheme, "")
+			ok, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, name, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.ok, ok)
+			if !tc.ok {
+				require.ErrorContains(t, m.publishVoterConfig(ctx, cluster, sts, name, "next"), "restore ConfigMap")
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
+				require.Equal(t, tc.data, cm.Data)
+			}
+			ok, err = m.publishedVoterConfigAvailable(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
+			require.NoError(t, err)
+			require.Equal(t, tc.ok, ok, "recheck a restored key on the next pass")
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
+			require.Equal(t, tc.data[configFileName], cm.Data[configFileName])
+			if _, found := tc.data[key]; !found {
+				require.Equal(t, accepted, cm.Data[key])
+			} else {
+				require.Equal(t, tc.data, cm.Data)
+			}
+			require.NoError(t, c.Delete(ctx, cm))
+			require.NoError(t, m.restoreHeldVoterConfig(ctx, cluster, sts, name, accepted))
+			recovered := &corev1.ConfigMap{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), recovered))
+			require.Equal(t, map[string]string{key: accepted}, recovered.Data)
+		})
+	}
+}
+
+func TestVoterConfigCleanupRechecksSettledGeneration(t *testing.T) {
+	const current, next = "current", "next"
+	cluster := newMinimalCluster("bao", "ns")
+	name := resourceidentity.ConfigMapName(cluster)
+	stale, err := buildStatefulSet(cluster, current, true, "", "", "")
+	require.NoError(t, err)
+	require.NoError(t, resourceapply.PrepareOwned(stale, cluster, testScheme))
+	stale.UID = "voters"
+	stale.Generation = 4
+	n := *stale.Spec.Replicas
+	stale.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: stale.Generation, Replicas: n, ReadyReplicas: n, CurrentReplicas: n,
+		UpdatedReplicas: n, CurrentRevision: current, UpdateRevision: current,
+	}
+	live, err := buildStatefulSet(cluster, next, true, "", "", "")
+	require.NoError(t, err)
+	bindVoterConfig(stale, live, name)
+	live.UID, live.Generation, live.Status = stale.UID, stale.Generation+1, stale.Status
+	data := map[string]string{configFileName: current, voterConfigKey(computeConfigHash(next)): next}
+	cm := workloadConfigMap(cluster, name, data)
+	require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(live, cm).Build()
+	m := NewManager(c, testScheme, "")
+	err = m.publishVoterConfig(t.Context(), cluster, stale, name, current)
+	require.ErrorContains(t, err, "changed before configuration cleanup")
+	got := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cm), got))
+	require.Equal(t, data, got.Data)
 }
