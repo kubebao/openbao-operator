@@ -235,6 +235,12 @@ original replica count in `status.blueGreen`. Changes to `spec.replicas` do not 
 checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
 replica counts from the existing StatefulSets; it stops if those inputs cannot be recovered.
 
+After promotion and read replica recovery, `status.blueGreen.phase` can return to `Idle` before
+`status.currentVersion` changes. The operator keeps the promoted version in `status.blueGreen.greenVersion`
+until `status.currentVersion` records it. A later edit to `spec.version` does not replace that target.
+If the observed Pod version conflicts with the promoted version, the operator waits. Check the version
+labels on the active Pods before requesting another upgrade or switching strategies.
+
 When inferring the active BlueGreen revision, the operator counts matching, non-terminating Pods from StatefulSets
 with verified ownership by the current cluster. Pending Pods count toward the total. Only Pods that are both
 Running and Ready count toward readiness. The revision and OpenBao image come from the verified StatefulSet's

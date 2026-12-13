@@ -213,7 +213,7 @@ func TestReconcileCurrentVersion_DoesNotFallbackToSpecVersionDuringBlueGreenUpgr
 	assert.Equal(t, "", cluster.Status.CurrentVersion)
 }
 
-func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.T) {
+func TestReconcileCurrentVersion_RecognizesLegacyBlueGreenCompletion(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.4.4",
@@ -224,6 +224,7 @@ func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			Initialized:    true,
 			CurrentVersion: "2.4.3",
 			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
 				Phase:        openbaov1alpha1.PhaseIdle,
@@ -232,6 +233,40 @@ func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.
 		},
 	}
 
-	MaybeAdvanceCurrentVersionForBlueGreen(logr.Discard(), cluster, "2.4.4")
+	ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
 	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
+}
+
+func TestReconcileCurrentVersion_PublishesOnlyPromotedTarget(t *testing.T) {
+	const previous, promoted, requested = "2.4.3", "v2.4.4", "2.4.5"
+	for _, tt := range []struct {
+		name, observed, want string
+	}{
+		{"missing label", "", promoted},
+		{"matching label", "2.4.4", promoted},
+		{"previous label", previous, previous},
+		{"later request", requested, previous},
+		{"different build", "2.4.4+other", previous},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Version = requested
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.CurrentVersion = previous
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", GreenVersion: promoted,
+			}
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, tt.observed)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+			assert.Equal(t, promoted, cluster.Status.BlueGreen.GreenVersion)
+			if tt.want == promoted {
+				// AdminOps consumed the acknowledgement. A later Pod label must
+				// not undo the version spelling that it acknowledged.
+				cluster.Status.BlueGreen.GreenVersion = ""
+				ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
+				assert.Equal(t, promoted, cluster.Status.CurrentVersion)
+			}
+		})
+	}
 }

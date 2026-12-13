@@ -146,6 +146,11 @@ func (m *Manager) finalizeCompletedBlueGreenUpgrade(
 		return phaseOutcome{}, err
 	}
 
+	// The requested version may already have changed. Leave the promoted
+	// version for Status on both the direct and the read-replica cleanup paths.
+	if completedVersion != cluster.Status.CurrentVersion {
+		cluster.Status.BlueGreen.GreenVersion = completedVersion
+	}
 	logger.Info("Blue/green upgrade completed", "newVersion", completedVersion)
 	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(
 		cluster,

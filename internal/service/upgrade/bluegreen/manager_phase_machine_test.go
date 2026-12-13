@@ -753,6 +753,9 @@ func TestHandlePhaseCleanup_Branches(t *testing.T) {
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 		cluster.Spec.Replicas = 1
 		expectedBlueRevision := cluster.Status.BlueGreen.GreenRevision
+		core.CaptureBlueGreenTarget(cluster)
+		promoted := cluster.Spec.Version
+		cluster.Spec.Version = "2.5.1"
 		cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 			Operation: openbaov1alpha1.ClusterOperationUpgrade,
 			Holder:    core.UpgradeOperationLockHolder,
@@ -783,6 +786,9 @@ func TestHandlePhaseCleanup_Branches(t *testing.T) {
 		}
 		if cluster.Status.BlueGreen.BlueRevision != expectedBlueRevision {
 			t.Fatalf("blue revision = %q, want %q", cluster.Status.BlueGreen.BlueRevision, expectedBlueRevision)
+		}
+		if got := cluster.Status.BlueGreen.GreenVersion; got != promoted {
+			t.Fatalf("retained version = %q, want promoted version %q", got, promoted)
 		}
 		if cluster.Status.OperationLock != nil {
 			t.Fatal("expected operation lock to be released")

@@ -2,6 +2,29 @@ package upgrade
 
 import openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 
+// BlueGreenCompletionVersion identifies the promoted version that Status must
+// publish before AdminOps can start another upgrade or change strategy.
+func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if cluster == nil || EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
+		return ""
+	}
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle || bg.BlueRevision == "" || bg.GreenRevision != "" {
+		return ""
+	}
+	if bg.GreenVersion != "" {
+		return bg.GreenVersion
+	}
+
+	// Older operators cleared GreenVersion at cleanup. Only the exact active
+	// revision can establish that the current request already became Blue.
+	if cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion != cluster.Spec.Version &&
+		bg.BlueRevision == OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas) {
+		return cluster.Spec.Version
+	}
+	return ""
+}
+
 // BlueGreenTargetReplicas returns the population selected for the active upgrade.
 func BlueGreenTargetReplicas(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
 	if status := cluster.Status.BlueGreen; status != nil && status.Phase != openbaov1alpha1.PhaseIdle && status.GreenReplicas > 0 {

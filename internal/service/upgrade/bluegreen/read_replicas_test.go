@@ -120,6 +120,7 @@ func TestHandlePhaseRestoringReadReplicas_FinalizesWhenHealthy(t *testing.T) {
 	cluster := newBlueGreenCluster()
 	cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 2}
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
+	cluster.Status.BlueGreen.GreenVersion = cluster.Spec.Version
 	cluster.Status.ReadReplicas = &openbaov1alpha1.ReadReplicaStatus{
 		DesiredReplicas:    2,
 		ReadyReplicas:      2,
@@ -160,6 +161,9 @@ func TestHandlePhaseRestoringReadReplicas_FinalizesWhenHealthy(t *testing.T) {
 	}
 	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
 		t.Fatalf("phase = %s, want %s", cluster.Status.BlueGreen.Phase, openbaov1alpha1.PhaseIdle)
+	}
+	if cluster.Status.BlueGreen.GreenVersion != cluster.Spec.Version {
+		t.Fatal("lost the promoted version before Status published it")
 	}
 	if cluster.Status.OperationLock != nil {
 		t.Fatal("expected operation lock to be released")
