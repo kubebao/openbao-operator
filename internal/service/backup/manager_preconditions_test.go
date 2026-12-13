@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -539,6 +540,78 @@ func TestCheckPreconditions_Idempotent(t *testing.T) {
 			if !strings.Contains(firstErr.Error(), tt.wantErr) {
 				t.Fatalf("error=%q, want contains %q", firstErr.Error(), tt.wantErr)
 			}
+		})
+	}
+}
+
+func TestRestoreReleaseForBackup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		mutate        func(*openbaov1alpha1.OpenBaoRestoreStatus)
+		anotherActive bool
+		wantBlocked   bool
+	}{
+		{name: "resumed"},
+		{name: "abandoned", mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.AdministratorDisposition = openbaov1alpha1.RestoreAdministratorAbandon
+		}},
+		{name: "another restore is active", anotherActive: true, wantBlocked: true},
+		{name: "running", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.Phase = openbaov1alpha1.RestorePhaseRunning
+		}},
+		{name: "missing completion", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.CompletionTime = nil
+		}},
+		{name: "missing disposition", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.AdministratorDisposition = ""
+		}},
+		{name: "unrecognized disposition", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.AdministratorDisposition = "Other"
+		}},
+		{name: "missing condition", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.Conditions = nil
+		}},
+		{name: "recovery blocked", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.Conditions[0].Status = metav1.ConditionFalse
+		}},
+		{name: "uncertain release", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.Conditions[0].Status = metav1.ConditionUnknown
+		}},
+		{name: "stale release", wantBlocked: true, mutate: func(s *openbaov1alpha1.OpenBaoRestoreStatus) {
+			s.Conditions[0].ObservedGeneration--
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cluster := basePreconditionsCluster()
+			now := metav1.Now()
+			request := &openbaov1alpha1.OpenBaoRestore{
+				ObjectMeta: metav1.ObjectMeta{Name: "retained", Namespace: cluster.Namespace, Generation: 2},
+				Spec:       openbaov1alpha1.OpenBaoRestoreSpec{Cluster: cluster.Name},
+				Status: openbaov1alpha1.OpenBaoRestoreStatus{
+					Phase:                    openbaov1alpha1.RestorePhaseUnknown,
+					CompletionTime:           &now,
+					AdministratorDisposition: openbaov1alpha1.RestoreAdministratorResume,
+					Conditions: []metav1.Condition{{
+						Type: constants.RestoreRecoveryReleasedConditionType, Status: metav1.ConditionTrue, ObservedGeneration: 2,
+					}},
+				},
+			}
+			if tc.mutate != nil {
+				tc.mutate(&request.Status)
+			}
+			builder := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(request)
+			if tc.anotherActive {
+				active := request.DeepCopy()
+				active.Name = "second"
+				active.Status = openbaov1alpha1.OpenBaoRestoreStatus{Phase: openbaov1alpha1.RestorePhaseRunning}
+				builder.WithObjects(active)
+			}
+			mgr := newManagerWithClient(builder.Build())
+			blocked, err := mgr.hasInProgressRestore(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantBlocked, blocked)
 		})
 	}
 }

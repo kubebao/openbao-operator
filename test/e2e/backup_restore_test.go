@@ -713,6 +713,18 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				fmt.Sprintf(`name="%s"`, drCluster.Name),
 			)
 			Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
+
+			By("running a new backup while the released restore remains Unknown")
+			observation := triggerObservedBackup(ctx, admin, drCluster)
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
+			job := waitForBackupJobCreated(ctx, admin, observation)
+			waitForSuccessfulBackupJob(ctx, admin, observation, job)
+
+			retained := &openbaov1alpha1.OpenBaoRestore{}
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(restore), retained)).To(Succeed())
+			Expect(retained.UID).To(Equal(restore.UID))
+			Expect(retained.Status.Phase).To(Equal(openbaov1alpha1.RestorePhaseUnknown))
+			Expect(retained.Status.AdministratorDisposition).To(Equal(openbaov1alpha1.RestoreAdministratorResume))
 		})
 
 		It("starts the first scheduled S3 backup", Label("e2e-anchor", "case:dr-s3-initial-schedule"), func() {
@@ -1376,7 +1388,9 @@ func acknowledgeHealthyRestore(ctx context.Context, c client.Client, request *op
 	conflicting.Annotations[constants.AnnotationRestoreAcknowledge] = string(request.UID) + "/Abandon"
 	Expect(c.Patch(ctx, conflicting, client.MergeFrom(request), client.DryRunAll)).To(MatchError(ContainSubstring("Recovery has already been released")))
 
-	// Finish the request while the controller still has namespace permissions.
-	// Removing the tenant first can strand its finalizer during operator teardown.
-	Expect(deleteMinimalFixtureObject(ctx, c, request)).To(Succeed())
+	// Keep the request for the rest of the spec. Delete it before tenant
+	// teardown removes the controller's permission to finish its finalizer.
+	DeferCleanup(func() {
+		Expect(deleteMinimalFixtureObject(ctx, c, request)).To(Succeed())
+	})
 }

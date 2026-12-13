@@ -3,6 +3,7 @@ title: Recover an uncertain restore
 description: Inspect a restore that ended Unknown, complete recovery, and release management with Resume or Abandon.
 weight: 1
 verifiedBy:
+  - internal/service/backup/manager_preconditions.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/target_health.go
@@ -10,6 +11,8 @@ verifiedBy:
   - internal/service/workload/restore_handoff.go
   - internal/service/restore/recovery_status.go
   - config/policy/openbao-protect-restore-execution.yaml
+  - test/integration/backup_after_restore_test.go
+  - test/e2e/backup_restore_test.go
 ---
 
 A restore ends `Unknown` when the snapshot was submitted but the operator cannot confirm that it finished applying,
@@ -96,6 +99,15 @@ Before `Abandon`, suspend GitOps reconciliation for the target or ensure its des
 `spec.paused: true`. Otherwise GitOps can revert the pause and allow normal management to resume. Pausing management
 does not stop running Pods or client traffic.
 
-After the handoff, check `status.administratorDisposition`, `status.completionTime`, and `RecoveryReleased`.
-Delete the request when its evidence is no longer needed. Keep the namespace enrolled and the operator running until
-finalizers finish. For an abandoned target, set `spec.paused: false` only after administrator recovery is complete.
+## Resume backups
+
+You can keep the `Unknown` request for its recovery record. It stops blocking manual and scheduled backups when
+`status.administratorDisposition` is `Resume` or `Abandon`, `status.completionTime` is set, and the
+`RecoveryReleased` condition is `True` for the current request generation.
+
+Another active restore, a recovery hold, or a paused cluster still blocks backups. After `Abandon`, set
+`spec.paused: false` on the original target only after administrator recovery is complete. A released request
+does not block a replacement cluster with the same name.
+
+Delete the request when you no longer need its evidence. Keep the namespace enrolled and the operator running until
+finalizers finish.
