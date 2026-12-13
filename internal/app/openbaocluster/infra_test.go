@@ -43,11 +43,12 @@ type scaleDownRuntimeStub struct {
 func (s scaleDownRuntimeStub) PrepareScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
-) error {
+) (bool, error) {
 	if s.prepareFunc != nil {
-		return s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		err := s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		return err == nil, err
 	}
-	return nil
+	return false, nil
 }
 
 func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
@@ -205,7 +206,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)

@@ -192,16 +192,21 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	if target := step.target; target != nil {
-		prepare := r.handleScaleDownSafety
+		var voterRemoved bool
 		if target == &reads {
-			prepare = r.handleReadReplicaScaleDownSafety
+			target.spec.Replicas, err = r.handleReadReplicaScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
+		} else {
+			target.spec.Replicas, voterRemoved, err = r.handleScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
 		}
-		target.spec.Replicas, err = prepare(ctx, cluster, target.spec.Replicas, target.sts)
 		if err != nil {
 			return scaleDownWaitResult(logger, err, target == &reads), nil
 		}
 		if step.replicaOnly {
-			return r.applyReplicaOnlyDecrement(ctx, cluster, *target)
+			action := requireSameOperation
+			if voterRemoved && target.spec.Replicas == 1 {
+				action = finishTwoToOne
+			}
+			return r.applyReplicaOnlyDecrement(ctx, cluster, *target, action)
 		}
 		// Stop before reconciling other resources if a restore started
 		// during peer removal. The writer also checks at the decrement.

@@ -174,29 +174,29 @@ func (m *Manager) PrepareScaleDown(
 	currentReplicas int32,
 	desiredReplicas int32,
 	check func(context.Context) error,
-) error {
+) (bool, error) {
 	if currentReplicas <= desiredReplicas {
-		return nil
+		return false, nil
 	}
 	if cluster == nil {
-		return fmt.Errorf("cluster is required")
+		return false, fmt.Errorf("cluster is required")
 	}
 	if strings.TrimSpace(statefulSetName) == "" {
-		return fmt.Errorf("statefulset name is required")
+		return false, fmt.Errorf("statefulset name is required")
 	}
 	if check == nil {
-		return fmt.Errorf("scale-down check is required")
+		return false, fmt.Errorf("scale-down check is required")
 	}
 
 	client, err := m.newAuthenticatedRaftClient(ctx, cluster, autopilotBaseURL(cluster))
 	if err != nil {
-		return fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
+		return false, fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
 
 	scaleStepCluster := cluster.DeepCopy()
 	scaleStepCluster.Spec.Replicas = desiredReplicas
 	if err := m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, check); err != nil {
-		return err
+		return false, err
 	}
 
 	configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -204,7 +204,7 @@ func (m *Manager) PrepareScaleDown(
 
 	raftConfig, err := client.ReadRaftConfiguration(configCtx)
 	if err != nil {
-		return m.wrapScaleDownPermissionError(
+		return false, m.wrapScaleDownPermissionError(
 			cluster,
 			fmt.Errorf("failed to read Raft configuration before scale down: %w", err),
 		)
@@ -214,29 +214,29 @@ func (m *Manager) PrepareScaleDown(
 	decision := portopenbao.DecideRaftPeerRemoval(raftConfig, victimPodName)
 	if decision.Action == portopenbao.RaftPeerAbsent {
 		logger.Info("Victim pod already absent from Raft configuration; continuing with scale down", "victim", victimPodName)
-		return nil
+		return false, nil
 	}
 
 	if err := check(configCtx); err != nil {
-		return err
+		return false, err
 	}
 	if decision.Action == portopenbao.RaftPeerStepDown {
 		logger.Info("Victim pod is current Raft leader; stepping down before scale down", "victim", victimPodName, "node_id", decision.ServerID)
 		if err := client.StepDownLeader(configCtx); err != nil {
-			return fmt.Errorf("failed to step down leader %s before scale down: %w", victimPodName, err)
+			return false, fmt.Errorf("failed to step down leader %s before scale down: %w", victimPodName, err)
 		}
-		return fmt.Errorf("waiting for leader step-down on %s to complete", victimPodName)
+		return false, fmt.Errorf("waiting for leader step-down on %s to complete", victimPodName)
 	}
 
 	logger.Info("Removing Raft peer before scale down", "victim", victimPodName, "node_id", decision.ServerID)
 	if err := client.RemoveRaftPeer(configCtx, decision.ServerID); err != nil {
-		return m.wrapScaleDownPermissionError(
+		return false, m.wrapScaleDownPermissionError(
 			cluster,
 			fmt.Errorf("failed to remove Raft peer %q before scale down: %w", decision.ServerID, err),
 		)
 	}
 
-	return nil
+	return true, nil
 }
 
 // PrepareReadReplicaScaleDown stages a single safe steady-state read-replica

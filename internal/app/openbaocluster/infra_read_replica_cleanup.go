@@ -20,7 +20,7 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(
 			if err := resourceownership.RequireOwnerProof("scale workload StatefulSet", reads.sts, cluster); err != nil {
 				return false, err
 			}
-			return true, r.patchPreparedDecrement(ctx, cluster, reads)
+			return true, r.patchPreparedDecrement(ctx, cluster, reads, requireSameOperation)
 		}
 		if readSpec.Replicas != 0 || !statefulSetSettledAtReplicas(reads.sts, 0) {
 			logger.Info(

@@ -179,6 +179,10 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	}}}
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), f.cluster), errScaleDownChanged)
+	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+	require.NoError(t, err)
+	_, err = r.currentScaleDownCluster(t.Context(), f.cluster, finishTwoToOne)
+	require.ErrorIs(t, err, errScaleDownChanged)
 
 	readErr := errors.New("cluster read failed")
 	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{
@@ -186,9 +190,40 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 			return readErr
 		},
 	})
-	err := r.checkScaleDown(t.Context(), observed)
+	err = r.checkScaleDown(t.Context(), observed)
 	require.ErrorIs(t, err, readErr)
 	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
 	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*openbaov1alpha1.OpenBaoCluster)
+	}{
+		{"restore hold", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Annotations = map[string]string{constants.AnnotationRestoreHold: "held"}
+		}},
+		{"replacement", func(c *openbaov1alpha1.OpenBaoCluster) { c.UID = "replacement-voter-cluster" }},
+		{"new generation", func(c *openbaov1alpha1.OpenBaoCluster) { c.Generation++ }},
+		{"withdrawn reduction", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Replicas = 2 }},
+		{"paused", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true }},
+		{"another operation", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.OperationLock.Operation = openbaov1alpha1.ClusterOperationBackup
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			observed := f.cluster.DeepCopy()
+			f.cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+				Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore",
+			}
+			tc.change(f.cluster)
+			r := &infraReconciler{}
+			r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
+			_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+			require.ErrorIs(t, err, errScaleDownChanged)
+		})
+	}
 }

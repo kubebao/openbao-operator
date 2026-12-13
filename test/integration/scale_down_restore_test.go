@@ -30,12 +30,13 @@ func (r *voterScaleDownRecorder) PrepareReadReplicaScaleDown(
 	ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster,
 	name string, from, to int32, check func(context.Context) error,
 ) error {
-	return r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+	_, err := r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+	return err
 }
 
-func newRestoreScaleDown(t *testing.T, reader bool) *restoreScaleDownFixture {
+func newRestoreScaleDown(t *testing.T, voters int32, reader bool) *restoreScaleDownFixture {
 	t.Helper()
-	f := newVoterScaleDownFixture(t, 3)
+	f := newVoterScaleDownFixture(t, voters)
 	c := f.cluster
 	waitForOpenBaoRestoreAdmissionPolicies(t, c.Namespace)
 	c.Finalizers = []string{api.OpenBaoClusterFinalizer}
@@ -118,7 +119,7 @@ func TestScaleDownWaitsForRestoreRelease(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
 	for _, pool := range []string{"voter", "reader"} {
 		t.Run(pool, func(t *testing.T) {
-			f := newRestoreScaleDown(t, pool == "reader")
+			f := newRestoreScaleDown(t, 3, pool == "reader")
 			c := f.cluster
 			f.prepareRestore(t)
 			f.restorePass(t)
@@ -150,7 +151,7 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
 	for _, pool := range []string{"voter", "reader"} {
 		t.Run(pool, func(t *testing.T) {
-			f := newRestoreScaleDown(t, pool == "reader")
+			f := newRestoreScaleDown(t, 3, pool == "reader")
 			f.requestScaleDown(t)
 			observed := f.cluster
 			observed.Finalizers = nil
@@ -172,6 +173,61 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 	}
 }
 
+func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	installStatefulSetMutationPolicy(t)
+	for _, tc := range []struct {
+		name                            string
+		config, conflict, alreadyAbsent bool
+	}{
+		{name: "ordinary"},
+		{name: "pending configuration", config: true},
+		{name: "restore during patch retry", conflict: true},
+		{name: "peer already absent", alreadyAbsent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestoreScaleDown(t, 2, false)
+			f.raft.alreadyAbsent = tc.alreadyAbsent
+			f.requestScaleDown(t)
+			if tc.config {
+				f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			}
+			if tc.conflict {
+				f.prepareRestoreDuringPatch(t)
+			} else {
+				f.raft.afterPrepare = func() {
+					f.prepareRestore(t)
+					markDepartingPodUnavailable(t, f.operator, f.target, false)
+				}
+			}
+
+			// After a restart a single retained voter cannot prove the old majority.
+			// Only the pass that removed the peer can finish this decrement.
+			f.reconcile(t)
+			require.NotNil(t, f.request)
+			require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+			if tc.alreadyAbsent {
+				f.checkCount(t, 2)
+				f.restorePass(t)
+				require.Equal(t, api.RestorePhaseFailed, f.request.Status.Phase)
+				f.raft.voters = 1
+				f.reconcile(t)
+				f.checkCount(t, 2)
+				require.Len(t, f.raft.steps, 1)
+				return
+			}
+			f.checkCount(t, 1)
+			live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+			require.NotNil(t, live.Status.OperationLock)
+			require.Equal(t, api.ClusterOperationRestore, live.Status.OperationLock.Operation)
+			require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
+			f.restorePass(t)
+			require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
+		})
+	}
+}
+
 func TestScaleDownInterruptedByRestore(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)
@@ -189,7 +245,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 		{name: "reader replica patch conflict", reader: true, conflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRestoreScaleDown(t, tc.reader)
+			f := newRestoreScaleDown(t, 3, tc.reader)
 			f.requestScaleDown(t)
 			if tc.drain {
 				f.cluster.Spec.ReadReplicas = nil
@@ -201,7 +257,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 			case tc.duringApply:
 				f.prepareRestoreDuringApply(t)
 			default:
-				f.raft.afterRemoval = func() { f.prepareRestore(t) }
+				f.raft.afterPrepare = func() { f.prepareRestore(t) }
 			}
 			f.expectWait(t, f.cluster)
 			n := *f.target.Spec.Replicas
@@ -224,7 +280,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 			live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
 			require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
 			require.Nil(t, live.Status.OperationLock)
-			f.raft.afterRemoval = nil
+			f.raft.afterPrepare = nil
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), f.target))
 			if !tc.conflict {
 				markDepartingPodUnavailable(t, f.operator, f.target, false)
@@ -311,9 +367,12 @@ func TestScaleDownDisabledReadersRetriesStatusConflict(t *testing.T) {
 				attempts++
 				if attempts == 1 {
 					require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
+					before := reader.DeepCopy()
+					reader.Annotations["example.com/note"] = "preserve"
+					require.NoError(t, f.operator.Patch(ctx, reader, client.MergeFrom(before)))
 					markDepartingPodUnavailable(t, f.operator, reader, false)
 					err := cl.Patch(ctx, obj, patch, opts...)
-					require.True(t, apierrors.IsConflict(err), "expected status conflict, got %v", err)
+					require.True(t, apierrors.IsConflict(err), "expected resource version conflict, got %v", err)
 					return err
 				}
 			}
@@ -327,5 +386,6 @@ func TestScaleDownDisabledReadersRetriesStatusConflict(t *testing.T) {
 	stored := &appsv1.StatefulSet{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(reader), stored))
 	require.EqualValues(t, 1, *stored.Spec.Replicas)
+	require.Equal(t, "preserve", stored.Annotations["example.com/note"])
 	require.Equal(t, reader.Spec.Template, stored.Spec.Template)
 }

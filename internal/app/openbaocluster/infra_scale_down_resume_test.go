@@ -149,6 +149,10 @@ func (f *scaleDownResumeFixture) client(t *testing.T, hooks interceptor.Funcs) c
 func TestPreparedDecrementRejectsWorkloadChanges(t *testing.T) {
 	prepared := newScaleDownResumeFixture(t, false, -1).sts
 	require.False(t, samePreparedWorkload(prepared, nil))
+	annotated := prepared.DeepCopy()
+	annotated.Annotations["example.com/note"] = "preserve"
+	require.True(t, samePreparedWorkload(prepared, annotated))
+	require.True(t, samePreparedWorkload(annotated, prepared))
 	for _, tc := range []struct {
 		name   string
 		change func(*appsv1.StatefulSet)
@@ -157,6 +161,10 @@ func TestPreparedDecrementRejectsWorkloadChanges(t *testing.T) {
 		{"new generation", func(s *appsv1.StatefulSet) { s.Generation++ }},
 		{"replica edit", func(s *appsv1.StatefulSet) { *s.Spec.Replicas-- }},
 		{"owner removed", func(s *appsv1.StatefulSet) { s.OwnerReferences = nil }},
+		{"owner annotation removed", func(s *appsv1.StatefulSet) { s.Annotations = nil }},
+		{"publication changed", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationClusterGeneration] = "next"
+		}},
 		{"deletion", func(s *appsv1.StatefulSet) { s.DeletionTimestamp = ptr.To(metav1.Now()) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -58,7 +61,6 @@ type scaleDownStep struct {
 }
 
 // Select one pool for the Raft step and the corresponding replica write.
-// If staging two voter sources could block publication, write only the count.
 func (r *infraReconciler) planScaleDown(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
 ) (scaleDownStep, error) {
@@ -86,7 +88,10 @@ func (r *infraReconciler) planScaleDown(
 	if err != nil {
 		return scaleDownStep{}, err
 	}
-	if workloadsvc.VoterConfigChanged(voters.sts, content) {
+	// A later pass cannot prove the old majority with one voter left. Commit
+	// that count first, just as when staging new HCL could block the write.
+	twoToOne := step.target == voters && *target.Spec.Replicas == 2 && voters.spec.Replicas == 1
+	if twoToOne || workloadsvc.VoterConfigChanged(voters.sts, content) {
 		if err := validateScaleDownWorkloadIdentity(cluster, target); err != nil {
 			return scaleDownStep{}, err
 		}
@@ -98,12 +103,16 @@ func (r *infraReconciler) planScaleDown(
 // Commit the prepared count on the accepted template. The next pass can
 // stage the new configuration without stranding a removed peer.
 func (r *infraReconciler) applyReplicaOnlyDecrement(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet, action scaleDownAction,
 ) (recon.Result, error) {
-	if err := r.patchPreparedDecrement(ctx, cluster, target); err != nil {
+	if err := r.patchPreparedDecrement(ctx, cluster, target, action); err != nil {
 		return recon.Result{}, err
 	}
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+		// An acknowledged removal authorizes only the replica patch.
+		if err := r.checkScaleDown(ctx, cluster); err != nil {
+			return recon.Result{}, err
+		}
 		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
 			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
 		}
@@ -112,7 +121,7 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 }
 
 func (r *infraReconciler) patchPreparedDecrement(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet, action scaleDownAction,
 ) error {
 	// A status update during peer removal must not strand the prepared
 	// decrement. Retry only the replica write, never the Raft operation.
@@ -124,22 +133,34 @@ func (r *infraReconciler) patchPreparedDecrement(
 		if !samePreparedWorkload(target.sts, live.sts) {
 			return fmt.Errorf("StatefulSet %s changed during peer removal", target.sts.Name)
 		}
-		if err := r.checkScaleDown(ctx, cluster); err != nil {
+		if err := resourceownership.RequireOwnerProof("scale workload StatefulSet", live.sts, cluster); err != nil {
+			return err
+		}
+		if _, err := r.currentScaleDownCluster(ctx, cluster, action); err != nil {
 			return err
 		}
 		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
 	})
 }
 
-// A status write changes resourceVersion and can change managedFields.
-// Keep the original UID, generation, owner, annotations and entire spec pinned.
+// A status write or an unrelated annotation can change the resource version.
+// The patch uses that fresh version and changes only the replica count.
 func samePreparedWorkload(prepared, live *appsv1.StatefulSet) bool {
-	if live == nil {
-		return false
+	return live != nil && live.DeletionTimestamp.IsZero() &&
+		equality.Semantic.DeepEqual(scaleDownMetadata(prepared), scaleDownMetadata(live)) &&
+		equality.Semantic.DeepEqual(prepared.Spec, live.Spec)
+}
+
+func scaleDownMetadata(sts *appsv1.StatefulSet) metav1.ObjectMeta {
+	meta := sts.ObjectMeta
+	meta.ResourceVersion, meta.ManagedFields = "", nil
+	meta.Annotations = make(map[string]string)
+	for k, v := range sts.Annotations {
+		if strings.HasPrefix(k, "openbao.org/") {
+			meta.Annotations[k] = v
+		}
 	}
-	meta := prepared.ObjectMeta
-	meta.ResourceVersion, meta.ManagedFields = live.ResourceVersion, live.ManagedFields
-	return equality.Semantic.DeepEqual(meta, live.ObjectMeta) && equality.Semantic.DeepEqual(prepared.Spec, live.Spec)
+	return meta
 }
 
 // Finish a published rollout or an interrupted decrement before preparing a
@@ -207,16 +228,18 @@ func (r *infraReconciler) guardAuditFileStorageScaleDown(cluster *openbaov1alpha
 	return nil
 }
 
-func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
+func (r *infraReconciler) handleScaleDownSafety(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet,
+) (int32, bool, error) {
 	if currentSTS.Spec.Replicas == nil {
-		return desiredReplicas, nil
+		return desiredReplicas, false, nil
 	}
 	currentReplicas := *currentSTS.Spec.Replicas
 	if desiredReplicas >= currentReplicas {
-		return desiredReplicas, nil
+		return desiredReplicas, false, nil
 	}
 	if !statefulSetSettledAtReplicas(currentSTS, currentReplicas) {
-		return currentReplicas, fmt.Errorf(
+		return currentReplicas, false, fmt.Errorf(
 			"waiting for StatefulSet %s/%s to settle at %d replicas before next scale-down step",
 			currentSTS.Namespace,
 			currentSTS.Name,
@@ -225,7 +248,7 @@ func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *op
 	}
 
 	if r.deps.ScaleDown.Runtime == nil {
-		return currentReplicas, fmt.Errorf("scale-down runtime is not configured")
+		return currentReplicas, false, fmt.Errorf("scale-down runtime is not configured")
 	}
 
 	nextReplicas := currentReplicas - 1
@@ -244,14 +267,16 @@ func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *op
 	)
 	logger.Info("Detected scale down operation; preparing safe replica decrement")
 
-	if err := r.deps.ScaleDown.Runtime.PrepareScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
+	removed, err := r.deps.ScaleDown.Runtime.PrepareScaleDown(
+		ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
 		func(ctx context.Context) error { return r.checkScaleDown(ctx, cluster) },
-	); err != nil {
-		return currentReplicas, err
+	)
+	if err != nil {
+		return currentReplicas, false, err
 	}
 
 	logger.Info("Safe scale down step prepared")
-	return nextReplicas, nil
+	return nextReplicas, removed, nil
 }
 
 func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {

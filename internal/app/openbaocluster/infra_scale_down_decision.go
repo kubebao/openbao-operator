@@ -22,18 +22,16 @@ type scaleDownPoolDecision struct {
 	skip           bool
 }
 
-// Compare the intended pools and operation identity across live reads.
-// Readiness observations and lock renewal timestamps can change independently.
+// Compare the intended pools across live reads. Readiness can change independently.
 type scaleDownDecision struct {
 	voter, reader                         scaleDownPoolDecision
 	strategy                              openbaov1alpha1.UpdateStrategyType
-	readDrain, blueGreen, locked, rolling bool
+	readDrain, blueGreen, rolling         bool
 	phase                                 openbaov1alpha1.BlueGreenPhase
 	operationID, controllerRevision       string
 	greenRevision                         string
 	greenReplicas                         int32
-	operation                             openbaov1alpha1.ClusterOperation
-	holder, acquiredAt, restoreOrigin     string
+	restoreOrigin                         string
 	fromVersion, targetVersion, startedAt string
 	executionID                           string
 	partition                             int32
@@ -54,12 +52,6 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 		decision.controllerRevision = bg.BlueControllerRevision
 		decision.greenRevision, decision.greenReplicas = bg.GreenRevision, bg.GreenReplicas
 	}
-	if lock := cluster.Status.OperationLock; lock != nil {
-		decision.locked, decision.operation, decision.holder = true, lock.Operation, lock.Holder
-		if lock.AcquiredAt != nil {
-			decision.acquiredAt = lock.AcquiredAt.UTC().Format(time.RFC3339Nano)
-		}
-	}
 	if rolling := cluster.Status.Upgrade; rolling != nil {
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
@@ -73,10 +65,29 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 
 var errScaleDownChanged = errors.New("cluster changed before scale down")
 
+type scaleDownAction uint8
+
+const (
+	requireSameOperation scaleDownAction = iota
+	finishTwoToOne
+)
+
+func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.OperationLockStatus) bool {
+	if live != nil && live.Operation == openbaov1alpha1.ClusterOperationRestore {
+		// Only the pass that removed the second voter can finish its count
+		// during a new reservation. The restore hold still blocks every write.
+		return action == finishTwoToOne && before == nil
+	}
+	if before == nil || live == nil {
+		return before == live
+	}
+	return before.Operation == live.Operation && before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
+}
+
 // Recheck the decision even when the generation is unchanged. Restore takes
 // the operation lock before it records the hold annotation.
 func (r *infraReconciler) currentScaleDownCluster(
-	ctx context.Context, observed *openbaov1alpha1.OpenBaoCluster,
+	ctx context.Context, observed *openbaov1alpha1.OpenBaoCluster, action scaleDownAction,
 ) (*openbaov1alpha1.OpenBaoCluster, error) {
 	current := &openbaov1alpha1.OpenBaoCluster{}
 	if err := r.infraReader().Get(ctx, client.ObjectKeyFromObject(observed), current); err != nil {
@@ -91,8 +102,8 @@ func (r *infraReconciler) currentScaleDownCluster(
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {
 		return nil, errScaleDownChanged
 	}
-	decision := r.scaleDownDecision(current)
-	if decision.operation == openbaov1alpha1.ClusterOperationRestore || decision != r.scaleDownDecision(observed) {
+	if !action.permitsLock(observed.Status.OperationLock, current.Status.OperationLock) ||
+		r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
 		return nil, errScaleDownChanged
 	}
 	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, current.Spec.Version); err != nil {
@@ -102,6 +113,6 @@ func (r *infraReconciler) currentScaleDownCluster(
 }
 
 func (r *infraReconciler) checkScaleDown(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	_, err := r.currentScaleDownCluster(ctx, cluster)
+	_, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 	return err
 }

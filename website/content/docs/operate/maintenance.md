@@ -12,6 +12,7 @@ verifiedBy:
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
+  - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
@@ -66,10 +67,13 @@ Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read repli
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
 
-A restore blocks voter and read-replica reductions as soon as it acquires the operation lock. This includes
-the `Prepared` stage, before the restore hold appears. If Raft has accepted a peer removal and the StatefulSet
-still specifies the old count, the [restore request](../restore/#before-you-begin) fails before Job creation.
-The operator releases the lock so the workload controller can finish the replica change.
+A restore blocks new peer removals as soon as it acquires the operation lock. If the StatefulSet still
+specifies the old count when the operator checks the [restore target](../restore/#before-you-begin), the
+request fails before Job creation. The operator releases the lock so that scaling can continue.
+
+When scaling from two voters to one, the controller that receives confirmation of peer removal can still
+write the new count if a restore acquires the free lock before that write. This exception ends when the
+restore hold appears or the reconciliation ends. A later reconciliation cannot use the same confirmation.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.

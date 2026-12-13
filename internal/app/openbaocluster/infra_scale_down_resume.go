@@ -116,7 +116,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 func (r *infraReconciler) scaleDownResumeCluster(
 	ctx context.Context, observed *openbaov1alpha1.OpenBaoCluster, workloadName string, desired int32, readReplica bool,
 ) (*openbaov1alpha1.OpenBaoCluster, error) {
-	current, err := r.currentScaleDownCluster(ctx, observed)
+	current, err := r.currentScaleDownCluster(ctx, observed, requireSameOperation)
 	if err != nil {
 		return nil, err
 	}
