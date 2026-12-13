@@ -22,6 +22,7 @@ import (
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // Resolve the file as kubelet would for this revision, independently of the publisher.
@@ -150,9 +151,17 @@ func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
 	f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
 	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	// The StatefulSet controller can report the departing voter unready
+	// between Raft removal and the replica write.
+	f.raft.afterRemoval = func() {
+		live := f.original.DeepCopy()
+		live.Status.ReadyReplicas = 1
+		require.NoError(t, k8sClient.Status().Update(ctx, live))
+	}
 	reduced := f.reconcile(t)
 	require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
 	require.EqualValues(t, 1, *reduced.Spec.Replicas)
+	require.EqualValues(t, 1, reduced.Status.ReadyReplicas)
 	require.Equal(t, "true", reduced.Annotations[constants.AnnotationMaintenance])
 	require.Equal(t, f.original.Spec.Template, reduced.Spec.Template)
 	require.Equal(t, f.original.Spec.UpdateStrategy, reduced.Spec.UpdateStrategy)
@@ -160,6 +169,38 @@ func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
 	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
 	require.True(t, apierrors.IsInvalid(err), "expected ConfigMap size rejection, got %v", err)
 	require.Len(t, f.raft.steps, 1)
+}
+
+func (f *voterScaleDownFixture) observeRepairHold(t *testing.T) {
+	t.Helper()
+	live := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.original), live))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, live.Spec.UpdateStrategy.Type)
+	live.Status.ObservedGeneration = live.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, live))
+}
+
+func TestVoterRepairWaitsForPrerequisitesBeforeStaging(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	f.startVoterRepair(t)
+	before := f.voterConfig(t)
+	tls := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Namespace: f.cluster.Namespace, Name: resourceidentity.TLSServerSecretName(f.cluster),
+	}}
+	require.NoError(t, k8sClient.Delete(ctx, tls))
+	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.ErrorIs(t, err, workload.ErrStatefulSetPrerequisitesMissing)
+	require.Equal(t, before.ResourceVersion, f.voterConfig(t).ResourceVersion)
+
+	f.observeRepairHold(t)
+	createTLSSecret(t, f.cluster.Namespace, f.cluster.Name)
+	f.cluster.Spec.Configuration.LogLevel = "trace"
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	live := f.reconcile(t)
+	sources := f.voterConfig(t)
+	require.Subset(t, sources.Data, before.Data)
+	require.Len(t, sources.Data, len(before.Data)+1)
+	require.Contains(t, voterStartupSource(t, live, sources), `"trace"`)
 }
 
 func TestVoterRepairSourceAfterFailedApply(t *testing.T) {
@@ -171,18 +212,14 @@ func TestVoterRepairSourceAfterFailedApply(t *testing.T) {
 	f.injectStatefulSetError(t, f.cluster.Name, denied, false)
 	require.Equal(t, before.Data, f.voterConfig(t).Data)
 
-	// The StatefulSet controller has observed the OnDelete hold.
-	live := &appsv1.StatefulSet{}
-	key := client.ObjectKeyFromObject(f.original)
-	require.NoError(t, k8sClient.Get(ctx, key, live))
-	live.Status.ObservedGeneration = live.Generation
-	require.NoError(t, k8sClient.Status().Update(ctx, live))
+	f.observeRepairHold(t)
 
 	// A different correction commits, but the client loses the response.
 	f.cluster.Spec.Configuration.LogLevel = "trace"
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	f.injectStatefulSetError(t, f.cluster.Name, apierrors.NewServiceUnavailable("lost response"), true)
-	require.NoError(t, k8sClient.Get(ctx, key, live))
+	live := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.original), live))
 	sources := f.voterConfig(t)
 	require.Len(t, sources.Data, 3)
 	require.Subset(t, sources.Data, before.Data)

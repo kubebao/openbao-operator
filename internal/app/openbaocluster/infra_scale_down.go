@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -86,7 +88,19 @@ func (r *infraReconciler) planReplicaOnlyDecrement(
 func (r *infraReconciler) applyReplicaOnlyDecrement(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
 ) (recon.Result, error) {
-	if err := patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, target.sts, target.spec.Replicas); err != nil {
+	// A status update during peer removal must not strand the prepared
+	// decrement. Retry only the replica write, never the Raft operation.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live, err := r.observeStatefulSet(ctx, cluster.Namespace, target.spec)
+		if err != nil {
+			return err
+		}
+		if !samePreparedWorkload(target.sts, live.sts) {
+			return fmt.Errorf("StatefulSet %s changed during peer removal", target.sts.Name)
+		}
+		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
+	})
+	if err != nil {
 		return recon.Result{}, err
 	}
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
@@ -95,6 +109,17 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 		}
 	}
 	return recon.Result{RequeueAfter: infraRequeueShort}, nil
+}
+
+// A status write changes resourceVersion and can change managedFields.
+// Keep the original UID, generation, owner, annotations and entire spec pinned.
+func samePreparedWorkload(prepared, live *appsv1.StatefulSet) bool {
+	if live == nil {
+		return false
+	}
+	meta := prepared.ObjectMeta
+	meta.ResourceVersion, meta.ManagedFields = live.ResourceVersion, live.ManagedFields
+	return equality.Semantic.DeepEqual(meta, live.ObjectMeta) && equality.Semantic.DeepEqual(prepared.Spec, live.Spec)
 }
 
 // Finish a published rollout or an interrupted decrement before preparing a

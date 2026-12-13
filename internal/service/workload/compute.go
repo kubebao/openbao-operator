@@ -22,9 +22,7 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// ErrStatefulSetPrerequisitesMissing indicates that required prerequisites (ConfigMap or TLS Secret)
-// are missing and the StatefulSet cannot be created. Callers can use this error to set a condition
-// and requeue instead of failing reconciliation.
+// ErrStatefulSetPrerequisitesMissing signals a missing TLS Secret or shared PVC.
 var ErrStatefulSetPrerequisitesMissing = errors.New("StatefulSet prerequisites missing")
 
 // ErrAuditFileStorageStatefulSetRequiresRecreate indicates that the existing StatefulSet
@@ -36,24 +34,9 @@ var ErrAuditFileStorageStatefulSetRequiresRecreate = errors.New("audit file stor
 // admission-locked pod-template fields of the existing StatefulSet.
 var ErrAzureWorkloadIdentityStatefulSetRequiresRecreate = errors.New("azure workload identity requires StatefulSet recreation")
 
-// checkStatefulSetPrerequisites verifies that all required resources exist before creating or updating the StatefulSet.
-// This prevents pods from failing to start due to missing ConfigMaps or Secrets.
-// Returns ErrStatefulSetPrerequisitesMissing if prerequisites are not found (callers should handle this
-// by setting a condition and requeuing). Returns other errors for unexpected failures.
-func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
-	// Always check for the config ConfigMap
-	configMapName := configMapNameForSpec(cluster, spec)
-	configMap := &corev1.ConfigMap{}
-	if err := m.client.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      configMapName,
-	}, configMap); err != nil {
-		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("%w: config ConfigMap %s/%s not found; cannot create StatefulSet", ErrStatefulSetPrerequisitesMissing, cluster.Namespace, configMapName)
-		}
-		return fmt.Errorf("failed to get config ConfigMap %s/%s: %w", cluster.Namespace, configMapName, err)
-	}
-
+// Check external inputs before staging a new source. The configuration write
+// itself confirms the ConfigMap exists without a second, possibly cached read.
+func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Check for TLS secret if TLS is enabled and not in ACME mode
 	// In ACME mode, OpenBao manages certificates internally, so no secret is needed
 	if cluster.Spec.TLS.Enabled && !usesACMEMode(cluster) {
@@ -212,6 +195,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 			return err
 		}
 	}
+	if err := m.checkStatefulSetPrerequisites(ctx, cluster); err != nil {
+		return err
+	}
 	var beforeRepair *corev1.ConfigMap
 	if managedVoter {
 		beforeRepair, err = m.publishVoterConfig(ctx, cluster, existingSTS, configName, configContent)
@@ -220,9 +206,6 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	}
 	if err != nil {
 		return fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, name, err)
-	}
-	if err := m.checkStatefulSetPrerequisites(ctx, cluster, spec); err != nil {
-		return err
 	}
 
 	// Set the desired replica count (SSA will handle create/update)

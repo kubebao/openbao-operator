@@ -69,8 +69,9 @@ workload is applied.
 | Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
-The workload service decides whether to publish a voter template before it writes the main ConfigMap.
-It stages the new HCL before applying the StatefulSet. A full partition can still recreate a voter from
+The workload service decides whether to publish a voter template and checks the required TLS Secret and
+shared volume claims before staging the new HCL in the main ConfigMap. It then applies the StatefulSet.
+A full partition can still recreate a voter from
 `currentRevision`, so the previous template must continue to select its own input after either write.
 
 The first configuration uses `config.hcl`. When the HCL changes, the new voter template projects
@@ -90,8 +91,9 @@ leaves the key in place. During a hold, the service restores a missing key only 
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
 
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
-existing template first. Staging both sources can exceed the ConfigMap size limit. A failure at that step
-must not leave the StatefulSet waiting for a peer that Raft has already removed.
+existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
+size limit. If a StatefulSet status update causes a conflict, infrastructure checks the workload identity,
+metadata and spec again before retrying only the replica write.
 
 The services share three contracts:
 
