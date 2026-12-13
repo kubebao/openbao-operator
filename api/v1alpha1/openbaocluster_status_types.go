@@ -247,7 +247,8 @@ type BlueGreenStatus struct {
 	// GreenImage is the image selected for the in-flight target.
 	// +optional
 	GreenImage string `json:"greenImage,omitempty"`
-	// GreenVersion is the version selected for the in-flight target.
+	// GreenVersion is the version selected for Green. After promotion it
+	// remains set in Idle until status.currentVersion records that version.
 	// +optional
 	GreenVersion string `json:"greenVersion,omitempty"`
 	// GreenReplicas is the replica count selected for the in-flight target.

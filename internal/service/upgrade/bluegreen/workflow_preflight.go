@@ -40,8 +40,13 @@ func (m *Manager) finalizeUpgradeTerminalState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	promoteGreenToBlue bool,
 ) error {
+	// AdminOps also persists status on error. Keep the phase and its pinned
+	// target intact if the release fails or its result is unknown.
+	if err := m.releaseUpgradeLockIfHeld(ctx, logger, cluster); err != nil {
+		return err
+	}
 	core.FinalizeBlueGreenTerminalState(cluster, promoteGreenToBlue)
-	return m.releaseUpgradeLockIfHeld(ctx, logger, cluster)
+	return nil
 }
 
 func (m *Manager) prepareBlueGreenReconcile(
@@ -54,7 +59,24 @@ func (m *Manager) prepareBlueGreenReconcile(
 		return recon.Result{}, false, fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
 	}
 
-	m.ensureBlueGreenStatus(ctx, logger, cluster)
+	// A restart can deliver the completion to AdminOps before Status. Avoid
+	// inferring a different Blue from Pods while the handoff is pending.
+	completed := upgrade.BlueGreenCompletionVersion(cluster)
+	if completed == "" {
+		m.ensureBlueGreenStatus(ctx, logger, cluster)
+		completed = upgrade.BlueGreenCompletionVersion(cluster)
+	}
+	if completed != "" {
+		if cluster.Status.CurrentVersion != completed {
+			return requeueShort(), true, nil
+		}
+		cluster.Status.BlueGreen.GreenVersion = ""
+		// Commit the acknowledgement before handling a different request.
+		// A recovered Pod label can omit the requested version's v prefix.
+		if cluster.Spec.Version != completed || upgrade.DesiredStrategy(cluster) != upgrade.EffectiveStrategy(cluster) {
+			return requeueShort(), true, nil
+		}
+	}
 
 	if handled, result, err := m.reconcileValidationHookOutsideSyncing(ctx, logger, cluster); handled || err != nil {
 		return result, true, err

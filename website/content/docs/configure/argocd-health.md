@@ -13,6 +13,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/target.go
+  - internal/service/upgrade/bluegreen_target.go
   - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
@@ -179,24 +180,24 @@ contains a paused cluster, and `argocd app wait --health` keeps waiting.
 
 Healthy means that every voter replica in `spec.replicas` is Ready, as the `Available` condition reports, and that the
 operator has recorded `spec.version` in `status.currentVersion`. The health check ignores a leading `v` on either
-version, but the operator does not. Without `spec.image`, the operator uses `spec.version` as the image tag, and the
-official OpenBao images are tagged `2.7.3`, not `v2.7.3` like the GitHub releases. With a custom tag or an image
-override, a `v`-prefixed `spec.version` can make the operator repeat rolling upgrades; see
-[#1015](https://github.com/kubebao/openbao-operator/issues/1015).
+version. If you omit `spec.image`, the operator uses `spec.version` as the image tag, including any leading `v`.
+Use the tag published by your registry. For example, the official OpenBao image for release `v2.7.3` uses the
+tag `2.7.3`.
 
 After you change `spec.version`, the existing voters stay ready until the upgrade starts, so `Available` alone would
 let a later sync wave start before the upgrade. The cluster reports Progressing until the operator records the new
 version, and Degraded if the upgrade fails. This is the end state that
 [Verify the result](../../operate/upgrades/#verify-the-result) describes for an upgrade.
 
-Build metadata, such as `+build.1`, must match too. OpenBao writes its version to the `openbao-version` Pod label with
-`+` replaced by `-`, because label values cannot contain `+`, so a new cluster with `spec.version: 2.7.3+build.1` first
-reports `2.7.3-build.1`. The check does not treat the two as equal, because `2.7.3-build.1` is also a valid prerelease
-version. The operator compares the exact strings as well and treats the cluster as needing an upgrade. With the
-`RollingUpdate` strategy, the operator records `spec.version` exactly when that upgrade completes, and the cluster
-reports Progressing until then. With the `BlueGreen` strategy, the operator records the new version only when the Pod
-label matches `spec.version`, which a version with build metadata never does, so the cluster stays Progressing after
-the blue/green upgrade reaches `Idle`.
+Build metadata, such as `+build.1`, must match too. OpenBao replaces `+` with `-` in the `openbao-version` Pod label.
+A new cluster that requests `2.7.3+build.1` can initially report `2.7.3-build.1` in `status.currentVersion`.
+Argo CD reports Progressing because that value can also identify a prerelease.
+
+After a rolling upgrade, the operator records the target version in `status.currentVersion`. After a blue-green
+promotion, the operator retains the target in `status.blueGreen.greenVersion` until Status records it. The recorded
+target lets Status recognize `2.7.3-build.1` as the label for `2.7.3+build.1` and preserve the `+` in
+`status.currentVersion`. A conflicting label delays this update. The health check continues to compare the
+requested and recorded versions, even when the blue-green phase is already `Idle`.
 
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For

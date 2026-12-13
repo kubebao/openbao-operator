@@ -25,6 +25,21 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 		return
 	}
 
+	// Check the promoted target before generic Pod-label correction. A
+	// conflicting observation cannot authorize a different version.
+	if target := upgrade.BlueGreenCompletionVersion(cluster); target != "" {
+		if observedVersion != "" && !portopenbao.MatchesVersionLabel(observedVersion, target) {
+			logger.V(1).Info("Waiting for Pods to report the promoted BlueGreen version",
+				"observedVersion", observedVersion, "targetVersion", target)
+			return
+		}
+		if cluster.Status.CurrentVersion != target {
+			cluster.Status.CurrentVersion = target
+			logger.Info("Published promoted BlueGreen version", "version", target)
+		}
+		return
+	}
+
 	if cluster.Status.CurrentVersion == "" && observedVersion != "" {
 		cluster.Status.CurrentVersion = observedVersion
 		logger.Info("Set initial CurrentVersion from running pod labels", "version", observedVersion)
@@ -50,7 +65,14 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 		return
 	}
 
-	if observedVersion == "" || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == observedVersion {
+	if observedVersion == "" || cluster.Status.CurrentVersion == observedVersion {
+		return
+	}
+	// A strategy change does not change the running build. Keep its exact
+	// version even when the registration label looks like a newer prerelease.
+	if (strings.Contains(cluster.Status.CurrentVersion, "+") ||
+		upgrade.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen) &&
+		portopenbao.MatchesVersionLabel(observedVersion, cluster.Status.CurrentVersion) {
 		return
 	}
 
@@ -74,38 +96,6 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 	logger.Info("Corrected CurrentVersion from running pod labels",
 		"fromVersion", from,
 		"toVersion", observedVersion)
-}
-
-// MaybeAdvanceCurrentVersionForBlueGreen updates CurrentVersion when blue/green
-// status indicates completion and observed version checks pass.
-func MaybeAdvanceCurrentVersionForBlueGreen(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, observedVersion string) {
-	if cluster.Status.BlueGreen == nil ||
-		cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle ||
-		cluster.Status.CurrentVersion == "" ||
-		cluster.Status.CurrentVersion == cluster.Spec.Version ||
-		upgrade.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
-		return
-	}
-
-	currentSpecRevision := upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
-	if cluster.Status.BlueGreen.BlueRevision != currentSpecRevision {
-		return
-	}
-
-	if observedVersion != "" && strings.TrimSpace(observedVersion) != strings.TrimSpace(cluster.Spec.Version) {
-		logger.V(1).Info("BlueGreen revision matches but running pods do not report target version; skipping CurrentVersion update",
-			"observedVersion", observedVersion,
-			"targetVersion", cluster.Spec.Version,
-			"revision", currentSpecRevision)
-		return
-	}
-
-	from := cluster.Status.CurrentVersion
-	cluster.Status.CurrentVersion = cluster.Spec.Version
-	logger.Info("Detected BlueGreen upgrade completion, updated CurrentVersion",
-		"fromVersion", from,
-		"toVersion", cluster.Spec.Version,
-		"revision", currentSpecRevision)
 }
 
 // ShouldWarnSelfInitDisabled reports whether status reconciliation should emit
