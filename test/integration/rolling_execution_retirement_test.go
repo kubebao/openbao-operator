@@ -19,6 +19,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/restore"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -160,6 +161,61 @@ func TestFailedRollingUpgradeHoldsRestoreUntilStepDownRetires(t *testing.T) {
 			require.Equal(t, api.ClusterOperationRestore, cluster.Status.OperationLock.Operation)
 		})
 	}
+}
+
+func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
+	cluster := newMinimalClusterObj(newTestNamespace(t), "completed-upgrade")
+	cluster.Spec.Upgrade = &api.UpgradeConfig{JWTAuthRole: "upgrade", Image: "upgrade:test"}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.Initialized, s.CurrentVersion = true, cluster.Spec.Version
+	})
+	controller := newControllerClient(t)
+	mutate := adminopsstatus.NewMutator(k8sClient, controller)
+	require.NoError(t, mutate(ctx, cluster, func(obj *api.OpenBaoCluster) error {
+		now := metav1.Now()
+		obj.Status.Upgrade = &api.UpgradeProgress{
+			ExecutionID: "completing", CompletedPods: []int32{2, 1, 0}, CompletedAt: &now,
+			FromVersion: testPreviousOpenBaoVersion, TargetVersion: obj.Status.CurrentVersion,
+		}
+		return nil
+	}, adminops.RespectOwnership))
+	require.NoError(t, core.AcquireUpgradeOperationLockWithReader(ctx, k8sClient, controller, cluster, "upgrade"))
+	job, pod := createActiveStepDown(t, controller, cluster)
+	// Exercise lock takeover and release without running a restore executor.
+	lock := opslifecycle.OperationLock{Operation: api.ClusterOperationRestore, Holder: "restore"}
+	require.NoError(t, opslifecycle.AcquireWithReader(ctx, k8sClient, controller, cluster, lock,
+		opslifecycle.AcquireOptions{Force: true}))
+	reconcile := func() error {
+		t.Helper()
+		key := client.ObjectKeyFromObject(cluster)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		manager := rolling.NewManager(controller, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+			WithReader(k8sClient).WithAdminOpsStatusMutator(mutate)
+		result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		if err == nil && cluster.Status.Upgrade != nil {
+			require.Positive(t, result.RequeueAfter)
+		}
+		return err
+	}
+	checkpoint := cluster.Status.Upgrade.DeepCopy()
+	require.NoError(t, reconcile())
+	require.True(t, lock.IsHeldBy(cluster.Status.OperationLock))
+	require.Equal(t, checkpoint, cluster.Status.Upgrade)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job))
+	require.Nil(t, job.DeletionTimestamp)
+
+	require.NoError(t, opslifecycle.ReleaseWithReader(ctx, k8sClient, controller, cluster, lock))
+	require.ErrorIs(t, reconcile(), operatorerrors.ErrTransientKubernetesAPI)
+	require.True(t, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
+	require.Equal(t, checkpoint, cluster.Status.Upgrade)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job))
+	finishStepDownDeletion(t, controller, job, pod)
+	require.NoError(t, reconcile())
+	require.Nil(t, cluster.Status.Upgrade)
+	require.NoError(t, reconcile())
+	require.Nil(t, cluster.Status.OperationLock)
 }
 
 func createActiveStepDown(

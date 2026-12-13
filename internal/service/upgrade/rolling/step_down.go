@@ -61,6 +61,9 @@ func (m *Manager) readStepDownJob(ctx context.Context, cluster *api.OpenBaoClust
 // Job lets the rollout advance, even if the Pod has already been replaced.
 func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoCluster, pod string, metrics *upgrade.Metrics) (*batchv1.Job, bool, error) {
 	job, err := m.readStepDownJob(ctx, cluster, pod)
+	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
+		return nil, false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
 	if err != nil || job == nil {
 		return nil, err == nil, err
 	}
@@ -115,7 +118,7 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 			continue
 		}
 		runID := upgrade.RollingStepDownRunID(cluster, pod)
-		if progress.ExecutionID == "" && action == upgradeRetry {
+		if action != upgradeWaitForRetry && legacyCleanupRetry(cluster) != "" {
 			err = upgrade.ValidateRollingStepDownIdentity(job, runID)
 		} else {
 			err = upgrade.ValidateRollingStepDownJob(cluster, job, runID)
@@ -123,7 +126,7 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 		if err != nil {
 			return err
 		}
-		if err := m.retireStepDownJob(ctx, cluster, job); err != nil {
+		if err := m.retireStepDownJob(ctx, logger, cluster, job); err != nil {
 			return err
 		}
 		logger.Info("Retired rolling step-down Job", "job", job.Name, "pod", pod)
@@ -131,7 +134,18 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 	return nil
 }
 
-func (m *Manager) retireStepDownJob(ctx context.Context, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
+func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
+	// Completion runs before normal lock acquisition. A restore may have
+	// taken over the lock since the controller recorded the checkpoint.
+	if cluster.Status.Upgrade.CompletedAt != nil && !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		lock, err := core.AcquireUpgradeLockWithReader(ctx, m.jobReader(), m.client, logger, cluster, "retire completed upgrade step-down")
+		if err != nil {
+			return fmt.Errorf("acquire lock for rolling upgrade cleanup: %w", err)
+		}
+		if lock.Blocked {
+			return lock.LockErr
+		}
+	}
 	jobKey := client.ObjectKeyFromObject(job)
 	if job.DeletionTimestamp == nil {
 		live := &api.OpenBaoCluster{}
@@ -140,6 +154,7 @@ func (m *Manager) retireStepDownJob(ctx context.Context, cluster *api.OpenBaoClu
 		}
 		if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused ||
 			!core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) ||
+			legacyCleanupRetry(live) != legacyCleanupRetry(cluster) ||
 			upgrade.StableVoterRevision(live) != upgrade.StableVoterRevision(cluster) ||
 			!equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
 			return rollingAttemptChanged()

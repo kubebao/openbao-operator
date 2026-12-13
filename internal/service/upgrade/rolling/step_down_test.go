@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,9 +43,12 @@ func heldUpgradeLock() *api.OperationLockStatus {
 }
 
 func TestRollingWaitsForStepDownAfterLeadershipMoves(t *testing.T) {
-	for _, tc := range []struct{ name, revision string }{
-		{"waiting for replacement", oldRaftRevision},
-		{"already updated", updatedRaftRevision},
+	for _, tc := range []struct {
+		name, revision string
+		readErr        error
+	}{
+		{"waiting for replacement", oldRaftRevision, apierrors.NewTooManyRequests("busy", 1)},
+		{"already updated", updatedRaftRevision, apierrors.NewTimeoutError("timeout", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, cluster, sts, observer := rollingRaftFixture(t, 3)
@@ -61,9 +65,29 @@ func TestRollingWaitsForStepDownAfterLeadershipMoves(t *testing.T) {
 			}
 			job := runningStepDown(cluster, "bao-2")
 			require.NoError(t, m.client.Create(t.Context(), job))
-			complete, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
-			require.NoError(t, err)
-			require.False(t, complete)
+			reader, ok := m.client.(client.WithWatch)
+			require.True(t, ok)
+			reads := 0
+			m.WithReader(interceptor.NewClient(reader, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, isJob := obj.(*batchv1.Job); isJob {
+						reads++
+						if reads == 1 {
+							return tc.readErr
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}))
+			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+			// A temporary read error and then a confirmed active Job both hold the partition.
+			for range 2 {
+				result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+				require.Nil(t, cluster.Status.Upgrade.Failure)
+			}
+			require.Equal(t, 2, reads)
 			require.Zero(t, observer.observations)
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -153,6 +177,10 @@ func TestStepDownRetirementPreservesUnrelatedWork(t *testing.T) {
 			c.Status.OperationLock.Operation = api.ClusterOperationRestore
 		}},
 		{"new attempt", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) { c.Status.Upgrade.ExecutionID = "newer" }},
+		{"handled retry", upgradeRetarget, func(c *api.OpenBaoCluster, j *batchv1.Job) {
+			upgrade.MarkRetryRequestHandled(&c.Status, upgrade.RetryRequestValue(c))
+			j.CreationTimestamp = metav1.Time{}
+		}},
 		{"older legacy Job", upgradeWaitForRetry, func(_ *api.OpenBaoCluster, j *batchv1.Job) { j.CreationTimestamp = metav1.NewTime(time.Unix(1, 0)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +207,7 @@ func TestRollingCompletionRetiresEarlierStepDownBeforeClearingProgress(t *testin
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Spec.Replicas = 1
 	progress := cluster.Status.Upgrade
+	progress.ExecutionID, progress.StartedAt = "", nil
 	progress.CurrentPartition = 0
 	progress.CompletedPods = []int32{2, 1, 0}
 	progress.CompletedAt = ptr.To(metav1.Now())
@@ -189,16 +218,19 @@ func TestRollingCompletionRetiresEarlierStepDownBeforeClearingProgress(t *testin
 		WithObjects(withoutUpgradeStatus(cluster), job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	seedUpgradeStatus(t, c, cluster)
 	m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-	_, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
+	result, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.Empty(t, result.Acknowledgements.Retry)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(job), job))
 	require.NotNil(t, job.DeletionTimestamp)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Upgrade)
+	require.True(t, upgrade.RetryRequestPending(cluster))
 	require.True(t, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
 	job.Finalizers = nil
 	require.NoError(t, c.Update(t.Context(), job))
 	_, err = m.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Nil(t, cluster.Status.Upgrade)
+	require.False(t, upgrade.RetryRequestPending(cluster))
 }

@@ -221,19 +221,24 @@ image recorded by workload reconciliation, including a verified digest when imag
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
 The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
-Controller restarts preserve it.
-A new upgrade or accepted retry uses a new value, so retained leader step-down Jobs cannot satisfy a later attempt.
-A leader change alone does not let the rollout advance. The operator also waits for the target voter's step-down
-Job to finish.
+Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
+so a retained leader step-down Job cannot satisfy a later attempt.
+If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
+If the voter is already a follower and has no step-down Job, the operator skips this step.
 
 After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
 `status.upgrade.completedPods`. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
 Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
-a retry, changes the upgrade target, or clears a completed attempt.
+a retry, changes the upgrade target, or clears a completed attempt. If a forced restore takes the lock during
+completion, the operator waits to reacquire it before deleting an unfinished Job.
 
-For an older attempt without an execution ID, the operator checks when each Job started. If the Job creation time
-cannot establish that it belongs to the attempt, inspect `status.upgrade.failure` and the Job before requesting
-a retry. A retry still requires the cluster owner, step-down action, and run ID to match.
+For an older attempt without an execution ID, the operator compares the Job's creation time with
+`status.upgrade.startedAt`. If either timestamp is missing or the Job predates the attempt, inspect the Job
+and `status.adminOps.lastError` before requesting a retry. A new retry request permits cleanup without
+the timestamp check. The cluster owner, step-down action, and run ID must still match.
+
+During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
+request when it clears the old checkpoint.
 
 Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
 [Recover a failed rollback](../recover-failed-rollback/) instead of retrying blindly.

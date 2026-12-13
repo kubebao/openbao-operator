@@ -12,6 +12,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -81,6 +82,9 @@ func (m *Manager) finishPublishedUpgrade(
 	// A completion checkpoint written by an older controller can still
 	// identify a running step-down Job. Keep its identity until it retires.
 	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeIdle); err != nil {
+		if opslifecycle.IsLockHeld(err) {
+			return recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassLockContention)}, nil
+		}
 		return recon.Result{}, err
 	}
 
@@ -89,7 +93,7 @@ func (m *Manager) finishPublishedUpgrade(
 	if progress.StartedAt != nil {
 		duration = progress.CompletedAt.Sub(progress.StartedAt.Time).Seconds()
 	}
-	if err := m.patchFinalizedUpgradeStatus(ctx, cluster); err != nil {
+	if err := m.clearRetiredUpgrade(ctx, cluster, legacyCleanupRetry(cluster)); err != nil {
 		return recon.Result{}, fmt.Errorf("failed to update status after completing upgrade: %w", err)
 	}
 

@@ -117,7 +117,9 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			cluster := retryExecutionCluster()
 			if action == upgradeRetarget {
+				// A retry can authorize cleanup of a legacy attempt during a target change.
 				cluster.Spec.Version = "2.7.1"
+				cluster.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.StartedAt = "", nil
 			}
 			cluster.Status.OperationLock = heldUpgradeLock()
 			cluster.Status.Upgrade.CurrentPartition = 2
@@ -139,10 +141,11 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 				},
 			})
 			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-			decision := upgradeDecision{action: action, retryRequest: "retry-2"}
+			decision := decideUpgrade(cluster)
+			require.Empty(t, decision.acknowledgements.Retry, "AdminOps also applies acknowledgements on error")
+			checkpoint := cluster.Status.Upgrade.DeepCopy()
 			require.ErrorIs(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision), operatorerrors.ErrTransientKubernetesAPI)
-			require.Equal(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
-			require.NotNil(t, cluster.Status.Upgrade.Failure)
+			require.Equal(t, checkpoint, cluster.Status.Upgrade)
 			require.True(t, upgrade.RetryRequestPending(cluster))
 			require.Equal(t, 1, deletes)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
@@ -151,6 +154,7 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
 			if action == upgradeRetarget {
 				require.Nil(t, cluster.Status.Upgrade)
+				require.False(t, upgrade.RetryRequestPending(cluster))
 			} else {
 				require.NotEqual(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
 				require.Nil(t, cluster.Status.Upgrade.Failure)
@@ -203,7 +207,7 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 				},
 			})
 			m := &Manager{client: c, reader: base, adminOpsMutator: testAdminOpsMutator(c)}
-			decision := upgradeDecision{action: action, retryRequest: "retry-2"}
+			decision := decideUpgrade(cluster)
 			err := m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision)
 			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 			require.True(t, apierrors.IsConflict(err))
@@ -244,7 +248,7 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	original := cluster.DeepCopy()
 	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
 	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))
-	require.NoError(t, newManager().patchFinalizedUpgradeStatus(t.Context(), cluster))
+	require.NoError(t, newManager().clearRetiredUpgrade(t.Context(), cluster, ""))
 	cluster.Spec.Version = "2.6.3"
 	require.NoError(t, c.Update(t.Context(), cluster))
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))

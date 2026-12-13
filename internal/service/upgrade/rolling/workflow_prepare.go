@@ -172,7 +172,7 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetarget); err != nil {
 			return err
 		}
-		return m.clearRetargetedUpgrade(ctx, cluster)
+		return m.clearRetiredUpgrade(ctx, cluster, decision.retryRequest)
 	case upgradeRetry:
 		return m.prepareFailedUpgradeRetry(ctx, logger, cluster, decision.retryRequest)
 	}
