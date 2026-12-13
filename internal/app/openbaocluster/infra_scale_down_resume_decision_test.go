@@ -3,12 +3,14 @@ package openbaocluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -206,6 +208,9 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 
 func TestScaleDownPreparedReadRetries(t *testing.T) {
 	timeout := apierrors.NewTimeoutError("temporary read failure", 0)
+	reset := fmt.Errorf("read response body: %w", http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal})
+	closed := errors.New("http2: server sent GOAWAY and closed the connection")
+	lost := errors.New("http2: client connection lost")
 	for _, tc := range []struct {
 		name   string
 		action scaleDownAction
@@ -214,9 +219,14 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 	}{
 		{"API timeout", finishTwoToOne, timeout, retry.DefaultRetry.Steps},
 		{"connection lost", finishTwoToOne, io.ErrUnexpectedEOF, retry.DefaultRetry.Steps},
+		{"HTTP/2 stream reset", finishTwoToOne, reset, retry.DefaultRetry.Steps},
+		{"HTTP/2 shutdown", finishTwoToOne, fmt.Errorf("read response body: %w", closed), retry.DefaultRetry.Steps},
+		{"HTTP/2 connection lost", finishTwoToOne, lost, retry.DefaultRetry.Steps},
 		{"permanent failure", finishTwoToOne, apierrors.NewUnauthorized("denied"), 1},
+		{"status quotes transport error", finishTwoToOne, apierrors.NewUnauthorized(lost.Error()), 1},
 		{"unknown failure", finishTwoToOne, errors.New("unexpected read failure"), 1},
 		{"no removal confirmation", requireSameOperation, timeout, 1},
+		{"reset without confirmation", requireSameOperation, reset, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newScaleDownResumeFixture(t, false, -1)

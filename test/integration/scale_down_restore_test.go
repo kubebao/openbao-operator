@@ -4,10 +4,12 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -337,13 +339,18 @@ func TestScaleDownTwoToOneDuringMaintenanceEdit(t *testing.T) {
 
 func TestScaleDownTwoToOneRetriesFinalRead(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
+	timeout := apierrors.NewTimeoutError("read after voter removal", 0)
+	reset := fmt.Errorf("read response body: %w", http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal})
 	for _, tc := range []struct {
-		name  string
-		pause bool
-		want  int32
+		name    string
+		readErr error
+		pause   bool
+		want    int32
 	}{
-		{"same reduction", false, 1},
-		{"pause during timeout", true, 2},
+		{"same reduction", timeout, false, 1},
+		{"pause during timeout", timeout, true, 2},
+		{"HTTP/2 stream reset", reset, false, 1},
+		{"pause during stream reset", reset, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 2)
@@ -372,7 +379,7 @@ func TestScaleDownTwoToOneRetriesFinalRead(t *testing.T) {
 								live.Spec.Paused = true
 								require.NoError(t, k8sClient.Update(ctx, live))
 							}
-							return apierrors.NewTimeoutError("read after voter removal", 0)
+							return tc.readErr
 						}
 					}
 					return c.Get(ctx, key, obj, opts...)
