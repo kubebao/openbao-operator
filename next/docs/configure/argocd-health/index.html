@@ -25,7 +25,7 @@
 <a href=/next/docs/configure/>Configure a cluster</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 <span aria-current=page>Add Argo CD health checks</span></nav><aside class="version-notice version-notice-next" aria-label="Documentation version notice"><strong>Next · Unreleased</strong>
-<span>Tracks unreleased behavior on main. Do not use it as a stable production contract.</span></aside><article class=doc-article><header class=article-header><h1>Add Argo CD health checks</h1><p class=article-lede>Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores.</p><p class=page-meta>Updated 7 December 2026 · 9 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#add-the-health-checks>Add the health checks</a></li><li><a href=#openbaocluster-health>OpenBaoCluster health</a></li><li><a href=#openbaorestore-health>OpenBaoRestore health</a></li><li><a href=#wait-for-openbao-before-dependent-resources>Wait for OpenBao before dependent resources</a></li></ul></nav></details><div class=article-content><p>Add the operator&rsquo;s Lua health checks to Argo CD so that an Application reports an <code>OpenBaoCluster</code> as Healthy only after
+<span>Tracks unreleased behavior on main. Do not use it as a stable production contract.</span></aside><article class=doc-article><header class=article-header><h1>Add Argo CD health checks</h1><p class=article-lede>Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores.</p><p class=page-meta>Updated 13 December 2026 · 9 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#add-the-health-checks>Add the health checks</a></li><li><a href=#openbaocluster-health>OpenBaoCluster health</a></li><li><a href=#openbaorestore-health>OpenBaoRestore health</a></li><li><a href=#wait-for-openbao-before-dependent-resources>Wait for OpenBao before dependent resources</a></li></ul></nav></details><div class=article-content><p>Add the operator&rsquo;s Lua health checks to Argo CD so that an Application reports an <code>OpenBaoCluster</code> as Healthy only after
 the operator has observed its latest spec, every voter replica is ready, and the cluster runs <code>spec.version</code>, and
 reports a failed or uncertain <code>OpenBaoRestore</code> as Degraded. Argo CD has no built-in health check for the <code>kubebao.org</code>
 kinds, so without these checks an Application&rsquo;s health says nothing about OpenBao. With them, sync waves and
@@ -150,20 +150,18 @@ evaluate availability during a pause. A paused cluster keeps its last phase, so 
 reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a sync does not move past the wave that
 contains a paused cluster, and <code>argocd app wait --health</code> keeps waiting.</p><p>Healthy means that every voter replica in <code>spec.replicas</code> is Ready, as the <code>Available</code> condition reports, and that the
 operator has recorded <code>spec.version</code> in <code>status.currentVersion</code>. The health check ignores a leading <code>v</code> on either
-version, but the operator does not. Without <code>spec.image</code>, the operator uses <code>spec.version</code> as the image tag, and the
-official OpenBao images are tagged <code>2.7.3</code>, not <code>v2.7.3</code> like the GitHub releases. With a custom tag or an image
-override, a <code>v</code>-prefixed <code>spec.version</code> can make the operator repeat rolling upgrades; see
-<a href=https://github.com/kubebao/openbao-operator/issues/1015>#1015</a>.</p><p>After you change <code>spec.version</code>, the existing voters stay ready until the upgrade starts, so <code>Available</code> alone would
+version. If you omit <code>spec.image</code>, the operator uses <code>spec.version</code> as the image tag, including any leading <code>v</code>.
+Use the tag published by your registry. For example, the official OpenBao image for release <code>v2.7.3</code> uses the
+tag <code>2.7.3</code>.</p><p>After you change <code>spec.version</code>, the existing voters stay ready until the upgrade starts, so <code>Available</code> alone would
 let a later sync wave start before the upgrade. The cluster reports Progressing until the operator records the new
 version, and Degraded if the upgrade fails. This is the end state that
-<a href=../../operate/upgrades/#verify-the-result>Verify the result</a> describes for an upgrade.</p><p>Build metadata, such as <code>+build.1</code>, must match too. OpenBao writes its version to the <code>openbao-version</code> Pod label with
-<code>+</code> replaced by <code>-</code>, because label values cannot contain <code>+</code>, so a new cluster with <code>spec.version: 2.7.3+build.1</code> first
-reports <code>2.7.3-build.1</code>. The check does not treat the two as equal, because <code>2.7.3-build.1</code> is also a valid prerelease
-version. The operator compares the exact strings as well and treats the cluster as needing an upgrade. With the
-<code>RollingUpdate</code> strategy, the operator records <code>spec.version</code> exactly when that upgrade completes, and the cluster
-reports Progressing until then. With the <code>BlueGreen</code> strategy, the operator records the new version only when the Pod
-label matches <code>spec.version</code>, which a version with build metadata never does, so the cluster stays Progressing after
-the blue/green upgrade reaches <code>Idle</code>.</p><p><code>OpenBaoSealed</code> and <code>RaftMembershipReady</code> do not affect health. Healthy does not show that clients can reach OpenBao
+<a href=../../operate/upgrades/#verify-the-result>Verify the result</a> describes for an upgrade.</p><p>Build metadata, such as <code>+build.1</code>, must match too. OpenBao replaces <code>+</code> with <code>-</code> in the <code>openbao-version</code> Pod label.
+A new cluster that requests <code>2.7.3+build.1</code> can initially report <code>2.7.3-build.1</code> in <code>status.currentVersion</code>.
+Argo CD reports Progressing because that value can also identify a prerelease.</p><p>After a rolling upgrade, the operator records the target version in <code>status.currentVersion</code>. After a blue-green
+promotion, the operator retains the target in <code>status.blueGreen.greenVersion</code> until Status records it. The recorded
+target lets Status recognize <code>2.7.3-build.1</code> as the label for <code>2.7.3+build.1</code> and preserve the <code>+</code> in
+<code>status.currentVersion</code>. A conflicting label delays this update. The health check continues to compare the
+requested and recorded versions, even when the blue-green phase is already <code>Idle</code>.</p><p><code>OpenBaoSealed</code> and <code>RaftMembershipReady</code> do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
 the other conditions the operator reports, see
 <a href=../../reference/status-and-events/#openbaocluster-status>OpenBaoCluster status</a>.</p><p>When <code>spec.selfInit.enabled</code> is not <code>true</code>, the operator stores the root token in a Secret and sets <code>Degraded=True</code>
