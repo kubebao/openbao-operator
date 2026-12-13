@@ -10550,10 +10550,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-8b764e05dfe1
+          value: edge-a317806f193d
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:3789ea6598f0392ed8aa2ad0ede797b394ea541eb0521cd3b9e3a8970906675f
+        image: ghcr.io/kubebao/openbao-operator@sha256:2c40608fd5cd37b2a963684a3068961dcf07bfb16a69ac2acbf7f4e2f4f33794
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10676,8 +10676,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-8b764e05dfe1
-        image: ghcr.io/kubebao/openbao-operator@sha256:3789ea6598f0392ed8aa2ad0ede797b394ea541eb0521cd3b9e3a8970906675f
+          value: edge-a317806f193d
+        image: ghcr.io/kubebao/openbao-operator@sha256:2c40608fd5cd37b2a963684a3068961dcf07bfb16a69ac2acbf7f4e2f4f33794
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10792,7 +10792,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:02f9f8c7614b9be65de3855f8f3cb555eacd5fa80192f6a1153045b8b8fd2a26
+    openbao.org/admission-policy-fingerprint: sha256:f51be87c3ca98fa454a04c73c4c96ced1b71eaeb8e785da67d8effc08743b0e0
   name: openbao-operator-openbao-lock-controller-statefulset-mutations
 spec:
   failurePolicy: Fail
@@ -10808,7 +10808,11 @@ spec:
       - statefulsets
   validations:
   - expression: |-
-      !variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.handoff &&
+      !variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.voter_config_selection &&
+
+        object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
+          oldObject.spec.template.spec.volumes.filter(v, v.name != 'config')) ||
+      (variables.handoff &&
 
         object.spec.template.spec.volumes.filter(v, v.name != 'kube-api-access') == oldObject.spec.template.spec.volumes)
     message: OpenBao controller cannot modify StatefulSet volumes.
@@ -10890,14 +10894,29 @@ spec:
   - expression: |-
       object.metadata.ownerReferences == oldObject.metadata.ownerReferences && oldObject.metadata.ownerReferences.exists(o,
 
-        o.apiVersion == 'kubebao.org/v1alpha1' && o.kind == 'OpenBaoCluster' && o.controller) &&
-      oldObject.spec.template.spec.volumes.exists(v,
+        o.apiVersion == 'kubebao.org/v1alpha1' && o.kind == 'OpenBaoCluster' && o.controller)
+    name: same_cluster
+  - expression: oldObject.spec.template.spec.volumes.filter(v, v.name == 'config')
+    name: old_config
+  - expression: object.spec.template.spec.volumes.filter(v, v.name == 'config')
+    name: new_config
+  - expression: |-
+      variables.same_cluster && oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' && object.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' && variables.old_config.size() == 1 && variables.new_config.size() == 1 && has(variables.old_config[0].configMap) && has(variables.new_config[0].configMap) && variables.old_config[0].configMap.name == variables.new_config[0].configMap.name && variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode && !has(variables.old_config[0].configMap.optional) && !has(variables.new_config[0].configMap.optional) && object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') && has(variables.new_config[0].configMap.items) && variables.new_config[0].configMap.items.size() == 1 && variables.new_config[0].configMap.items.all(i,
+
+        i.key == 'config-' + object.spec.template.metadata.annotations['openbao.org/config-hash'] + '.hcl' &&
+        i.path == 'config.hcl' && !has(i.mode))
+    name: voter_config_selection
+  - expression: |-
+      variables.same_cluster && oldObject.spec.template.spec.volumes.exists(v,
 
         v.name == 'self-init-inputs' && has(v.projected) &&
         v.projected.sources.all(s, has(s.secret) && has(s.secret.optional) && s.secret.optional)) &&
-      object.spec.template.spec.volumes ==
+      (object.spec.template.spec.volumes ==
 
-        oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs')
+        oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs') ||
+        (variables.voter_config_selection &&
+          object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
+            oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs' && v.name != 'config')))
     name: bootstrap_input_cleanup
   - expression: object.spec.template.spec.volumes.filter(v, v.name == 'kube-api-access')
     name: api_volumes
