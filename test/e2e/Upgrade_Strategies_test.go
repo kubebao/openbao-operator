@@ -867,6 +867,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Expect(validateManagedLifecycleJobOwnerProof(job, upgradeCluster)).To(Succeed())
 
 				Expect(job.Status.Failed).To(Equal(int32(0)), "step-down job should not fail: %s", job.Name)
+				Expect(job.Status.Active).To(BeZero(), "step-down Job %s still has active Pods", job.Name)
+				Expect(job.Status.Terminating).To(Or(BeNil(), HaveValue(BeZero())), "step-down Job %s has terminating Pods", job.Name)
+				Expect(job.Status.Conditions).To(ContainElement(And(
+					HaveField("Type", batchv1.JobComplete), HaveField("Status", corev1.ConditionTrue),
+				)), "step-down Job %s has no completion condition", job.Name)
 
 				runID := job.Annotations[upgradeRunIDAnnotationKey]
 				Expect(runID).NotTo(BeEmpty(), "step-down job should carry run ID annotation")

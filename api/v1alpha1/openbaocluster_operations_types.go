@@ -163,12 +163,13 @@ type BlueGreenConfig struct {
 
 // UpgradeRequestConfig defines one-shot operator requests for upgrade workflows.
 type UpgradeRequestConfig struct {
-	// Retry requests a retry of the current failed rolling upgrade when changed
-	// to a new non-empty value.
+	// Retry requests another attempt at a failed rolling upgrade.
+	// For an older attempt without an execution ID, a new value also permits
+	// deletion of a matching step-down Job without checking its creation time.
+	// During a target change or completion, the request only authorizes cleanup.
 	//
-	// The operator compares this value against status.upgradeRequests.lastHandledRetry
-	// and acts only when the value changes. Recommended value is an RFC3339
-	// timestamp string.
+	// Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
+	// such as an RFC3339 timestamp.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Retry string `json:"retry,omitempty"`

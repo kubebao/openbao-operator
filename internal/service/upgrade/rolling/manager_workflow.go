@@ -8,6 +8,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -45,6 +46,15 @@ func (m *Manager) ensureUpgradeLock(
 ) (recon.Result, bool, error) {
 	if action == upgradeIdle || action == upgradeWaitForRetry {
 		upgrade.SetInactiveProgressMetrics(metrics)
+		if action == upgradeWaitForRetry && core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+			if err := m.retireStepDownJobs(ctx, logger, cluster, action); err != nil {
+				if operatorerrors.IsTransientKubernetesAPI(err) {
+					logger.V(1).Info("Waiting for rolling step-down retirement", "reason", err.Error())
+					return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+				}
+				return recon.Result{}, true, err
+			}
+		}
 		if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
 			logger.Error(err, "Failed to release stale upgrade operation lock")
 			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil

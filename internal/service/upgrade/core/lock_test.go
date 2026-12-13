@@ -74,11 +74,12 @@ func TestAcquireAndReleaseUpgradeOperationLock(t *testing.T) {
 		WithReturnManagedFields().
 		Build()
 
-	if err := AcquireUpgradeOperationLockWithReader(context.Background(), nil, k8sClient, cluster, "starting upgrade"); err != nil {
-		t.Fatalf("AcquireUpgradeOperationLockWithReader() unexpected error: %v", err)
+	lock, err := AcquireUpgradeLockWithReader(t.Context(), nil, k8sClient, logr.Discard(), cluster, "starting upgrade")
+	if err != nil {
+		t.Fatalf("AcquireUpgradeLockWithReader() unexpected error: %v", err)
 	}
-	if cluster.Status.OperationLock == nil {
-		t.Fatalf("AcquireUpgradeOperationLockWithReader() did not set cluster lock status")
+	if lock.Blocked || cluster.Status.OperationLock == nil {
+		t.Fatal("AcquireUpgradeLockWithReader() did not acquire the upgrade lock")
 	}
 	if cluster.Status.OperationLock.Holder != UpgradeOperationLockHolder {
 		t.Fatalf("lock holder=%q, want %q", cluster.Status.OperationLock.Holder, UpgradeOperationLockHolder)
