@@ -8,10 +8,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -166,4 +169,57 @@ func TestVoterConfigCleanupRechecksSettledGeneration(t *testing.T) {
 	got := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cm), got))
 	require.Equal(t, data, got.Data)
+}
+
+func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
+	cluster := newMinimalCluster("bao", "ns")
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	sts, err := buildStatefulSet(cluster, "accepted", true, "", "", "")
+	require.NoError(t, err)
+	sts.UID = "voters"
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	sts.Status = appsv1.StatefulSetStatus{
+		Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "next",
+	}
+	for _, tc := range []struct {
+		name            string
+		change          func(*corev1.Pod)
+		missing, retire bool
+	}{
+		{name: "all replaced", retire: true},
+		{name: "missing", missing: true},
+		{name: "old revision", change: func(p *corev1.Pod) { p.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision }},
+		{name: "foreign voter", change: func(p *corev1.Pod) { p.OwnerReferences[0].UID = "another-set" }},
+		{name: "unready", change: func(p *corev1.Pod) { p.Status.Conditions = nil }},
+		{name: "terminating", change: func(p *corev1.Pod) {
+			now := metav1.Now()
+			p.DeletionTimestamp, p.Finalizers = &now, []string{"test.example/hold"}
+		}},
+		{name: "wrong digest", change: func(p *corev1.Pod) { delete(p.Annotations, configHashAnnotation) }},
+		{name: "different source", change: func(p *corev1.Pod) {
+			volume, _ := findVolume(p.Spec.Volumes, configVolumeName)
+			volume.ConfigMap.Name = "another-map"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []client.Object{sts}
+			for i := range *sts.Spec.Replicas {
+				pod := newRevisionInferencePod(sts, i, true)
+				pod.UID = types.UID(pod.Name)
+				pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+				if i == 1 && tc.missing {
+					continue
+				}
+				if i == 1 && tc.change != nil {
+					tc.change(pod)
+				}
+				objects = append(objects, pod)
+			}
+			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
+			retire, err := m.canRetireVoterConfig(t.Context(), cluster, sts)
+			require.NoError(t, err)
+			require.Equal(t, tc.retire, retire)
+		})
+	}
 }

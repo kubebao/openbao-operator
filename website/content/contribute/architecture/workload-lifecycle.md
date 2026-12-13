@@ -78,8 +78,12 @@ The first configuration uses `config.hcl`. When the HCL changes, the new voter t
 substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap name, file path and permissions
 fixed. The init container checks the digest when the template supplies it. Older init images read the same path.
 
-The workload service retains earlier sources until Kubernetes observes the StatefulSet generation, both revisions
-match and all requested replicas are current, updated and Ready. It checks the generation again before cleanup.
+The workload service retains earlier sources until Kubernetes observes the StatefulSet generation and all
+requested replicas are updated and Ready. A rolling update also requires matching revisions and all replicas
+at `currentRevision`. For BlueGreen voters, `OnDelete` can leave `currentRevision` unchanged after every Pod
+has been replaced. The service checks that each live Pod belongs to the StatefulSet, runs `updateRevision`
+and mounts the accepted configuration. It rechecks the StatefulSet generation and revision before cleanup.
+
 If the API rejects a repair while both revisions are live, the service removes only the key it just added.
 It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the

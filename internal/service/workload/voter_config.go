@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,13 +84,67 @@ func bindVoterConfig(existing, desired *appsv1.StatefulSet, name string) {
 	}
 }
 
-// Until the StatefulSet controller reports a complete rollout, currentRevision
-// can still create an old voter, even if every running Pod is Ready.
-func voterConfigSettled(sts *appsv1.StatefulSet) bool {
+func (v voterTemplate) configCleanupCandidate(cluster *api.OpenBaoCluster) bool {
+	sts := v.sts
 	s := sts.Status
-	return sts.DeletionTimestamp == nil && sts.Spec.Replicas != nil && s.ObservedGeneration >= sts.Generation &&
-		s.CurrentRevision != "" && s.CurrentRevision == s.UpdateRevision &&
-		s.Replicas == *sts.Spec.Replicas && s.UpdatedReplicas == s.Replicas && allReplicasCurrentAndReady(sts)
+	if sts.DeletionTimestamp != nil || sts.Spec.Replicas == nil || s.ObservedGeneration < sts.Generation ||
+		s.CurrentRevision == "" || s.UpdateRevision == "" || s.Replicas != *sts.Spec.Replicas ||
+		s.UpdatedReplicas != s.Replicas || s.ReadyReplicas != s.Replicas {
+		return false
+	}
+	if v.blueGreenOnDelete(cluster) {
+		return s.Replicas > 0 && !v.hasReplacementHold()
+	}
+	// A rolling partition can recreate an old voter until the revisions converge.
+	return s.CurrentRevision == s.UpdateRevision && s.CurrentReplicas == s.Replicas
+}
+
+func (m *Manager) canRetireVoterConfig(
+	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (bool, error) {
+	template := readVoterTemplate(sts)
+	if !template.configCleanupCandidate(cluster) {
+		return false, nil
+	}
+	if template.blueGreenOnDelete(cluster) {
+		if updated, err := m.onDeleteVotersUseTemplate(ctx, sts); err != nil || !updated {
+			return false, err
+		}
+	}
+	// A newer publication can land during the ConfigMap or Pod reads.
+	live := &appsv1.StatefulSet{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(sts), live); err != nil {
+		return false, err
+	}
+	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision ||
+		!readVoterTemplate(live).configCleanupCandidate(cluster) {
+		return false, fmt.Errorf("voter StatefulSet %s changed before configuration cleanup", sts.Name)
+	}
+	return true, nil
+}
+
+// OnDelete creates replacements from updateRevision but can leave currentRevision
+// unchanged. Verify the source each live voter mounts before retiring keys.
+func (m *Manager) onDeleteVotersUseTemplate(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {
+	expected, ok := statefulSetVolume(sts, configVolumeName)
+	if !ok || expected.ConfigMap == nil {
+		return false, nil
+	}
+	for ordinal := range *sts.Spec.Replicas {
+		pod := &corev1.Pod{}
+		key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}
+		if err := m.reader.Get(ctx, key, pod); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		volume, found := findVolume(pod.Spec.Volumes, configVolumeName)
+		if !isRevisionPod(pod, sts) || pod.UID == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) ||
+			pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision ||
+			pod.Annotations[configHashAnnotation] != sts.Spec.Template.Annotations[configHashAnnotation] ||
+			!found || !apiequality.Semantic.DeepEqual(volume.ConfigMap, expected.ConfigMap) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // Read sources and write preconditions together. ApplyObserved rejects a
@@ -157,17 +212,14 @@ func (m *Manager) publishVoterConfig(ctx context.Context, cluster *api.OpenBaoCl
 		active[key] = old
 	}
 	maps.Copy(cm.Data, active)
-	if len(cm.Data) > len(active) && voterConfigSettled(existing) {
-		// A newer publication can land between the StatefulSet and ConfigMap
-		// reads. Recheck the settled generation before dropping any sources.
-		live := &appsv1.StatefulSet{}
-		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
+	if len(cm.Data) > len(active) {
+		retire, err := m.canRetireVoterConfig(ctx, cluster, existing)
+		if err != nil {
 			return nil, err
 		}
-		if live.UID != existing.UID || live.Generation != existing.Generation || !voterConfigSettled(live) {
-			return nil, fmt.Errorf("voter StatefulSet %s changed before configuration cleanup", existing.Name)
+		if retire {
+			cm.Data = active
 		}
-		cm.Data = active
 	}
 	written, err := m.applyVoterConfig(ctx, cluster, cm)
 	if err != nil || present || accepted == hash || !readVoterTemplate(existing).hasDistinctRevisions() {
