@@ -382,6 +382,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			tenantFW, err = framework.New(ctx, admin, "tenant-s3-dr", operatorNamespace)
 			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(cleanupRestoreTenant, ctx, tenantFW)
 			tenantNamespace = tenantFW.Namespace
 
 			// Create S3 credentials Secret for RustFS
@@ -535,19 +536,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 			tenantFW.WaitForConditionReason(drCluster.Name, openbaov1alpha1.ConditionBackupConfigurationReady, metav1.ConditionTrue, "Ready")
-		})
-
-		AfterAll(func() {
-			if tenantFW == nil {
-				return
-			}
-			cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			defer cancel()
-			if err := tenantFW.Cleanup(cleanupCtx); err != nil {
-				// Keep the operator available to inspect and recover an unresolved hold.
-				skipCleanup = true
-				Expect(err).NotTo(HaveOccurred(), "retaining the operator and failed restore fixture")
-			}
 		})
 
 		It("creates a restorable S3 backup", Label(
@@ -713,6 +701,18 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				fmt.Sprintf(`name="%s"`, drCluster.Name),
 			)
 			Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
+
+			By("running a new backup while the released restore remains Unknown")
+			observation := triggerObservedBackup(ctx, admin, drCluster)
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
+			job := waitForBackupJobCreated(ctx, admin, observation)
+			waitForSuccessfulBackupJob(ctx, admin, observation, job)
+
+			retained := &openbaov1alpha1.OpenBaoRestore{}
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(restore), retained)).To(Succeed())
+			Expect(retained.UID).To(Equal(restore.UID))
+			Expect(retained.Status.Phase).To(Equal(openbaov1alpha1.RestorePhaseUnknown))
+			Expect(retained.Status.AdministratorDisposition).To(Equal(openbaov1alpha1.RestoreAdministratorResume))
 		})
 
 		It("starts the first scheduled S3 backup", Label("e2e-anchor", "case:dr-s3-initial-schedule"), func() {
@@ -1104,6 +1104,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			tenantFW, err = framework.New(ctx, admin, "tenant-azure-dr", operatorNamespace)
 			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(cleanupRestoreTenant, ctx, tenantFW)
 			tenantNamespace = tenantFW.Namespace
 
 			// Create Azure credentials Secret
@@ -1210,18 +1211,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 		})
 
-		AfterAll(func() {
-			if tenantFW == nil {
-				return
-			}
-			cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			defer cancel()
-			if err := tenantFW.Cleanup(cleanupCtx); err != nil {
-				skipCleanup = true
-				Expect(err).NotTo(HaveOccurred(), "retaining the operator and failed backup fixture")
-			}
-		})
-
 		It("executes a manual backup to Azure", Label(
 			"e2e-anchor",
 			"case:dr-azure-provider-backup-smoke",
@@ -1326,6 +1315,18 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 	})
 })
 
+// Register tenant cleanup in BeforeAll. Ginkgo runs per-spec restore cleanup
+// before this callback, even when the restore is the last selected spec.
+func cleanupRestoreTenant(ctx context.Context, tenant *framework.Framework) {
+	cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := tenant.Cleanup(cleanupCtx); err != nil {
+		// Keep the operator available to inspect and recover an unresolved hold.
+		skipCleanup = true
+		Expect(err).NotTo(HaveOccurred(), "retaining the operator and failed restore fixture")
+	}
+}
+
 // These helpers exercise administrator release on healthy local nodes. They do
 // not qualify process fencing when a Kubernetes node is unreachable.
 func waitForHeldRestore(ctx context.Context, c client.Client, request *openbaov1alpha1.OpenBaoRestore) {
@@ -1376,7 +1377,9 @@ func acknowledgeHealthyRestore(ctx context.Context, c client.Client, request *op
 	conflicting.Annotations[constants.AnnotationRestoreAcknowledge] = string(request.UID) + "/Abandon"
 	Expect(c.Patch(ctx, conflicting, client.MergeFrom(request), client.DryRunAll)).To(MatchError(ContainSubstring("Recovery has already been released")))
 
-	// Finish the request while the controller still has namespace permissions.
-	// Removing the tenant first can strand its finalizer during operator teardown.
-	Expect(deleteMinimalFixtureObject(ctx, c, request)).To(Succeed())
+	// Keep the request for the rest of the spec. Delete it before tenant
+	// teardown removes the controller's permission to finish its finalizer.
+	DeferCleanup(func() {
+		Expect(deleteMinimalFixtureObject(ctx, c, request)).To(Succeed())
+	})
 }
