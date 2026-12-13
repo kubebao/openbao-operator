@@ -104,9 +104,14 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 	if revision == "" {
 		return "", nil
 	}
-	saved := upgrade.OpenBaoClusterRevision(status.GreenVersion, status.GreenImage, status.GreenReplicas)
-	if status.GreenVersion != "" && revision == saved {
-		return status.GreenVersion, nil
+	if status.GreenVersion != "" {
+		// If spec.image was omitted, recovery fills GreenImage from the
+		// StatefulSet, but the revision still hashes the empty image field.
+		for _, image := range []string{status.GreenImage, ""} {
+			if revision == upgrade.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
+				return status.GreenVersion, nil
+			}
+		}
 	}
 	if revision == m.calculateRevision(cluster) {
 		return cluster.Spec.Version, nil

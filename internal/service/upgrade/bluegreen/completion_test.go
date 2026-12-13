@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -104,6 +105,27 @@ func TestBlueGreenReleaseFailurePreservesCompletionInputs(t *testing.T) {
 	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
 	require.ErrorIs(t, err, interrupted)
 	require.Equal(t, before, cluster.Status.BlueGreen)
+}
+
+func TestCompletionRecognizesDefaultImageAfterReplicaEdit(t *testing.T) {
+	cluster := newPhaseMachineCluster()
+	cluster.Spec.Version, cluster.Spec.Image = "2.5.0-rc.1", ""
+	core.CaptureBlueGreenTarget(cluster)
+	bg := cluster.Status.BlueGreen
+	bg.Phase = openbaov1alpha1.PhaseCleanup
+	bg.GreenRevision = upgrade.OpenBaoClusterRevision(bg.GreenVersion, bg.GreenImage, bg.GreenReplicas)
+	image := constants.GetOpenBaoImage(cluster.Spec.Version)
+	sts := executionTestStatefulSet(cluster, bg.GreenRevision, bg.GreenReplicas, image)
+	manager := &Manager{reader: fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(sts).Build()}
+
+	cluster.Spec.Replicas = 5
+	require.NoError(t, manager.ensureExecutionState(t.Context(), cluster))
+	require.Equal(t, image, bg.GreenImage)
+	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
+	require.Equal(t, cluster.Spec.Version, bg.GreenVersion)
+	require.EqualValues(t, 3, bg.BlueReplicas)
 }
 
 func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {

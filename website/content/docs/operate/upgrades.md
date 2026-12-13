@@ -238,8 +238,9 @@ checks or rollback quorum. When resuming an older operation without these fields
 replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.
 
 An older operator might have saved a Pod label as the target version. The operator checks whether the saved
-version, image, and replica count identify the promoted revision. If those values are missing or do not match,
-it checks the same fields in the current request. If neither matches, it keeps the upgrade lock in `Cleanup`
+version, image, and replica count identify the promoted revision. It also checks for an omitted `spec.image`
+because the StatefulSet records the resolved image. If the saved target does not match, the operator checks
+the current request. If neither matches, it keeps the upgrade lock in `Cleanup`
 or `RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
 If a version label contains a hyphen, it can identify either a prerelease or a build. The operator reads
 `/v1/sys/health` on those voters to distinguish them. If a read fails or the versions disagree, check
