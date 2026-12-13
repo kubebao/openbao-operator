@@ -17,6 +17,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -199,6 +200,54 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
 	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		paused  bool
+		rollout bool
+		wantErr error
+	}{
+		{name: "stale ownership check", paused: true, wantErr: errScaleDownChanged},
+		{name: "record owner UID"},
+		{name: "wait for publication", rollout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			f.cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+			reader := f.addWorkload(t, resourceidentity.ReadReplicaStatefulSetName(f.cluster), 1, false, false)
+			reader.Labels = resourceidentity.Labels(f.cluster)
+			f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			observed := f.cluster.DeepCopy()
+			if tc.paused {
+				f.cluster.Spec.Maintenance.Enabled = false
+				f.cluster.Spec.Paused = true
+				f.cluster.Generation++
+			}
+			*f.sts.Spec.Replicas = 2
+			f.sts.Status.Replicas, f.sts.Status.CurrentReplicas = 2, 2
+			f.sts.Labels = resourceidentity.Labels(f.cluster)
+			if tc.rollout {
+				f.sts.Status.UpdateRevision = "new"
+			} else {
+				delete(f.sts.Annotations, constants.AnnotationOpenBaoOwnerUID)
+			}
+			c := f.client(t, interceptor.Funcs{})
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
+			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), observed, "", "")}
+			wait, err := r.reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), observed, voters)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.True(t, wait)
+			stored := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(reader), stored))
+			if tc.rollout {
+				require.Equal(t, "true", stored.Annotations[constants.AnnotationMaintenance])
+			} else {
+				require.Equal(t, reader.ResourceVersion, stored.ResourceVersion, "ownership checks must leave readers unchanged")
+			}
+		})
+	}
 }
 
 func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {

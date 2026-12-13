@@ -12,6 +12,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down_decision.go
+  - internal/app/openbaocluster/infra_scale_down_resume_decision_test.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
   - internal/app/openbaocluster/infra_restart_ordering.go
@@ -183,8 +184,8 @@ replacement, a full partition and the `openbao.org/voter-template-version` annot
 a same-version image change from a frozen upgrade. This works with digest references and custom tags. Without a
 recorded version, an unreleased image change waits. After the first release, updated voters must use the published
 image. If the previous image differs, a ready voter on the update revision must report the current OpenBao version
-through service registration. While scale-down waits, the controller keeps maintenance annotations on owned
-StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+through service registration. While scale-down waits for the rollout, the controller keeps maintenance
+annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
 During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
 published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
@@ -222,8 +223,8 @@ These reads and the subsequent writes are separate requests. A check cannot canc
 has already accepted.
 
 Before reducing two voters to one, the operator records a missing owner UID on a legacy StatefulSet with
-the exact controller reference and matching management labels. It rechecks ownership on the next
-pass before removing a peer.
+the exact controller reference and matching management labels. This check ends the pass without enabling
+maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.
 
 The pass that receives confirmation of the second voter's removal can finish the replica-only patch if
 a restore acquires a previously free lock or an unrelated edit advances the cluster generation. The same

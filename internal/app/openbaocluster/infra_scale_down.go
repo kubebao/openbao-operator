@@ -177,14 +177,13 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	wait, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
-	if wait || err != nil {
-		// This hold precedes audit storage validation. Keep maintenance
-		// available for recreation without applying the pending template.
-		if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-			if syncErr := manager.ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-				err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
-			}
+	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
+	// A rollout hold precedes audit storage validation and may require
+	// maintenance for recreation. An ownership pass may only record the UID.
+	if result == workloadsvc.VoterScaleDownWaitForRollout &&
+		cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+		if syncErr := manager.ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+			err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
 		}
 	}
 	if err != nil {
@@ -194,13 +193,13 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 		}
 		return true, err
 	}
-	// A normal rollout wait ends the workload pass early. Clear only the
-	// error from this check. Later reconcilers have not run yet.
+	// Clear only this check's error. A wait ends the workload pass before
+	// later reconcilers can run.
 	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
 		status.LastError.Reason == constants.ReasonVoterScaleDownCheckFailed {
 		status.LastError = nil
 	}
-	if wait {
+	if result != workloadsvc.VoterScaleDownCheckSafety {
 		return true, nil
 	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil

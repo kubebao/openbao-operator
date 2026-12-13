@@ -260,16 +260,19 @@ func TestScaleDownTwoToOneWithLegacyOwner(t *testing.T) {
 	delete(f.original.Annotations, constants.AnnotationOpenBaoOwnerUID)
 	require.NoError(t, f.operator.Patch(ctx, f.original, client.MergeFrom(before)))
 	f.cluster.Spec.Replicas = 1
+	f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 
 	stamped := f.reconcile(t)
 	require.Empty(t, f.raft.steps)
 	require.Equal(t, string(f.cluster.UID), stamped.Annotations[constants.AnnotationOpenBaoOwnerUID])
+	require.NotContains(t, stamped.Annotations, constants.AnnotationMaintenance)
 	require.Equal(t, before.Spec, stamped.Spec)
 
 	stored := f.reconcile(t)
 	require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
 	require.EqualValues(t, 1, *stored.Spec.Replicas)
+	require.Equal(t, "true", stored.Annotations[constants.AnnotationMaintenance])
 	require.Equal(t, before.Spec.Template, stored.Spec.Template)
 }
 

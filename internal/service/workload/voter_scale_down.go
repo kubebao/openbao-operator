@@ -77,46 +77,57 @@ func (v voterTemplate) retryHeld(cluster *api.OpenBaoCluster) bool {
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
-// ReconcileVoterRolloutBeforeScaleDown reports whether to defer a requested
-// decrement. Finish an ordinary rollout at its published size before preparing
-// a peer removal. The rollout guard requires all published voters in Raft.
+// VoterScaleDownResult distinguishes an ownership check from a rollout hold,
+// including when the check returns an error.
+type VoterScaleDownResult uint8
+
+const (
+	VoterScaleDownCheckSafety VoterScaleDownResult = iota + 1
+	VoterScaleDownWaitForOwner
+	VoterScaleDownWaitForRollout
+)
+
+// ReconcileVoterRolloutBeforeScaleDown finishes an ordinary rollout at its
+// published size before preparing a peer removal. The rollout guard requires
+// all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
 	render func() (string, error),
-) (deferred bool, err error) {
+) (VoterScaleDownResult, error) {
 	action := planVoterScaleDown(cluster, spec, sts)
 	switch action {
 	case checkScaleDownSafety:
-		return false, nil
+		return VoterScaleDownCheckSafety, nil
 	case backfillVoterOwnerUID:
 		if m.checkScaleDown == nil {
-			return false, fmt.Errorf("scale-down check is required before recording the owner UID")
+			return VoterScaleDownWaitForOwner, fmt.Errorf("scale-down check is required before recording the owner UID")
 		}
 		if err := m.checkScaleDown(ctx, cluster); err != nil {
-			return false, err
+			return VoterScaleDownWaitForOwner, err
 		}
-		return m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())
+		_, err := m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())
+		return VoterScaleDownWaitForOwner, err
 	case waitForVoterPublication:
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
-		return true, nil
+		return VoterScaleDownWaitForRollout, nil
 	case verifyCurrentVoterImage:
 		matches, err := m.currentVotersMatchPublication(ctx, sts, cluster.Status.CurrentVersion)
 		if err != nil || !matches {
 			logger.Info("Waiting for voters to confirm the published OpenBao version", "statefulset", sts.Name)
-			return true, err
+			return VoterScaleDownWaitForRollout, err
 		}
 	case continueVoterRollout:
 		// Continue the published template under its existing rollout strategy.
 	default:
-		return true, fmt.Errorf("unknown voter scale-down action %d", action)
+		return 0, fmt.Errorf("unknown voter scale-down action %d", action)
 	}
 	available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
 	if err != nil || !available {
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
-		return true, err
+		return VoterScaleDownWaitForRollout, err
 	}
 	_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
-	return true, err
+	return VoterScaleDownWaitForRollout, err
 }
 
 // This path runs before normal configuration publication. Observe the mounted
