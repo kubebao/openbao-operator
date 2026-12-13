@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
@@ -118,7 +117,7 @@ func (m *Manager) applyBlockedBackup(
 	observation backupObservation,
 ) (recon.Result, error) {
 	if observation.manualTriggerToken != "" {
-		m.recordManualTriggerAccepted(logger, cluster, observation.manualTriggerToken)
+		recordManualTriggerDetected(logger, cluster, observation.manualTriggerToken)
 	}
 
 	switch observation.blocker {
@@ -142,6 +141,9 @@ func (m *Manager) applyBlockedBackup(
 	}
 }
 
+// A rejected submission invalidates the observation for the rest of this pass.
+var errBackupSubmissionDeferred = errors.New("backup submission needs a fresh observation")
+
 func (m *Manager) applyCreateBackup(
 	ctx context.Context,
 	logger logr.Logger,
@@ -152,12 +154,10 @@ func (m *Manager) applyCreateBackup(
 	manualTrigger := observation.manualTriggerToken != ""
 	jobName := backupJobName(cluster, observation.scheduledTime)
 	if manualTrigger {
-		m.recordManualTriggerAccepted(logger, cluster, observation.manualTriggerToken)
 		logger.Info("Manual backup triggered, ensuring backup Job", "job", jobName)
 	} else {
 		logger.Info("Backup is due, ensuring backup Job", "job", jobName)
 	}
-	metrics.SetInProgress(true)
 	lockHeldByUs := backupOperationLock.IsHeldBy(cluster.Status.OperationLock)
 
 	if blockedResult, err := m.acquireBackupLock(ctx, logger, cluster, jobName); err != nil {
@@ -172,19 +172,27 @@ func (m *Manager) applyCreateBackup(
 			"operation":         string(openbaov1alpha1.ClusterOperationBackup),
 			"holder":            backupOperationLockHolder,
 		})
-		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s", observation.scheduledTime.UTC().Format(time.RFC3339))
 	}
 
 	attempt := backupAttemptReceipt{
 		Time: observation.now, ScheduledTime: observation.scheduledTime,
 		NextScheduled: observation.nextSchedule, ManualTrigger: observation.manualTriggerToken,
 	}
-	if err := m.markBackupSubmission(ctx, cluster, jobName); err != nil {
-		return recon.Result{}, fmt.Errorf("mark backup Job submission: %w", err)
-	}
 	if _, err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
+		if errors.Is(err, errBackupSubmissionBlocked) {
+			metrics.SetInProgress(false)
+			if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after blocked submission"); releaseErr != nil {
+				return recon.Result{}, releaseErr
+			}
+			return recon.Result{RequeueAfter: constants.RequeueStandard}, errBackupSubmissionDeferred
+		}
+		if errors.Is(err, errBackupOperationChanged) {
+			// The reservation is gone or belongs to a different operation.
+			return recon.Result{RequeueAfter: constants.RequeueShort}, errBackupSubmissionDeferred
+		}
 		ensureErr := fmt.Errorf("failed to ensure backup Job: %w", err)
 		if backupSubmissionUncertain(err) {
+			metrics.SetInProgress(true)
 			return recon.Result{}, ensureErr
 		}
 		if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after job ensure failure"); releaseErr != nil {
@@ -193,15 +201,16 @@ func (m *Manager) applyCreateBackup(
 		return recon.Result{}, ensureErr
 	}
 
+	metrics.SetInProgress(true)
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: cluster.Namespace}}
-	receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
 	}
 	if receipt == nil && !manualTrigger {
 		// A legacy Job proves this scheduled occurrence already exists, but
 		// cannot prove which manual request its creator observed.
-		if err := m.recordBackupAttempt(ctx, cluster, attempt.Time, attempt.ScheduledTime, attempt.NextScheduled, ""); err != nil {
+		if _, err := m.recordBackupAttempt(ctx, cluster, attempt); err != nil {
 			return recon.Result{}, err
 		}
 	}
@@ -232,7 +241,7 @@ func (m *Manager) applyObserveBackup(
 			}
 		}
 	}
-	receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -242,7 +251,7 @@ func (m *Manager) applyObserveBackup(
 		}
 	}
 	if receipt != nil && receipt.ManualTrigger != "" && receipt.ManualTrigger == observation.manualTriggerToken {
-		if err := m.skipManualTriggerForActiveJob(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
+		if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
 			return recon.Result{}, err
 		}
 	}
@@ -278,7 +287,7 @@ func (m *Manager) applyFinalizeBackup(
 		observation.ownsLock = true
 	}
 	if observation.ownsLock {
-		receipt, err := m.recoverBackupAttempt(ctx, cluster, job)
+		receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
 		if err != nil {
 			return recon.Result{}, err
 		}

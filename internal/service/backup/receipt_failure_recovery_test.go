@@ -267,8 +267,11 @@ func TestOlderRecoveredReceiptPreservesNewerAttempt(t *testing.T) {
 			cluster.Status.Backup.NextScheduledBackup = &metav1.Time{Time: newerNext}
 			cluster.Status.Backup.LastHandledManualTrigger = "newer-request"
 			c := newTestClient(t, cluster)
-			require.NoError(t, newBackupManager(c).recordBackupAttempt(t.Context(), cluster,
-				older, older, older.Add(time.Hour), "older-request"))
+			advanced, err := newBackupManager(c).recordBackupAttempt(t.Context(), cluster, backupAttemptReceipt{
+				Time: older, ScheduledTime: older, NextScheduled: older.Add(time.Hour), ManualTrigger: "older-request",
+			})
+			require.NoError(t, err)
+			require.False(t, advanced)
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
 			require.True(t, newer.Equal(stored.Status.Backup.LastAttemptTime.Time))

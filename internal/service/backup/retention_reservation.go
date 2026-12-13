@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
@@ -111,28 +112,43 @@ func validateRetentionReservationAuthority(
 	return nil
 }
 
-// retentionGuardReader pins same-name cluster reads used by the operation-lock
-// CAS. Active retention blocks another backup acquisition even after a forced lock change.
 var errBackupOperationChanged = errors.New("backup operation changed")
 
+// retentionGuardReader checks the target and reservation on each optimistic
+// lock update, including retries. Active retention blocks a new backup.
 type retentionGuardReader struct {
 	client.Reader
 	uid         types.UID
 	lockMessage string
+	submitting  bool
 }
 
 func (r retentionGuardReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
-	if cluster, ok := obj.(*api.OpenBaoCluster); ok {
-		if cluster.UID != r.uid || retentionActive(cluster) {
-			return fmt.Errorf("backup authority changed or retention is active")
-		}
-		if r.lockMessage != "" && backupOperationLock.IsHeldBy(cluster.Status.OperationLock) &&
-			cluster.Status.OperationLock.Message != r.lockMessage {
-			return errBackupOperationChanged
-		}
+	cluster, ok := obj.(*api.OpenBaoCluster)
+	if !ok {
+		return nil
+	}
+	if cluster.UID != r.uid || retentionActive(cluster) {
+		return fmt.Errorf("backup authority changed or retention is active")
+	}
+	lock := cluster.Status.OperationLock
+	held := backupOperationLock.IsHeldBy(lock)
+	if held && r.lockMessage != "" && lock.Message != r.lockMessage {
+		return errBackupOperationChanged
+	}
+	if !r.submitting {
+		return nil
+	}
+	// Only a new submission needs an existing reservation and a runnable
+	// target. Existing Jobs still need observation and lock release.
+	if !held {
+		return errBackupOperationChanged
+	}
+	if cluster.DeletionTimestamp != nil || cluster.Spec.Paused || cluster.Annotations[constants.AnnotationRestoreHold] != "" {
+		return errBackupSubmissionBlocked
 	}
 	return nil
 }
