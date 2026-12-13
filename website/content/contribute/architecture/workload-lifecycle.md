@@ -226,12 +226,14 @@ Before reducing two voters to one, the operator records a missing owner UID on a
 the exact controller reference and matching management labels. This check ends the pass without enabling
 maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.
 
-The pass that receives confirmation of the second voter's removal can finish the replica-only patch
-if a backup acquires or releases the lock, a restore acquires a free lock, or an unrelated edit advances
-the cluster generation. If both observations show a lock, its operation, holder and acquisition time must
-match. The same cluster must still request the same reduction on the same workload. A pause or restore
-hold blocks the patch. Observing an absent peer does not confirm removal. After a restart, one retained
-voter cannot establish a majority of the original two.
+Only the pass that receives confirmation of the second voter's removal can finish the replica-only patch
+across a lock change. If the lock was free or a backup held it, the patch can proceed when the lock is
+free, a backup holds it, or a restore has reserved it. The two observations can refer to different backups.
+An upgrade lock must keep the same holder and acquisition time. A pause or restore hold blocks the patch.
+
+An unrelated edit can advance the cluster generation. The same cluster must still request the same
+reduction on the same workload. Observing an absent peer does not confirm removal. After a restart,
+one retained voter cannot establish a majority of the original two.
 
 Before holding an existing cluster, Restore checks its StatefulSets against the pool names and counts used
 by managed `Resume`. A count mismatch fails the prepared request. Restore retries lock release during

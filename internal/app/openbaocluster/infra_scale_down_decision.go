@@ -73,21 +73,17 @@ const (
 )
 
 func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.OperationLockStatus) bool {
-	// A backup does not change the voter pool. If Raft confirmed removal of
-	// the second voter, the count patch can finish as a backup starts or ends.
-	// A new restore reservation also permits this patch until the hold appears.
-	switch {
-	case before == nil && live == nil:
-		return true
-	case before == nil:
-		return action == finishTwoToOne && (live.Operation == openbaov1alpha1.ClusterOperationBackup ||
-			live.Operation == openbaov1alpha1.ClusterOperationRestore)
-	case live == nil:
-		return action == finishTwoToOne && before.Operation == openbaov1alpha1.ClusterOperationBackup
-	default:
-		return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
-			before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
+	// Backups do not change the voter pool. Only the confirmed count patch
+	// can cross backup attempts or a new restore reservation before the hold.
+	if action == finishTwoToOne && (before == nil || before.Operation == openbaov1alpha1.ClusterOperationBackup) {
+		return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
+			live.Operation == openbaov1alpha1.ClusterOperationRestore
 	}
+	if before == nil || live == nil {
+		return before == live
+	}
+	return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
+		before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
 }
 
 // Recheck the decision even when the generation is unchanged. Restore takes

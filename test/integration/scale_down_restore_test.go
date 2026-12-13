@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -178,11 +179,12 @@ func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)
 	for _, tc := range []struct {
-		name                            string
-		config, conflict, alreadyAbsent bool
+		name                                         string
+		config, conflict, alreadyAbsent, afterBackup bool
 	}{
 		{name: "ordinary"},
 		{name: "pending configuration", config: true},
+		{name: "restore after backup", afterBackup: true},
 		{name: "restore during patch retry", conflict: true},
 		{name: "peer already absent", alreadyAbsent: true},
 	} {
@@ -194,10 +196,16 @@ func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
 				f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
 			}
+			if tc.afterBackup {
+				f.seedBackupLock(t)
+			}
 			if tc.conflict {
 				f.prepareRestoreDuringPatch(t)
 			} else {
 				f.raft.afterPrepare = func() {
+					if tc.afterBackup {
+						f.releaseBackupLock(t)
+					}
 					f.prepareRestore(t)
 					markDepartingPodUnavailable(t, f.operator, f.target, false)
 				}
@@ -229,16 +237,35 @@ func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
 	}
 }
 
+func (f *voterScaleDownFixture) seedBackupLock(t *testing.T) {
+	t.Helper()
+	// Lock timestamps have second precision. Give the first backup a distinct start.
+	acquired := metav1.Unix(100, 0)
+	updateClusterStatus(t, f.cluster, func(st *api.OpenBaoClusterStatus) {
+		st.OperationLock = &api.OperationLockStatus{
+			Operation: api.ClusterOperationBackup, Holder: "backup", AcquiredAt: &acquired,
+		}
+	})
+}
+
+func (f *voterScaleDownFixture) releaseBackupLock(t *testing.T) {
+	t.Helper()
+	lock := opslifecycle.OperationLock{Operation: api.ClusterOperationBackup, Holder: "backup"}
+	require.NoError(t, opslifecycle.ReleaseWithReader(ctx, k8sClient, f.operator, f.cluster.DeepCopy(), lock))
+}
+
 func TestScaleDownTwoToOneDuringBackup(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
 	for _, tc := range []struct {
-		name                   string
-		release, alreadyAbsent bool
-		want                   int32
+		name                            string
+		release, acquire, alreadyAbsent bool
+		want                            int32
 	}{
-		{name: "backup starts", want: 1},
+		{name: "backup starts", acquire: true, want: 1},
 		{name: "backup ends", release: true, want: 1},
-		{name: "peer already absent", alreadyAbsent: true, want: 2},
+		{name: "backup reacquired", release: true, acquire: true, want: 1},
+		{name: "peer already absent", acquire: true, alreadyAbsent: true, want: 2},
+		{name: "backup reacquired with absent peer", release: true, acquire: true, alreadyAbsent: true, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 2)
@@ -248,23 +275,20 @@ func TestScaleDownTwoToOneDuringBackup(t *testing.T) {
 			f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
 			require.NoError(t, k8sClient.Update(ctx, f.cluster))
 
+			if tc.release {
+				f.seedBackupLock(t)
+			}
 			// The backup manager has its own observation of the cluster.
 			target := f.cluster.DeepCopy()
 			lock := opslifecycle.OperationLock{Operation: api.ClusterOperationBackup, Holder: "backup"}
-			acquire := func() {
-				t.Helper()
-				err := opslifecycle.AcquireWithReader(ctx, k8sClient, f.operator, target, lock, opslifecycle.AcquireOptions{})
-				require.NoError(t, err)
-			}
-			if tc.release {
-				acquire()
-			}
 			f.raft.alreadyAbsent = tc.alreadyAbsent
 			f.raft.afterPrepare = func() {
 				if tc.release {
-					require.NoError(t, opslifecycle.ReleaseWithReader(ctx, k8sClient, f.operator, target, lock))
-				} else {
-					acquire()
+					f.releaseBackupLock(t)
+				}
+				if tc.acquire {
+					err := opslifecycle.AcquireWithReader(ctx, k8sClient, f.operator, target, lock, opslifecycle.AcquireOptions{})
+					require.NoError(t, err)
 				}
 				markDepartingPodUnavailable(t, f.operator, f.original, false)
 			}
@@ -275,10 +299,13 @@ func TestScaleDownTwoToOneDuringBackup(t *testing.T) {
 			require.Equal(t, f.original.Spec.Template, stored.Spec.Template)
 			require.NotContains(t, stored.Annotations, constants.AnnotationMaintenance)
 			live := getRestoreModelCluster(t, target.Namespace, target.Name)
-			if tc.release {
-				require.Nil(t, live.Status.OperationLock)
-			} else {
+			if tc.acquire {
 				require.True(t, lock.IsHeldBy(live.Status.OperationLock))
+				if tc.release {
+					require.False(t, f.cluster.Status.OperationLock.AcquiredAt.Equal(live.Status.OperationLock.AcquiredAt))
+				}
+			} else {
+				require.Nil(t, live.Status.OperationLock)
 			}
 		})
 	}

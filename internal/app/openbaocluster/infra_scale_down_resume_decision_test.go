@@ -263,7 +263,9 @@ func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
 }
 
 func TestScaleDownBackupLockChanges(t *testing.T) {
-	backup := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup"}
+	backup := &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup", AcquiredAt: &metav1.Time{Time: time.Unix(50, 0)},
+	}
 	reacquired := backup.DeepCopy()
 	reacquired.AcquiredAt = &metav1.Time{Time: time.Unix(100, 0)}
 	other := backup.DeepCopy()
@@ -277,12 +279,13 @@ func TestScaleDownBackupLockChanges(t *testing.T) {
 	}{
 		{"backup starts", nil, backup, true},
 		{"backup ends", backup, nil, true},
-		{"backup reacquired", backup, reacquired, false},
-		{"different backup holder", backup, other, false},
+		{"backup reacquired", backup, reacquired, true},
+		{"different backup holder", backup, other, true},
 		{"upgrade replaces backup", backup, upgrade, false},
 		{"backup replaces upgrade", upgrade, backup, false},
-		{"restore takes over backup", backup, restore, false},
+		{"restore reserved after backup", backup, restore, true},
 		{"backup replaces restore", restore, backup, false},
+		{"restore already reserved", restore, restore, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.False(t, requireSameOperation.permitsLock(tc.before, tc.live))
