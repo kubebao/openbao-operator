@@ -48,39 +48,51 @@ func planReadPool(voters, reads guardedStatefulSet, refreshOnly bool) readPoolAc
 	}
 }
 
-// Check both templates before either pool can remove a peer. If staging
-// two voter sources could block publication, return the pool that needs a
-// separate write. The Raft safety check sets its one-step replica count.
-func (r *infraReconciler) planReplicaOnlyDecrement(
-	cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
-) (*guardedStatefulSet, error) {
+func (s guardedStatefulSet) staged(cluster *openbaov1alpha1.OpenBaoCluster, requested int32) bool {
+	return cluster.Status.Initialized && s.sts != nil && s.spec.Replicas > requested
+}
+
+type scaleDownStep struct {
+	target      *guardedStatefulSet
+	replicaOnly bool
+}
+
+// Select one pool for the Raft step and the corresponding replica write.
+// If staging two voter sources could block publication, write only the count.
+func (r *infraReconciler) planScaleDown(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
+) (scaleDownStep, error) {
 	if err := r.guardAuditFileStorageScaleDown(cluster, *voters, *reads); err != nil {
-		return nil, err
+		return scaleDownStep{}, err
 	}
-	if !cluster.Status.Initialized || voters.sts == nil || voters.spec.SkipReconciliation {
-		return nil, nil
+	var step scaleDownStep
+	switch {
+	case voters.shrinking():
+		step.target = voters
+	case action == reconcileReads && reads.shrinking():
+		step.target = reads
+	default:
+		return step, nil
 	}
-	target := voters
-	if !voters.shrinking() {
-		if action != reconcileReads || !reads.shrinking() {
-			return nil, nil
-		}
-		target = reads
+	if err := r.checkScaleDown(ctx, cluster); err != nil {
+		return scaleDownStep{}, err
 	}
-	if !statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
-		return nil, nil
+	target := step.target.sts
+	if !cluster.Status.Initialized || voters.sts == nil || voters.spec.SkipReconciliation ||
+		!statefulSetSettledAtReplicas(target, *target.Spec.Replicas) {
+		return step, nil
 	}
 	content, err := configuration.Render(cluster, configuration.RenderOptions{})
 	if err != nil {
-		return nil, err
+		return scaleDownStep{}, err
 	}
-	if !workloadsvc.VoterConfigChanged(voters.sts, content) {
-		return nil, nil
+	if workloadsvc.VoterConfigChanged(voters.sts, content) {
+		if err := validateScaleDownWorkloadIdentity(cluster, target); err != nil {
+			return scaleDownStep{}, err
+		}
+		step.replicaOnly = true
 	}
-	if err := validateScaleDownWorkloadIdentity(cluster, target.sts); err != nil {
-		return nil, err
-	}
-	return target, nil
+	return step, nil
 }
 
 // Commit the prepared count on the accepted template. The next pass can
@@ -97,6 +109,9 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 		}
 		if !samePreparedWorkload(target.sts, live.sts) {
 			return fmt.Errorf("StatefulSet %s changed during peer removal", target.sts.Name)
+		}
+		if err := r.checkScaleDown(ctx, cluster); err != nil {
+			return err
 		}
 		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
 	})
@@ -224,7 +239,9 @@ func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *op
 	)
 	logger.Info("Detected scale down operation; preparing safe replica decrement")
 
-	if err := r.deps.ScaleDown.Runtime.PrepareScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas); err != nil {
+	if err := r.deps.ScaleDown.Runtime.PrepareScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
+		func(ctx context.Context) error { return r.checkScaleDown(ctx, cluster) },
+	); err != nil {
 		return currentReplicas, err
 	}
 
@@ -272,7 +289,9 @@ func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, 
 	)
 	logger.Info("Detected read-replica scale down operation; preparing safe replica decrement")
 
-	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas); err != nil {
+	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
+		func(ctx context.Context) error { return r.checkScaleDown(ctx, cluster) },
+	); err != nil {
 		return currentReplicas, err
 	}
 

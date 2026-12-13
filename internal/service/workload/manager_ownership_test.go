@@ -2,10 +2,12 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -141,5 +143,30 @@ func workloadOwnershipRef(cluster *openbaov1alpha1.OpenBaoCluster) *metav1.Owner
 		Name:       cluster.Name,
 		UID:        cluster.UID,
 		Controller: &controller,
+	}
+}
+
+func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
+	changed := errors.New("restore started")
+	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{
+		openbaov1alpha1.UpdateStrategyBlueGreen, openbaov1alpha1.UpdateStrategyRollingUpdate,
+	} {
+		t.Run(string(strategy), func(t *testing.T) {
+			cluster := workloadOwnershipCluster()
+			cluster.Status.AcceptedUpgradeStrategy = strategy
+			live := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
+			mgr := workloadOwnershipManager(cluster, live).WithScaleDownCheck(func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
+				return changed
+			})
+			desired := live.DeepCopy()
+			desired.Spec.Replicas = int32Ptr(2)
+			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
+			spec := StatefulSetSpec{Name: live.Name}
+			require.ErrorIs(t, mgr.ScaleStatefulSetIfExists(t.Context(), logr.Discard(), cluster, spec, 2), changed)
+			stored := &appsv1.StatefulSet{}
+			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
+			require.EqualValues(t, 3, *stored.Spec.Replicas)
+			require.NoError(t, mgr.ScaleStatefulSetIfExists(t.Context(), logr.Discard(), cluster, spec, 4))
+		})
 	}
 }

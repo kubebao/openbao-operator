@@ -40,14 +40,20 @@ type scaleDownRuntimeStub struct {
 	readPrepareFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
 }
 
-func (s scaleDownRuntimeStub) PrepareScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) error {
 	if s.prepareFunc != nil {
 		return s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
 	return nil
 }
 
-func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) error {
 	if s.readPrepareFunc != nil {
 		return s.readPrepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
@@ -444,6 +450,7 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 			Namespace: "default",
 			UID:       types.UID("test-cluster-uid"),
 		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.7.3"},
 	}
 	currentReplicas := int32(1)
 	readSTS := &appsv1.StatefulSet{

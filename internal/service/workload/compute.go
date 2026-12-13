@@ -217,10 +217,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		APIVersion: "apps/v1",
 	}
 
-	// Note: RollingUpdate.Partition is intentionally not set via SSA here. The AdminOps
-	// rolling upgrade manager patches partition via a strategic merge patch to orchestrate rollouts.
-
-	if err := m.applyResource(ctx, desired, cluster); err != nil {
+	if err := m.applyStatefulSet(ctx, cluster, existingSTS, desired); err != nil {
 		cleanupErr := m.discardRejectedVoterConfig(ctx, existingSTS, beforeRepair, err)
 		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, errors.Join(err, cleanupErr))
 	}

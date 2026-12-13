@@ -1,0 +1,276 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/restore"
+)
+
+type restoreScaleDownFixture struct {
+	*voterScaleDownFixture
+	target  *appsv1.StatefulSet
+	request *api.OpenBaoRestore
+}
+
+func (r *voterScaleDownRecorder) PrepareReadReplicaScaleDown(
+	ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster,
+	name string, from, to int32, check func(context.Context) error,
+) error {
+	return r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+}
+
+func newRestoreScaleDown(t *testing.T, reader bool) *restoreScaleDownFixture {
+	t.Helper()
+	f := newVoterScaleDownFixture(t, 3)
+	c := f.cluster
+	waitForOpenBaoRestoreAdmissionPolicies(t, c.Namespace)
+	c.Finalizers = []string{api.OpenBaoClusterFinalizer}
+	target := f.original
+	if reader {
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+		f.deps.ScaleDown.ReadReplicaRuntime = &f.raft.voterScaleDownRecorder
+		require.NoError(t, k8sClient.Update(ctx, c))
+		f.reportSettledPool(t, f.reconcile(t))
+		target = f.reportReadyReadPool(t)
+		c.Spec.ReadReplicas.Replicas = 1
+	} else {
+		f.reportSettledPool(t, target)
+		c.Spec.Replicas = 1
+	}
+	require.NoError(t, k8sClient.Update(ctx, c))
+	return &restoreScaleDownFixture{voterScaleDownFixture: f, target: target}
+}
+
+func (f *restoreScaleDownFixture) restorePass(t *testing.T) {
+	t.Helper()
+	r := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
+	manager := restore.NewManager(f.operator, k8sScheme, nil, nil, "").WithReader(k8sClient)
+	reconcileRestoreModel(t, manager, r, "restore during scale down")
+	f.request = getRestoreModelRequest(t, r.Namespace, r.Name)
+}
+
+func (f *restoreScaleDownFixture) prepareRestore(t *testing.T) {
+	t.Helper()
+	f.request = createRestoreModelRequest(t, f.cluster.Namespace, f.cluster.Name,
+		restoreLifecycleScenario{Path: restoreLifecycleSuccess, NameSuffix: "scale-down"})
+	f.restorePass(t)
+	f.restorePass(t)
+	require.NotNil(t, f.request.Status.Execution)
+	require.Equal(t, api.RestoreExecutionStagePrepared, f.request.Status.Execution.Stage)
+	live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+	require.NotNil(t, live.Status.OperationLock)
+	require.Equal(t, api.ClusterOperationRestore, live.Status.OperationLock.Operation)
+	require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
+}
+
+func (f *restoreScaleDownFixture) checkCount(t *testing.T, count int32) {
+	t.Helper()
+	var stored appsv1.StatefulSet
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), &stored))
+	require.Equal(t, count, *stored.Spec.Replicas)
+	require.Equal(t, f.target.Spec.Template, stored.Spec.Template)
+}
+
+func (f *restoreScaleDownFixture) expectWait(t *testing.T, observed *api.OpenBaoCluster) {
+	t.Helper()
+	a := app.NewApplications(app.ApplicationsConfig{
+		Client: f.operator, WorkloadReconcilers: []app.SubReconciler{app.NewInfraReconciler(f.deps)},
+		WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
+	})
+	result, err := a.ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
+	require.NoError(t, err)
+	if observed.Annotations[constants.AnnotationRestoreHold] == "" {
+		require.Positive(t, result.RequeueAfter)
+	}
+	live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+	if live.Status.Workload != nil {
+		require.Nil(t, live.Status.Workload.LastError)
+	}
+	f.checkCount(t, *f.target.Spec.Replicas)
+}
+
+func TestScaleDownWaitsForRestoreRelease(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	installStatefulSetMutationPolicy(t)
+	for _, pool := range []string{"voter", "reader"} {
+		t.Run(pool, func(t *testing.T) {
+			f := newRestoreScaleDown(t, pool == "reader")
+			c := f.cluster
+			f.prepareRestore(t)
+			f.expectWait(t, getRestoreModelCluster(t, c.Namespace, c.Name))
+			f.expectWait(t, c)
+			require.Empty(t, f.raft.steps)
+
+			f.restorePass(t)
+			require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
+			held := getRestoreModelCluster(t, c.Namespace, c.Name)
+			require.Equal(t, string(f.request.UID), held.Annotations[constants.AnnotationRestoreHold])
+			f.expectWait(t, c)
+			f.expectWait(t, held)
+			require.Empty(t, f.raft.steps)
+
+			// Simulate Job termination and the managed restart. Restore owns release.
+			markRestoreModelJobStatus(t, c.Namespace, f.request.Name, 1, 0)
+			f.restorePass(t)
+			require.Equal(t, api.RestorePhaseUnknown, f.request.Status.Phase)
+			f.request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(f.request.UID) + "/Resume"}
+			require.NoError(t, k8sClient.Update(ctx, f.request))
+			now := metav1.Now()
+			f.request.Status.Restart = &api.RestoreRestartStatus{
+				Pods: []api.RestoreRestartPod{{Name: c.Name + "-0", UID: "original", StatefulSetUID: "sts"}}, CompletedAt: &now,
+			}
+			require.NoError(t, f.operator.Status().Update(ctx, f.request))
+			f.restorePass(t)
+			require.True(t, meta.IsStatusConditionTrue(
+				f.request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType,
+			))
+			f.reconcile(t)
+			require.Empty(t, c.Annotations[constants.AnnotationRestoreHold])
+			require.Nil(t, c.Status.OperationLock)
+			n := *f.target.Spec.Replicas
+			require.Equal(t, [][2]int32{{n, n - 1}}, f.raft.steps)
+			f.checkCount(t, n-1)
+		})
+	}
+}
+
+func TestScaleDownRejectsReplacedCluster(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	for _, pool := range []string{"voter", "reader"} {
+		t.Run(pool, func(t *testing.T) {
+			f := newRestoreScaleDown(t, pool == "reader")
+			observed := f.cluster
+			observed.Finalizers = nil
+			require.NoError(t, k8sClient.Update(ctx, observed))
+			require.NoError(t, k8sClient.Delete(ctx, observed, client.Preconditions{UID: &observed.UID}))
+			replacement := newMinimalClusterObj(observed.Namespace, observed.Name)
+			replacement.Spec = *observed.Spec.DeepCopy()
+			require.NoError(t, k8sClient.Create(ctx, replacement))
+			require.NotEqual(t, observed.UID, replacement.UID)
+			updateClusterStatus(t, replacement, func(s *api.OpenBaoClusterStatus) {
+				s.Initialized = true
+				s.CurrentVersion = replacement.Spec.Version
+			})
+			// Isolate identity from generation and status checks.
+			observed.Generation = replacement.Generation
+			f.expectWait(t, observed)
+			require.Empty(t, f.raft.steps)
+		})
+	}
+}
+
+func TestScaleDownInterruptedByRestore(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	installStatefulSetMutationPolicy(t)
+	for _, tc := range []struct {
+		name                                 string
+		reader, drain, conflict, duringApply bool
+	}{
+		{name: "voter"},
+		{name: "reader", reader: true},
+		{name: "disabled readers", reader: true, drain: true},
+		{name: "voter ownership read", duringApply: true},
+		{name: "reader ownership read", reader: true, duringApply: true},
+		{name: "voter replica patch conflict", conflict: true},
+		{name: "reader replica patch conflict", reader: true, conflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestoreScaleDown(t, tc.reader)
+			if tc.drain {
+				f.cluster.Spec.ReadReplicas = nil
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			}
+			switch {
+			case tc.conflict:
+				f.prepareRestoreDuringPatch(t)
+			case tc.duringApply:
+				f.prepareRestoreDuringApply(t)
+			default:
+				f.raft.afterRemoval = func() { f.prepareRestore(t) }
+			}
+			f.expectWait(t, f.cluster)
+			n := *f.target.Spec.Replicas
+			require.Equal(t, [][2]int32{{n, n - 1}}, f.raft.steps)
+			require.NotNil(t, f.request)
+
+			// Cancel the prepared restore. The departing Pod is now unready
+			// and both membership observations show the removal succeeded.
+			require.NoError(t, k8sClient.Delete(ctx, f.request, client.Preconditions{UID: &f.request.UID}))
+			r := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
+			mgr := restore.NewManager(f.operator, k8sScheme, nil, nil, "").WithReader(k8sClient)
+			reconcileRestoreModel(t, mgr, r, "release prepared restore")
+			f.raft.afterRemoval = nil
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), f.target))
+			if !tc.conflict {
+				markDepartingPodUnavailable(t, f.operator, f.target, false)
+			}
+			if tc.reader {
+				f.raft.readers = 1
+			} else {
+				f.raft.voters = 2
+			}
+			before := f.raft.configReads
+			f.reconcile(t)
+			require.Nil(t, f.cluster.Status.OperationLock)
+			require.Equal(t, before+2, f.raft.configReads)
+			require.Equal(t, [][2]int32{{n, n - 1}}, f.raft.steps)
+			f.checkCount(t, n-1)
+		})
+	}
+}
+
+func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
+	t.Helper()
+	// The API reader observes the pool. The writer checks ownership once more
+	// when it prepares the StatefulSet apply.
+	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+			obj client.Object, opts ...client.GetOption,
+		) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if _, ok := obj.(*appsv1.StatefulSet); ok && key.Name == f.target.Name && len(f.raft.steps) > 0 && f.request == nil {
+				f.prepareRestore(t)
+			}
+			return err
+		},
+	})
+}
+
+func (f *restoreScaleDownFixture) prepareRestoreDuringPatch(t *testing.T) {
+	t.Helper()
+	// An HCL change selects the replica-only write on the accepted template.
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption,
+		) error {
+			sts, ok := obj.(*appsv1.StatefulSet)
+			if ok && sts.Name == f.target.Name && len(f.raft.steps) > 0 && f.request == nil {
+				f.prepareRestore(t)
+				live := &appsv1.StatefulSet{}
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), live))
+				markDepartingPodUnavailable(t, f.operator, live, false)
+				err := c.Patch(ctx, obj, patch, opts...)
+				require.True(t, apierrors.IsConflict(err), "expected conflict, got %v", err)
+				return err
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+}

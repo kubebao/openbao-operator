@@ -11,11 +11,15 @@ verifiedBy:
   - internal/controller/openbaocluster/status_pause_profile.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
+  - internal/adapter/raft/autopilot.go
   - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/service/upgrade/rolling_publication.go
   - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - test/integration/scale_down_restore_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -59,6 +63,10 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. When
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
+
+A restore blocks voter and read-replica reductions as soon as it acquires the operation lock. This includes
+the `Prepared` stage, before the restore hold appears. If a restore starts after Raft accepts a peer removal,
+the operator waits for the lock and hold to clear before it can finish the replica change.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.

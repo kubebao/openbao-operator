@@ -32,6 +32,7 @@ type Manager struct {
 	platform       string
 	raftMembership portopenbao.RaftMembershipReader
 	recorder       events.EventRecorder
+	checkScaleDown func(context.Context, *openbaov1alpha1.OpenBaoCluster) error
 }
 
 func NewManager(c client.Client, scheme *runtime.Scheme, platform string) *Manager {
@@ -43,6 +44,17 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 		m.reader = reader
 	}
 	return m
+}
+
+// WithScaleDownCheck lets infrastructure confirm a prepared reduction
+// after workload preparation and before writing a smaller replica count.
+func (m *Manager) WithScaleDownCheck(check func(context.Context, *openbaov1alpha1.OpenBaoCluster) error) *Manager {
+	m.checkScaleDown = check
+	return m
+}
+
+func (m *Manager) needsScaleDownCheck(existing *appsv1.StatefulSet, replicas int32) bool {
+	return m.checkScaleDown != nil && existing.Spec.Replicas != nil && replicas < *existing.Spec.Replicas
 }
 
 // WithRaftMembershipReader configures the authenticated voter rollout observer.
@@ -107,7 +119,7 @@ func (m *Manager) ScaleStatefulSetIfExists(ctx context.Context, logger logr.Logg
 	}
 
 	statefulSet := &appsv1.StatefulSet{}
-	if err := m.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, statefulSet); err != nil {
+	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, statefulSet); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -121,9 +133,14 @@ func (m *Manager) ScaleStatefulSetIfExists(ctx context.Context, logger logr.Logg
 		return err
 	}
 
+	if m.needsScaleDownCheck(statefulSet, replicas) {
+		if err := m.checkScaleDown(ctx, cluster); err != nil {
+			return err
+		}
+	}
 	updated := statefulSet.DeepCopy()
 	updated.Spec.Replicas = int32Ptr(replicas)
-	if err := m.client.Patch(ctx, updated, client.MergeFrom(statefulSet)); err != nil {
+	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(statefulSet, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to scale StatefulSet %s/%s to %d replicas: %w", cluster.Namespace, name, replicas, err)
 	}
 
@@ -188,19 +205,28 @@ func workloadConfigMap(cluster *openbaov1alpha1.OpenBaoCluster, cmName string, d
 	}
 }
 
-func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if sts, ok := obj.(*appsv1.StatefulSet); ok &&
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
-		resolvedCluster, err := resourceapply.ResolveOwnerIdentity(ctx, m.client, cluster)
-		if err != nil {
-			return err
-		}
-		if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, obj); err != nil {
-			return err
-		}
-		if err := resourceapply.PrepareOwned(obj, resolvedCluster, m.scheme); err != nil {
-			return err
-		}
+func (m *Manager) applyStatefulSet(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, sts *appsv1.StatefulSet,
+) error {
+	blueGreen := portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
+	decrement := m.needsScaleDownCheck(existing, *sts.Spec.Replicas)
+	if blueGreen && !decrement {
+		return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, sts)
+	}
+
+	resolvedCluster, err := resourceapply.ResolveOwnerIdentity(ctx, m.client, cluster)
+	if err != nil {
+		return err
+	}
+	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, sts); err != nil {
+		return err
+	}
+	if err := resourceapply.PrepareOwned(sts, resolvedCluster, m.scheme); err != nil {
+		return err
+	}
+	var obj client.Object = sts
+	if !blueGreen {
+		// AdminOps owns the rolling partition. Keep it out of the workload apply.
 		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(sts)
 		if err != nil {
 			return fmt.Errorf("failed to convert StatefulSet to unstructured: %w", err)
@@ -217,12 +243,17 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 			}
 		}
 		unstructuredObj.SetGroupVersionKind(gvk)
-		response, err := resourceapply.ApplyObserved(ctx, m.client, unstructuredObj, "")
-		if err != nil {
+		obj = unstructuredObj
+	}
+	if decrement {
+		// Restore can take the lock during the ownership read above.
+		if err := m.checkScaleDown(ctx, cluster); err != nil {
 			return err
 		}
-		return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
 	}
-
-	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
+	response, err := resourceapply.ApplyObserved(ctx, m.client, obj, "")
+	if err != nil {
+		return err
+	}
+	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
 }

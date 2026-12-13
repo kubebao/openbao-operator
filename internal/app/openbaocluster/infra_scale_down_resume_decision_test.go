@@ -1,18 +1,22 @@
 package openbaocluster
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -159,4 +163,32 @@ func TestScaleDownResumeClusterDecision(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestScaleDownRequiresCurrentCluster(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	cached := f.client(t, interceptor.Funcs{})
+	observed := f.cluster.DeepCopy()
+	// A lock renewal does not invalidate a decision, but an unchanged
+	// restore lock still blocks the first decrement.
+	f.cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore",
+	}
+	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{
+		Client: cached, APIReader: f.client(t, interceptor.Funcs{}),
+	}}}
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), f.cluster), errScaleDownChanged)
+
+	readErr := errors.New("cluster read failed")
+	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	})
+	err := r.checkScaleDown(t.Context(), observed)
+	require.ErrorIs(t, err, readErr)
+	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
+	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
 }

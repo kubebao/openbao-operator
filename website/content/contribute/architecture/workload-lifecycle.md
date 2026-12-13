@@ -7,7 +7,9 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/adapter/raft/autopilot.go
   - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
   - internal/app/openbaocluster/infra_restart_ordering.go
@@ -29,7 +31,9 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
+  - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
   - test/integration/voter_scale_down_during_rollout_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
@@ -196,6 +200,15 @@ counts selected for this reconciliation.
   can finish an interrupted read-replica decrement, but it defers new read peer removals.
 - **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
   the scale-down checks pass. It applies the voter workload before the read workload.
+
+Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
+The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
+or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. A replica-only
+patch repeats the check on each conflict retry.
+
+New and interrupted reductions require the same cluster UID, generation, pool selection, and operation identity.
+A restore lock blocks both paths before the restore hold appears. These reads and the subsequent writes are
+separate requests. A check cannot cancel an action that Raft has already accepted.
 
 The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
 upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.
