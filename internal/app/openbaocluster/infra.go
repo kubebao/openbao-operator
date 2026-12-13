@@ -183,7 +183,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	if err := r.guardAuditFileStorageScaleDown(cluster, voters, reads); err != nil {
+	decrement, err := r.planReplicaOnlyDecrement(cluster, &voters, &reads, readAction)
+	if err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 
@@ -204,6 +205,9 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		}
 		stagedReadReplicaScaleDown = cluster.Status.Initialized && applied > reads.spec.Replicas
 		reads.spec.Replicas = applied
+	}
+	if decrement != nil {
+		return r.applyReplicaOnlyDecrement(ctx, cluster, *decrement)
 	}
 
 	stagedRestartOrdering := applyReadFirstRestartOrdering(cluster, &voters, &reads)

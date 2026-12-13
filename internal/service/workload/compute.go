@@ -212,8 +212,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 			return err
 		}
 	}
+	var beforeRepair *corev1.ConfigMap
 	if managedVoter {
-		err = m.publishVoterConfig(ctx, cluster, existingSTS, configName, configContent)
+		beforeRepair, err = m.publishVoterConfig(ctx, cluster, existingSTS, configName, configContent)
 	} else {
 		err = m.ensureConfigMapWithName(ctx, cluster, configName, configContent)
 	}
@@ -237,7 +238,8 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	// rolling upgrade manager patches partition via a strategic merge patch to orchestrate rollouts.
 
 	if err := m.applyResource(ctx, desired, cluster); err != nil {
-		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, err)
+		cleanupErr := m.discardRejectedVoterConfig(ctx, existingSTS, beforeRepair, err)
+		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, errors.Join(err, cleanupErr))
 	}
 
 	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec); err != nil {

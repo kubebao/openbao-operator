@@ -115,7 +115,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 			return false, fmt.Errorf("scale-down victim changed during observation")
 		}
 	}
-	if err := patchResumedReplicaCount(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
+	if err := patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
 		return false, err
 	}
 	logger.Info("Finished interrupted scale-down decrement", "statefulset", sts.Name, "victim", victim, "replicas", next)
@@ -149,7 +149,7 @@ func scaleDownResumeRetainedPods(
 		if err := reader.Get(ctx, key, voterSTS); err != nil {
 			return nil, fmt.Errorf("read voter workload for scale-down resume: %w", err)
 		}
-		if err := validateScaleDownResumeWorkloadIdentity(cluster, voterSTS); err != nil {
+		if err := validateScaleDownWorkloadIdentity(cluster, voterSTS); err != nil {
 			return nil, err
 		}
 		if !statefulSetSettledAtReplicas(voterSTS, *voterSTS.Spec.Replicas) {
@@ -210,7 +210,7 @@ func scaleDownResumeRetainedPods(
 }
 
 func validateScaleDownResumeWorkload(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if err := validateScaleDownResumeWorkloadIdentity(cluster, sts); err != nil {
+	if err := validateScaleDownWorkloadIdentity(cluster, sts); err != nil {
 		return err
 	}
 	if sts.Status.CurrentRevision != sts.Status.UpdateRevision || sts.Status.CurrentReplicas != *sts.Spec.Replicas {
@@ -225,7 +225,7 @@ func scaleDownResumeTargetVictim(
 	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 	readReplica bool,
 ) (*corev1.Pod, error) {
-	if err := validateScaleDownResumeWorkloadIdentity(cluster, sts); err != nil {
+	if err := validateScaleDownWorkloadIdentity(cluster, sts); err != nil {
 		return nil, err
 	}
 	mixed := sts.Status.CurrentRevision != sts.Status.UpdateRevision
@@ -262,8 +262,8 @@ func readScaleDownResumeVictim(ctx context.Context, reader client.Reader, sts *a
 	return pod, nil
 }
 
-func validateScaleDownResumeWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if err := resourceownership.RequireManagedControllerOwnerProof("resume scale down", sts, cluster,
+func validateScaleDownWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if err := resourceownership.RequireManagedControllerOwnerProof("scale down", sts, cluster,
 		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return err
 	}
@@ -272,7 +272,7 @@ func validateScaleDownResumeWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoClu
 		sts.Spec.ServiceName != resourceidentity.HeadlessServiceName(cluster) ||
 		sts.Status.ObservedGeneration < sts.Generation || (*sts.Spec.Replicas > 0 && sts.Status.CurrentRevision == "") ||
 		sts.Status.Replicas != *sts.Spec.Replicas {
-		return fmt.Errorf("workload identity or observed revision is not current for scale-down resume")
+		return fmt.Errorf("workload identity or observed revision is not current for scale down")
 	}
 	return nil
 }
@@ -381,7 +381,7 @@ func scaleDownResumeRaftHost(address string) (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".cluster.local"), nil
 }
 
-func patchResumedReplicaCount(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, replicas int32) error {
+func patchReplicaDecrement(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, replicas int32) error {
 	// UID is immutable, and resourceVersion makes this replica-only merge patch
 	// conditional on the exact observed workload. No template fields are applied.
 	var patch struct {
@@ -397,10 +397,10 @@ func patchResumedReplicaCount(ctx context.Context, c client.Client, sts *appsv1.
 	patch.Spec.Replicas = replicas
 	payload, err := json.Marshal(patch)
 	if err != nil {
-		return fmt.Errorf("encode resumed replica count: %w", err)
+		return fmt.Errorf("encode replica decrement: %w", err)
 	}
 	if err := c.Patch(ctx, sts.DeepCopy(), client.RawPatch(types.MergePatchType, payload)); err != nil {
-		return fmt.Errorf("finish interrupted replica decrement: %w", err)
+		return fmt.Errorf("apply replica decrement: %w", err)
 	}
 	return nil
 }

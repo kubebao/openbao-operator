@@ -264,15 +264,15 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 	}
 }
 
-func TestScaleDownContinuesPublishedRepair(t *testing.T) {
-	f := newVoterScaleDownFixture(t, 3)
+func (f *voterScaleDownFixture) startVoterRepair(t *testing.T) *corev1.Pod {
+	t.Helper()
 	cluster := f.cluster
 	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	published := f.reconcile(t)
 	simulateVoterRollout(t, f.operator, f.original, published, 2, cluster.Status.CurrentVersion)
 
-	// One replacement failed. Publish a correction before requesting fewer voters.
+	// One replacement failed. Request a correction while both revisions are live.
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "voters-2"}
 	pod := &corev1.Pod{}
 	require.NoError(t, k8sClient.Get(ctx, key, pod))
@@ -282,6 +282,14 @@ func TestScaleDownContinuesPublishedRepair(t *testing.T) {
 	require.NoError(t, k8sClient.Status().Update(ctx, published))
 	cluster.Spec.Configuration.LogLevel = "warn"
 	require.NoError(t, k8sClient.Update(ctx, cluster))
+	return pod
+}
+
+func TestScaleDownContinuesPublishedRepair(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	cluster := f.cluster
+	pod := f.startVoterRepair(t)
+	key := client.ObjectKeyFromObject(pod)
 	repair := f.reconcile(t)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, repair.Spec.UpdateStrategy.Type)
 	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterTemplateRepair])

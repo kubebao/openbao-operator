@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"strings"
@@ -15,10 +14,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
@@ -62,32 +59,11 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 		return err != nil && strings.Contains(err.Error(), "cannot modify StatefulSet volumes")
 	}, 10*time.Second, 100*time.Millisecond)
 	key := client.ObjectKeyFromObject(f.cluster)
-	configKey := client.ObjectKey{Namespace: key.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
-	config := func() *corev1.ConfigMap {
-		t.Helper()
-		cm := &corev1.ConfigMap{}
-		require.NoError(t, k8sClient.Get(ctx, configKey, cm))
-		return cm
-	}
+	config := func() *corev1.ConfigMap { return f.voterConfig(t) }
 	original := voterStartupSource(t, f.original, config())
 	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
-	stsKind, err := f.operator.GroupVersionKindFor(f.original)
-	require.NoError(t, err)
-	deps := f.deps
-	deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
-		Apply: func(c context.Context, next client.WithWatch,
-			ac runtime.ApplyConfiguration, opts ...client.ApplyOption,
-		) error {
-			obj, ok := ac.(client.Object)
-			if ok && obj.GetObjectKind().GroupVersionKind() == stsKind && obj.GetName() == key.Name {
-				return apierrors.NewServiceUnavailable("test rejected template")
-			}
-			return next.Apply(c, ac, opts...)
-		},
-	})
-	_, err = app.NewInfraReconciler(deps).Reconcile(ctx, logr.Discard(), f.cluster)
-	require.ErrorContains(t, err, "test rejected template")
+	f.failStatefulSetApply(t, key.Name)
 	held := &appsv1.StatefulSet{}
 	require.NoError(t, k8sClient.Get(ctx, key, held))
 	require.Equal(t, f.original.Spec.Template, held.Spec.Template)
@@ -145,4 +121,71 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 	both := config()
 	require.Equal(t, debug, voterStartupSource(t, published, both))
 	require.Contains(t, voterStartupSource(t, next, both), fmt.Sprintf("%q", finalLevel))
+}
+
+func (f *voterScaleDownFixture) voterConfig(t *testing.T) *corev1.ConfigMap {
+	t.Helper()
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	return cm
+}
+
+func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 2)
+	// Both sources fit separately. Together they exceed the API limit.
+	cm := f.voterConfig(t)
+	original := voterStartupSource(t, f.original, cm)
+	original += "\n#" + strings.Repeat("x", corev1.MaxSecretSize-len(original)-2)
+	cm.Data[constants.OpenBaoConfigFileName] = original
+	require.NoError(t, f.operator.Update(ctx, cm))
+	digest := sha256.Sum256([]byte(original))
+	f.original.Spec.Template.Annotations[constants.AnnotationConfigHash] = fmt.Sprintf("%x", digest)
+	require.NoError(t, f.operator.Update(ctx, f.original))
+	f.original.Status.ObservedGeneration = f.original.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, f.original))
+
+	f.cluster.Spec.Replicas = 1
+	f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	reduced := f.reconcile(t)
+	require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+	require.EqualValues(t, 1, *reduced.Spec.Replicas)
+	require.Equal(t, "true", reduced.Annotations[constants.AnnotationMaintenance])
+	require.Equal(t, f.original.Spec.Template, reduced.Spec.Template)
+	require.Equal(t, f.original.Spec.UpdateStrategy, reduced.Spec.UpdateStrategy)
+	require.Equal(t, cm.ResourceVersion, f.voterConfig(t).ResourceVersion)
+	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.True(t, apierrors.IsInvalid(err), "expected ConfigMap size rejection, got %v", err)
+	require.Len(t, f.raft.steps, 1)
+}
+
+func TestVoterRepairSourceAfterFailedApply(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	f.startVoterRepair(t)
+	before := f.voterConfig(t)
+	require.Len(t, before.Data, 2)
+	denied := apierrors.NewForbidden(appsv1.Resource("statefulsets"), f.cluster.Name, fmt.Errorf("denied"))
+	f.injectStatefulSetError(t, f.cluster.Name, denied, false)
+	require.Equal(t, before.Data, f.voterConfig(t).Data)
+
+	// The StatefulSet controller has observed the OnDelete hold.
+	live := &appsv1.StatefulSet{}
+	key := client.ObjectKeyFromObject(f.original)
+	require.NoError(t, k8sClient.Get(ctx, key, live))
+	live.Status.ObservedGeneration = live.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, live))
+
+	// A different correction commits, but the client loses the response.
+	f.cluster.Spec.Configuration.LogLevel = "trace"
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	f.injectStatefulSetError(t, f.cluster.Name, apierrors.NewServiceUnavailable("lost response"), true)
+	require.NoError(t, k8sClient.Get(ctx, key, live))
+	sources := f.voterConfig(t)
+	require.Len(t, sources.Data, 3)
+	require.Subset(t, sources.Data, before.Data)
+	require.Contains(t, voterStartupSource(t, live, sources), `"trace"`)
+	require.Equal(t, live.Spec.Template, f.reconcile(t).Spec.Template)
+	require.Equal(t, sources.Data, f.voterConfig(t).Data)
 }

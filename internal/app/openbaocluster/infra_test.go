@@ -1041,6 +1041,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "example",
+			UID:       "cluster-uid",
 			Namespace: "default",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -1058,15 +1059,21 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 	}
 	statefulSet := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       cluster.Name,
-			Namespace:  cluster.Namespace,
-			Generation: 1,
+			Name:            cluster.Name,
+			Namespace:       cluster.Namespace,
+			Generation:      1,
+			UID:             "set-uid",
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{infraOwnerRef(cluster)},
 		},
 		Spec: appsv1.StatefulSetSpec{
-			Replicas: &currentReplicas,
+			Replicas:    &currentReplicas,
+			ServiceName: resourceidentity.HeadlessServiceName(cluster),
 		},
 		Status: appsv1.StatefulSetStatus{
 			ObservedGeneration: 1,
+			CurrentRevision:    "current",
+			UpdateRevision:     "current",
 			Replicas:           3,
 			ReadyReplicas:      3,
 			CurrentReplicas:    3,

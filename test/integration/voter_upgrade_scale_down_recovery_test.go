@@ -331,7 +331,11 @@ func testWithdrawalAfterReadUpgrade(t *testing.T, live, desired int32) {
 
 func (f *voterScaleDownFixture) failStatefulSetApply(t *testing.T, name string) {
 	t.Helper()
-	const failure = "injected StatefulSet apply failure"
+	f.injectStatefulSetError(t, name, apierrors.NewServiceUnavailable("injected StatefulSet apply failure"), false)
+}
+
+func (f *voterScaleDownFixture) injectStatefulSetError(t *testing.T, name string, failure error, commit bool) {
+	t.Helper()
 	blocked := f.deps
 	blocked.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
@@ -339,13 +343,18 @@ func (f *voterScaleDownFixture) failStatefulSetApply(t *testing.T, name string) 
 		) error {
 			if o, ok := obj.(client.Object); ok && o.GetName() == name &&
 				o.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
-				return apierrors.NewServiceUnavailable(failure)
+				if commit {
+					if err := c.Apply(ctx, obj, opts...); err != nil {
+						return err
+					}
+				}
+				return failure
 			}
 			return c.Apply(ctx, obj, opts...)
 		},
 	})
 	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), f.cluster)
-	require.ErrorContains(t, err, failure)
+	require.ErrorIs(t, err, failure)
 }
 
 func TestFrozenVoterWithdrawalBeforeReadUpgrade(t *testing.T) {

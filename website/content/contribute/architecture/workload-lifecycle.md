@@ -80,9 +80,14 @@ fixed. The init container checks the digest when the template supplies it. Older
 
 The workload service retains earlier sources until Kubernetes observes the StatefulSet generation, both revisions
 match and all requested replicas are current, updated and Ready. It checks the generation again before cleanup.
-A rejected template write leaves a staged key that the previous template does not select. During a template
-hold, the service can restore a missing source only when the render matches the published digest. It leaves an
-existing entry unchanged. Read replicas and the initial single-voter restore handoff use their own publication paths.
+If the API rejects a repair while both revisions are live, the service removes only the key it just added.
+It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
+leaves the key in place. During a hold, the service restores a missing key only if the render matches the
+published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
+
+When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
+existing template first. Staging both sources can exceed the ConfigMap size limit. A failure at that step
+must not leave the StatefulSet waiting for a peer that Raft has already removed.
 
 The services share three contracts:
 

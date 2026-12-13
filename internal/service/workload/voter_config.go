@@ -21,6 +21,12 @@ import (
 
 var voterConfigKeyPattern = regexp.MustCompile(`^config-[a-f0-9]{64}\.hcl$`)
 
+// VoterConfigChanged reports whether the proposed HCL differs from the
+// source selected by the published voter template.
+func VoterConfigChanged(sts *appsv1.StatefulSet, content string) bool {
+	return sts.Spec.Template.Annotations[configHashAnnotation] != computeConfigHash(content)
+}
+
 func voterConfigKey(hash string) string {
 	return "config-" + hash + ".hcl"
 }
@@ -115,35 +121,37 @@ func (m *Manager) voterConfigForWrite(
 	return cm, nil
 }
 
-func (m *Manager) applyVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, cm *corev1.ConfigMap) error {
+func (m *Manager) applyVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, cm *corev1.ConfigMap) (client.Object, error) {
 	if err := resourceapply.PrepareOwned(cm, cluster, m.scheme); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := resourceapply.ApplyObserved(ctx, m.client, cm, "")
-	return err
+	return resourceapply.ApplyObserved(ctx, m.client, cm, "")
 }
 
+// publishVoterConfig returns a conditional rollback only for a new repair source.
 func (m *Manager) publishVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster,
 	existing *appsv1.StatefulSet, name, content string,
-) error {
+) (*corev1.ConfigMap, error) {
 	if err := resourceownership.RequireOwnerProof("publish voter configuration", existing, cluster); err != nil {
-		return err
+		return nil, err
 	}
 	key, ok := mountedVoterConfigKey(existing, name)
 	if !ok {
-		return fmt.Errorf("cannot identify the voter configuration mounted from ConfigMap %s", name)
+		return nil, fmt.Errorf("cannot identify the voter configuration mounted from ConfigMap %s", name)
 	}
 	cm, err := m.voterConfigForWrite(ctx, cluster, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	hash := computeConfigHash(content)
 	accepted := existing.Spec.Template.Annotations[configHashAnnotation]
-	active := map[string]string{nextVoterConfigKey(existing, key, hash): content}
+	next := nextVoterConfigKey(existing, key, hash)
+	_, present := cm.Data[next]
+	active := map[string]string{next: content}
 	if accepted != hash {
 		old, found := cm.Data[key]
 		if !found || computeConfigHash(old) != accepted {
-			return fmt.Errorf("restore ConfigMap %s key %s matching the accepted voter configuration %s before changing it",
+			return nil, fmt.Errorf("restore ConfigMap %s key %s matching the accepted voter configuration %s before changing it",
 				name, key, accepted)
 		}
 		active[key] = old
@@ -154,14 +162,46 @@ func (m *Manager) publishVoterConfig(ctx context.Context, cluster *api.OpenBaoCl
 		// reads. Recheck the settled generation before dropping any sources.
 		live := &appsv1.StatefulSet{}
 		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
-			return err
+			return nil, err
 		}
 		if live.UID != existing.UID || live.Generation != existing.Generation || !voterConfigSettled(live) {
-			return fmt.Errorf("voter StatefulSet %s changed before configuration cleanup", existing.Name)
+			return nil, fmt.Errorf("voter StatefulSet %s changed before configuration cleanup", existing.Name)
 		}
 		cm.Data = active
 	}
-	return m.applyVoterConfig(ctx, cluster, cm)
+	written, err := m.applyVoterConfig(ctx, cluster, cm)
+	if err != nil || present || accepted == hash || !readVoterTemplate(existing).hasDistinctRevisions() {
+		return nil, err
+	}
+	// A failed repair can leave both revisions live indefinitely. Save only
+	// the state before this addition, conditional on the exact staged write.
+	delete(cm.Data, next)
+	cm.UID, cm.ResourceVersion = written.GetUID(), written.GetResourceVersion()
+	return cm, nil
+}
+
+func (m *Manager) discardRejectedVoterConfig(
+	ctx context.Context, existing *appsv1.StatefulSet, before *corev1.ConfigMap, cause error,
+) error {
+	// A timeout or lost response can mean the template was accepted.
+	rejected := apierrors.IsForbidden(cause) || apierrors.IsInvalid(cause) || apierrors.IsBadRequest(cause) ||
+		apierrors.IsRequestEntityTooLargeError(cause) || apierrors.IsConflict(cause)
+	if !rejected || before == nil || before.UID == "" || before.ResourceVersion == "" {
+		return nil
+	}
+	live := &appsv1.StatefulSet{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
+		return err
+	}
+	key, ok := mountedVoterConfigKey(live, before.Name)
+	if !ok || live.UID != existing.UID || live.Generation != existing.Generation || live.DeletionTimestamp != nil ||
+		VoterConfigChanged(live, before.Data[key]) {
+		return nil
+	}
+	if _, err := resourceapply.ApplyObserved(ctx, m.client, before, ""); err != nil {
+		return fmt.Errorf("discard rejected voter configuration: %w", err)
+	}
+	return nil
 }
 
 // A hold permits recovery only if the render reproduces the accepted source.
@@ -170,7 +210,7 @@ func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *api.OpenB
 	sts *appsv1.StatefulSet, name, content string,
 ) error {
 	key, ok := mountedVoterConfigKey(sts, name)
-	if !ok || sts.Spec.Template.Annotations[configHashAnnotation] != computeConfigHash(content) {
+	if !ok || VoterConfigChanged(sts, content) {
 		return nil
 	}
 	cm, err := m.voterConfigForWrite(ctx, cluster, name)
@@ -185,5 +225,6 @@ func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *api.OpenB
 		return err
 	}
 	cm.Data[key] = content
-	return m.applyVoterConfig(ctx, cluster, cm)
+	_, err = m.applyVoterConfig(ctx, cluster, cm)
+	return err
 }

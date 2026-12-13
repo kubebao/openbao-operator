@@ -15,6 +15,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func (s guardedStatefulSet) shrinking() bool {
@@ -43,6 +44,57 @@ func planReadPool(voters, reads guardedStatefulSet, refreshOnly bool) readPoolAc
 	default:
 		return reconcileReads
 	}
+}
+
+// Check both templates before either pool can remove a peer. If staging
+// two voter sources could block publication, return the pool that needs a
+// separate write. The Raft safety check sets its one-step replica count.
+func (r *infraReconciler) planReplicaOnlyDecrement(
+	cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
+) (*guardedStatefulSet, error) {
+	if err := r.guardAuditFileStorageScaleDown(cluster, *voters, *reads); err != nil {
+		return nil, err
+	}
+	if !cluster.Status.Initialized || voters.sts == nil || voters.spec.SkipReconciliation {
+		return nil, nil
+	}
+	target := voters
+	if !voters.shrinking() {
+		if action != reconcileReads || !reads.shrinking() {
+			return nil, nil
+		}
+		target = reads
+	}
+	if !statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
+		return nil, nil
+	}
+	content, err := configuration.Render(cluster, configuration.RenderOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if !workloadsvc.VoterConfigChanged(voters.sts, content) {
+		return nil, nil
+	}
+	if err := validateScaleDownWorkloadIdentity(cluster, target.sts); err != nil {
+		return nil, err
+	}
+	return target, nil
+}
+
+// Commit the prepared count on the accepted template. The next pass can
+// stage the new configuration without stranding a removed peer.
+func (r *infraReconciler) applyReplicaOnlyDecrement(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
+) (recon.Result, error) {
+	if err := patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, target.sts, target.spec.Replicas); err != nil {
+		return recon.Result{}, err
+	}
+	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
+		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
+		}
+	}
+	return recon.Result{RequeueAfter: infraRequeueShort}, nil
 }
 
 // Finish a published rollout or an interrupted decrement before preparing a

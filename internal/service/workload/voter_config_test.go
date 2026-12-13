@@ -114,7 +114,8 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.ok, ok)
 			if !tc.ok {
-				require.ErrorContains(t, m.publishVoterConfig(ctx, cluster, sts, name, "next"), "restore ConfigMap")
+				_, publishErr := m.publishVoterConfig(ctx, cluster, sts, name, "next")
+				require.ErrorContains(t, publishErr, "restore ConfigMap")
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 				require.Equal(t, tc.data, cm.Data)
 			}
@@ -160,7 +161,7 @@ func TestVoterConfigCleanupRechecksSettledGeneration(t *testing.T) {
 	require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(live, cm).Build()
 	m := NewManager(c, testScheme, "")
-	err = m.publishVoterConfig(t.Context(), cluster, stale, name, current)
+	_, err = m.publishVoterConfig(t.Context(), cluster, stale, name, current)
 	require.ErrorContains(t, err, "changed before configuration cleanup")
 	got := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cm), got))
