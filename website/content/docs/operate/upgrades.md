@@ -9,7 +9,9 @@ verifiedBy:
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
+  - internal/service/upgrade/rolling_job_identity.go
   - internal/service/upgrade/rolling_publication.go
+  - test/integration/rolling_execution_retirement_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go
@@ -221,10 +223,17 @@ If the image differs or the resolved-image annotation is missing, the retry wait
 The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
 Controller restarts preserve it.
 A new upgrade or accepted retry uses a new value, so retained leader step-down Jobs cannot satisfy a later attempt.
-Before accepting a retry or changing the target version, the operator waits for the previous step-down Job and its Pods
-to terminate. Progress created by an older operator can resume with its existing Jobs only when their ownership,
-action, and creation time identify the current attempt. If that evidence is missing, the operator holds the upgrade;
-inspect `status.upgrade.failure`, resolve the cause, and submit a new retry request.
+A leader change alone does not let the rollout advance. The operator also waits for the target voter's step-down
+Job to finish.
+
+After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
+`status.upgrade.completedPods`. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
+Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
+a retry, changes the upgrade target, or clears a completed attempt.
+
+For an older attempt without an execution ID, the operator checks when each Job started. If the Job creation time
+cannot establish that it belongs to the attempt, inspect `status.upgrade.failure` and the Job before requesting
+a retry. A retry still requires the cluster owner, step-down action, and run ID to match.
 
 Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
 [Recover a failed rollback](../recover-failed-rollback/) instead of retrying blindly.

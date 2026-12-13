@@ -119,10 +119,11 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			if action == upgradeRetarget {
 				cluster.Spec.Version = "2.7.1"
 			}
-			job := managedRollingJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Name: rollingStepDownJobName(cluster, "execution-2"), Namespace: cluster.Namespace,
-				UID: "old-executor", Finalizers: []string{"test.openbao.org/hold"},
-			}, Status: batchv1.JobStatus{Active: 1}}, cluster)
+			cluster.Status.OperationLock = heldUpgradeLock()
+			cluster.Status.Upgrade.CurrentPartition = 2
+			cluster.Status.Upgrade.CompletedPods = []int32{2}
+			job := runningStepDown(cluster, "execution-2")
+			job.Finalizers = []string{"test.openbao.org/hold"}
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 				WithObjects(withoutUpgradeStatus(cluster), job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			seedUpgradeStatus(t, base, cluster)
@@ -167,10 +168,8 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			if action == upgradeRetarget {
 				cluster.Spec.Version = "2.7.1"
 			}
-			job := managedRollingJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Name: rollingStepDownJobName(cluster, "execution-2"), Namespace: cluster.Namespace,
-				UID: "old-executor",
-			}, Status: batchv1.JobStatus{Active: 1}}, cluster)
+			cluster.Status.OperationLock = heldUpgradeLock()
+			job := runningStepDown(cluster, "execution-2")
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 				WithObjects(withoutUpgradeStatus(cluster), job).
 				WithStatusSubresource(&api.OpenBaoCluster{}, &batchv1.Job{}).Build()

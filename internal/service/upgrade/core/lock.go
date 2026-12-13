@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -71,7 +72,14 @@ func ReleaseUpgradeOperationLockWithReader(
 	if cluster == nil {
 		return fmt.Errorf("cluster is required")
 	}
-	return opslifecycle.ReleaseWithReader(ctx, reader, c, cluster, upgradeOperationLock)
+	// Rolling attempts share a lock holder. A retry can replace the execution
+	// after the previous attempt's Jobs were checked, even on a patch retry.
+	return opslifecycle.ReleaseWithReaderIf(ctx, reader, c, cluster, upgradeOperationLock, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+			return fmt.Errorf("rolling upgrade progress changed before lock release")
+		}
+		return nil
+	})
 }
 
 // AcquireUpgradeLockWithReader acquires the upgrade lock and emits the common

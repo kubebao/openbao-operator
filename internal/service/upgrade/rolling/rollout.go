@@ -38,17 +38,25 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 		return false, err
 	}
 	if alreadyRolledOut {
+		single, released := false, false
 		if target.NextPartition == 0 {
-			sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+			sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 			if err != nil {
 				return false, err
 			}
-			// Finalization confirms the last Pod and all voters after the final partition is released.
+			single = replicas == 1
 			update := sts.Spec.UpdateStrategy.RollingUpdate
-			if sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
-				update != nil && update.Partition != nil && *update.Partition == 0 {
-				return true, nil
+			released = sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
+				update != nil && update.Partition != nil && *update.Partition == 0
+		}
+		if !single {
+			if _, settled, err := m.observeStepDown(ctx, cluster, target.Name, metrics); err != nil || !settled {
+				return false, err
 			}
+		}
+		if released {
+			// Finalization confirms the last Pod and all voters after the final partition is released.
+			return true, nil
 		}
 		if err := m.checkRaftVoterRollout(ctx, logger, cluster, target.Name, false); err != nil {
 			return false, err
@@ -160,7 +168,8 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	}
 
 	if leaderPodName != "" && leaderPodName != target.Name {
-		return true, nil
+		_, settled, err := m.observeStepDown(ctx, cluster, target.Name, metrics)
+		return settled, err
 	}
 
 	logger.Info("Initiating leader step-down before updating pod", "pod", target.Name, "currentLeader", leaderPodName)

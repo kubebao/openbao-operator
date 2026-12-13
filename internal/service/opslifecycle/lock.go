@@ -144,6 +144,19 @@ func ReleaseWithReader(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	lock OperationLock,
 ) error {
+	return ReleaseWithReaderIf(ctx, reader, c, cluster, lock, nil)
+}
+
+// ReleaseWithReaderIf checks the operation's checkpoint before clearing a held
+// lock. The check runs on the fresh cluster on every optimistic patch attempt.
+func ReleaseWithReaderIf(
+	ctx context.Context,
+	reader client.Reader,
+	c client.Client,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	lock OperationLock,
+	check func(*openbaov1alpha1.OpenBaoCluster) error,
+) error {
 	if cluster == nil {
 		return fmt.Errorf("cluster is required")
 	}
@@ -165,6 +178,11 @@ func ReleaseWithReader(
 		case !lock.IsHeldBy(current):
 			return heldErrorFor(current)
 		default:
+			if check != nil {
+				if err := check(obj); err != nil {
+					return err
+				}
+			}
 			obj.Status.OperationLock = nil
 			return nil
 		}

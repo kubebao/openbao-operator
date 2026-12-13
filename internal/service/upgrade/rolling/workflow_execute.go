@@ -78,6 +78,12 @@ func (m *Manager) finishPublishedUpgrade(
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 
+	// A completion checkpoint written by an older controller can still
+	// identify a running step-down Job. Keep its identity until it retires.
+	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeIdle); err != nil {
+		return recon.Result{}, err
+	}
+
 	fromVersion, toVersion := progress.FromVersion, progress.TargetVersion
 	var duration float64
 	if progress.StartedAt != nil {

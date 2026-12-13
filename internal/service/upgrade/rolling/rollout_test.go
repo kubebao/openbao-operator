@@ -184,7 +184,8 @@ func TestStepDownLeader_FailsWhenSucceededJobStillLeavesTargetAsLeader(t *testin
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-(upgrade.DefaultStepDownTimeout + 30*time.Second))),
 		},
 		Status: batchv1.JobStatus{
-			Succeeded: 1,
+			Succeeded:  1,
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}, cluster)
 
@@ -268,7 +269,8 @@ func TestStepDownLeader_VerifiesTransferViaAPIWhenLabelsLag(t *testing.T) {
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-5 * time.Second)),
 		},
 		Status: batchv1.JobStatus{
-			Succeeded: 1,
+			Succeeded:  1,
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}, cluster)
 
