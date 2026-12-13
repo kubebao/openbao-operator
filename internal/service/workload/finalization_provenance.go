@@ -29,13 +29,24 @@ func (m *Manager) backfillFinalizingStatefulSetProvenance(ctx context.Context, c
 	if err != nil {
 		return false, err
 	}
+	if set.UID != observed.UID {
+		return false, fmt.Errorf("StatefulSet %s/%s was replaced before provenance migration", set.Namespace, set.Name)
+	}
+	return m.backfillStatefulSetProvenance(ctx, current, set)
+}
+
+// Use the checked cluster and a conditional metadata patch. The caller must
+// observe both ownership proofs again before changing or deleting the workload.
+func (m *Manager) backfillStatefulSetProvenance(
+	ctx context.Context, current *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet,
+) (bool, error) {
 	// Validate the exact controller reference before stamping provenance. Never
 	// repair conflicting provenance or adopt a replacement with the same name.
 	proof := set.DeepCopy()
 	if err := resourceownership.SetOwnerUIDAnnotation(proof, current); err != nil {
 		return false, err
 	}
-	if set.UID != observed.UID || set.UID == "" || set.ResourceVersion == "" ||
+	if set.UID == "" || set.ResourceVersion == "" ||
 		set.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
 		set.Labels[constants.LabelOpenBaoCluster] != current.Name ||
 		!resourceownership.HasManagedControllerOwnerProof(proof, current, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {

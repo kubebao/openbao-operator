@@ -95,6 +95,10 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 			c.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "restore"}
 		}},
 		{name: "spec retarget", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Replicas++; c.Generation++ }},
+		{name: "maintenance edit", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			c.Generation++
+		}},
 		{name: "pause", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true; c.Generation++ }},
 		{name: "downgrade", mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.CurrentVersion = "2.7.0" }},
 	}
@@ -197,6 +201,18 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
 }
 
+func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	observed := f.cluster.DeepCopy()
+	f.cluster.Generation++
+	f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+	r := &infraReconciler{}
+	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+	require.NoError(t, err)
+}
+
 func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -206,8 +222,14 @@ func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
 			c.Annotations = map[string]string{constants.AnnotationRestoreHold: "held"}
 		}},
 		{"replacement", func(c *openbaov1alpha1.OpenBaoCluster) { c.UID = "replacement-voter-cluster" }},
-		{"new generation", func(c *openbaov1alpha1.OpenBaoCluster) { c.Generation++ }},
-		{"withdrawn reduction", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Replicas = 2 }},
+		{"withdrawn reduction", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.Replicas = 2
+			c.Generation++
+		}},
+		{"new read pool", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+			c.Generation++
+		}},
 		{"paused", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true }},
 		{"another operation", func(c *openbaov1alpha1.OpenBaoCluster) {
 			c.Status.OperationLock.Operation = openbaov1alpha1.ClusterOperationBackup

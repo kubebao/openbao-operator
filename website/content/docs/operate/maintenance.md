@@ -17,6 +17,8 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_status.go
   - internal/service/restore/manager_effects.go
   - internal/service/upgrade/rolling_publication.go
   - internal/service/upgrade/rolling/read_replicas.go
@@ -69,11 +71,13 @@ StatefulSets, even in maintenance mode.
 
 A restore blocks new peer removals as soon as it acquires the operation lock. If the StatefulSet still
 specifies the old count when the operator checks the [restore target](../restore/#before-you-begin), the
-request fails before Job creation. The operator releases the lock so that scaling can continue.
+request fails before Job creation. Scaling can resume once the operator releases the lock. If the first
+release fails, restore cleanup retries it.
 
 When scaling from two voters to one, the controller that receives confirmation of peer removal can still
-write the new count if a restore acquires the free lock before that write. This exception ends when the
-restore hold appears or the reconciliation ends. A later reconciliation cannot use the same confirmation.
+write the new count if a restore acquires the free lock or an unrelated setting changes. The same
+reduction must still be requested. This exception ends when the restore hold appears or the reconciliation
+ends. A later reconciliation cannot use the same confirmation.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.

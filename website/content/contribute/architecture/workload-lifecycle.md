@@ -22,6 +22,8 @@ verifiedBy:
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_status.go
   - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
   - internal/service/workload/voter_config.go
@@ -37,6 +39,7 @@ verifiedBy:
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
   - test/integration/voter_scale_down_during_rollout_test.go
@@ -212,19 +215,25 @@ readers and deferring a voter configuration change use the same replica-only pat
 cluster, StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource
 version and preserves unrelated annotations. A conflict retries only the patch.
 
-New and interrupted reductions require the same cluster UID, generation, pool selection, and operation identity.
+New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
+operation identity.
 A restore lock blocks new Raft actions and interrupted recovery before the restore hold appears.
 These reads and the subsequent writes are separate requests. A check cannot cancel an action that Raft
 has already accepted.
 
-When reducing two voters to one, the pass that receives a successful peer removal response can finish
-the replica-only patch if a restore acquires a previously free lock. The cluster and workload checks still
-apply. A restore hold blocks the patch. Observing an absent peer does not provide this confirmation.
-After a restart, one retained voter cannot establish a majority of the original two.
+Before reducing two voters to one, the operator records a missing owner UID on a legacy StatefulSet with
+the exact controller reference and matching management labels. It rechecks ownership on the next
+pass before removing a peer.
+
+The pass that receives confirmation of the second voter's removal can finish the replica-only patch if
+a restore acquires a previously free lock or an unrelated edit advances the cluster generation. The same
+cluster must still request the same reduction on the same workload. A pause or restore hold blocks the
+patch. Observing an absent peer does not provide this confirmation. After a restart, one retained voter
+cannot establish a majority of the original two.
 
 Before holding an existing cluster, Restore checks its StatefulSets against the pool names and counts used
-by managed `Resume`. A count mismatch fails the prepared request and releases the lock. This lets the workload
-controller finish an interrupted decrement without waiting for administrator recovery.
+by managed `Resume`. A count mismatch fails the prepared request. Restore retries lock release during
+terminal cleanup if necessary. The workload controller can resume scaling after the lock clears.
 
 The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
 upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.

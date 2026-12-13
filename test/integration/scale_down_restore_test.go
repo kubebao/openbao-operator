@@ -228,6 +228,51 @@ func TestScaleDownFinishesAcknowledgedTwoToOne(t *testing.T) {
 	}
 }
 
+func TestScaleDownTwoToOneDuringMaintenanceEdit(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	f := newVoterScaleDownFixture(t, 2)
+	f.reportSettledPool(t, f.original)
+	c := f.cluster
+	c.Spec.Replicas = 1
+	c.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, c))
+	f.raft.afterPrepare = func() {
+		live := getRestoreModelCluster(t, c.Namespace, c.Name)
+		live.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
+		require.NoError(t, k8sClient.Update(ctx, live))
+		require.Greater(t, live.Generation, c.Generation)
+		f.raft.voters = 1
+		markDepartingPodUnavailable(t, f.operator, f.original, false)
+	}
+
+	stored := f.reconcile(t)
+	require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+	require.EqualValues(t, 1, *stored.Spec.Replicas)
+	require.Equal(t, f.original.Spec.Template, stored.Spec.Template)
+	require.Empty(t, stored.Annotations[constants.AnnotationMaintenance])
+}
+
+func TestScaleDownTwoToOneWithLegacyOwner(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	f := newVoterScaleDownFixture(t, 2)
+	f.reportSettledPool(t, f.original)
+	before := f.original.DeepCopy()
+	delete(f.original.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	require.NoError(t, f.operator.Patch(ctx, f.original, client.MergeFrom(before)))
+	f.cluster.Spec.Replicas = 1
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+
+	stamped := f.reconcile(t)
+	require.Empty(t, f.raft.steps)
+	require.Equal(t, string(f.cluster.UID), stamped.Annotations[constants.AnnotationOpenBaoOwnerUID])
+	require.Equal(t, before.Spec, stamped.Spec)
+
+	stored := f.reconcile(t)
+	require.Equal(t, [][2]int32{{2, 1}}, f.raft.steps)
+	require.EqualValues(t, 1, *stored.Spec.Replicas)
+	require.Equal(t, before.Spec.Template, stored.Spec.Template)
+}
+
 func TestScaleDownInterruptedByRestore(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)

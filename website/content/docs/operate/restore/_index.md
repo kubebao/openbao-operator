@@ -9,6 +9,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
@@ -85,9 +86,11 @@ By default, OpenBao verifies that the snapshot is compatible with the target clu
 configuration. The target must also be initialized and must not have `Upgrading=True`.
 
 Before placing the hold on an existing target, the operator checks the StatefulSet replica counts that
-managed `Resume` requires. This check also applies to `force: true`. If a required pool is missing or its
-count differs, the request fails before Job creation and releases its lock. Disabled readers must drain to
-zero. Wait for [scaling to finish](../maintenance/#scale-with-the-parent-resource), then create a new request.
+managed `Resume` requires. This check also applies to `force: true`. Disabled readers must drain to zero.
+If a required pool is missing or its count differs, the request fails before Job creation. The operator
+tries to release the operation lock. If that fails, cleanup retries the release on a later reconciliation.
+Wait for the lock to clear and [scaling to finish](../maintenance/#scale-with-the-parent-resource), then
+create a new request.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.

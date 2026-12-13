@@ -96,13 +96,17 @@ func (r *infraReconciler) currentScaleDownCluster(
 		}
 		return nil, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("read current cluster before scale down: %w", err))
 	}
-	if observed.UID == "" || current.UID != observed.UID || current.Generation != observed.Generation ||
+	if observed.UID == "" || current.UID != observed.UID ||
 		!current.DeletionTimestamp.IsZero() || current.Status.Initialized != observed.Status.Initialized || current.Spec.Paused ||
 		current.Annotations[constants.AnnotationRestoreHold] != "" ||
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {
 		return nil, errScaleDownChanged
 	}
-	if !action.permitsLock(observed.Status.OperationLock, current.Status.OperationLock) ||
+	// Only the pass that removed the second voter can finish the same
+	// decrement across a spec edit. It writes no template or configuration.
+	if (current.Generation != observed.Generation && action != finishTwoToOne) ||
+		current.Spec.Replicas != observed.Spec.Replicas ||
+		!action.permitsLock(observed.Status.OperationLock, current.Status.OperationLock) ||
 		r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
 		return nil, errScaleDownChanged
 	}

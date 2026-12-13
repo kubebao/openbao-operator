@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -22,6 +23,7 @@ type voterScaleDownAction uint8
 
 const (
 	checkScaleDownSafety voterScaleDownAction = iota
+	backfillVoterOwnerUID
 	waitForVoterPublication
 	continueVoterRollout
 	verifyCurrentVoterImage
@@ -86,6 +88,14 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	switch action {
 	case checkScaleDownSafety:
 		return false, nil
+	case backfillVoterOwnerUID:
+		if m.checkScaleDown == nil {
+			return false, fmt.Errorf("scale-down check is required before recording the owner UID")
+		}
+		if err := m.checkScaleDown(ctx, cluster); err != nil {
+			return false, err
+		}
+		return m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())
 	case waitForVoterPublication:
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
 		return true, nil
@@ -148,11 +158,15 @@ func (m *Manager) publishedVoterConfigAvailable(
 func planVoterScaleDown(
 	cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
 ) voterScaleDownAction {
-	if !cluster.Status.Initialized || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+	if !cluster.Status.Initialized {
 		return checkScaleDownSafety
 	}
 	template := readVoterTemplate(sts)
-	if !template.hasReplacementHold() && sts.Status.CurrentRevision == sts.Status.UpdateRevision {
+	if portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate ||
+		(!template.hasReplacementHold() && sts.Status.CurrentRevision == sts.Status.UpdateRevision) {
+		if needsVoterOwnerUID(spec, sts) {
+			return backfillVoterOwnerUID
+		}
 		return checkScaleDownSafety
 	}
 	if template.retry != "" || spec.SkipReconciliation || skipVoterRollout(cluster) ||
@@ -174,6 +188,16 @@ func planVoterScaleDown(
 		return verifyCurrentVoterImage
 	}
 	return continueVoterRollout
+}
+
+// The two-to-one replica patch bypasses the normal apply that records
+// the owner UID. Migrate only a settled legacy workload before removal.
+func needsVoterOwnerUID(spec StatefulSetSpec, sts *appsv1.StatefulSet) bool {
+	_, stamped := sts.Annotations[constants.AnnotationOpenBaoOwnerUID]
+	return !stamped && !spec.SkipReconciliation && spec.Replicas == 1 &&
+		sts.Spec.Replicas != nil && *sts.Spec.Replicas == 2 && sts.DeletionTimestamp.IsZero() &&
+		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas &&
+		allReplicasCurrentAndReady(sts)
 }
 
 // FrozenVoterUpgrade identifies an observed upgrade for this generation with
