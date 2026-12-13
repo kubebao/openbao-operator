@@ -237,9 +237,10 @@ original replica count in `status.blueGreen`. Changes to `spec.replicas` do not 
 checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
 replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.
 
-If the recorded target version is missing, the operator uses `spec.version` only when the requested version, image,
-and replica count identify the promoted revision. Otherwise, it keeps the upgrade lock in `Cleanup` or
-`RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
+An older operator might have saved a Pod label as the target version. The operator checks whether the saved
+version, image, and replica count identify the promoted revision. If those values are missing or do not match,
+it checks the same fields in the current request. If neither matches, it keeps the upgrade lock in `Cleanup`
+or `RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
 If a version label contains a hyphen, it can identify either a prerelease or a build. The operator reads
 `/v1/sys/health` on those voters to distinguish them. If a read fails or the versions disagree, check
 the operator's connectivity to the promoted Pods and verify that the voters run the same build.

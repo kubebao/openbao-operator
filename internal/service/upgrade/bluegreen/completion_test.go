@@ -3,7 +3,10 @@ package bluegreen
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -11,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -22,6 +26,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
+
+const promotedSetUID = "promoted-uid"
 
 func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 	for _, name := range []string{
@@ -81,6 +87,7 @@ func TestBlueGreenReleaseFailurePreservesCompletionInputs(t *testing.T) {
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	core.CaptureBlueGreenTarget(cluster)
+	cluster.Status.BlueGreen.GreenRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder,
 	}
@@ -101,10 +108,13 @@ func TestBlueGreenReleaseFailurePreservesCompletionInputs(t *testing.T) {
 
 func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
 	cluster := newPhaseMachineCluster()
+	cluster.Spec.Version = "2.5.0+build.5"
 	manager := &Manager{}
 	bg := cluster.Status.BlueGreen
 	bg.Phase = openbaov1alpha1.PhaseCleanup
 	bg.GreenRevision = manager.calculateRevision(cluster)
+	core.CaptureBlueGreenTarget(cluster)
+	bg.GreenVersion = "2.5.0-build.5"
 	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
@@ -112,9 +122,10 @@ func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
 }
 
 func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
+	const savedLabel = "saved label"
 	for _, name := range []string{
 		"missing label", "invalid label", "previous controller", "terminating voter",
-		"different cluster", "out of range", "conflicting versions", "read replica", "ambiguous version",
+		"different cluster", "out of range", "conflicting versions", "read replica", "ambiguous version", savedLabel,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := newPhaseMachineCluster()
@@ -125,7 +136,7 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 				Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder,
 			}
 			sts := executionTestStatefulSet(cluster, bg.BlueRevision, 3, cluster.Spec.Image)
-			sts.UID = "promoted-uid"
+			sts.UID = promotedSetUID
 			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
 			require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
 			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
@@ -142,8 +153,12 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 				delete(voter.Labels, portopenbao.LabelVersion)
 			case "invalid label":
 				voter.Labels[portopenbao.LabelVersion] = "unknown"
-			case "ambiguous version":
+			case "ambiguous version", savedLabel:
 				voter.Labels[portopenbao.LabelVersion] = "2.5.0-build.5"
+				if name == savedLabel {
+					// Older controllers persisted a Pod label while recovering the image and count.
+					bg.GreenVersion = voter.Labels[portopenbao.LabelVersion]
+				}
 			case "read replica":
 				voter.Labels = resourceidentity.ReadReplicaPodSelectorLabels(cluster)
 				voter.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
@@ -171,8 +186,9 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 				_, err := manager.handlePhaseRestoringReadReplicas(t.Context(), logr.Discard(), cluster)
 				return err
 			}
+			originalVersion := bg.GreenVersion
 			err := reconcile(objects...)
-			if name == "ambiguous version" {
+			if name == "ambiguous version" || name == savedLabel {
 				// No trust bundle is available for the voter health read.
 				require.True(t, apierrors.IsNotFound(err), "expected missing trust bundle, got %v", err)
 			} else {
@@ -180,7 +196,7 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 			}
 			require.Equal(t, openbaov1alpha1.PhaseRestoringReadReplicas, bg.Phase)
 			require.NotNil(t, cluster.Status.OperationLock)
-			require.Empty(t, bg.GreenVersion)
+			require.Equal(t, originalVersion, bg.GreenVersion)
 			require.NotEmpty(t, bg.GreenImage)
 			require.EqualValues(t, 3, bg.GreenReplicas)
 
@@ -196,7 +212,7 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 func TestPromotedVoterVersionUsesServerForAmbiguousLabels(t *testing.T) {
 	cluster := newPhaseMachineCluster()
 	sts := executionTestStatefulSet(cluster, "green", 2, cluster.Spec.Image)
-	sts.UID = "promoted-uid"
+	sts.UID = promotedSetUID
 	pod := newRevisionPod(cluster, "green", sts.Name+"-0")
 	pod.UID = "voter-0"
 	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
@@ -213,7 +229,7 @@ func TestPromotedVoterVersionUsesServerForAmbiguousLabels(t *testing.T) {
 			pod.Labels[portopenbao.LabelVersion] = tt.label
 			other := pod.DeepCopy()
 			other.Name, other.UID = sts.Name+"-1", "voter-1"
-			got, err := promotedVoterVersion(sts, []corev1.Pod{*pod, *other}, func(name string) (string, error) {
+			got, err := promotedVoterVersion(t.Context(), sts, []corev1.Pod{*pod, *other}, func(_ context.Context, name string) (string, error) {
 				if name == pod.Name {
 					return tt.server, nil
 				}
@@ -224,4 +240,32 @@ func TestPromotedVoterVersionUsesServerForAmbiguousLabels(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestPromotedVotersHaveIndependentReadDeadlines(t *testing.T) {
+	cluster := newPhaseMachineCluster()
+	sts := executionTestStatefulSet(cluster, "green", 7, cluster.Spec.Image)
+	sts.UID = promotedSetUID
+	pods := make([]corev1.Pod, 7)
+	for i := range pods {
+		pod := newRevisionPod(cluster, "green", sts.Name+"-"+strconv.Itoa(i))
+		pod.UID = types.UID(pod.Name)
+		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		pod.Labels[portopenbao.LabelVersion] = "2.7.3-build.5"
+		pods[i] = *pod
+	}
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		version, err := promotedVoterVersion(t.Context(), sts, pods, func(ctx context.Context, _ string) (string, error) {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, portopenbao.DefaultRequestTimeout, time.Until(deadline))
+			reads++
+			time.Sleep(1500 * time.Millisecond)
+			return "2.7.3+build.5", ctx.Err()
+		})
+		require.NoError(t, err)
+		require.Equal(t, len(pods), reads)
+		require.Equal(t, "2.7.3+build.5", version)
+	})
 }

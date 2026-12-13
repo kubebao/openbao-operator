@@ -752,6 +752,7 @@ func TestHandlePhaseCleanup_Branches(t *testing.T) {
 		cluster := newPhaseMachineCluster()
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 		cluster.Spec.Replicas = 1
+		cluster.Status.BlueGreen.GreenRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 		expectedBlueRevision := cluster.Status.BlueGreen.GreenRevision
 		core.CaptureBlueGreenTarget(cluster)
 		promoted := cluster.Spec.Version

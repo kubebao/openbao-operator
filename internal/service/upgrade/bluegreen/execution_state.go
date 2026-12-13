@@ -96,19 +96,20 @@ func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alph
 	return nil
 }
 
-// Recover a missing version at completion, independently of image and replica
-// recovery. A legacy operation can finish those reads before voters register.
+// Older controllers could store a registration label as GreenVersion. Trust
+// the saved target or current request only if it identifies the promoted set.
 func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	status := cluster.Status.BlueGreen
-	if status.GreenVersion != "" {
-		return status.GreenVersion, nil
-	}
 	revision := greenTargetRevision(status)
-	if revision == m.calculateRevision(cluster) {
-		return cluster.Spec.Version, nil
-	}
 	if revision == "" {
 		return "", nil
+	}
+	saved := upgrade.OpenBaoClusterRevision(status.GreenVersion, status.GreenImage, status.GreenReplicas)
+	if status.GreenVersion != "" && revision == saved {
+		return status.GreenVersion, nil
+	}
+	if revision == m.calculateRevision(cluster) {
+		return cluster.Spec.Version, nil
 	}
 
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
@@ -125,16 +126,13 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 	if err := m.executionReader().List(ctx, &pods, client.InNamespace(cluster.Namespace), selector); err != nil {
 		return "", fmt.Errorf("list promoted voters: %w", err)
 	}
-	// Bound the entire pass even if several voters respond slowly.
-	ctx, cancel := context.WithTimeout(ctx, portopenbao.DefaultRequestTimeout)
-	defer cancel()
-	return promotedVoterVersion(sts, pods.Items, func(name string) (string, error) {
+	return promotedVoterVersion(ctx, sts, pods.Items, func(ctx context.Context, name string) (string, error) {
 		return raftops.ReadClusterPodVersion(ctx, m.executionReader(), cluster, name)
 	})
 }
 
 func promotedVoterVersion(
-	sts *appsv1.StatefulSet, pods []corev1.Pod, readVersion func(string) (string, error),
+	ctx context.Context, sts *appsv1.StatefulSet, pods []corev1.Pod, readVersion func(context.Context, string) (string, error),
 ) (string, error) {
 	var version string
 	for i := range pods {
@@ -147,7 +145,10 @@ func promotedVoterVersion(
 		// Only the server can distinguish those versions from the same label.
 		reported := label
 		if strings.Contains(label, "-") {
-			full, err := readVersion(pod.Name)
+			// Earlier reads must not consume the next voter's timeout.
+			readCtx, cancel := context.WithTimeout(ctx, portopenbao.DefaultRequestTimeout)
+			full, err := readVersion(readCtx, pod.Name)
+			cancel()
 			if err != nil {
 				return "", err
 			}
