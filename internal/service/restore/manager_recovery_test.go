@@ -24,6 +24,35 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+func TestPreparedRestoreRechecksProfileBeforeCommitment(t *testing.T) {
+	f := newRestoreRecoveryFixture(t)
+	var changed bool
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok && !changed {
+				cluster := f.cluster(t)
+				cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+				require.NoError(t, f.base.Update(ctx, cluster))
+				changed = true
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	require.ErrorContains(t, f.step(t), "profile changed")
+	require.True(t, changed)
+	f.requireLockHeld(t)
+	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Zero(t, f.jobCreates)
+	// A fresh pass must validate the new profile before it commits this Job.
+	f.client = f.base
+	require.NoError(t, f.step(t))
+	require.Equal(t, openbaov1alpha1.RestorePhaseFailed, f.restore(t).Status.Phase)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Zero(t, f.jobCreates)
+}
+
 func TestPreparedRestoreRechecksPoolsBeforeCommitment(t *testing.T) {
 	t.Run("temporary read error", func(t *testing.T) {
 		f := newRestoreRecoveryFixture(t)

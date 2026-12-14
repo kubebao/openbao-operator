@@ -103,8 +103,9 @@ create a new request.
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.
 
-If a Secret is the only S3 identity for a Hardened restore, it must contain both `accessKeyId` and
-`secretAccessKey`. With a role or workload identity, the Secret can contain only the CA certificate.
+If a Secret is the only S3 identity for a Hardened or disposable restore, it must contain both `accessKeyId`
+and `secretAccessKey`. The operator checks both fields before creating the Job. The executor checks the mounted
+files again. With a role or workload identity, the Secret can contain only the CA certificate.
 When the executor needs the AWS SDK credential chain, use a matching controller and executor. A Job from an
 older controller lacks the setting that permits the new executor to use that chain.
 

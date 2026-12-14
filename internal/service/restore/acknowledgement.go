@@ -34,6 +34,9 @@ func (m *Manager) holdTarget(
 		return fmt.Errorf("restore requires the original locked target")
 	}
 
+	if live.Spec.Profile != cluster.Spec.Profile {
+		return fmt.Errorf("restore target profile changed while building the Job")
+	}
 	if request.Spec.ClusterTemplate == nil && restorePools(cluster) != restorePools(live) {
 		return fmt.Errorf("restore target pools changed while building the Job")
 	}

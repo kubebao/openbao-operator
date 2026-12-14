@@ -347,6 +347,55 @@ func TestEvaluateExecutionReadiness_MissingCredentialsSecret(t *testing.T) {
 	}
 }
 
+func TestRestoreS3CredentialsReadiness(t *testing.T) {
+	scheme := testReadinessScheme(t)
+	for _, tc := range []struct {
+		name              string
+		profile           openbaov1alpha1.Profile
+		key, secret, role string
+		disposable, ready bool
+	}{
+		{"missing pair", openbaov1alpha1.ProfileHardened, "", "", "", false, false},
+		{"blank key", openbaov1alpha1.ProfileHardened, " ", "test", "", false, false},
+		{"blank secret", openbaov1alpha1.ProfileHardened, "test", "\n", "", false, false},
+		{"pair", openbaov1alpha1.ProfileHardened, "test", "test", "", false, true},
+		{"CA with role", openbaov1alpha1.ProfileHardened, "", "", "reader", false, true},
+		{"Development", openbaov1alpha1.ProfileDevelopment, "", "", "", false, true},
+		{"disposable reader", openbaov1alpha1.ProfileDevelopment, "", "", "", true, false},
+		{"disposable pair", openbaov1alpha1.ProfileDevelopment, "test", "test", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Profile = tc.profile
+			cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{
+				EgressRules: []networkingv1.NetworkPolicyEgressRule{testExplicitEgressRule()},
+			}
+			restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
+			restore.Spec.JWTAuthRole = "restore"
+			restore.Spec.Source.Target = openbaov1alpha1.BackupTarget{
+				CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"},
+				RoleARN:              tc.role,
+			}
+			if tc.disposable {
+				restore.Spec.TargetLifecycle = openbaov1alpha1.RestoreTargetLifecycleDisposable
+				restore.Annotations = map[string]string{constants.AnnotationRestoreTestSource: "uid"}
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: restore.Namespace, Name: "reader"},
+				Data: map[string][]byte{
+					"accessKeyId": []byte(tc.key), "secretAccessKey": []byte(tc.secret), "caCert": []byte("CA"),
+				},
+			}
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+			got, err := EvaluateRestoreReadiness(t.Context(), reader, restore, cluster)
+			if err != nil || (got.Status == metav1.ConditionTrue) != tc.ready ||
+				(!tc.ready && got.Reason != constants.ReasonCredentialsSecretInvalid) {
+				t.Fatalf("readiness = %+v, error = %v", got, err)
+			}
+		})
+	}
+}
+
 func TestEvaluateRestoreReadiness_RequiresTokenSecretIdentityLabels(t *testing.T) {
 	scheme := testReadinessScheme(t)
 
