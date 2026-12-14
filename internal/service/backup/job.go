@@ -167,7 +167,7 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 				if cluster.Status.Backup != nil {
 					next := cluster.Status.Backup.DeepCopy()
 					setBackupFailure(next, constants.ReasonBackupExecutorImageVerificationFailed, failureMessage)
-					if patchErr := m.patchBackupProgress(ctx, cluster, next); patchErr != nil {
+					if _, patchErr := m.patchBackupProgress(ctx, cluster, next); patchErr != nil {
 						if errors.Is(patchErr, errBackupObservationStale) {
 							return false, patchErr
 						}
@@ -365,7 +365,8 @@ func (m *Manager) processBackupJob(
 		next.ConsecutiveFailures = 0
 		clearBackupFailure(next)
 
-		if err := m.patchBackupProgress(ctx, cluster, next); err != nil {
+		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
+		if !confirmed {
 			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (success): %w", err)
 		}
 
@@ -380,7 +381,7 @@ func (m *Manager) processBackupJob(
 			completed:            true,
 			successfulCompletion: true,
 			statusUpdated:        true,
-		}, nil
+		}, err
 	}
 
 	if kube.JobFailed(job) {
@@ -408,21 +409,22 @@ func (m *Manager) processBackupJob(
 		next.ConsecutiveFailures++
 		setBackupFailure(next, ReasonBackupFailed, expectedFailureMessage)
 
-		if err := m.patchBackupProgress(ctx, cluster, next); err != nil {
+		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
+		if !confirmed {
 			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (failed): %w", err)
 		}
 
 		logger.Error(fmt.Errorf("backup job failed"), "Backup Job failed, status updated",
 			"job", jobName,
-			"consecutiveFailures", cluster.Status.Backup.ConsecutiveFailures)
+			"consecutiveFailures", next.ConsecutiveFailures)
 		logging.LogAuditEvent(logger, logging.EventBackupJobFailed, map[string]string{
 			"cluster_namespace":    cluster.Namespace,
 			"cluster_name":         cluster.Name,
 			"job":                  jobName,
-			"consecutive_failures": fmt.Sprintf("%d", cluster.Status.Backup.ConsecutiveFailures),
+			"consecutive_failures": fmt.Sprintf("%d", next.ConsecutiveFailures),
 		})
 		m.emitWarningEvent(cluster, ReasonBackupFailed, "Backup Job %s failed", jobName)
-		return backupJobProcessResult{completed: true, statusUpdated: true}, nil
+		return backupJobProcessResult{completed: true, statusUpdated: true}, err
 	}
 
 	// Job is still running

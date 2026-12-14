@@ -100,7 +100,7 @@ func (m *Manager) ensureBackupStatus(ctx context.Context, cluster *openbaov1alph
 		return nil
 	}
 
-	if err := m.patchBackupProgress(ctx, cluster, &openbaov1alpha1.BackupStatus{}); err != nil {
+	if _, err := m.patchBackupProgress(ctx, cluster, &openbaov1alpha1.BackupStatus{}); err != nil {
 		return fmt.Errorf("failed to initialize backup status: %w", err)
 	}
 	return nil

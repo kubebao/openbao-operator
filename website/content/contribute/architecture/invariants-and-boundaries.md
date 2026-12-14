@@ -117,9 +117,10 @@ If the cluster was replaced after a successful write, the caller gets an error a
 
 Backup initializes status only if it is still absent. Before it records a Job result or an image verification
 failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each
-retry repeats the comparison. If a status write returns different progress than expected, Backup requeues
-before acting on the earlier decision. Retention and restore tests own their status separately. Backup
-preserves their current values when it records a result.
+retry repeats the comparison. A rejected write emits no result event. If the Job result commits and the
+next read observes newer progress, Backup emits the event and audit record for the committed result, then
+requeues before starting retention or releasing the lock. Backup preserves the current retention and
+restore-test status when it records a result.
 
 Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
 handled. If the receipt differs from both the value observed at the start of the pass and the token being

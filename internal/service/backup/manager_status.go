@@ -23,17 +23,19 @@ func backupProgress(status *openbaov1alpha1.BackupStatus) *openbaov1alpha1.Backu
 }
 
 // patchBackupProgress commits a result only while the observed receipt,
-// schedule and history still match. Check again on each apply retry.
+// schedule and history still match on each apply attempt. A confirmed write
+// can also return errBackupObservationStale when read-back sees a later update.
+// Report the committed result, then stop before acting on the old observation.
 func (m *Manager) patchBackupProgress(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, next *openbaov1alpha1.BackupStatus,
-) error {
+) (confirmed bool, err error) {
 	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
+		return false, fmt.Errorf("adminops status mutator is required")
 	}
 
 	uid := cluster.UID
 	expected := backupProgress(cluster.Status.Backup)
-	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	err = m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != uid {
 			return fmt.Errorf("cluster identity changed while updating backup status")
 		}
@@ -49,13 +51,12 @@ func (m *Manager) patchBackupProgress(
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
 	if err != nil {
-		return err
+		return false, err
 	}
-	// Another pass can advance progress between apply and read-back.
 	if !equality.Semantic.DeepEqual(backupProgress(cluster.Status.Backup), backupProgress(next)) {
-		return errBackupObservationStale
+		return true, errBackupObservationStale
 	}
-	return nil
+	return true, nil
 }
 
 // recordBackupAttempt reports whether this write advanced the attempt.

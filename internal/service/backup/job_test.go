@@ -1028,7 +1028,9 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 				Size:      8192,
 				Digest:    "sha256:" + strings.Repeat("b", 64),
 			}
-			require.NoError(t, manager.patchBackupProgress(t.Context(), cluster, previous))
+			confirmed, patchErr := manager.patchBackupProgress(t.Context(), cluster, previous)
+			require.NoError(t, patchErr)
+			require.True(t, confirmed)
 
 			result, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, job.Name)
 			require.NoError(t, err)
