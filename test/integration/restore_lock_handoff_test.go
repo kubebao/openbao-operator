@@ -24,6 +24,12 @@ import (
 
 func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 	installRestoreExecutionPolicy(t)
+	t.Run("first empty read", func(t *testing.T) { checkDelayedRestoreLock(t, 1) })
+	t.Run("after five empty reads", func(t *testing.T) { checkDelayedRestoreLock(t, 5) })
+}
+
+func checkDelayedRestoreLock(t *testing.T, emptyReads int) {
+	t.Helper()
 	f := newRestoreHandoff(t, 1)
 	old := f.request.DeepCopy()
 	var pending func() error
@@ -46,12 +52,14 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 			if err := c.Get(call, key, obj, opts...); err != nil {
 				return err
 			}
-			// The API server accepts the original patch just after returning
-			// the first empty lock observation to the cancelling manager.
+			// The original patch lands just after an empty lock observation.
 			if cluster, ok := obj.(*api.OpenBaoCluster); ok && pending != nil && !delivered {
 				require.Nil(t, cluster.Status.OperationLock)
-				require.NoError(t, pending())
-				delivered = true
+				emptyReads--
+				if emptyReads == 0 {
+					require.NoError(t, pending())
+					delivered = true
+				}
 			}
 			return nil
 		},

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -71,45 +73,53 @@ func (m *Manager) acquireRestoreLock(
 	// A lost response can hide an accepted patch. If the request disappeared,
 	// there may be no later pass. Retry only confirmation and cleanup.
 	var status apierrors.APIStatus
-	if err == nil || (errors.As(err, &status) && status.Status().Code < 500) {
-		acquisitionVersion = ""
+	if err != nil && (!errors.As(err, &status) || status.Status().Code >= 500) {
+		if waitErr := m.waitForRestoreLockWrite(ctx, cluster, acquisitionVersion); waitErr != nil {
+			if errors.Is(waitErr, errRestoreObservationChanged) {
+				return result, waitErr
+			}
+			return result, errors.Join(err, errRestoreLockPending, waitErr)
+		}
 	}
 	checkErr := retryRestoreLockCleanup(ctx, func() error {
-		return m.confirmRestoreLock(ctx, request, cluster, acquisitionVersion)
+		return m.confirmRestoreLock(ctx, request, cluster)
 	})
-	if checkErr != nil && !errors.Is(checkErr, errRestoreLockPending) {
+	if checkErr != nil {
 		return result, checkErr
 	}
 	return result, err
 }
 
+// An unanswered patch can still land while the target version is unchanged.
+// Allow up to ten seconds for the write to settle, with two reads per second.
+// Keep the shorter conflict retries for cleanup once the write is settled.
+func (m *Manager) waitForRestoreLockWrite(ctx context.Context, cluster *api.OpenBaoCluster, version string) error {
+	return wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		target := &api.OpenBaoCluster{}
+		err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), target)
+		if apierrors.IsNotFound(err) || (err == nil && target.UID != cluster.UID) {
+			return false, errRestoreObservationChanged
+		}
+		if err != nil {
+			if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
+				return false, nil
+			}
+			return false, fmt.Errorf("check pending restore lock write: %w", err)
+		}
+		return target.ResourceVersion != version, nil
+	})
+}
+
 func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
 	retryable := func(err error) bool {
-		return ctx.Err() == nil &&
-			(errors.Is(err, errRestoreLockPending) || operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err))
+		return ctx.Err() == nil && (operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err))
 	}
 	return retry.OnError(retry.DefaultRetry, retryable, cleanup)
 }
 
 // Cancellation can finish while the first lock patch is in flight. If there
 // was no lock to release, the target resource version need not have changed.
-func (m *Manager) confirmRestoreLock(
-	ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, pendingVersion string,
-) error {
-	// Check the target first. The request can still disappear while an
-	// unanswered patch can replace an empty lock or the previous holder.
-	if pendingVersion != "" {
-		target := &api.OpenBaoCluster{}
-		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), target); err != nil {
-			return fmt.Errorf("check pending restore lock write: %w", err)
-		}
-		if target.UID != cluster.UID {
-			return errRestoreObservationChanged
-		}
-		if target.ResourceVersion == pendingVersion {
-			return errRestoreLockPending
-		}
-	}
+func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
 	current, err := m.readRequest(ctx, request)
 	if err != nil {
 		return err

@@ -61,15 +61,23 @@ Finalizer patches also require the observed request resource version. A confirme
 produces an audit record and a Warning Event even if a later request edit stops reconciliation.
 
 The request and cluster are separate objects. Cancellation can finish while the first lock write
-is in flight. The controller checks the request again after the write, including when it loses the
-response. After cancellation, an empty lock at the original cluster resource version does not rule
-out a delayed write. The controller retries confirmation while that version can still accept the
-patch. It releases only a matching lock whose message identifies the cancelled request UID. A
-controller exit or a write that takes longer than the bounded retry window can leave a reservation behind.
+is in flight. If the controller loses the response, it waits up to ten seconds for the cluster
+resource version to change. It does not resubmit the patch during confirmation. Once that version
+changes, the API server can no longer accept the original patch. After a successful write or a
+version change, the controller checks the request again. It releases only a matching lock whose
+message identifies the cancelled request UID.
 
-After an acknowledgement clears the hold, the controller finishes releasing the lock even if the
-acknowledgement changes. Each unlock attempt checks that the same request UID still exists and that
-the target has no new hold. Recording the disposition still requires the original request resource version.
+If confirmation times out, the controller reports the original error and indicates that the write
+might still be in flight. A later write or a controller exit can leave a reservation behind.
+
+When the controller receives confirmation that the hold was cleared, it attempts to release the lock
+even if the acknowledgement changes. Each attempt checks that the request UID still matches and the
+target has no new hold. Recording the disposition still requires the original request resource version.
+
+The target can accept an `Abandon` patch even if the controller loses the response. If the administrator
+then withdraws the acknowledgement and no managed restart was recorded, the target can remain paused
+with the lock held. If the disposition is missing, verify the request UID and
+[reapply `Abandon`](../../../docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
 
 ## Check policy readiness per operation
 

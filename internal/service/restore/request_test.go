@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,15 +117,54 @@ func TestRestoreCancelledLockConfirmationUsesTargetVersion(t *testing.T) {
 	target.Status.OperationLock = nil
 	require.NoError(t, f.base.Status().Update(t.Context(), target))
 	version := target.ResourceVersion
-	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreLockPending)
 	require.NoError(t, f.base.Delete(t.Context(), request))
-	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreLockPending)
 
 	// Any intervening write invalidates the original optimistic lock patch.
 	target.Labels = map[string]string{"example.org/change": "unrelated"}
 	require.NoError(t, f.base.Update(t.Context(), target))
-	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreObservationChanged)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		require.NoError(t, m.waitForRestoreLockWrite(t.Context(), target, version))
+		require.Zero(t, time.Since(start))
+	})
+	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target), errRestoreObservationChanged)
 	require.Nil(t, f.cluster(t).Status.OperationLock)
+	target.UID = "previous-target"
+	require.ErrorIs(t, m.waitForRestoreLockWrite(t.Context(), target, version), errRestoreObservationChanged)
+}
+
+func TestRestoreUnconfirmedLockReportsPendingWrite(t *testing.T) {
+	t.Parallel()
+	f := newRestoreRecoveryFixture(t)
+	request, target := f.restore(t), f.cluster(t)
+	target.Status.OperationLock = nil
+	require.NoError(t, f.base.Status().Update(t.Context(), target))
+	writes := 0
+	c := interceptor.NewClient(f.base, interceptor.Funcs{
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch,
+			...client.SubResourcePatchOption,
+		) error {
+			writes++
+			return io.ErrUnexpectedEOF
+		},
+	})
+	m := NewManager(c, f.scheme, nil, nil, "")
+	for _, timeout := range []time.Duration{time.Minute, 250 * time.Millisecond} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writes = 0
+				ctx, cancel := context.WithTimeout(t.Context(), timeout)
+				defer cancel()
+				start := time.Now()
+				_, err := m.acquireRestoreLock(ctx, request, target, nil)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.ErrorIs(t, err, errRestoreLockPending)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, min(timeout, 10*time.Second), time.Since(start))
+				require.Equal(t, 1, writes)
+			})
+		})
+	}
 }
 
 func TestRestoreHoldReleaseRechecksOwnerOnConflict(t *testing.T) {
