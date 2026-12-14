@@ -92,9 +92,14 @@ apply field managers. The operation lock uses an optimistic merge patch.
 | Operation lock | `status.operationLock` only |
 
 Status and Workload include the observed `metadata.resourceVersion` in the apply request. After a version conflict,
-they read directly from the API server. They retry the computed status only if the cluster UID and generation still
-match. A replacement or spec change requires a new reconciliation. Status also checks the resource version when it
-updates finalizers or warning timestamps.
+they read directly from the API server. A different UID stops the write. A change to the spec invalidates progress
+computed from the previous generation. Workload can still record newly confirmed initialization or self-initialization
+for the same UID. In that case, it preserves the live workload progress. A retry also preserves initialization flags
+that another pass has already set.
+
+Status checks the resource version when it updates finalizers or warning timestamps. After a timestamp conflict,
+Status checks the UID and generation and recalculates which warnings are due. It records the timestamps before
+emitting the events. If the controller stops between these steps, the event can be missed for one warning interval.
 
 AdminOps reads the cluster before each apply attempt, including retries. It checks the UID, changes its own fields,
 and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by

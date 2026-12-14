@@ -2,14 +2,13 @@ package openbaocluster
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -17,21 +16,78 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
 )
 
+type securityWarning struct {
+	annotationKey string
+	eventType     string
+	reason        string
+	message       string
+}
+
 func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if r.Recorder == nil {
 		return nil
 	}
 
 	now := time.Now().UTC()
-	annotationUpdates := make(map[string]string)
-
-	// Helper to check and potentially add warning
-	maybeEvent := func(annotationKey, eventType, reason, message string) {
-		if !shouldEmitSecurityWarning(cluster.Annotations, annotationKey, now) {
-			return
+	current := cluster
+	var pending []securityWarning
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if current == nil {
+			reader := r.APIReader
+			if reader == nil {
+				reader = r.Client
+			}
+			var live openbaov1alpha1.OpenBaoCluster
+			if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+				return err
+			}
+			if live.UID != cluster.UID || live.Generation != cluster.Generation || !live.DeletionTimestamp.IsZero() {
+				return fmt.Errorf("cluster changed before recording warning timestamps")
+			}
+			current = &live
 		}
-		r.Recorder.Eventf(cluster, nil, eventType, reason, reason, "%s", message)
-		annotationUpdates[annotationKey] = now.Format(time.RFC3339Nano)
+		pending = dueSecurityWarnings(current, now)
+		if len(pending) == 0 {
+			return nil
+		}
+		updated := current.DeepCopy()
+		if updated.Annotations == nil {
+			updated.Annotations = make(map[string]string)
+		}
+		for _, warning := range pending {
+			updated.Annotations[warning.annotationKey] = now.Format(time.RFC3339Nano)
+		}
+		patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
+		if err := r.Patch(ctx, updated, patch); err != nil {
+			current = nil
+			return err
+		}
+		// Only an uncontested patch can advance the original observation.
+		// Status must validate its own projection after a concurrent edit.
+		if current == cluster && updated.UID == cluster.UID && updated.Generation == cluster.Generation {
+			cluster.Annotations = updated.Annotations
+			cluster.ResourceVersion = updated.ResourceVersion
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to persist security warning timestamps on OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	}
+	for _, warning := range pending {
+		r.Recorder.Eventf(cluster, nil, warning.eventType, warning.reason, warning.reason, "%s", warning.message)
+	}
+	if len(pending) > 0 {
+		logger.V(1).Info("Emitted security warning events", "count", len(pending))
+	}
+	return nil
+}
+
+func dueSecurityWarnings(cluster *openbaov1alpha1.OpenBaoCluster, now time.Time) []securityWarning {
+	var pending []securityWarning
+	maybeEvent := func(annotationKey, eventType, reason, message string) {
+		if shouldEmitSecurityWarning(cluster.Annotations, annotationKey, now) {
+			pending = append(pending, securityWarning{annotationKey, eventType, reason, message})
+		}
 	}
 	maybeWarn := func(annotationKey, reason, message string) {
 		maybeEvent(annotationKey, corev1.EventTypeWarning, reason, message)
@@ -67,30 +123,7 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		)
 	}
 
-	if len(annotationUpdates) == 0 {
-		return nil
-	}
-
-	// Patch decodes its response into the object used for status. Keep the
-	// observation that supplied the pause and profile checks.
-	patchData := map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"resourceVersion": cluster.ResourceVersion,
-			"annotations":     annotationUpdates,
-		},
-	}
-
-	patchBytes, err := json.Marshal(patchData)
-	if err != nil {
-		return fmt.Errorf("failed to marshal annotation patch: %w", err)
-	}
-
-	if err := r.Patch(ctx, cluster, client.RawPatch(types.MergePatchType, patchBytes)); err != nil {
-		return fmt.Errorf("failed to persist security warning timestamps on OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-
-	logger.V(1).Info("Emitted security warning events", "count", len(annotationUpdates))
-	return nil
+	return pending
 }
 
 func shouldEmitSecurityWarning(annotations map[string]string, annotationKey string, now time.Time) bool {

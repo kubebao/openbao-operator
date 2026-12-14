@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -148,7 +149,7 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 					a := app.NewApplications(app.ApplicationsConfig{
 						Client: writer, APIReader: k8sClient, WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
 					})
-					desired.Status.Initialized = true
+					desired.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "new"}
 					_, writeErr = a.ReconcileWorkload(ctx, logr.Discard(), observed, desired, nil)
 				} else {
 					desired.Status.ReadyReplicas = 1
@@ -169,11 +170,72 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 					require.EqualValues(t, 7, got.Status.Backup.SuccessfulBackups)
 				}
 				if owner == "workload" {
-					require.True(t, got.Status.Initialized)
+					require.NotNil(t, got.Status.Workload)
+					require.Equal(t, "new", got.Status.Workload.PolicyRevision)
 				} else {
 					require.EqualValues(t, 1, got.Status.ReadyReplicas)
 				}
 			})
 		}
+	}
+}
+
+func TestWorkloadInitializationConflict(t *testing.T) {
+	// Create both legacy clusters before installing the admission policy.
+	// New clusters must use Target, which requires self-init.
+	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
+		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
+	})
+	ns := createNamespace(t, ctx, c)
+	native := newMinimalClusterObj(ns, "native")
+	native.Spec.ControllerJWTMode = api.ControllerJWTModeShared
+	manual := native.DeepCopy()
+	manual.Name = "manual"
+	manual.Spec.SelfInit = nil
+	require.NoError(t, c.Create(ctx, native))
+	require.NoError(t, c.Create(ctx, manual))
+	installControllerJWTAdmission(t, c, ns)
+
+	for _, observed := range []*api.OpenBaoCluster{native, manual} {
+		t.Run(observed.Name, func(t *testing.T) {
+			selfInit := observed.Spec.SelfInit != nil
+			confirmed := observed.DeepCopy()
+			confirmed.Status.Initialized = true
+			confirmed.Status.SelfInitialized = selfInit
+			confirmed.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "stale"}
+
+			edited := observed.DeepCopy()
+			if selfInit {
+				edited.Spec.SelfInit = nil
+			} else {
+				edited.Spec.Paused = true
+			}
+			require.NoError(t, c.Update(ctx, edited))
+			require.NotEqual(t, observed.Generation, edited.Generation)
+			current := edited.DeepCopy()
+			current.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "live"}
+			patch := func(before, after *api.OpenBaoCluster) {
+				t.Helper()
+				require.NoError(t, app.PatchWorkloadOwnedFields(ctx, c, c, logr.Discard(), before, after, "test"))
+			}
+			assertInitialized := func(revision string) {
+				t.Helper()
+				var got api.OpenBaoCluster
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(edited), &got))
+				require.True(t, got.Status.Initialized)
+				require.Equal(t, selfInit, got.Status.SelfInitialized)
+				require.NotNil(t, got.Status.Workload)
+				require.Equal(t, revision, got.Status.Workload.PolicyRevision)
+			}
+			patch(edited, current)
+			patch(observed, confirmed)
+			assertInitialized("live")
+
+			// A pass started after the edit but before confirmation must not
+			// clear the flags by omitting them from the same manager's apply.
+			current.Status.Workload.PolicyRevision = "later"
+			patch(edited, current)
+			assertInitialized("later")
+		})
 	}
 }

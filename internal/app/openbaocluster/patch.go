@@ -19,9 +19,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-// Workload and Status compute their fields from a single observation. A
-// conflict can refresh the write precondition only for the same cluster and
-// generation. A different observation needs a new reconciliation.
+// Workload and Status use the observed resource version for the first apply.
+// After a conflict, validate each new observation before retrying the write.
 func applyObservedStatus(
 	ctx context.Context,
 	reader client.Reader,
@@ -55,15 +54,11 @@ func applyObservedStatus(
 			if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), &live); err != nil {
 				return fmt.Errorf("refresh cluster before status apply: %w", err)
 			}
-			if live.UID != observed.UID {
-				return fmt.Errorf("cluster UID changed before status apply")
+			refreshed, err := statusForRetry(observed, &live, status, owner)
+			if err != nil {
+				return err
 			}
-			if live.Generation != observed.Generation {
-				return fmt.Errorf("cluster generation changed before status apply")
-			}
-			if live.ResourceVersion == "" {
-				return fmt.Errorf("cluster resource version is missing")
-			}
+			target.Status = refreshed
 			target.ResourceVersion = live.ResourceVersion
 		}
 		config, err := statusapply.ToApplyConfigurationWithExplicitNulls(target, c, nulls...)
@@ -77,6 +72,36 @@ func applyObservedStatus(
 		}
 		return err
 	})
+}
+
+func statusForRetry(
+	observed, live *openbaov1alpha1.OpenBaoCluster,
+	desired openbaov1alpha1.OpenBaoClusterStatus,
+	owner client.FieldOwner,
+) (openbaov1alpha1.OpenBaoClusterStatus, error) {
+	if live.UID != observed.UID {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster UID changed before status apply")
+	}
+	if live.ResourceVersion == "" {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster resource version is missing")
+	}
+	if owner == constants.FieldOwnerWorkloadStatus {
+		// Initialization is a fact about this cluster. Carry only new
+		// confirmations and never clear flags confirmed by another pass.
+		initialized := desired.Initialized && !observed.Status.Initialized
+		selfInitialized := desired.SelfInitialized && !observed.Status.SelfInitialized
+		desired.Initialized = live.Status.Initialized || initialized
+		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
+		if live.Generation != observed.Generation && (initialized || selfInitialized) {
+			// Omitting the same manager's progress would clear it on apply.
+			desired.Workload = live.Status.Workload
+			return desired, nil
+		}
+	}
+	if live.Generation != observed.Generation {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
+	}
+	return desired, nil
 }
 
 // PatchStatusOwnedFields patches only status-controller owned status fields.
