@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,39 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 	backupconfig "github.com/kubebao/openbao-operator/internal/service/backup"
 )
+
+func TestS3RestoreRequiresDeclaredCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, allowSDK string
+		static, valid  bool
+	}{
+		{"static pair", "", true, true},
+		{"CA only", "", false, false},
+		{"CA with workload identity", "true", false, true},
+		{"disabled", "false", false, false},
+		{"invalid", "invalid", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configureStorageRegionTestEnv(t, "https://s3.example.test", dir, "us-east-1", "")
+			t.Setenv(constants.EnvRestoreS3AllowSDKCredentials, tc.allowSDK)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "caCert"), []byte("test CA"), 0600))
+			if tc.static {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "accessKeyId"), []byte("test"), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "secretAccessKey"), []byte("test"), 0600))
+			}
+			cfg, err := backupconfig.LoadExecutorConfig()
+			require.NoError(t, err)
+			require.Equal(t, []byte("test CA"), cfg.StorageCACert)
+			_, err = resolveRestoreSettings(cfg)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "S3 restore")
+			}
+		})
+	}
+}
 
 func TestS3RestoreUsesExistingSource(t *testing.T) {
 	const head, get = "HEAD /source/snapshot", "GET /source/snapshot"

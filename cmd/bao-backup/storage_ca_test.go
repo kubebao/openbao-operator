@@ -183,6 +183,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 		secretPath := filepath.Join(credsPath, "secretAccessKey")
 		require.NoError(t, os.WriteFile(secretPath, []byte("static-secret-key"), 0o600))
 	case "s3-ambient":
+		t.Setenv(constants.EnvRestoreS3AllowSDKCredentials, "true")
 		t.Setenv(constants.EnvBackupProvider, constants.StorageProviderS3)
 		t.Setenv("AWS_ACCESS_KEY_ID", "ambient-access-key")
 		t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret-key")

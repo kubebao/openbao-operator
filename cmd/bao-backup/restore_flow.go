@@ -172,6 +172,13 @@ func resolveRestoreSettings(cfg *backupconfig.ExecutorConfig) (restoreSettings, 
 		return restoreSettings{}, fmt.Errorf("%s environment variable is required", constants.EnvRestoreKey)
 	}
 
+	// The loader returns a complete key pair or nil. Only the controller knows
+	// whether this restore can use the SDK credential chain without that pair.
+	if cfg.BackupProvider == constants.StorageProviderS3 && cfg.StorageCredentials == nil &&
+		os.Getenv(constants.EnvRestoreS3AllowSDKCredentials) != "true" {
+		return restoreSettings{}, fmt.Errorf("S3 restore requires accessKeyId and secretAccessKey for this Job")
+	}
+
 	settings.bucket = strings.TrimSpace(os.Getenv(constants.EnvRestoreBucket))
 	if settings.bucket == "" {
 		settings.bucket = cfg.BackupBucket
