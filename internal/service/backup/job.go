@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -78,11 +79,17 @@ func backupJobFailureMessage(job *batchv1.Job, failureHint string) string {
 	return message + " " + strings.TrimSpace(failureHint)
 }
 
+// A verifier error can contain non-UTF-8 bytes. Store the same text that
+// the API returns so encoding alone cannot invalidate a backup decision.
+func backupFailureText(message string) string {
+	return strings.ToValidUTF8(strings.TrimSpace(message), "\uFFFD")
+}
+
 func backupFailureMatches(status *openbaov1alpha1.BackupStatus, reason, message string) bool {
 	if status == nil {
 		return false
 	}
-	return status.LastFailureReason == strings.TrimSpace(reason) && status.LastFailureMessage == strings.TrimSpace(message)
+	return status.LastFailureReason == strings.TrimSpace(reason) && status.LastFailureMessage == backupFailureText(message)
 }
 
 func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message string) {
@@ -90,8 +97,8 @@ func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message stri
 		return
 	}
 	status.LastFailureReason = strings.TrimSpace(reason)
-	status.LastFailureMessage = strings.TrimSpace(message)
-	now := metav1.Now()
+	status.LastFailureMessage = backupFailureText(message)
+	now := metav1.NewTime(time.Now().Truncate(time.Second))
 	status.LastFailureTime = &now
 }
 
@@ -157,21 +164,18 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 					failurePolicy = constants.ImageVerificationFailurePolicyBlock
 				}
 				failureMessage := fmt.Sprintf("Backup executor image verification failed: %v", err)
-				if failurePolicy == constants.ImageVerificationFailurePolicyBlock {
-					if cluster.Status.Backup != nil {
-						setBackupFailure(cluster.Status.Backup, constants.ReasonBackupExecutorImageVerificationFailed, failureMessage)
-						if patchErr := m.patchStatusSSA(ctx, cluster); patchErr != nil {
-							logger.Error(patchErr, "Failed to patch cluster status for image verification failure")
-						}
-					}
-					return false, fmt.Errorf("backup executor image verification failed (policy=Block): %w", err)
-				}
-
 				if cluster.Status.Backup != nil {
-					setBackupFailure(cluster.Status.Backup, constants.ReasonBackupExecutorImageVerificationFailed, failureMessage)
-					if patchErr := m.patchStatusSSA(ctx, cluster); patchErr != nil {
-						logger.Error(patchErr, "Failed to patch cluster status for image verification warning warning")
+					next := cluster.Status.Backup.DeepCopy()
+					setBackupFailure(next, constants.ReasonBackupExecutorImageVerificationFailed, failureMessage)
+					if _, patchErr := m.patchBackupProgress(ctx, cluster, next); patchErr != nil {
+						if errors.Is(patchErr, errBackupObservationStale) {
+							return false, patchErr
+						}
+						logger.Error(patchErr, "Failed to patch cluster status for image verification failure")
 					}
+				}
+				if failurePolicy == constants.ImageVerificationFailurePolicyBlock {
+					return false, fmt.Errorf("backup executor image verification failed (policy=Block): %w", err)
 				}
 				logger.Error(err, "Backup executor image verification failed but proceeding due to Warn policy", "image", executorImage)
 			} else {
@@ -348,21 +352,21 @@ func (m *Manager) processBackupJob(
 		if err != nil {
 			return backupJobProcessResult{}, err
 		}
-		cluster.Status.Backup.LatestSnapshot = summary
-		cluster.Status.Backup.LastBackupSize = 0
+		next := cluster.Status.Backup.DeepCopy()
+		next.LatestSnapshot = summary
+		next.LastBackupSize = 0
 		if summary != nil {
-			cluster.Status.Backup.LastBackupSize = summary.Size
+			next.LastBackupSize = summary.Size
 		}
-		cluster.Status.Backup.SuccessfulBackups++
-		now := metav1.Now()
-		cluster.Status.Backup.LastBackupTime = &now
-		if backupKey != "" {
-			cluster.Status.Backup.LastBackupName = backupKey
-		}
-		cluster.Status.Backup.ConsecutiveFailures = 0
-		clearBackupFailure(cluster.Status.Backup)
+		next.SuccessfulBackups++
+		now := metav1.NewTime(time.Now().Truncate(time.Second))
+		next.LastBackupTime = &now
+		next.LastBackupName = backupKey
+		next.ConsecutiveFailures = 0
+		clearBackupFailure(next)
 
-		if err := m.patchStatusSSA(ctx, cluster); err != nil {
+		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
+		if !confirmed {
 			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (success): %w", err)
 		}
 
@@ -377,7 +381,7 @@ func (m *Manager) processBackupJob(
 			completed:            true,
 			successfulCompletion: true,
 			statusUpdated:        true,
-		}, nil
+		}, err
 	}
 
 	if kube.JobFailed(job) {
@@ -401,24 +405,26 @@ func (m *Manager) processBackupJob(
 			return backupJobProcessResult{completed: true}, nil
 		}
 
-		cluster.Status.Backup.ConsecutiveFailures++
-		setBackupFailure(cluster.Status.Backup, ReasonBackupFailed, expectedFailureMessage)
+		next := cluster.Status.Backup.DeepCopy()
+		next.ConsecutiveFailures++
+		setBackupFailure(next, ReasonBackupFailed, expectedFailureMessage)
 
-		if err := m.patchStatusSSA(ctx, cluster); err != nil {
+		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
+		if !confirmed {
 			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (failed): %w", err)
 		}
 
 		logger.Error(fmt.Errorf("backup job failed"), "Backup Job failed, status updated",
 			"job", jobName,
-			"consecutiveFailures", cluster.Status.Backup.ConsecutiveFailures)
+			"consecutiveFailures", next.ConsecutiveFailures)
 		logging.LogAuditEvent(logger, logging.EventBackupJobFailed, map[string]string{
 			"cluster_namespace":    cluster.Namespace,
 			"cluster_name":         cluster.Name,
 			"job":                  jobName,
-			"consecutive_failures": fmt.Sprintf("%d", cluster.Status.Backup.ConsecutiveFailures),
+			"consecutive_failures": fmt.Sprintf("%d", next.ConsecutiveFailures),
 		})
 		m.emitWarningEvent(cluster, ReasonBackupFailed, "Backup Job %s failed", jobName)
-		return backupJobProcessResult{completed: true, statusUpdated: true}, nil
+		return backupJobProcessResult{completed: true, statusUpdated: true}, err
 	}
 
 	// Job is still running

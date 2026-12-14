@@ -16,9 +16,12 @@ verifiedBy:
   - internal/platform/statusapply/openbaocluster_mutate_apply.go
   - internal/platform/statusapply/openbaocluster_operationlock.go
   - internal/platform/statusapply/openbaocluster_test.go
+  - internal/service/backup/manager_effects.go
+  - internal/service/backup/manager_status.go
   - internal/service/upgrade/acknowledgements.go
   - test/integration/adminops_acknowledgements_test.go
   - test/integration/adminops_upgrade_requests_test.go
+  - test/integration/backup_history_test.go
   - test/integration/cluster_status_identity_test.go
 ---
 
@@ -111,6 +114,13 @@ AdminOps reads the cluster before each apply attempt, including retries. It chec
 and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by
 the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
+
+Backup initializes status only if it is still absent. Before it records a Job result or an image verification
+failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each
+retry repeats the comparison. A rejected write emits no result event. If the Job result commits and the
+next read observes newer progress, Backup emits the event and audit record for the committed result, then
+requeues before starting retention or releasing the lock. Backup preserves the current retention and
+restore-test status when it records a result.
 
 Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
 handled. If the receipt differs from both the value observed at the start of the pass and the token being

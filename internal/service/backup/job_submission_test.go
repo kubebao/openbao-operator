@@ -30,7 +30,7 @@ func TestBackupVerificationFailurePreservesReplacementStatus(t *testing.T) {
 			_, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), original,
 				testBackupJobName, testBackupAttempt(time.Now()))
 			require.Error(t, err)
-			require.Equal(t, constants.ReasonBackupExecutorImageVerificationFailed, original.Status.Backup.LastFailureReason)
+			require.Empty(t, original.Status.Backup.LastFailureReason, "do not publish a rejected result to the caller")
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(replacement), &stored))
 			require.Equal(t, replacement.Status.Backup, stored.Status.Backup)

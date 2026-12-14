@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -30,7 +31,7 @@ func (m *Manager) applyBackupDecision(
 		return recon.Result{}, fmt.Errorf("failed to persist backup schedule: %w", err)
 	}
 	if !current {
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, errBackupObservationStale
 	}
 
 	switch decision.kind {
@@ -58,7 +59,8 @@ func (m *Manager) applyBackupSchedule(
 		return true, nil
 	}
 	next := metav1.NewTime(observation.initialNextSchedule)
-	previous := cluster.Status.Backup.NextScheduledBackup.DeepCopy()
+	expected := backupProgress(cluster.Status.Backup)
+	previous := expected.NextScheduledBackup
 	if previous.Equal(&next) && !observation.due {
 		return true, nil
 	}
@@ -93,7 +95,10 @@ func (m *Manager) applyBackupSchedule(
 	if err != nil {
 		return false, err
 	}
-	return current && cluster.Status.Backup != nil && next.Equal(cluster.Status.Backup.NextScheduledBackup), nil
+	// The schedule write refreshes the whole status. A later receipt or
+	// result invalidates the Job decision even if the deadline still matches.
+	expected.NextScheduledBackup = &next
+	return current && equality.Semantic.DeepEqual(backupProgress(cluster.Status.Backup), expected), nil
 }
 
 func applyIdleBackup(logger logr.Logger, observation backupObservation) (recon.Result, error) {
@@ -141,9 +146,6 @@ func (m *Manager) applyBlockedBackup(
 	}
 }
 
-// A rejected submission invalidates the observation for the rest of this pass.
-var errBackupSubmissionDeferred = errors.New("backup submission needs a fresh observation")
-
 func (m *Manager) applyCreateBackup(
 	ctx context.Context,
 	logger logr.Logger,
@@ -184,11 +186,11 @@ func (m *Manager) applyCreateBackup(
 			if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after blocked submission"); releaseErr != nil {
 				return recon.Result{}, releaseErr
 			}
-			return recon.Result{RequeueAfter: constants.RequeueStandard}, errBackupSubmissionDeferred
+			return recon.Result{RequeueAfter: constants.RequeueStandard}, errBackupObservationStale
 		}
-		if errors.Is(err, errBackupOperationChanged) {
-			// The reservation is gone or belongs to a different operation.
-			return recon.Result{RequeueAfter: constants.RequeueShort}, errBackupSubmissionDeferred
+		if errors.Is(err, errBackupOperationChanged) || errors.Is(err, errBackupObservationStale) {
+			// Recheck the operation before releasing a reservation.
+			return recon.Result{RequeueAfter: constants.RequeueShort}, errBackupObservationStale
 		}
 		ensureErr := fmt.Errorf("failed to ensure backup Job: %w", err)
 		if backupSubmissionUncertain(err) {

@@ -100,7 +100,9 @@ func TestStaleBackupStatusPreservesRetention(t *testing.T) {
 	m, c, cluster, _ := reserveRetentionFixture(t)
 	stale := cluster.DeepCopy()
 	stale.Status.Backup.Retention = nil
-	require.NoError(t, m.patchStatusSSA(t.Context(), stale))
+	confirmed, patchErr := m.patchBackupProgress(t.Context(), stale, stale.Status.Backup)
+	require.NoError(t, patchErr)
+	require.True(t, confirmed)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Backup.Retention.Active)
 }
@@ -431,9 +433,12 @@ func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
 				})
 			}
 			manager := newBackupManager(newTestClient(t, objects...))
-			cluster.Status.Backup.LastBackupSize = 8192
-			cluster.Status.Backup.LastBackupDuration = "10s"
-			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
+			previous := cluster.Status.Backup.DeepCopy()
+			previous.LastBackupSize = 8192
+			previous.LastBackupDuration = "10s"
+			confirmed, patchErr := manager.patchBackupProgress(t.Context(), cluster, previous)
+			require.NoError(t, patchErr)
+			require.True(t, confirmed)
 			metrics := NewMetrics(cluster.Namespace, cluster.Name)
 			t.Cleanup(metrics.Clear)
 			manager.syncBackupStatusMetrics(cluster, metrics)
