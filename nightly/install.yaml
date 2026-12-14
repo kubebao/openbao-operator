@@ -6581,12 +6581,13 @@ spec:
                         type: string
                       retry:
                         description: |-
-                          Retry requests a retry of the current failed rolling upgrade when changed
-                          to a new non-empty value.
+                          Retry requests another attempt at a failed rolling upgrade.
+                          For an older attempt without an execution ID, a new value also permits
+                          deletion of a matching step-down Job without checking its creation time.
+                          During a target change or completion, the request only authorizes cleanup.
 
-                          The operator compares this value against status.upgradeRequests.lastHandledRetry
-                          and acts only when the value changes. Recommended value is an RFC3339
-                          timestamp string.
+                          Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
+                          such as an RFC3339 timestamp.
                         minLength: 1
                         type: string
                       rollback:
@@ -7191,8 +7192,9 @@ spec:
                       (if upgrade in progress).
                     type: string
                   greenVersion:
-                    description: GreenVersion is the version selected for the in-flight
-                      target.
+                    description: |-
+                      GreenVersion is the version selected for Green. After promotion it
+                      remains set in Idle until status.currentVersion records that version.
                     type: string
                   jobFailureCount:
                     description: |-
@@ -7550,6 +7552,12 @@ spec:
                       earlier release.
                     type: string
                 type: object
+              restoreCancellationUID:
+                description: |-
+                  RestoreCancellationUID identifies the last restore request that needed a
+                  separate status write to invalidate a pending lock acquisition. It does
+                  not indicate lock ownership or completion of cancellation.
+                type: string
               selfInitialized:
                 description: |-
                   SelfInitialized indicates whether the cluster was initialized using
@@ -10550,10 +10558,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261213-a43bb9caa00e
+          value: nightly-20261214-5f13c4db5b19
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:bbc0c16f1d9840c6618658bc8209003c2c38015d8108e3ca5b08c94cca69583d
+        image: ghcr.io/kubebao/openbao-operator@sha256:5c0e7de8598d1af9c978093797a5f09b8836e4e15b677f81e3dd9af93511b02a
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10676,8 +10684,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261213-a43bb9caa00e
-        image: ghcr.io/kubebao/openbao-operator@sha256:bbc0c16f1d9840c6618658bc8209003c2c38015d8108e3ca5b08c94cca69583d
+          value: nightly-20261214-5f13c4db5b19
+        image: ghcr.io/kubebao/openbao-operator@sha256:5c0e7de8598d1af9c978093797a5f09b8836e4e15b677f81e3dd9af93511b02a
         livenessProbe:
           httpGet:
             path: /healthz
