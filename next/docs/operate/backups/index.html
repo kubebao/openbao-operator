@@ -46,8 +46,8 @@ creates the policy and role during initial bootstrap. Otherwise, configure <code
         name: s3-backup-credentials
     retention:
       maxCount: 14
-      maxAge: 336h</code></pre></div><p><code>schedule</code> is a five-field cron expression. The default provider is <code>s3</code>, but set it explicitly so intent remains
-clear.</p><p>The operator persists the first scheduled run in <code>status.backup.nextScheduledBackup</code> before it waits for that run.
+      maxAge: 336h</code></pre></div><p>The operator evaluates the five-field cron expression in <code>schedule</code> in UTC, including after a restart.
+Set the provider explicitly. The default is <code>s3</code>.</p><p>The operator persists the first scheduled run in <code>status.backup.nextScheduledBackup</code> before it waits for that run.
 The deadline survives reconciliation and controller restarts. Check <code>status.backup.lastBackupTime</code> and
 <code>status.backup.lastBackupName</code> to verify that a scheduled backup succeeds.</p><p>When you change <code>spec.backup.schedule</code>, the operator selects the next occurrence of the current cron expression.
 It preserves a persisted overdue deadline if that deadline also matches the current expression, so one missed
