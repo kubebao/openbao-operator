@@ -191,7 +191,7 @@ func restoreTestDue(config *api.RestoreTest, status *api.RestoreTestStatus, succ
 	if status.LastScheduledAt != nil {
 		base = status.LastScheduledAt.Time
 	}
-	return !schedule.Next(base).After(now), nil
+	return !schedule.Next(base.UTC()).After(now), nil
 }
 
 func (m *Manager) observeRestoreTest(ctx context.Context, cluster *api.OpenBaoCluster, expected *api.BackupStatus, now time.Time) error {

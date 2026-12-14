@@ -54,7 +54,9 @@ func (m *Manager) observeBackup(
 		return backupObservation{}, fmt.Errorf("backup schedule %q has no future occurrence", cluster.Spec.Backup.Schedule)
 	}
 	if cluster.Status.Backup != nil && cluster.Status.Backup.NextScheduledBackup != nil {
-		persisted := cluster.Status.Backup.NextScheduledBackup.Time
+		// Kubernetes decodes stored times in the process location. Evaluate the
+		// deadline in the same time zone as the initial schedule.
+		persisted := cluster.Status.Backup.NextScheduledBackup.UTC()
 		// Keep a valid overdue occurrence across restarts, but do not let an old
 		// deadline hide an earlier occurrence or an updated cron expression.
 		if schedule.Next(persisted.Add(-time.Second)).Equal(persisted) &&

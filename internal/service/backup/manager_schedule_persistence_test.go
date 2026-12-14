@@ -75,6 +75,29 @@ func TestApplyBackupDecision_PersistsInitialSchedule(t *testing.T) {
 	}
 }
 
+func TestPersistedBackupDeadlineUsesUTC(t *testing.T) {
+	deadline := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, zone := range []*time.Location{time.FixedZone("west", -4*3600), time.FixedZone("east", 5*3600+45*60)} {
+		t.Run(zone.String(), func(t *testing.T) {
+			cluster := newTestClusterWithBackup("monthly", "default")
+			cluster.Spec.Backup.Schedule = "0 0 1 * *"
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			// Model an API read on a non-UTC host without changing the process clock.
+			cluster.Status.Backup.NextScheduledBackup = ptrToTime(deadline.In(zone))
+			manager := newBackupManager(newTestClient(t, cluster))
+			for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+				got, err := manager.observeBackup(t.Context(), logr.Discard(), cluster, deadline.Add(offset))
+				require.NoError(t, err)
+				require.Equal(t, offset >= 0, got.due)
+				require.True(t, deadline.Equal(got.scheduledTime))
+				require.True(t, deadline.AddDate(0, 1, 0).Equal(got.nextSchedule))
+			}
+		})
+	}
+}
+
 func TestApplyBackupDecision_RefreshesScheduleWithoutReplacingHistory(t *testing.T) {
 	now := time.Date(2026, 10, 23, 12, 15, 0, 0, time.UTC)
 	for _, schedule := range []string{"0 * * * *", "0 18 * * *"} {
