@@ -27,8 +27,10 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "status-owned",
-			Namespace: "default",
+			Name:            "status-owned",
+			UID:             "observed",
+			ResourceVersion: "11",
+			Namespace:       "default",
 		},
 	}
 
@@ -53,7 +55,7 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		}).
 		Build()
 
-	if err := PatchStatusOwnedFields(context.Background(), k8sClient, cluster); err != nil {
+	if err := PatchStatusOwnedFields(context.Background(), k8sClient, k8sClient, cluster); err != nil {
 		t.Fatalf("PatchStatusOwnedFields() error = %v", err)
 	}
 
@@ -64,10 +66,49 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		t.Fatalf("FieldManager = %q, want %q", capturedOptions.FieldManager, constants.FieldOwnerStatus)
 	}
 	gotPayload := string(payload)
+	require.Contains(t, gotPayload, `"resourceVersion":"11"`)
 	want := `"readReplicas":null`
 	if !strings.Contains(gotPayload, want) {
 		t.Fatalf("apply payload missing %s: %s", want, gotPayload)
 	}
+}
+
+func TestPatchStatusOwnedFields_RejectsFieldOwnershipConflict(t *testing.T) {
+	t.Parallel()
+
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: "default", UID: "original", ResourceVersion: "11"},
+	}
+	conflict := apierrors.NewApplyConflict([]metav1.StatusCause{{
+		Type: metav1.CauseTypeFieldManagerConflict, Field: "status.currentVersion",
+	}}, "field is owned by another manager")
+	applies := 0
+	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			t.Fatal("an ownership conflict cannot be resolved by refreshing the resource version")
+			return nil
+		},
+		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+			applies++
+			return conflict
+		},
+	}).Build()
+	require.ErrorIs(t, PatchStatusOwnedFields(t.Context(), c, c, cluster), conflict)
+	require.Equal(t, 1, applies)
+}
+
+func TestClusterStatusRejectsMixedObservations(t *testing.T) {
+	t.Parallel()
+
+	original := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "reused", Namespace: "default", UID: "original"},
+	}
+	next := original.DeepCopy()
+	next.UID = "successor"
+	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).Build()
+	require.ErrorContains(t, PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, next, "test"), "UID changed")
+	require.ErrorContains(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, next,
+		upgrade.RequestAcknowledgements{}, "test"), "UID changed")
 }
 
 func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.T) {
@@ -248,7 +289,7 @@ func TestPatchWorkloadOwnedFields_IgnoresDeletedCluster(t *testing.T) {
 		}).
 		Build()
 
-	if err := PatchWorkloadOwnedFields(context.Background(), k8sClient, logr.Discard(), original, desired, "workload-deleted"); err != nil {
+	if err := PatchWorkloadOwnedFields(context.Background(), k8sClient, k8sClient, logr.Discard(), original, desired, "workload-deleted"); err != nil {
 		t.Fatalf("PatchWorkloadOwnedFields() error = %v", err)
 	}
 }

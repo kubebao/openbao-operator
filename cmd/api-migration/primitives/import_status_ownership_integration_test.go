@@ -113,7 +113,7 @@ func TestImportStatusOwnershipRealAPI(t *testing.T) {
 				cluster := &api.OpenBaoCluster{}
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
 				cluster.Status.ReadyReplicas = 3
-				err := clusterapp.PatchStatusOwnedFields(t.Context(), c, cluster)
+				err := clusterapp.PatchStatusOwnedFields(t.Context(), c, c, cluster)
 				require.True(t, apierrors.IsConflict(err), "reproduce the original SSA conflict: %v", err)
 			}
 			// Inspection and a new invocation finish only the missing release. A lost
@@ -236,11 +236,11 @@ func assertNormalStatusWritersAfterImport(t *testing.T, c client.Client, destina
 	cluster.Status.ReadyReplicas = 3
 	cluster.Status.CurrentVersion = "2.6.5"
 	cluster.Status.ObservedGeneration = cluster.Generation
-	require.NoError(t, clusterapp.PatchStatusOwnedFields(t.Context(), c, cluster))
+	require.NoError(t, clusterapp.PatchStatusOwnedFields(t.Context(), c, c, cluster))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
 	original := cluster.DeepCopy()
 	cluster.Status.Workload.LastError = &api.ControllerErrorStatus{Reason: "UpdatedObservation"}
-	require.NoError(t, clusterapp.PatchWorkloadOwnedFields(t.Context(), c, logr.Discard(), original, cluster, "test"))
+	require.NoError(t, clusterapp.PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, cluster, "test"))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	require.NoError(t, statusapply.ApplyOpenBaoClusterAdminOpsStatus(t.Context(), c, cluster,

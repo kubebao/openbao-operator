@@ -508,6 +508,7 @@ func TestBackupSizeBackfillUsesLiveClusterAndReport(t *testing.T) {
 			}
 
 			c := newTestClient(t, current)
+			before := observed.DeepCopy()
 			metrics := NewMetrics(observed.Namespace, observed.Name)
 			t.Cleanup(metrics.Clear)
 			err := newBackupManager(c).backfillBackupGaugesFromLatestSuccess(t.Context(), observed, metrics, nil)
@@ -516,7 +517,8 @@ func TestBackupSizeBackfillUsesLiveClusterAndReport(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(current), &stored))
 			require.Equal(t, "current.snap", stored.Status.Backup.LastBackupName)
 			if replaced {
-				require.ErrorContains(t, err, "cluster identity changed")
+				require.ErrorContains(t, err, "cluster UID changed")
+				require.Equal(t, before, observed)
 				require.Equal(t, current.Status.Backup, stored.Status.Backup)
 			} else {
 				require.NoError(t, err)

@@ -113,6 +113,7 @@ func (r *policyConfigReconciler) Reconcile(ctx context.Context, logger logr.Logg
 // RunWorkloadReconcilers executes workload orchestration with consistent status patching.
 func RunWorkloadReconcilers(
 	ctx context.Context,
+	reader client.Reader,
 	c client.Client,
 	logger logr.Logger,
 	original *openbaov1alpha1.OpenBaoCluster,
@@ -132,7 +133,7 @@ func RunWorkloadReconcilers(
 		policyResult, _ := policyReconciler.Reconcile(ctx, logger, cluster)
 		result = earlierWorkloadRetry(result, policyResult)
 	}
-	if statusErr := PatchWorkloadOwnedFields(ctx, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {
+	if statusErr := PatchWorkloadOwnedFields(ctx, reader, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {
 		return recon.Result{}, statusErr
 	}
 	return result, err

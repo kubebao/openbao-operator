@@ -71,12 +71,12 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		return nil
 	}
 
-	// Use JSON MergePatch for annotations.
-	// SSA on the main resource (not status subresource) triggers full CRD validation
-	// which fails on required spec fields. MergePatch only touches the specified fields.
+	// Patch decodes its response into the object used for status. Keep the
+	// observation that supplied the pause and profile checks.
 	patchData := map[string]interface{}{
 		"metadata": map[string]interface{}{
-			"annotations": annotationUpdates,
+			"resourceVersion": cluster.ResourceVersion,
+			"annotations":     annotationUpdates,
 		},
 	}
 

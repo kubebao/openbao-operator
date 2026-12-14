@@ -137,6 +137,7 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 			}
 			k8sClient := newTestClient(t, stored)
 			manager := newBackupManager(k8sClient)
+			before := observed.DeepCopy()
 			result, err := manager.applyBackupDecision(context.Background(), logr.Discard(), observed,
 				NewMetrics(observed.Namespace, observed.Name), decideBackup(backupObservation{
 					configured: true, due: true, now: now,
@@ -144,8 +145,16 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 					scheduledTime:       observed.Status.Backup.NextScheduledBackup.Time,
 					nextSchedule:        now.Add(time.Minute),
 				}))
-			require.NoError(t, err)
-			require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+			if stored.UID != before.UID {
+				// Stop this pass before restore-test scheduling. A normal
+				// schedule change only needs a fresh observation.
+				require.ErrorContains(t, err, "cluster UID changed")
+				require.Equal(t, before, observed)
+				require.Zero(t, result.RequeueAfter)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+			}
 			var after openbaov1alpha1.OpenBaoCluster
 			require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(stored), &after))
 			require.Equal(t, stored.UID, after.UID)

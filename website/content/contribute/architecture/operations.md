@@ -10,6 +10,8 @@ verifiedBy:
   - internal/app/openbaorestore/reconcile_test.go
   - internal/service/opslifecycle/lock.go
   - internal/service/opslifecycle/lock_test.go
+  - internal/platform/statusapply/openbaocluster_operationlock.go
+  - internal/service/restore/manager_validation.go
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_retention_test.go
   - internal/service/restore/manager_reconcile.go
@@ -39,12 +41,10 @@ source, or decide whether a backup target is usable. Those decisions remain in t
 `status.operationLock` is the mutex for disruptive work on an `OpenBaoCluster`. The lock records both the operation and
 holder. Acquisition renews an exact matching lock, and release succeeds only for the matching identity.
 
-If another operation owns the lock, the caller records actionable contention and requeues. Force takeover is limited to
-an explicit restore override or server-side apply conflict recovery; normal backup and upgrade work does not steal the
-lock.
-
-The lock has its own server-side apply field manager. Backup and upgrade state share the AdminOps status plane, so those
-writers use a fresh read, mutate one concern, and apply the whole AdminOps plane to preserve sibling fields.
+The operator patches the lock separately from [AdminOps status](../invariants-and-boundaries/#treat-status-as-owned-planes).
+On a resource version conflict, it reads the cluster again and rechecks the lock holder. A conflicting operation
+normally waits and requeues. A restore can take over a non-restore lock only when the request sets both
+`spec.force` and `spec.overrideOperationLock` to `true`.
 
 ## Check policy readiness per operation
 

@@ -344,7 +344,7 @@ func TestScaleDownWaitClearsOnlyItsOwnError(t *testing.T) {
 	})
 	run := func() error {
 		t.Helper()
-		_, err := app.RunWorkloadReconcilers(ctx, f.operator, logr.Discard(), cluster.DeepCopy(), cluster,
+		_, err := app.RunWorkloadReconcilers(ctx, f.operator, f.operator, logr.Discard(), cluster.DeepCopy(), cluster,
 			[]app.SubReconciler{app.NewInfraReconciler(f.deps)}, nil, nil, app.DefaultWorkloadResultPolicy())
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		return err

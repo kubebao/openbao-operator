@@ -172,6 +172,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 
 	return NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,
+		APIReader:           config.Kubernetes.APIReader,
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),

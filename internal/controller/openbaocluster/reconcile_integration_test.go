@@ -14,6 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -71,6 +74,78 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 			for i := range clusterList.Items {
 				_ = k8sClient.Delete(ctx, &clusterList.Items[i])
 			}
+		})
+
+		// Hold only the initial cluster observation back. Writes and the
+		// controller's APIReader still reach the test API server.
+		reconcileCachedStatus := func(cached *openbaov1alpha1.OpenBaoCluster) error {
+			key := client.ObjectKeyFromObject(cached)
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			parent := newReconciler().parent
+			parent.Recorder = events.NewFakeRecorder(20)
+			parent.Client = interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if cluster, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && k == key {
+						cached.DeepCopyInto(cluster)
+						return nil
+					}
+					return c.Get(ctx, k, obj, opts...)
+				},
+			})
+			status := &openBaoClusterStatusReconciler{parent: parent}
+			_, err = status.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			return err
+		}
+
+		It("preserves a concurrent finalizer when Status adds its own", func() {
+			cached := createMinimalCluster("status-finalizer-conflict", false)
+			live := cached.DeepCopy()
+			const other = "example.com/another-controller"
+			live.Finalizers = []string{other}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			Expect(apierrors.IsConflict(reconcileCachedStatus(cached))).To(BeTrue())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(live.ResourceVersion))
+			Expect(reconcileCachedStatus(current)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
+			Expect(current.Finalizers).To(ConsistOf(other, openbaov1alpha1.OpenBaoClusterFinalizer))
+		})
+
+		It("keeps a replacement out of the warning timestamp and Status writes", func() {
+			cached := createMinimalCluster("status-warning-replacement", false)
+			cached.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			Expect(k8sClient.Update(ctx, cached)).To(Succeed())
+			old := cached.DeepCopy()
+			old.Finalizers = nil
+			Expect(k8sClient.Update(ctx, old)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+			replacement := createMinimalCluster(cached.Name, true)
+			Expect(replacement.UID).NotTo(Equal(cached.UID))
+
+			Expect(reconcileCachedStatus(cached)).To(HaveOccurred())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(replacement.ResourceVersion))
+			Expect(current.Annotations).To(Equal(replacement.Annotations))
+			Expect(current.Status).To(Equal(replacement.Status))
+		})
+
+		It("retries paused Status with a direct read after a label edit", func() {
+			cached := createMinimalCluster("status-paused-label", true)
+			cached.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			Expect(k8sClient.Update(ctx, cached)).To(Succeed())
+			live := cached.DeepCopy()
+			live.Labels = map[string]string{"example.com/change": "preserve"}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			Expect(reconcileCachedStatus(cached)).To(Succeed())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
+			Expect(current.Status.ObservedGeneration).To(Equal(live.Generation))
+			Expect(current.Labels).To(Equal(live.Labels))
 		})
 
 		It("adds a finalizer to new clusters", func() {
