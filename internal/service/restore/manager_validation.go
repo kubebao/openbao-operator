@@ -164,6 +164,13 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 	}
 
+	// A failed check ends the request. Reject a result that combines an
+	// earlier target profile with a later observation of a Secret.
+	if readiness.Status != metav1.ConditionTrue {
+		if _, err := m.readLockedTarget(ctx, restore, cluster); err != nil {
+			return nil, err
+		}
+	}
 	if err := m.patchRestoreConfigurationCondition(ctx, restore, readiness.Status, readiness.Reason, readiness.Message); err != nil {
 		return nil, err
 	}

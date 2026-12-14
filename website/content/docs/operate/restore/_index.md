@@ -76,6 +76,8 @@ a second operator before applying the request.
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
 - Wait for voter and read-replica scaling to finish. Keep the requested counts unchanged through recovery.
+- Select the target profile before starting the restore. While the restore hold is active, the
+  `openbao-protect-restore-execution` admission policy prevents changes to `spec.profile`.
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
 - For GCS OAuth or Azure token credentials, check that the source and its redirects use the same

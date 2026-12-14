@@ -131,16 +131,30 @@ func TestRestoreClaimAdmissionAndConcurrency(t *testing.T) {
 	require.NotNil(t, lost.Status.SubmissionClaim)
 	require.Error(t, restoremanager.ClaimRestore(ctx, helper, client.ObjectKeyFromObject(lost), lost.UID, claim), "a restarted invocation cannot reuse the stored claim")
 
-	cluster := createMinimalCluster(t, namespace, "target")
+	// Both profiles must be valid so that only the restore hold blocks the edit.
+	cluster := newValidHardenedAdmissionCluster(namespace, "target")
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	require.NoError(t, k8sClient.Create(ctx, cluster))
 	original := cluster.DeepCopy()
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreHold: string(lost.UID)}
 	requireAdmissionDenied(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
 	require.NoError(t, newControllerClient(t).Patch(ctx, cluster, client.MergeFrom(original)))
 	requireAdmissionDenied(t, k8sClient.Delete(ctx, cluster))
+	held := cluster.DeepCopy()
+	held.Spec.Profile = openbaov1alpha1.ProfileHardened
+	err = k8sClient.Patch(ctx, held, client.MergeFrom(cluster))
+	requireAdmissionDenied(t, err)
+	require.ErrorContains(t, err, "restore hold is released before changing the target profile")
+	original = cluster.DeepCopy()
+	cluster.Annotations["example.com/note"] = "inspected"
+	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
 	original = cluster.DeepCopy()
 	delete(cluster.Annotations, constants.AnnotationRestoreHold)
 	requireAdmissionDenied(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
 	require.NoError(t, newControllerClient(t).Patch(ctx, cluster, client.MergeFrom(original)))
+	original = cluster.DeepCopy()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
 
 	t.Run("failed before submission permits deletion", func(t *testing.T) {
 		failed := newClaimRequest(t, namespace, "failed-before-claim")

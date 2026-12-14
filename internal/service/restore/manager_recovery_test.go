@@ -11,11 +11,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -51,6 +53,58 @@ func TestPreparedRestoreRechecksProfileBeforeCommitment(t *testing.T) {
 	require.Equal(t, openbaov1alpha1.RestorePhaseFailed, f.restore(t).Status.Phase)
 	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 	require.Zero(t, f.jobCreates)
+}
+
+func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
+	request := preparedRestoreRequest()
+	request.Spec.JWTAuthRole = "prepared-restore"
+	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
+	f := newPreparedRestoreFixture(t, request)
+	cluster := f.cluster(t)
+	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+	port := intstr.FromInt32(443)
+	cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{
+		EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+			To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"kubernetes.io/metadata.name": "objectstore"},
+			}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+		}},
+	}
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: request.Namespace},
+		Data:       map[string][]byte{"accessKeyId": []byte("test"), "secretAccessKey": []byte("test")},
+	}
+	require.NoError(t, f.base.Create(t.Context(), secret))
+	changed := false
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Secret); ok && key.Name == secret.Name && !changed {
+				target := f.cluster(t)
+				target.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+				require.NoError(t, c.Update(ctx, target))
+				secret.Data = map[string][]byte{"caCert": []byte("CA")}
+				require.NoError(t, c.Update(ctx, secret))
+				changed = true
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
+	require.True(t, changed, "did not read the source Secret: %s", f.restore(t).Status.Message)
+	require.ErrorContains(t, err, "profile changed")
+	require.Nil(t, result)
+	require.Equal(t, openbaov1alpha1.RestorePhaseRunning, f.restore(t).Status.Phase)
+	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+	require.Zero(t, f.jobCreates)
+	f.client = f.base
+	require.NoError(t, f.step(t))
+	f.requireCreatedIdentity(t)
 }
 
 func TestPreparedRestoreRechecksPoolsBeforeCommitment(t *testing.T) {
