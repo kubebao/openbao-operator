@@ -227,9 +227,10 @@ Backup Jobs become eligible for collection one hour after completion. If the Job
 acknowledgement, check backup status and object storage before requesting another backup. The controller acknowledges
 only the request recorded in that Job's receipt. A different request value remains queued until the active Job finishes.
 
-When the controller first records a manual backup attempt in status, it emits `BackupManualTriggerAccepted`
-and `BackupStarted`. This also applies when it recovers the receipt after a lost Job creation response.
-Event delivery is best effort. Use backup status and the Job to verify the attempt.
+The controller emits `BackupManualTriggerAccepted` and `BackupStarted` after it confirms a new manual backup
+attempt in status. It can also emit these events when it recovers the receipt after a lost Job creation response.
+If the status write succeeds but the controller stops before it emits the events, recovery keeps the receipt
+and does not replay the events. Event delivery is best effort. Use backup status and the Job to verify the attempt.
 
 If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
 when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.

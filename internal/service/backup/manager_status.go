@@ -5,33 +5,57 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 )
 
-// patchStatusSSA updates the backup status using Server-Side Apply.
-func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// Retention and restore tests own their reservations and results independently.
+func backupProgress(status *openbaov1alpha1.BackupStatus) *openbaov1alpha1.BackupStatus {
+	if status == nil {
+		return nil
+	}
+	progress := *status
+	progress.Retention, progress.RestoreTest = nil, nil
+	return &progress
+}
+
+// patchBackupProgress commits a result only while the observed receipt,
+// schedule and history still match. Check again on each apply retry.
+func (m *Manager) patchBackupProgress(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, next *openbaov1alpha1.BackupStatus,
+) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
 	uid := cluster.UID
-	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	expected := backupProgress(cluster.Status.Backup)
+	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != uid {
 			return fmt.Errorf("cluster identity changed while updating backup status")
 		}
-		// RestoreTest has a separate compare-and-set writer. Ordinary backup
-		// observations must preserve a reservation made by another reconcile.
-		currentBackup := obj.Status.Backup
-		obj.Status.Backup = cluster.Status.Backup.DeepCopy()
-		if currentBackup != nil && obj.Status.Backup != nil {
-			obj.Status.Backup.RestoreTest = currentBackup.RestoreTest.DeepCopy()
-			obj.Status.Backup.Retention = currentBackup.Retention.DeepCopy()
+		current := obj.Status.Backup
+		if !equality.Semantic.DeepEqual(backupProgress(current), expected) {
+			return errBackupObservationStale
+		}
+		obj.Status.Backup = backupProgress(next)
+		if current != nil {
+			obj.Status.Backup.RestoreTest = current.RestoreTest
+			obj.Status.Backup.Retention = current.Retention
 		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
+	if err != nil {
+		return err
+	}
+	// Another pass can advance progress between apply and read-back.
+	if !equality.Semantic.DeepEqual(backupProgress(cluster.Status.Backup), backupProgress(next)) {
+		return errBackupObservationStale
+	}
+	return nil
 }
 
 // recordBackupAttempt reports whether this write advanced the attempt.

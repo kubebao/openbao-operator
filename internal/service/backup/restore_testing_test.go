@@ -262,7 +262,7 @@ func TestRestoreTestReservationRejectsStaleWriter(t *testing.T) {
 
 	// An ordinary backup status writer also preserves the current reservation.
 	stale.Status.Backup.RestoreTest = nil
-	require.NoError(t, m.patchStatusSSA(t.Context(), stale))
+	require.NoError(t, m.patchBackupProgress(t.Context(), stale, stale.Status.Backup))
 	require.Equal(t, reserved, stale.Status.Backup.RestoreTest)
 }
 

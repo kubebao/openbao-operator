@@ -1019,15 +1019,16 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 			c := newTestClient(t, objects...)
 			manager := newBackupManager(c)
 			// Seed the previous result through the same status field manager.
-			cluster.Status.Backup.LastBackupName = "previous.snap"
-			cluster.Status.Backup.LastBackupSize = 8192
-			cluster.Status.Backup.LatestSnapshot = &openbaov1alpha1.BackupSnapshotSummary{
+			previous := cluster.Status.Backup.DeepCopy()
+			previous.LastBackupName = "previous.snap"
+			previous.LastBackupSize = 8192
+			previous.LatestSnapshot = &openbaov1alpha1.BackupSnapshotSummary{
 				ClusterID: "source-id",
 				Version:   "2.7.0",
 				Size:      8192,
 				Digest:    "sha256:" + strings.Repeat("b", 64),
 			}
-			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
+			require.NoError(t, manager.patchBackupProgress(t.Context(), cluster, previous))
 
 			result, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, job.Name)
 			require.NoError(t, err)

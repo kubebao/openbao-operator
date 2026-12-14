@@ -15,12 +15,21 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
+// A stale decision must also stop follow-up work such as restore tests.
+var errBackupObservationStale = errors.New("backup needs a fresh observation")
+
 // Reconcile ensures backup configuration and status are aligned with the desired state for the given OpenBaoCluster.
 // It checks if a backup is due, executes it if needed, and applies retention policies.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger = logger.WithValues("component", constants.ComponentBackup)
 	_, triggerErr := m.rejectOversizedManualTrigger(ctx, logger, cluster)
 	result, err := m.reconcileBackup(ctx, logger, cluster)
+	if errors.Is(err, errBackupObservationStale) {
+		if result.RequeueAfter == 0 {
+			result.RequeueAfter = constants.RequeueShort
+		}
+		return result, triggerErr
+	}
 	return result, errors.Join(err, triggerErr)
 }
 
@@ -71,10 +80,6 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		return recon.Result{}, err
 	}
 	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decideBackup(observation))
-	if errors.Is(err, errBackupSubmissionDeferred) {
-		// Do not schedule a restore test from the rejected source observation.
-		return result, nil
-	}
 	if err != nil {
 		return result, err
 	}
@@ -95,8 +100,7 @@ func (m *Manager) ensureBackupStatus(ctx context.Context, cluster *openbaov1alph
 		return nil
 	}
 
-	cluster.Status.Backup = &openbaov1alpha1.BackupStatus{}
-	if err := m.patchStatusSSA(ctx, cluster); err != nil {
+	if err := m.patchBackupProgress(ctx, cluster, &openbaov1alpha1.BackupStatus{}); err != nil {
 		return fmt.Errorf("failed to initialize backup status: %w", err)
 	}
 	return nil

@@ -99,7 +99,7 @@ func TestApplyBackupDecision_RefreshesScheduleWithoutReplacingHistory(t *testing
 			require.NoError(t, err)
 			_, err = manager.applyBackupDecision(context.Background(), logr.Discard(), cluster,
 				NewMetrics(cluster.Namespace, cluster.Name), decideBackup(observation))
-			require.NoError(t, err)
+			require.ErrorIs(t, err, errBackupObservationStale)
 			var stored openbaov1alpha1.OpenBaoCluster
 			require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), &stored))
 			parsed, err := ParseSchedule(schedule)
@@ -152,7 +152,7 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 				require.Equal(t, before, observed)
 				require.Zero(t, result.RequeueAfter)
 			} else {
-				require.NoError(t, err)
+				require.ErrorIs(t, err, errBackupObservationStale)
 				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 			}
 			var after openbaov1alpha1.OpenBaoCluster
@@ -207,7 +207,7 @@ func TestApplyBackupDecision_NewerReadBackDeadlinePreventsStaleCreate(t *testing
 	require.Equal(t, backupDecisionCreate, decision.kind)
 	result, err := manager.applyBackupDecision(context.Background(), logr.Discard(), cluster,
 		NewMetrics(cluster.Namespace, cluster.Name), decision)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errBackupObservationStale)
 	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 	var stored openbaov1alpha1.OpenBaoCluster
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), &stored))
@@ -243,7 +243,7 @@ func TestApplyBackupDecision_InitialSchedulePreservesLiveStatus(t *testing.T) {
 				now:                 next.Add(-time.Hour),
 			},
 		})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errBackupObservationStale)
 
 	var after openbaov1alpha1.OpenBaoCluster
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), &after))
