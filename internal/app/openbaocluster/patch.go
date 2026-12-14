@@ -225,11 +225,15 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	}
 
 	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		pending := acknowledgements
 		// Acknowledging a recovery hold can advance the rollback attempt.
 		// Check and persist both parts of the transition together on every retry.
 		if transitionChanged {
 			if !sameBlueGreenState(obj, original) && !sameBlueGreenState(obj, cluster) {
 				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
+			}
+			if enteringRollbackHold(original, cluster) {
+				pending = pending.ForRollbackHold(original, obj)
 			}
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
 			obj.Status.BlueGreen = cluster.Status.BlueGreen
@@ -239,7 +243,7 @@ func PatchAdminOpsOwnedFieldsWithReader(
 		if adminOpsChanged && reflect.DeepEqual(obj.Status.AdminOps, original.Status.AdminOps) {
 			obj.Status.AdminOps = adminOps
 		}
-		return acknowledgements.ApplyTo(original, obj)
+		return pending.ApplyTo(original, obj)
 	}, adminops.ForceOwnershipOnConflict)
 	if err != nil {
 		return fmt.Errorf("failed to patch adminops status (%s) for OpenBaoCluster %s/%s: %w", reason, cluster.Namespace, cluster.Name, err)
@@ -247,6 +251,15 @@ func PatchAdminOpsOwnedFieldsWithReader(
 
 	logger.V(1).Info("Patched OpenBaoCluster adminops status (SSA)", "reason", reason, "fieldOwner", constants.FieldOwnerAdminOpsStatus)
 	return nil
+}
+
+func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoCluster) bool {
+	if before.Status.BreakGlass != nil && before.Status.BreakGlass.Active {
+		return false
+	}
+	hold, bg := after.Status.BreakGlass, before.Status.BlueGreen
+	return hold != nil && hold.Active && bg != nil &&
+		(bg.Phase == openbaov1alpha1.PhaseRollingBack || bg.Phase == openbaov1alpha1.PhaseRollbackCleanup)
 }
 
 func sameBlueGreenState(a, b *openbaov1alpha1.OpenBaoCluster) bool {

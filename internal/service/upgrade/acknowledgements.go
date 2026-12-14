@@ -46,8 +46,20 @@ func (a *RequestAcknowledgements) Merge(next RequestAcknowledgements) {
 	}
 }
 
-// ApplyTo checks all handled requests before recording any of them. A newer
-// spec token stays pending. A newer receipt for the same action stops the write.
+// ForRollbackHold preserves concurrent receipts for requests ignored during
+// rollback. The failed Job requires a hold independently of those requests.
+func (a RequestAcknowledgements) ForRollbackHold(observed, live *openbaov1alpha1.OpenBaoCluster) RequestAcknowledgements {
+	if lastHandledPromote(live) != lastHandledPromote(observed) {
+		a.Promote = ""
+	}
+	if lastHandledRollback(live) != lastHandledRollback(observed) {
+		a.Rollback = ""
+	}
+	return a
+}
+
+// ApplyTo checks all handled requests before recording any of them. Each live
+// receipt must match the observed value or the token being recorded.
 func (a RequestAcknowledgements) ApplyTo(observed, live *openbaov1alpha1.OpenBaoCluster) error {
 	canRecord := func(token, before, current string) bool {
 		token = strings.TrimSpace(token)

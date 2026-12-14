@@ -112,13 +112,16 @@ and applies the complete AdminOps plane with the resource version from that read
 the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
 
-The final AdminOps write checks each retry, promotion or rollback acknowledgement against the value observed
-at the start of the pass. It can record the handled request or repeat the same acknowledgement. If another pass
-has recorded a different value for that action, the write stops. A newer request in the spec stays pending.
+Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
+handled. If the receipt differs from both the value observed at the start of the pass and the token being
+recorded, AdminOps stops the write unless it is recording a rollback failure as described below. A different
+request in the spec stays pending. The check cannot detect an intervening receipt if a later pass restores the
+original value.
 
 Acknowledging a break-glass hold can advance the rollback attempt. AdminOps checks the accepted strategy,
-BlueGreen status and hold together before writing that transition. A pass that only reports an error preserves
-the current hold.
+BlueGreen status and hold together before writing that transition. During rollback, AdminOps ignores promotion
+and rollback requests. If a rollback Job fails, AdminOps preserves any changed receipts for those requests and
+records the new hold for the same attempt. A pass that only reports an error preserves the current hold.
 
 ## Account for tenancy watch boundaries
 
