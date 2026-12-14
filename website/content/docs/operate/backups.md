@@ -4,6 +4,9 @@ description: Schedule Raft snapshots, choose storage and OpenBao identities, tri
 weight: 10
 verifiedBy:
   - cmd/bao-backup/backup_flow.go
+  - cmd/bao-backup/storage_config.go
+  - internal/adapter/storage/s3.go
+  - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -102,6 +105,10 @@ top-level compatibility field. Omitted nested fields use the top-level value, in
 The nested block has no defaults: `s3: {}` preserves the compatibility values, `s3.usePathStyle: false` overrides
 top-level `true`, and `s3.roleArn: ""` disables the top-level role path. An empty `s3.region` uses `us-east-1`.
 Existing top-level S3 manifests remain supported. The `s3` block is accepted only for `provider: s3`.
+
+For S3 backups, including pre-upgrade snapshots, the executor tries to create the destination bucket if the
+bucket check fails. Retention lists the existing bucket and never creates it. If the bucket is missing or the
+storage identity cannot list it, retention fails without changing the backup result.
 
 For Azure, `target.endpoint` is the complete Blob service URL. The operator uses it without adding the storage
 account name. Omit it to use `https://<storageAccount>.blob.core.windows.net`, including when private DNS resolves

@@ -49,7 +49,7 @@ func run(ctx context.Context) error {
 		return categorizef(errConfigCategory, "failed to generate backup key: %w", err)
 	}
 
-	storageClient, err := openStorageClient(ctx, cfg)
+	storageClient, err := openStorageClient(ctx, cfg, backupDestination)
 	if err != nil {
 		return categorizef(errStorageCategory, "failed to create storage client: %w", err)
 	}

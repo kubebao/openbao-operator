@@ -40,6 +40,10 @@ func TestS3Region_MountedFilesToSigningScope(t *testing.T) {
 					requests := make(chan signedRequest, 1)
 					handlerErrors := newHTTPHandlerErrors(t)
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if flow == "backup" && r.Method == http.MethodHead {
+							w.WriteHeader(http.StatusOK)
+							return
+						}
 						record := signedRequest{r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token")}
 						select {
 						case requests <- record:
@@ -73,15 +77,17 @@ func TestS3Region_MountedFilesToSigningScope(t *testing.T) {
 						require.Equal(t, "ambient", auth)
 					}
 					selected := cfg
+					purpose := backupDestination
 					wantRegion := tc.backupScope
 					if flow == "restore" {
 						settings, err := resolveRestoreSettings(cfg)
 						require.NoError(t, err)
 						restored := buildRestoreExecutorConfig(cfg, settings)
 						selected = &restored
+						purpose = existingBucket
 						wantRegion = tc.restoreScope
 					}
-					storageCfg, err := buildStorageConfig(selected)
+					storageCfg, err := buildStorageConfig(selected, purpose)
 					require.NoError(t, err)
 					require.Equal(t, wantRegion, storageCfg.Region)
 					require.Equal(t, wantRegion, storageCfg.Credentials.Region)
@@ -96,7 +102,6 @@ func TestS3Region_MountedFilesToSigningScope(t *testing.T) {
 					// still enables the production request-time endpoint guard.
 					require.True(t, storageCfg.ValidateEndpointRequests)
 					storageCfg.ValidateEndpointRequests = false
-					storageCfg.S3.EnsureExists = false
 					store, err := storage.OpenBlobStore(t.Context(), storageCfg)
 					require.NoError(t, err)
 					t.Cleanup(func() { _ = store.Close() })
@@ -142,7 +147,7 @@ func TestBuildStorageConfig_RegionResolutionPreservesCredentials(t *testing.T) {
 		BackupRegion: "eu-west-1", StorageCredentials: creds,
 	}
 	restored := buildRestoreExecutorConfig(cfg, restoreSettings{region: "ap-south-1"})
-	got, err := buildStorageConfig(&restored)
+	got, err := buildStorageConfig(&restored, existingBucket)
 	require.NoError(t, err)
 	require.Equal(t, "ap-south-1", got.Region)
 	require.Equal(t, "ap-south-1", got.Credentials.Region)
@@ -152,7 +157,7 @@ func TestBuildStorageConfig_RegionResolutionPreservesCredentials(t *testing.T) {
 	require.Equal(t, []byte("ca"), got.Credentials.CACert)
 	require.Empty(t, creds.Region)
 	creds.Region = "eu-central-1"
-	got, err = buildStorageConfig(cfg)
+	got, err = buildStorageConfig(cfg, backupDestination)
 	require.NoError(t, err)
 	require.Equal(t, "eu-central-1", got.Region, "manual credential region remains an override")
 	require.Equal(t, "eu-central-1", creds.Region)
