@@ -153,12 +153,21 @@ and service instead of hiding destructive recovery in `OpenBaoCluster` reconcili
 
 The restore service validates the target, snapshot source, credentials, initialization state, and lock state before it
 creates a restore Job. A force option may override specific safety checks, and operation-lock override requires explicit
-intent. The executor claims submission once and never retries it. When the operator cannot confirm that the
-snapshot applied, the request ends `Unknown` and keeps the restore hold and operation lock until an administrator
-acknowledges `Resume` or `Abandon`. `Resume` runs a managed restart before releasing management.
+intent. A submission claim reserves one attempt. The executor never retries the submission.
 
-A fresh target created from `spec.clusterTemplate` can end `Completed`, because the operator observes the expected
-source identity on an empty target. `Completed` still does not prove that applications can use the restored data.
+A failed Job closes the claim window when the operator saves its terminal result. A concurrent claim conflicts
+with that status write. The operator reads the request again after a conflict. Both the live path and a replay
+use the recorded target UID and claim. With a target UID and no claim, the operator records `Failed` before
+it attempts to release the hold and lock. Otherwise it records `Unknown`. A legacy execution can lack both fields.
+
+OpenBao applies an accepted snapshot asynchronously. On an existing target the operator cannot confirm
+application. It holds the target for administrator recovery through `Resume` or `Abandon`. `Resume` runs a
+managed restart before releasing management.
+
+On a new target, the operator can confirm application when the cluster ID changes to the source ID and the
+reported version matches the expected version. A retained target still requires administrator recovery.
+A disposable target proceeds to cleanup, which can require administrator intervention. Check application
+readiness separately after a retained restore reaches `Completed`.
 
 ## Upgrade with strategy-owned state machines
 

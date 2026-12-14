@@ -40,8 +40,10 @@ To provision the target yourself, use a [restore request for an existing cluster
   `unseal` uses the same provider
   configuration as `OpenBaoCluster`. Supply required KMS plugins, credentials, workload identity, and network access,
   and rehearse your provider before relying on it.
-- You know the source cluster's native ID, version, and ideally digest and size. The operator records them for each
-  successful backup in `status.backup.latestSnapshot` on the source cluster; copy them before an outage.
+- You know the source cluster's native ID and version. Record the digest and size as well when available.
+  Copy `status.backup.latestSnapshot` from the source cluster before an outage. A successful backup can lack
+  this metadata if no valid executor report is available or successful reports disagree. In that case, verify
+  the source details independently before creating the request.
 - You have `create` on `openbaoclusters`, `get` on the referenced unseal and image pull Secrets, and `use` on the
   StorageClass and any ServiceAccount in the destination namespace.
 
@@ -157,9 +159,13 @@ spec:
         tlsCACert: /etc/bao/seal-creds/ca.crt
 ```
 
-The operator creates the cluster and waits up to about 30 minutes for it to bootstrap. It then runs the normal
-restore executor. Within about 10 minutes of submission, the target must report the expected identity, which sets
-`status.target.appliedAt`.
+The operator allows 30 minutes for the new cluster to bootstrap. The restore executor then reserves
+submission. The operator waits up to 10 minutes from `status.submissionClaim.claimedAt` for the target to
+report the source cluster ID and version. Increasing the startup probe budget extends both waits.
+
+If the identity matches when the operator checks, it records `status.target.appliedAt` even if the deadline
+has passed. The deadline limits how long the operator waits for a match. It does not stop OpenBao or
+authorize a second submission.
 
 Before `Resume`, the target has no Kubernetes API token, service registration, or peer discovery. The operator installs
 no NetworkPolicies or published endpoints for it.

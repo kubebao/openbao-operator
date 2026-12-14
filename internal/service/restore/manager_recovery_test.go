@@ -451,9 +451,16 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 	r.Status.Execution = newRestoreExecutionStatus(r)
 	setTestResourceVersion(r)
 	cluster := newRestoreObservationCluster(r)
+	var data *corev1.PersistentVolumeClaim
+	if r.Spec.ClusterTemplate != nil {
+		cluster, data = freshTargetObjects(r)
+		r.Status.Execution.TargetUID = cluster.UID
+		r.Status.Target = &openbaov1alpha1.RestoreTargetStatus{UID: cluster.UID, DataPVCUID: data.UID, BootstrapClusterID: "empty", ReservedAt: metav1.Now()}
+	} else {
+		cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+		cluster.Spec.Replicas = 3
+	}
 	setTestResourceVersion(cluster)
-	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
-	cluster.Spec.Replicas = 3
 	cluster.Status.Initialized = true
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationRestore,
@@ -474,6 +481,9 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 				return c.Create(ctx, obj, opts...)
 			},
 		}).Build()
+	if data != nil {
+		require.NoError(t, f.base.Create(t.Context(), data))
+	}
 	f.client = f.base
 	return f
 }
@@ -555,6 +565,8 @@ func (f *restoreRecoveryFixture) requireUncertainExecutionHeld(t *testing.T, suc
 	wantResult := openbaov1alpha1.RestoreExecutionResultFailed
 	if succeeded {
 		wantResult = openbaov1alpha1.RestoreExecutionResultSucceeded
+		require.Contains(t, r.Status.Message, "accepted")
+		require.Contains(t, r.Status.Message, "administrator recovery")
 	}
 	require.Equal(t, openbaov1alpha1.RestorePhaseUnknown, r.Status.Phase)
 	require.Equal(t, wantResult, r.Status.Execution.TerminalResult)

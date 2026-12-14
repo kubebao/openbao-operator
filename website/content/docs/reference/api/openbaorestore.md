@@ -381,7 +381,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `target` _[RestoreTargetStatus](#restoretargetstatus)_ | Target binds the fresh cluster and storage to this request. |  | Optional: \{\} <br /> |
-| `submissionClaim` _[RestoreSubmissionClaim](#restoresubmissionclaim)_ | SubmissionClaim reserves the only permitted snapshot submission. |  | Optional: \{\} <br /> |
+| `submissionClaim` _[RestoreSubmissionClaim](#restoresubmissionclaim)_ | SubmissionClaim reserves the only permitted snapshot submission.<br />The executor can stop before sending the request. |  | Optional: \{\} <br /> |
 | `restart` _[RestoreRestartStatus](#restorerestartstatus)_ | Restart records managed workload recovery after administrator Resume. |  | Optional: \{\} <br /> |
 | `administratorDisposition` _[RestoreAdministratorDisposition](#restoreadministratordisposition)_ | AdministratorDisposition records an operation-bound recovery acknowledgement. |  | Enum: [Resume Abandon] <br />Optional: \{\} <br /> |
 | `phase` _[RestorePhase](#restorephase)_ | Phase represents the current phase of the restore operation. | Pending | Enum: [Pending Validating Running Completed Failed Unknown] <br /> |
@@ -763,10 +763,10 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `podUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | PodUID identifies the executor Pod that won the claim. |  |  |
-| `targetPodName` _string_ | TargetPodName is the OpenBao Pod that received the snapshot. |  |  |
-| `targetPodUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | TargetPodUID identifies the OpenBao Pod that received the snapshot. |  |  |
-| `targetPodIP` _string_ | TargetPodIP is the address the executor connected to. |  |  |
-| `targetContainerID` _string_ | TargetContainerID identifies the OpenBao container that received the snapshot. |  |  |
+| `targetPodName` _string_ | TargetPodName is the OpenBao Pod selected for submission. |  |  |
+| `targetPodUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | TargetPodUID identifies the OpenBao Pod selected for submission. |  |  |
+| `targetPodIP` _string_ | TargetPodIP is the address selected for submission. |  |  |
+| `targetContainerID` _string_ | TargetContainerID identifies the OpenBao container selected for submission. |  |  |
 | `digest` _string_ | Digest is sha256: followed by the lowercase digest of the staged snapshot bytes. |  | Pattern: `^sha256:[a-f0-9]\{64\}$` <br /> |
 | `size` _integer_ | Size is the staged snapshot size in bytes. |  | Minimum: 1 <br /> |
 | `claimedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | ClaimedAt records when submission was reserved. |  |  |

@@ -17,6 +17,12 @@ func TestDecideRestore(t *testing.T) {
 		wantMessage string
 	}{
 		{
+			name:        "reports failures before committing the Job",
+			state:       restoreState{executionStage: openbaov1alpha1.RestoreExecutionStagePrepared, failureMessage: "target disappeared"},
+			want:        restoreDecisionFailRestore,
+			wantMessage: "target disappeared",
+		},
+		{
 			name: "marks unknown on observed safety issue before stage routing",
 			state: restoreState{
 				executionStage: openbaov1alpha1.RestoreExecutionStagePrepared,
@@ -68,20 +74,26 @@ func TestDecideRestore(t *testing.T) {
 			want: restoreDecisionRecordFailedJob,
 		},
 		{
-			name: "continues recovery from successful terminal receipt",
+			name: "uses the successful terminal receipt",
 			state: restoreState{
 				executionStage: openbaov1alpha1.RestoreExecutionStageTerminalObserved,
 				terminalResult: openbaov1alpha1.RestoreExecutionResultSucceeded,
 			},
-			want: restoreDecisionContinueRecovery,
+			want: restoreDecisionFinishTerminal,
 		},
 		{
-			name: "fails restore from failed terminal receipt",
+			name: "uses the failed terminal receipt",
 			state: restoreState{
 				executionStage: openbaov1alpha1.RestoreExecutionStageTerminalObserved,
 				terminalResult: openbaov1alpha1.RestoreExecutionResultFailed,
 			},
-			want: restoreDecisionFailRestore,
+			want: restoreDecisionFinishTerminal,
+		},
+		{
+			name:        "marks unknown for missing terminal result",
+			state:       restoreState{executionStage: openbaov1alpha1.RestoreExecutionStageTerminalObserved},
+			want:        restoreDecisionMarkUnknown,
+			wantMessage: "unsupported result",
 		},
 		{
 			name: "marks unknown for unsupported terminal result",

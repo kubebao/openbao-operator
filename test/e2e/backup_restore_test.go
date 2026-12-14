@@ -1352,9 +1352,13 @@ func waitForHeldRestore(ctx context.Context, c client.Client, request *openbaov1
 		g.Expect(request.Status.Phase).To(Equal(openbaov1alpha1.RestorePhaseUnknown))
 		g.Expect(request.Status.SubmissionClaim).NotTo(BeNil())
 		g.Expect(request.Status.Execution).NotTo(BeNil())
+		g.Expect(request.Status.Execution.Stage).To(Equal(openbaov1alpha1.RestoreExecutionStageUnknown))
+		g.Expect(request.Status.Execution.TerminalObservedAt).NotTo(BeNil())
+		g.Expect(meta.IsStatusConditionFalse(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)).To(BeTrue())
 		g.Expect(request.Status.Execution.TerminalResult).To(Equal(openbaov1alpha1.RestoreExecutionResultSucceeded))
 		cluster := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.Cluster}, cluster)).To(Succeed())
+		g.Expect(request.Status.Execution.TargetUID).To(Equal(cluster.UID))
 		g.Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(Equal(string(request.UID)))
 	}, 15*time.Minute, 10*time.Second).Should(Succeed())
 }

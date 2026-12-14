@@ -271,16 +271,30 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<cluster>
 kubectl -n <namespace> get openbaocluster <cluster> -o yaml
 {{< /command >}}
 
-`status.phase` moves through `Pending`, `Validating`, and `Running`, then ends at one of:
+The request moves through `Pending`, `Validating`, and `Running`. A restore can stay `Running`
+after the executor exits. The operator waits for a terminal Job condition and checks the executor Pods.
+Save the Job logs before cleanup removes them.
+
+`RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
+can check. Use these status fields to distinguish the stages of a restore.
+
+| Evidence | Meaning |
+| --- | --- |
+| `status.execution` | Identifies the operation and its Job. After the operator commits to creating the Job, it never creates another one for this request. |
+| `status.submissionClaim` | One executor reserved the submission. It can stop before sending the request. |
+| `status.execution.terminalResult: Succeeded` | The executor reported that OpenBao accepted the request. OpenBao applies the snapshot asynchronously. |
+| `status.target.appliedAt` | A new target reported the expected source cluster ID and version. Check application access separately. |
+
+After the operator records a failed Job result, it can rule out submission only if
+`status.execution.targetUID` is present and `status.submissionClaim` is absent. Otherwise it records
+`Unknown`. Older requests can lack both fields. The operator uses the same evidence after a restart,
+even if Kubernetes has removed the Job.
 
 | Phase | Meaning | Next step |
 | --- | --- | --- |
-| `Failed` | Validation or the executor failed before submitting the snapshot. The hold is released. | Fix the cause and create a new request. |
-| `Unknown` | The snapshot was submitted, or the outcome cannot be determined. The cluster stays held until recovery is released. | [Recover an uncertain restore](recover-uncertain/). |
-
-`RestoreConfigurationReady` reports the auth, storage, Secret, and egress prerequisites the operator can check.
-`status.execution` records the operation ID and Job identity, and `status.submissionClaim` records the executor that
-submitted. The operator retains the Job for inspection.
+| `Failed` | The restore failed before submission, or a disposable run ended without confirmed application. | Check the failure message and confirm cleanup before retrying with a new request. Releasing the hold and lock can require another reconciliation. |
+| `Unknown` | The operator cannot confirm application, or a new target still awaits handoff or cleanup. Existing targets stay `Unknown` after release. | Check `status.target.appliedAt` for a new target. For existing or retained targets, [recover the target](recover-uncertain/). For a [disposable target](new-cluster/#choose-a-lifecycle), check cleanup. |
+| `Completed` | The operator confirmed application on a new target and finished the selected lifecycle, or honored a `FollowThroughComplete` receipt from an older controller. | Verify the restored data and application access before resuming traffic on a cluster you keep. |
 
 An existing-target or `Retain` request permits deletion after commitment only when it has failed before submission,
 completed, or been acknowledged. Disposable cleanup retains its finalizer until cleanup completes or an administrator

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -64,8 +65,7 @@ func (m *Manager) applyRestoreDecision(
 		if err := m.markRestoreExecutionTerminal(ctx, restore, openbaov1alpha1.RestoreExecutionResultSucceeded); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to persist successful restore Job receipt: %w", err)
 		}
-		return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, restore,
-			"Snapshot request accepted; application is unconfirmed. Follow the administrator recovery runbook before acknowledging Resume or Abandon.")
+		return m.finishTerminalExecution(ctx, logger, restore, nil)
 	case restoreDecisionRecordFailedJob:
 		if done, err := m.renewRunningRestoreLock(ctx, logger, restore, observation.cluster); done || err != nil {
 			return ctrl.Result{}, err
@@ -73,11 +73,7 @@ func (m *Manager) applyRestoreDecision(
 		if err := m.markRestoreExecutionTerminal(ctx, restore, openbaov1alpha1.RestoreExecutionResultFailed); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to persist failed restore Job receipt: %w", err)
 		}
-		if restore.Status.SubmissionClaim == nil && restore.Status.Execution.TargetUID != "" {
-			return m.failRestore(ctx, logger, restore, restoreJobFailedStatusMessage(observation.job, "Failed before submission; no snapshot was submitted."))
-		}
-		return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, restore,
-			restoreJobFailedStatusMessage(observation.job, "Snapshot application is uncertain; inspect the target and acknowledge administrator recovery."))
+		return m.finishTerminalExecution(ctx, logger, restore, observation.job)
 	case restoreDecisionPollJob:
 		if done, err := m.renewRunningRestoreLock(ctx, logger, restore, observation.cluster); done || err != nil {
 			return ctrl.Result{}, err
@@ -91,13 +87,10 @@ func (m *Manager) applyRestoreDecision(
 			return ctrl.Result{}, fmt.Errorf("failed to patch restore status while job is running: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: restoreRequeueJobPoll}, nil
-	case restoreDecisionContinueRecovery:
-		return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, restore, "Snapshot application requires administrator confirmation.")
+	case restoreDecisionFinishTerminal:
+		return m.finishTerminalExecution(ctx, logger, restore, nil)
 	case restoreDecisionFailRestore:
-		if decision.message != "" {
-			return m.failRestore(ctx, logger, restore, decision.message)
-		}
-		return m.finishFailedExecution(ctx, logger, restore)
+		return m.failRestore(ctx, logger, restore, decision.message)
 	case restoreDecisionCompleteRestore:
 		return ctrl.Result{}, m.completeRestore(ctx, logger, restore, "Restore completed successfully after post-restore recovery")
 	default:
@@ -325,13 +318,18 @@ func (m *Manager) createRestoreJob(
 	return ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, nil
 }
 
-// The terminal receipt closes admission for new claims. Its conditional write
-// conflicts with a concurrent claim, so only an observed empty claim permits release.
-func (m *Manager) finishFailedExecution(ctx context.Context, logger logr.Logger, request *openbaov1alpha1.OpenBaoRestore) (ctrl.Result, error) {
-	if request.Status.SubmissionClaim == nil && request.Status.Execution.TargetUID != "" {
-		return m.failRestore(ctx, logger, request, "Restore executor failed before submission; no snapshot was submitted")
+// A persisted terminal receipt closes the claim window. A legacy execution
+// without a recorded target UID cannot rule out submission. The live Job
+// supplies diagnostics only. Kubernetes can remove it before the next pass.
+func (m *Manager) finishTerminalExecution(
+	ctx context.Context, logger logr.Logger, request *openbaov1alpha1.OpenBaoRestore, job *batchv1.Job,
+) (ctrl.Result, error) {
+	execution := request.Status.Execution
+	if execution.TerminalResult == openbaov1alpha1.RestoreExecutionResultFailed &&
+		execution.TargetUID != "" && request.Status.SubmissionClaim == nil {
+		return m.failRestore(ctx, logger, request, restoreJobFailedStatusMessage(job,
+			"The operator confirmed that no snapshot was submitted."))
 	}
 
-	return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, request,
-		"Restore executor failed after its submission claim; inspect the target and acknowledge administrator recovery.")
+	return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, request, restoreApplicationMessage(request, job))
 }
