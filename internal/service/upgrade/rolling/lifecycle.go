@@ -50,6 +50,8 @@ func (m *Manager) recordUpgradeCompletion(
 	return nil
 }
 
+var errFailureAlreadySaved = errors.New("rolling failure checkpoint already saved")
+
 // Only start may create a checkpoint. Recheck the entire observed checkpoint
 // on every write attempt, including advances within the same execution.
 func (m *Manager) patchUpgradeStatus(
@@ -59,10 +61,16 @@ func (m *Manager) patchUpgradeStatus(
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
+	var attempted bool
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if observed == nil || obj.Status.Upgrade == nil || cluster.Status.Upgrade == nil ||
 			cluster.Status.Upgrade.ExecutionID != observed.ExecutionID {
 			return rollingAttemptChanged()
+		}
+		// A replay of a committed apply can return a conflict. The retry's
+		// fresh read can confirm the failure without another write.
+		if attempted && sameFailureCheckpoint(cluster, obj) {
+			return errFailureAlreadySaved
 		}
 		if equality.Semantic.DeepEqual(obj.Status.Upgrade, cluster.Status.Upgrade) {
 			return nil
@@ -70,9 +78,13 @@ func (m *Manager) patchUpgradeStatus(
 		if !equality.Semantic.DeepEqual(obj.Status.Upgrade, observed) {
 			return rollingAttemptChanged()
 		}
+		attempted = true
 		obj.Status.Upgrade = cluster.Status.Upgrade
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
+		if errors.Is(err, errFailureAlreadySaved) {
+			return nil
+		}
 		return fmt.Errorf("failed to apply adminops status plane for rolling upgrade status: %w", err)
 	}
 

@@ -97,7 +97,22 @@ func TestRollingCheckpointWrites(t *testing.T) {
 	}
 
 	const lostReadBack = "read-back"
-	for _, loss := range []string{lostReadBack, "apply-response", "unconfirmed", "superseded", "replaced", "different-failure", "rejected"} {
+	for _, tc := range []struct {
+		loss   string
+		replay bool
+		report bool
+	}{
+		{loss: lostReadBack, report: true},
+		{loss: "apply-response", report: true},
+		{loss: "replay", replay: true, report: true},
+		{loss: "replay-changed", replay: true},
+		{loss: "unconfirmed"},
+		{loss: "superseded"},
+		{loss: "replaced"},
+		{loss: "different-failure"},
+		{loss: "rejected"},
+	} {
+		loss := tc.loss
 		t.Run(loss, func(t *testing.T) {
 			cluster := newCluster(t, "failure-"+loss)
 			cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "restore"}
@@ -119,6 +134,12 @@ func TestRollingCheckpointWrites(t *testing.T) {
 					if loss == lostReadBack {
 						return nil
 					}
+					if tc.replay {
+						// Model the conflict client-go returns when it replays the saved
+						// apply with its original resource version after Retry-After.
+						resource := api.GroupVersion.WithResource("openbaoclusters").GroupResource()
+						return apierrors.NewConflict(resource, cluster.Name, errors.New("stale resource version"))
+					}
 					if loss == "superseded" {
 						current := &api.OpenBaoCluster{}
 						require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), current))
@@ -138,7 +159,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 							return errors.New("lost read-back")
 						case "replaced":
 							current.UID += "-replacement"
-						case "different-failure":
+						case "different-failure", "replay-changed":
 							current.Status.Upgrade.Failure.Message = "another failure"
 						}
 					}
@@ -160,7 +181,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 				return
 			}
 			require.NotNil(t, got.Status.Upgrade.Failure)
-			if loss == lostReadBack || loss == "apply-response" {
+			if tc.report {
 				expectEventContains(t, recorder, upgrade.ReasonUpgradeFailed)
 			}
 			require.Empty(t, recorder.Events)

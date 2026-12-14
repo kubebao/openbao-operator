@@ -99,7 +99,14 @@ func (m *Manager) failureCheckpointSaved(ctx context.Context, cluster *openbaov1
 		return false
 	}
 	var live openbaov1alpha1.OpenBaoCluster
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil || live.UID != cluster.UID {
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+		return false
+	}
+	return sameFailureCheckpoint(cluster, &live)
+}
+
+func sameFailureCheckpoint(cluster, live *openbaov1alpha1.OpenBaoCluster) bool {
+	if cluster.UID == "" || live.UID != cluster.UID || !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
 		return false
 	}
 	// Compare the API representation. metav1.Time loses fractional seconds
