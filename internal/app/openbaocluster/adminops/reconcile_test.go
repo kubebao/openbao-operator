@@ -132,10 +132,9 @@ func TestReconcile_AcknowledgementsDoNotLeakBetweenPasses(t *testing.T) {
 	want := upgrademanager.RequestAcknowledgements{Promote: "promote"}
 	application := applicationForTest(reconcilerPlan{
 		upgradeReconcilers: []subReconciler{fakeMutatingSubReconciler{acknowledgements: want}},
-	}, func(_ context.Context, _ logr.Logger, _, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements upgrademanager.RequestAcknowledgements, _ string) error {
+	}, func(_ context.Context, _ logr.Logger, original, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements upgrademanager.RequestAcknowledgements, _ string) error {
 		recorded = append(recorded, acknowledgements)
-		acknowledgements.ApplyTo(&cluster.Status)
-		return nil
+		return acknowledgements.ApplyTo(original, cluster)
 	}, nil)
 	_, err := application.Reconcile(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
 	require.NoError(t, err)

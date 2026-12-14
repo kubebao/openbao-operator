@@ -16,6 +16,9 @@ verifiedBy:
   - internal/platform/statusapply/openbaocluster_mutate_apply.go
   - internal/platform/statusapply/openbaocluster_operationlock.go
   - internal/platform/statusapply/openbaocluster_test.go
+  - internal/service/upgrade/acknowledgements.go
+  - test/integration/adminops_acknowledgements_test.go
+  - test/integration/adminops_upgrade_requests_test.go
   - test/integration/cluster_status_identity_test.go
 ---
 
@@ -108,6 +111,14 @@ AdminOps reads the cluster before each apply attempt, including retries. It chec
 and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by
 the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
+
+The final AdminOps write checks each retry, promotion or rollback acknowledgement against the value observed
+at the start of the pass. It can record the handled request or repeat the same acknowledgement. If another pass
+has recorded a different value for that action, the write stops. A newer request in the spec stays pending.
+
+Acknowledging a break-glass hold can advance the rollback attempt. AdminOps checks the accepted strategy,
+BlueGreen status and hold together before writing that transition. A pass that only reports an error preserves
+the current hold.
 
 ## Account for tenancy watch boundaries
 

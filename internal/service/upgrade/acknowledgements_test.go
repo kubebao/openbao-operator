@@ -42,11 +42,39 @@ func TestRequestAcknowledgementsApplyTo(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			status := openbaov1alpha1.OpenBaoClusterStatus{UpgradeRequests: &openbaov1alpha1.UpgradeRequestStatus{
+			live := &openbaov1alpha1.OpenBaoCluster{}
+			live.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{
 				LastHandledRetry: "retry", LastHandledPromote: "promote", LastHandledRollback: "rollback",
-			}}
-			tt.acknowledgements.ApplyTo(&status)
-			require.Equal(t, &tt.want, status.UpgradeRequests)
+			}
+			observed := live.DeepCopy()
+			require.NoError(t, tt.acknowledgements.ApplyTo(observed, live))
+			require.Equal(t, &tt.want, live.Status.UpgradeRequests)
+			require.NoError(t, tt.acknowledgements.ApplyTo(observed, live))
+			require.Equal(t, &tt.want, live.Status.UpgradeRequests)
+		})
+	}
+}
+
+func TestRequestAcknowledgementsRejectSupersededReceipts(t *testing.T) {
+	t.Parallel()
+	observed := &openbaov1alpha1.OpenBaoCluster{}
+	observed.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledRollback: "previous"}
+	handled := RequestAcknowledgements{Retry: "retry", Promote: "promote", Rollback: "rollback"}
+	for _, tt := range []struct {
+		name string
+		live *openbaov1alpha1.UpgradeRequestStatus
+	}{
+		{"retry", &openbaov1alpha1.UpgradeRequestStatus{LastHandledRetry: "later", LastHandledRollback: "previous"}},
+		{"promote", &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "later", LastHandledRollback: "previous"}},
+		{"rollback", &openbaov1alpha1.UpgradeRequestStatus{LastHandledRollback: "later"}},
+		{"removed", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			live := observed.DeepCopy()
+			live.Status.UpgradeRequests = tt.live.DeepCopy()
+			require.ErrorContains(t, handled.ApplyTo(observed, live), "acknowledgement")
+			require.Equal(t, tt.live, live.Status.UpgradeRequests, "a conflict must leave all receipts unchanged")
 		})
 	}
 }
@@ -91,15 +119,15 @@ func TestRequestAcknowledgementsMerge(t *testing.T) {
 func TestRequestAcknowledgementsEmptyLeavesNilStatus(t *testing.T) {
 	t.Parallel()
 	for _, acknowledgements := range []RequestAcknowledgements{{}, {Retry: " ", Promote: "\t", Rollback: "\n"}} {
-		status := openbaov1alpha1.OpenBaoClusterStatus{}
+		live := &openbaov1alpha1.OpenBaoCluster{}
 		require.True(t, acknowledgements.IsEmpty())
-		acknowledgements.ApplyTo(&status)
-		require.Nil(t, status.UpgradeRequests)
+		require.NoError(t, acknowledgements.ApplyTo(live.DeepCopy(), live))
+		require.Nil(t, live.Status.UpgradeRequests)
 	}
 	for _, acknowledgements := range []RequestAcknowledgements{{Retry: "retry"}, {Promote: "promote"}, {Rollback: "rollback"}} {
-		status := openbaov1alpha1.OpenBaoClusterStatus{}
+		live := &openbaov1alpha1.OpenBaoCluster{}
 		require.False(t, acknowledgements.IsEmpty())
-		acknowledgements.ApplyTo(&status)
-		require.NotNil(t, status.UpgradeRequests)
+		require.NoError(t, acknowledgements.ApplyTo(live.DeepCopy(), live))
+		require.NotNil(t, live.Status.UpgradeRequests)
 	}
 }

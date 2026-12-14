@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"fmt"
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -45,16 +46,26 @@ func (a *RequestAcknowledgements) Merge(next RequestAcknowledgements) {
 	}
 }
 
-// ApplyTo records only the handled tokens on the freshly read status. It does
-// not consult spec, which may contain newer requests that remain pending.
-func (a RequestAcknowledgements) ApplyTo(status *openbaov1alpha1.OpenBaoClusterStatus) {
+// ApplyTo checks all handled requests before recording any of them. A newer
+// spec token stays pending. A newer receipt for the same action stops the write.
+func (a RequestAcknowledgements) ApplyTo(observed, live *openbaov1alpha1.OpenBaoCluster) error {
+	canRecord := func(token, before, current string) bool {
+		token = strings.TrimSpace(token)
+		return token == "" || current == before || current == token
+	}
+	if !canRecord(a.Retry, lastHandledRetry(observed), lastHandledRetry(live)) ||
+		!canRecord(a.Promote, lastHandledPromote(observed), lastHandledPromote(live)) ||
+		!canRecord(a.Rollback, lastHandledRollback(observed), lastHandledRollback(live)) {
+		return fmt.Errorf("upgrade request acknowledgement changed during reconciliation")
+	}
 	if token := strings.TrimSpace(a.Retry); token != "" {
-		MarkRetryRequestHandled(status, token)
+		MarkRetryRequestHandled(&live.Status, token)
 	}
 	if token := strings.TrimSpace(a.Promote); token != "" {
-		MarkPromoteRequestHandled(status, token)
+		MarkPromoteRequestHandled(&live.Status, token)
 	}
 	if token := strings.TrimSpace(a.Rollback); token != "" {
-		MarkRollbackRequestHandled(status, token)
+		MarkRollbackRequestHandled(&live.Status, token)
 	}
+	return nil
 }

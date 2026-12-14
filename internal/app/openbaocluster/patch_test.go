@@ -239,6 +239,34 @@ func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.
 	}
 }
 
+func TestPatchAdminOpsPreservesNewerError(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"unchanged", "clear", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			original := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "newer-error", Namespace: "default"}}
+			original.Status.AdminOps = &openbaov1alpha1.AdminOpsControllerStatus{
+				LastError: &openbaov1alpha1.ControllerErrorStatus{Reason: "Initial"},
+			}
+			desired := original.DeepCopy()
+			switch action {
+			case "clear":
+				desired.Status.AdminOps.LastError = nil
+			case "replace":
+				desired.Status.AdminOps.LastError.Reason = "EarlierPass"
+			}
+			live := original.DeepCopy()
+			live.Status.AdminOps.LastError.Reason = "LaterPass"
+			c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
+				WithStatusSubresource(live).WithObjects(live).Build()
+			ack := upgrade.RequestAcknowledgements{Promote: "handled"}
+			require.NoError(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, desired, ack, action))
+			require.Equal(t, live.Status.AdminOps, desired.Status.AdminOps)
+			require.Equal(t, "handled", desired.Status.UpgradeRequests.LastHandledPromote)
+		})
+	}
+}
+
 func TestPatchAdminOpsOwnedFields_IgnoresManagerOwnedChanges(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

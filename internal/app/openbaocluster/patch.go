@@ -213,11 +213,9 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	// Manager-owned fields do not trigger a final patch. When application fields
 	// change, the gateway still applies the full current AdminOps plane so shared
 	// SSA ownership does not clear sibling fields by omission.
-	transitionChanged := !sameStrategyAndBlueGreen(original, cluster)
-	if !transitionChanged &&
-		acknowledgements.IsEmpty() &&
-		reflect.DeepEqual(original.Status.BreakGlass, cluster.Status.BreakGlass) &&
-		reflect.DeepEqual(original.Status.AdminOps, cluster.Status.AdminOps) {
+	transitionChanged := !sameBlueGreenState(original, cluster)
+	adminOpsChanged := !reflect.DeepEqual(original.Status.AdminOps, cluster.Status.AdminOps)
+	if !transitionChanged && acknowledgements.IsEmpty() && !adminOpsChanged {
 		return nil
 	}
 
@@ -227,19 +225,21 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	}
 
 	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		// Check every fresh read, including conflict retries. A late completion
-		// must not clear a newer attempt. Preserve the live fields on other writes.
+		// Acknowledging a recovery hold can advance the rollback attempt.
+		// Check and persist both parts of the transition together on every retry.
 		if transitionChanged {
-			if !sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster) {
-				return fmt.Errorf("upgrade strategy or BlueGreen status changed during reconciliation")
+			if !sameBlueGreenState(obj, original) && !sameBlueGreenState(obj, cluster) {
+				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
 			}
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
 			obj.Status.BlueGreen = cluster.Status.BlueGreen
+			obj.Status.BreakGlass = cluster.Status.BreakGlass
 		}
-		acknowledgements.ApplyTo(&obj.Status)
-		obj.Status.BreakGlass = cluster.Status.BreakGlass
-		obj.Status.AdminOps = adminOps
-		return nil
+		// Preserve a later diagnostic without blocking an independent transition.
+		if adminOpsChanged && reflect.DeepEqual(obj.Status.AdminOps, original.Status.AdminOps) {
+			obj.Status.AdminOps = adminOps
+		}
+		return acknowledgements.ApplyTo(original, obj)
 	}, adminops.ForceOwnershipOnConflict)
 	if err != nil {
 		return fmt.Errorf("failed to patch adminops status (%s) for OpenBaoCluster %s/%s: %w", reason, cluster.Namespace, cluster.Name, err)
@@ -249,7 +249,8 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	return nil
 }
 
-func sameStrategyAndBlueGreen(a, b *openbaov1alpha1.OpenBaoCluster) bool {
+func sameBlueGreenState(a, b *openbaov1alpha1.OpenBaoCluster) bool {
 	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
-		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
+		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen) &&
+		reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
 }
