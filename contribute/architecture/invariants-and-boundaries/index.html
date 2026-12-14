@@ -35,7 +35,12 @@ If the API server rejects the timestamps because the annotations exceed the size
 again and queues any warnings still due. These warnings can repeat until the timestamps fit.</p><p>AdminOps reads the cluster before each apply attempt, including retries. It checks the UID, changes its own fields,
 and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by
 the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
-If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.</p><p>Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
+If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.</p><p>Backup initializes status only if it is still absent. Before it records a Job result or an image verification
+failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each
+retry repeats the comparison. A rejected write emits no result event. If the Job result commits and the
+next read observes newer progress, Backup emits the event and audit record for the committed result, then
+requeues before starting retention or releasing the lock. Backup preserves the current retention and
+restore-test status when it records a result.</p><p>Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
 handled. If the receipt differs from both the value observed at the start of the pass and the token being
 recorded, AdminOps stops the write unless it is recording a rollback failure as described below. A different
 request in the spec stays pending. The check cannot detect an intervening receipt if a later pass restores the
