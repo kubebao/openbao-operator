@@ -53,7 +53,7 @@ func (f *restoreHandoff) delayAcquisition(t *testing.T) func() error {
 
 func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 	installRestoreExecutionPolicy(t)
-	for _, name := range []string{"unlocked", "forced takeover", "full annotations"} {
+	for _, name := range []string{"unlocked", "forced takeover", "full annotations", "existing labels"} {
 		t.Run(name, func(t *testing.T) {
 			var f *restoreHandoff
 			if name == "forced takeover" {
@@ -70,7 +70,15 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 				f = newRestoreHandoff(t, 1)
 			}
 			original := f.target(t)
-			if name == "full annotations" {
+			switch name {
+			case "existing labels":
+				const label = "openbao.org/restore-cancellation"
+				original.Labels = map[string]string{
+					label:                              "true",
+					label + "-" + string(original.UID): "true",
+				}
+				require.NoError(t, k8sClient.Update(ctx, original))
+			case "full annotations":
 				const key = "example.org/note"
 				original.Annotations = map[string]string{
 					key: strings.Repeat("x", validation.TotalAnnotationSizeLimitB-len(key)),
@@ -117,7 +125,7 @@ func TestRestoreLockWinsDuringCancellation(t *testing.T) {
 	require.NotNil(t, lock)
 	require.Contains(t, lock.Message, string(deleting.UID))
 	f.retire(t)
-	require.NotContains(t, f.target(t).Labels, constants.LabelOpenBaoRestoreCancellation)
+	require.NotContains(t, f.target(t).Labels, constants.LabelOpenBaoRestoreCancellationPrefix+string(deleting.UID))
 	f.requireNoJob(t)
 }
 

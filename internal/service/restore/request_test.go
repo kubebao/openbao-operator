@@ -116,6 +116,7 @@ func TestRestoreCancellationRetriesInterruptedTargetWrite(t *testing.T) {
 			cluster.Status.OperationLock = nil
 			require.NoError(t, f.base.Status().Update(t.Context(), cluster))
 			request := f.restore(t)
+			key := constants.LabelOpenBaoRestoreCancellationPrefix + string(request.UID)
 			require.NoError(t, f.base.Delete(t.Context(), request))
 			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
@@ -132,16 +133,16 @@ func TestRestoreCancellationRetriesInterruptedTargetWrite(t *testing.T) {
 			err := f.step(t)
 			if lost {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.Equal(t, "true", f.cluster(t).Labels[constants.LabelOpenBaoRestoreCancellation])
+				require.Equal(t, "true", f.cluster(t).Labels[key])
 			} else {
 				require.NoError(t, err)
-				require.NotContains(t, f.cluster(t).Labels, constants.LabelOpenBaoRestoreCancellation)
+				require.NotContains(t, f.cluster(t).Labels, key)
 			}
 			require.Contains(t, f.restore(t).Finalizers, api.OpenBaoRestoreFinalizer)
 			f.client = f.base
 			require.NoError(t, f.step(t))
 			require.True(t, apierrors.IsNotFound(f.base.Get(t.Context(), f.key, &api.OpenBaoRestore{})))
-			require.NotContains(t, f.cluster(t).Labels, constants.LabelOpenBaoRestoreCancellation)
+			require.NotContains(t, f.cluster(t).Labels, key)
 			require.Nil(t, f.cluster(t).Status.OperationLock)
 			require.Zero(t, f.jobCreates)
 		})

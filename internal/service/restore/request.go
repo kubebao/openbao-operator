@@ -141,7 +141,8 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 		return nil
 	}
 
-	const key = constants.LabelOpenBaoRestoreCancellation
+	// Only clean up a label for this request, including after a lost response.
+	key := constants.LabelOpenBaoRestoreCancellationPrefix + string(request.UID)
 	_, marked := cluster.Labels[key]
 	held := cluster.Status.OperationLock
 	// Releasing our own lock changes the version. A different holder
@@ -151,8 +152,8 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 	}
 
 	// A no-op patch need not advance the resource version. Use a temporary
-	// label so cancellation also works at the annotation size limit. After
-	// an interruption, removing the label alone advances the version.
+	// label so cancellation also works at the annotation size limit.
+	// Removing a label left by this request also advances the version.
 	for range 2 {
 		if err := m.checkRequest(ctx, request); err != nil {
 			return err
