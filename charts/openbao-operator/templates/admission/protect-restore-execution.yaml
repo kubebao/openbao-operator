@@ -3,7 +3,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:32757599498b99d53ca868f87cfe2b359ee7324b148cd3906a2f90379cc3c8e7
+    openbao.org/admission-policy-fingerprint: sha256:7180e85e192c036615227d8de45e6e29cd4708730b55ddade8ca6a7d3da5063e
   name: {{ include "openbao-operator.fullname" . }}-openbao-protect-restore-execution
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
@@ -147,6 +147,9 @@ spec:
     - expression: |-
         variables.is_restore || variables.is_controller || (request.operation in ['CREATE', 'UPDATE'] && variables.new_hold == variables.old_hold) || (request.operation == 'DELETE' && variables.old_hold == '')
       message: "Only the controller can change a restore hold; acknowledge the restore before deleting its target."
+    - expression: |-
+        variables.is_restore || request.operation != 'UPDATE' || variables.old_hold == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile
+      message: "Wait until the restore hold is released before changing the target profile."
     - expression: |-
         !variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status) || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage == 'Prepared' || variables.submission_excluded || dyn(oldObject.status).phase == 'Completed' || (has(dyn(oldObject.status).target) && has(dyn(oldObject.status).target.cleanup) && dyn(oldObject.status).target.cleanup == 'Complete') || (has(dyn(oldObject.status).administratorDisposition) && dyn(oldObject.status).administratorDisposition != '') || !has(oldObject.metadata.finalizers) || !('openbao.org/openbaorestore-finalizer' in oldObject.metadata.finalizers) || (has(object.metadata.finalizers) && 'openbao.org/openbaorestore-finalizer' in object.metadata.finalizers)
       message: "A committed restore retains its finalizer until administrator acknowledgement."

@@ -138,9 +138,11 @@ func TestCreateRestoreJob_WithoutPolicyReadiness(t *testing.T) {
 	scheme := newRestoreEventScheme(t)
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	cluster := newRestoreEventCluster()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
 	cluster.Spec.ReconcilePolicies = true // Recovery must work without policy reconciliation status.
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "openbaorestore/test-restore"}
 	restore := newRestoreEventResource()
+	restore.Spec.JWTAuthRole = "restore"
 	restore.Status.Phase = openbaov1alpha1.RestorePhaseRunning
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
 	recorder := events.NewFakeRecorder(10)

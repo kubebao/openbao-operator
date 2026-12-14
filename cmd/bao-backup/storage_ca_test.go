@@ -90,7 +90,7 @@ func TestStorageCustomCA_MountedFilesToSDKRequest(t *testing.T) {
 				require.NoError(t, err)
 				restoreCfg := buildRestoreExecutorConfig(cfg, settings)
 				require.Equal(t, cfg.StorageCACert, restoreCfg.StorageCACert)
-				storageCfg, err := buildStorageConfig(&restoreCfg)
+				storageCfg, err := buildStorageConfig(&restoreCfg, existingBucket)
 				require.NoError(t, err)
 				if strings.HasPrefix(provider, "s3") {
 					require.Equal(t, "eu-central-1", storageCfg.Region)
@@ -101,7 +101,7 @@ func TestStorageCustomCA_MountedFilesToSDKRequest(t *testing.T) {
 				storageCfg.ValidateEndpointRequests = false
 				if storageCfg.S3 != nil {
 					require.False(t, storageCfg.S3.InsecureSkipVerify)
-					storageCfg.S3.EnsureExists = false
+					require.False(t, storageCfg.S3.EnsureExists)
 				} else if storageCfg.GCS != nil {
 					require.False(t, storageCfg.GCS.InsecureSkipVerify)
 				} else {
@@ -139,7 +139,7 @@ func TestStorageCustomCA_PreservesAzureWorkloadIdentitySelection(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(path, "accountKey")))
 	cfg, err := backupconfig.LoadExecutorConfig()
 	require.NoError(t, err)
-	storageCfg, err := buildStorageConfig(cfg)
+	storageCfg, err := buildStorageConfig(cfg, backupDestination)
 	require.NoError(t, err)
 	require.True(t, storageCfg.Azure.UseManagedIdentity)
 	require.Empty(t, storageCfg.Azure.AccountKey)
@@ -183,6 +183,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 		secretPath := filepath.Join(credsPath, "secretAccessKey")
 		require.NoError(t, os.WriteFile(secretPath, []byte("static-secret-key"), 0o600))
 	case "s3-ambient":
+		t.Setenv(constants.EnvRestoreS3AllowSDKCredentials, "true")
 		t.Setenv(constants.EnvBackupProvider, constants.StorageProviderS3)
 		t.Setenv("AWS_ACCESS_KEY_ID", "ambient-access-key")
 		t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret-key")

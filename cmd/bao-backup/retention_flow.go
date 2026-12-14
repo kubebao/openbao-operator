@@ -9,7 +9,7 @@ import (
 	"os"
 
 	"github.com/go-logr/logr"
-	"github.com/kubebao/openbao-operator/internal/adapter/storage"
+
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 	backupconfig "github.com/kubebao/openbao-operator/internal/service/backup"
 )
@@ -26,7 +26,7 @@ func runRetention(ctx context.Context) error {
 		report.Reason = backupconfig.RetentionReasonDeadlineExceeded
 		return writeRetentionReport(report, ctx.Err())
 	}
-	store, err := openRetentionStorageClient(ctx, cfg.Storage)
+	store, err := openStorageClient(ctx, cfg.Storage, existingBucket)
 	if err != nil {
 		report.Reason = backupconfig.RetentionReasonStorageAccessFailed
 		return writeRetentionReport(report, err)
@@ -78,26 +78,4 @@ func writeRetentionReport(report backupconfig.RetentionReport, outcomeErr error)
 		return categorizef(errStorageCategory, "retention failed: %w", outcomeErr)
 	}
 	return nil
-}
-
-func openRetentionStorageClient(ctx context.Context, cfg *backupconfig.ExecutorConfig) (blobstore.BlobStore, error) {
-	storageConfig, err := buildRetentionStorageConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := backupconfig.ValidateStorageEndpointAccess(ctx, storageConfig); err != nil {
-		return nil, err
-	}
-	return storage.OpenBlobStore(ctx, storageConfig)
-}
-
-func buildRetentionStorageConfig(cfg *backupconfig.ExecutorConfig) (storage.Config, error) {
-	storageConfig, err := buildStorageConfig(cfg)
-	if err != nil {
-		return storage.Config{}, err
-	}
-	if storageConfig.S3 != nil {
-		storageConfig.S3.EnsureExists = false
-	}
-	return storageConfig, nil
 }

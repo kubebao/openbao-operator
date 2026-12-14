@@ -251,6 +251,72 @@ func TestBuildRestoreJob_WithRoleARNAndWorkloadIdentity(t *testing.T) {
 	assert.True(t, hasTokenVolume)
 }
 
+func TestRestoreS3CredentialSelection(t *testing.T) {
+	const role = "arn:aws:iam::123456789012:role/openbao-restore"
+	for _, tc := range []struct {
+		name     string
+		profile  openbaov1alpha1.Profile
+		target   openbaov1alpha1.BackupTarget
+		allowSDK bool
+	}{
+		{"development", openbaov1alpha1.ProfileDevelopment, openbaov1alpha1.BackupTarget{}, true},
+		{"secret only", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{}, false},
+		{"empty workload identity", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{
+			WorkloadIdentity: &openbaov1alpha1.WorkloadIdentityConfig{},
+		}, false},
+		{"role", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{
+			S3: &openbaov1alpha1.S3TargetConfig{RoleARN: ptr.To(role)},
+		}, true},
+		{"legacy role", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{RoleARN: role}, true},
+		{"pod labels", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{
+			WorkloadIdentity: &openbaov1alpha1.WorkloadIdentityConfig{PodLabels: map[string]string{"identity": "restore"}},
+		}, true},
+		{"service account", openbaov1alpha1.ProfileHardened, openbaov1alpha1.BackupTarget{
+			WorkloadIdentity: &openbaov1alpha1.WorkloadIdentityConfig{ServiceAccountAnnotations: map[string]string{"identity": "restore"}},
+		}, true},
+		{"other provider", openbaov1alpha1.ProfileDevelopment, openbaov1alpha1.BackupTarget{Provider: "gcs"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Profile = tc.profile
+			restore := &openbaov1alpha1.OpenBaoRestore{}
+			// A role or workload identity can use a Secret for the CA alone.
+			tc.target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
+			restore.Spec.Source.Target = tc.target
+			var values []string
+			for _, env := range buildRestoreEnvVars(restore, cluster) {
+				if env.Name == constants.EnvRestoreS3AllowSDKCredentials {
+					values = append(values, env.Value)
+				}
+			}
+			if tc.allowSDK {
+				require.Equal(t, []string{"true"}, values)
+			} else {
+				require.Empty(t, values)
+			}
+		})
+	}
+}
+
+func TestDisposableS3RestoreUsesSelectedReader(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	request := preparedRestoreRequest()
+	request.Spec.TargetLifecycle = openbaov1alpha1.RestoreTargetLifecycleDisposable
+	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
+	request.Annotations = map[string]string{constants.AnnotationRestoreTestSource: "source-uid"}
+	for _, account := range []string{"", "reader"} {
+		request.Spec.ServiceAccountName = account
+		var allowed bool
+		for _, env := range buildRestoreEnvVars(request, cluster) {
+			if env.Name == constants.EnvRestoreS3AllowSDKCredentials {
+				allowed = env.Value == "true"
+			}
+		}
+		require.Equal(t, account != "", allowed)
+	}
+}
+
 func TestBuildRestoreEnvVars_S3(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{

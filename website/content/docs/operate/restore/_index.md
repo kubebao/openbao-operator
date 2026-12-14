@@ -10,6 +10,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/job.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/recovery_restart.go
@@ -23,6 +24,9 @@ verifiedBy:
   - internal/adapter/openbao/client_bootstrap.go
   - internal/adapter/config/selfinit_gohcl.go
   - cmd/bao-backup/restore_flow.go
+  - cmd/bao-backup/restore_staging.go
+  - cmd/bao-backup/storage_config.go
+  - internal/adapter/storage/s3.go
   - cmd/bao-backup/backup_flow.go
   - internal/service/workloadidentity/readiness.go
   - internal/service/restore/manager_test.go
@@ -72,6 +76,8 @@ a second operator before applying the request.
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
 - Wait for voter and read-replica scaling to finish. Keep the requested counts unchanged through recovery.
+- Select the target profile before starting the restore. While the restore hold is active, the
+  `openbao-protect-restore-execution` admission policy prevents changes to `spec.profile`.
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
 - For GCS OAuth or Azure token credentials, check that the source and its redirects use the same
@@ -98,6 +104,21 @@ create a new request.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.
+
+If a Secret is the only S3 identity for a Hardened or disposable restore, it must contain both `accessKeyId`
+and `secretAccessKey`. The operator checks both fields before creating the Job. The executor checks the mounted
+files again. With a role or workload identity, the Secret can contain only the CA certificate.
+When the executor needs the AWS SDK credential chain, use a matching controller and executor. A Job from an
+older controller lacks the setting that permits the new executor to use that chain.
+
+For S3, grant the restore identity read access to the snapshot and its metadata. The executor reads the object
+directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
+fails before the executor submits the snapshot to OpenBao.
+
+An older `openbao-backup` image can still try to create the source bucket after a controller upgrade. For S3,
+the restore Job uses `OpenBaoRestore.spec.image` if set. Otherwise, it inherits the target cluster's
+`spec.backup.image` or falls back to the operator's default backup image. Update any override that selects an
+older executor before submitting the request.
 
 | Requirement | Value |
 | --- | --- |

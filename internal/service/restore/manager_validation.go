@@ -164,6 +164,17 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 	}
 
+	// A failed check ends the request. The profile can change and then
+	// change back while we read a Secret. Retry if the target spec changed.
+	if readiness.Status != metav1.ConditionTrue {
+		live, err := m.readLockedTarget(ctx, restore, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if live.Generation != cluster.Generation {
+			return nil, fmt.Errorf("restore target generation changed during readiness checks")
+		}
+	}
 	if err := m.patchRestoreConfigurationCondition(ctx, restore, readiness.Status, readiness.Reason, readiness.Message); err != nil {
 		return nil, err
 	}
@@ -180,9 +191,8 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*ctrl.Result, error) {
-	// The effective JWT role can change after preparation. Check the Secret against
-	// the same cluster configuration that selected this Job's token mount.
-	if restoreUsesStaticTokenAuth(restore, cluster) {
+	// Check the Secrets required by the rendered Job again before commitment.
+	if restoreUsesStaticTokenAuth(restore, cluster) || workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
 		result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
 		if result != nil || err != nil {
 			return result, err
