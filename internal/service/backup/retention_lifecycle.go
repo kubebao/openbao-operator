@@ -108,51 +108,59 @@ func (m *Manager) reconcileRetention(ctx context.Context, logger logr.Logger, cl
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
-func (m *Manager) submitRetention(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, run *api.BackupRetentionRun, now time.Time) (recon.Result, error) {
-	if cluster.DeletionTimestamp != nil || cluster.Generation != run.Generation || !now.Before(run.DeadlineAt.Time) ||
-		!backupOperationLock.IsHeldBy(cluster.Status.OperationLock) {
-		err := m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "SubmissionCanceled",
-			"Retention was not submitted because its source configuration, deadline, or operation authority changed", nil, now)
-		return retentionPollResult(), err
+func retentionSubmissionCurrent(cluster *api.OpenBaoCluster, run *api.BackupRetentionRun, now time.Time) bool {
+	return cluster.DeletionTimestamp == nil && cluster.Generation == run.Generation && now.Before(run.DeadlineAt.Time) &&
+		cluster.Status.Backup.LastBackupName == run.Key && holdsRetentionLock(cluster.Status.OperationLock, run)
+}
+
+func (m *Manager) planRetentionSubmission(ctx context.Context, cluster *api.OpenBaoCluster,
+	run *api.BackupRetentionRun, now time.Time) (retentionSubmission, error) {
+	if !retentionSubmissionCurrent(cluster, run, now) {
+		return retentionSubmission{reason: "SubmissionCanceled",
+			message: "Retention was not submitted because its source configuration, deadline, or operation authority changed"}, nil
 	}
 	source := &batchv1.Job{}
 	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: run.SourceJobName}, source); err != nil {
 		if apierrors.IsNotFound(err) {
-			return retentionPollResult(), m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "SourceJobMissing",
-				"Retention was not submitted because its successful source Job is absent", nil, now)
+			return retentionSubmission{reason: "SourceJobMissing",
+				message: "Retention was not submitted because its successful source Job is absent"}, nil
 		}
-		return retentionPollResult(), err
+		return retentionSubmission{}, err
 	}
 	if source.UID != run.SourceJobUID {
-		return retentionPollResult(), m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "SourceJobChanged",
-			"Retention was not submitted because the successful source Job changed", nil, now)
+		return retentionSubmission{reason: "SourceJobChanged",
+			message: "Retention was not submitted because the successful source Job changed"}, nil
 	}
 	if err := opslifecycle.RequireManagedJobOwner("build retention from", source, cluster,
 		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return retentionSubmission{}, err
+	}
+	return m.retentionJobForSource(ctx, cluster.Spec.Profile, source, run)
+}
+
+func (m *Manager) submitRetention(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
+	run *api.BackupRetentionRun, now time.Time) (recon.Result, error) {
+	submission, err := m.planRetentionSubmission(ctx, cluster, run, now)
+	if err != nil {
 		return retentionPollResult(), err
 	}
-	job, err := buildRetentionJob(source, run)
-	if err != nil {
-		return retentionPollResult(), m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "UnsupportedExecutor",
-			"Retention needs a supported backup executor template; update the backup executor before the next backup", nil, now)
-	}
-	if retentionMissingAzureHTTPS(cluster.Spec.Profile, job.Spec.Template.Spec.Containers[0].Env) {
-		if err := m.finishRetention(ctx, cluster, api.BackupRetentionSkipped, "SourceAzureHTTPSRequired",
-			"Retention skipped because the source backup Job does not enforce HTTPS for Azure Blob Storage. The next compliant backup can run retention.", nil, now); err != nil {
+	if submission.job == nil {
+		if err := m.finishRetention(ctx, cluster, api.BackupRetentionSkipped,
+			submission.reason, submission.message, nil, now); err != nil {
 			return retentionPollResult(), err
 		}
 		return retentionPollResult(), m.releaseRetentionLock(ctx, cluster, run.SourceJobName)
 	}
+	job := submission.job
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
 		return retentionPollResult(), err
 	}
 	expected := cluster.Status.Backup.Retention.DeepCopy()
 	if err := m.mutateRetention(ctx, cluster, expected, func(current *api.OpenBaoCluster, status *api.BackupRetentionStatus) error {
-		if current.Generation != run.Generation || current.DeletionTimestamp != nil ||
-			!backupOperationLock.IsHeldBy(current.Status.OperationLock) || current.Status.Backup.LastBackupName != run.Key {
+		stamp := metav1.Now()
+		if !retentionSubmissionCurrent(current, run, stamp.Time) {
 			return fmt.Errorf("retention submission authority changed; reconcile again")
 		}
-		stamp := metav1.NewTime(now)
 		status.Active.SubmittedAt = &stamp
 		retentionCondition(status, run.Generation, metav1.ConditionUnknown, "Submitted", "Retention has one submitted workload attempt")
 		return nil
@@ -189,7 +197,7 @@ func (m *Manager) cancelRetentionJob(ctx context.Context, job *batchv1.Job) erro
 
 func (m *Manager) releaseRetentionLock(ctx context.Context, cluster *api.OpenBaoCluster, sourceJobName string) error {
 	err := opslifecycle.ReleaseWithReader(ctx, retentionGuardReader{Reader: m.reader, uid: cluster.UID,
-		lockMessage: fmt.Sprintf("backup job %s", sourceJobName)}, m.client, cluster, backupOperationLock)
+		lockMessage: backupJobLockMessage(sourceJobName)}, m.client, cluster, backupOperationLock)
 	if errors.Is(err, errBackupOperationChanged) || opslifecycle.IsLockHeld(err) {
 		// The stopped retention run cannot release another operation's lock.
 		return nil

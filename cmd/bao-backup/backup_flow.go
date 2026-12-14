@@ -12,6 +12,7 @@ import (
 	"time"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	backupconfig "github.com/kubebao/openbao-operator/internal/service/backup"
@@ -71,9 +72,12 @@ func run(ctx context.Context) error {
 	if err != nil || before.ClusterID == "" || before.ClusterID != after.ClusterID || before.Version != after.Version {
 		return categorizef(errSnapshotCategory, "source identity or version was not stable across snapshot streaming")
 	}
-	report, err := json.Marshal(api.BackupSnapshotSummary{
-		ClusterID: after.ClusterID, Version: after.Version,
-		Size: objInfo.Size, Digest: fmt.Sprintf("sha256:%x", digest.Sum(nil)),
+	report, err := json.Marshal(backupconfig.SnapshotReport{
+		BackupSnapshotSummary: api.BackupSnapshotSummary{
+			ClusterID: after.ClusterID, Version: after.Version,
+			Size: objInfo.Size, Digest: fmt.Sprintf("sha256:%x", digest.Sum(nil)),
+		},
+		RetentionMode: constants.ExecutorModeRetentionGuarded,
 	})
 	if err != nil {
 		return err
