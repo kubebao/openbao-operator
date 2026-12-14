@@ -9,9 +9,13 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/acknowledgement.go
+  - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/manager_status.go
   - test/integration/restore_authority_test.go
+  - test/integration/scale_down_restore_test.go
   - internal/adapter/openbao/client_bootstrap.go
   - internal/adapter/config/selfinit_gohcl.go
   - cmd/bao-backup/restore_flow.go
@@ -63,6 +67,7 @@ a second operator before applying the request.
 
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
+- Wait for voter and read-replica scaling to finish. Keep the requested counts unchanged through recovery.
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
 - For GCS OAuth or Azure token credentials, check that the source and its redirects use the same
@@ -79,6 +84,13 @@ a second operator before applying the request.
 
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.
+
+Before placing the hold on an existing target, the operator checks the StatefulSet replica counts that
+managed `Resume` requires. This check also applies to `force: true`. Disabled readers must drain to zero.
+If a required pool is missing or its count differs, the request fails before Job creation. The operator
+tries to release the operation lock. If that fails, cleanup retries the release on a later reconciliation.
+Wait for the lock to clear and [scaling to finish](../maintenance/#scale-with-the-parent-resource), then
+create a new request.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.

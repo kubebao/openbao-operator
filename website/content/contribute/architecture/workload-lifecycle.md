@@ -7,7 +7,12 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/adapter/raft/autopilot.go
+  - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_read_replica_cleanup.go
+  - internal/app/openbaocluster/infra_scale_down_decision.go
+  - internal/app/openbaocluster/infra_scale_down_resume_decision_test.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
   - internal/app/openbaocluster/infra_restart_ordering.go
@@ -17,6 +22,10 @@ verifiedBy:
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
   - internal/service/bootstrap/manager.go
+  - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_status.go
+  - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
   - internal/service/workload/voter_config.go
   - cmd/bao-config-init/render.go
@@ -29,7 +38,10 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
+  - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/finalization_provenance.go
+  - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
   - test/integration/voter_scale_down_during_rollout_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
@@ -172,8 +184,8 @@ replacement, a full partition and the `openbao.org/voter-template-version` annot
 a same-version image change from a frozen upgrade. This works with digest references and custom tags. Without a
 recorded version, an unreleased image change waits. After the first release, updated voters must use the published
 image. If the previous image differs, a ready voter on the update revision must report the current OpenBao version
-through service registration. While scale-down waits, the controller keeps maintenance annotations on owned
-StatefulSets and Pods in sync with `spec.maintenance.enabled`.
+through service registration. While scale-down waits for the rollout, the controller keeps maintenance
+annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
 During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
 published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
@@ -196,6 +208,38 @@ counts selected for this reconciliation.
   can finish an interrupted read-replica decrement, but it defers new read peer removals.
 - **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
   the scale-down checks pass. It applies the voter workload before the read workload.
+
+Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
+The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
+or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. Draining disabled
+readers and deferring a voter configuration change use the same replica-only patch. Each retry checks the
+cluster, StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource
+version and preserves unrelated annotations. A conflict retries the checks and the patch without repeating
+the Raft action.
+
+New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
+operation identity.
+A restore lock blocks new Raft actions and interrupted recovery before the restore hold appears.
+These reads and the subsequent writes are separate requests. A check cannot cancel an action that Raft
+has already accepted.
+
+Before reducing two voters to one, the operator records a missing owner UID on a legacy StatefulSet with
+the exact controller reference and matching management labels. This check ends the pass without enabling
+maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.
+
+Only the pass that receives confirmation of the second voter's removal can finish the replica-only patch
+across a lock change. In that pass, transient errors reading the StatefulSet or cluster use the same
+retry limit as patch conflicts. If the lock was free or a backup held it, the patch can proceed when the lock is
+free, a backup holds it, or a restore has reserved it. The two observations can refer to different backups.
+An upgrade lock must keep the same holder and acquisition time. A pause or restore hold blocks the patch.
+
+An unrelated edit can advance the cluster generation. The same cluster must still request the same
+reduction on the same workload. Observing an absent peer does not confirm removal. After a restart,
+one retained voter cannot establish a majority of the original two.
+
+Before holding an existing cluster, Restore checks its StatefulSets against the pool names and counts used
+by managed `Resume`. A count mismatch fails the prepared request. Restore retries lock release during
+terminal cleanup if necessary. The workload controller can resume scaling after the lock clears.
 
 The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
 upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.

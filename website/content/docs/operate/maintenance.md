@@ -11,11 +11,20 @@ verifiedBy:
   - internal/controller/openbaocluster/status_pause_profile.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
+  - internal/adapter/raft/autopilot.go
+  - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_status.go
+  - internal/service/restore/manager_effects.go
   - internal/service/upgrade/rolling_publication.go
   - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - test/integration/scale_down_restore_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -59,6 +68,17 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. When
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
+
+A restore blocks new peer removals as soon as it acquires the operation lock. If the StatefulSet still
+specifies the old count when the operator checks the [restore target](../restore/#before-you-begin), the
+request fails before Job creation. Scaling can resume once the operator releases the lock. If the first
+release fails, restore cleanup retries it.
+
+When scaling from two voters to one, the controller can finish writing the new count after Raft confirms
+peer removal. If the lock was free or a backup held it, the write can finish even if another backup
+starts or a restore reserves the cluster. The cluster must still request the same reduction, even if an
+unrelated setting changes. A pause or restore hold blocks the write. A later reconciliation cannot use
+the same confirmation.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.

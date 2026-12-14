@@ -2,10 +2,12 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,25 +36,6 @@ func TestDeleteStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
 	}
 }
 
-func TestScaleStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	err := mgr.ScaleStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}, 0)
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("ScaleStatefulSetIfExists() error = %v, want owner proof error", err)
-	}
-
-	stored := &appsv1.StatefulSet{}
-	if getErr := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); getErr != nil {
-		t.Fatalf("expected unowned StatefulSet to remain: %v", getErr)
-	}
-	if stored.Spec.Replicas == nil || *stored.Spec.Replicas != 3 {
-		t.Fatalf("stored StatefulSet replicas = %v, want 3", stored.Spec.Replicas)
-	}
-}
-
 func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
 	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
@@ -78,21 +61,10 @@ func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	}
 }
 
-func TestStatefulSetMutationAllowsOwnedStatefulSet(t *testing.T) {
+func TestDeleteStatefulSetIfExistsAllowsOwnedStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
+	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 0)
 	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	if err := mgr.ScaleStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}, 0); err != nil {
-		t.Fatalf("ScaleStatefulSetIfExists() error = %v", err)
-	}
-	stored := &appsv1.StatefulSet{}
-	if err := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); err != nil {
-		t.Fatalf("get scaled StatefulSet: %v", err)
-	}
-	if stored.Spec.Replicas == nil || *stored.Spec.Replicas != 0 {
-		t.Fatalf("stored StatefulSet replicas = %v, want 0", stored.Spec.Replicas)
-	}
 
 	if err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}); err != nil {
 		t.Fatalf("DeleteStatefulSetIfExists() error = %v", err)
@@ -141,5 +113,28 @@ func workloadOwnershipRef(cluster *openbaov1alpha1.OpenBaoCluster) *metav1.Owner
 		Name:       cluster.Name,
 		UID:        cluster.UID,
 		Controller: &controller,
+	}
+}
+
+func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
+	changed := errors.New("restore started")
+	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{
+		openbaov1alpha1.UpdateStrategyBlueGreen, openbaov1alpha1.UpdateStrategyRollingUpdate,
+	} {
+		t.Run(string(strategy), func(t *testing.T) {
+			cluster := workloadOwnershipCluster()
+			cluster.Status.AcceptedUpgradeStrategy = strategy
+			live := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
+			mgr := workloadOwnershipManager(cluster, live).WithScaleDownCheck(func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
+				return changed
+			})
+			desired := live.DeepCopy()
+			desired.Spec.Replicas = int32Ptr(2)
+			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
+			stored := &appsv1.StatefulSet{}
+			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
+			require.EqualValues(t, 3, *stored.Spec.Replicas)
+			require.False(t, mgr.needsScaleDownCheck(live, 4))
+		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
@@ -72,7 +73,7 @@ func (m *Manager) ensurePodDisruptionBudget(ctx context.Context, logger logr.Log
 		},
 	}
 
-	if err := m.applyResource(ctx, pdb, cluster); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, pdb); err != nil {
 		return fmt.Errorf("failed to apply PodDisruptionBudget %s/%s: %w", cluster.Namespace, pdbName, err)
 	}
 

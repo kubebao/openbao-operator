@@ -22,18 +22,19 @@ import (
 )
 
 type voterScaleDownRecorder struct {
-	steps        [][2]int32
-	afterRemoval func()
+	steps         [][2]int32
+	afterPrepare  func()
+	alreadyAbsent bool
 }
 
 func (r *voterScaleDownRecorder) PrepareScaleDown(
-	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32,
-) error {
+	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32, _ func(context.Context) error,
+) (bool, error) {
 	r.steps = append(r.steps, [2]int32{from, to})
-	if r.afterRemoval != nil {
-		r.afterRemoval()
+	if r.afterPrepare != nil {
+		r.afterPrepare()
 	}
-	return nil
+	return !r.alreadyAbsent, nil
 }
 
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {

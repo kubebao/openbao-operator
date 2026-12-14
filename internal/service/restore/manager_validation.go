@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -193,10 +194,44 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 			return result, err
 		}
 	}
+	if restore.Spec.ClusterTemplate == nil {
+		pool, err := m.mismatchedRestorePool(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if pool != nil {
+			result, err := m.failRestore(ctx, logger, restore, fmt.Sprintf(
+				"Target pool %s is not ready for restore. Check StatefulSet ownership and the requested count "+
+					"(%d replicas), then create a new OpenBaoRestore.",
+				pool.name, pool.replicas))
+			return &result, err
+		}
+	}
 	// Image verification and readiness checks can consume the remaining preparation time.
 	if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
 		result, err := m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
 		return &result, err
+	}
+	return nil, nil
+}
+
+// The hold stops the workload controller. Reject a pending replica change
+// before commitment so the controller can finish it and Resume can use the
+// requested topology. A failed read leaves the prepared request retryable.
+func (m *Manager) mismatchedRestorePool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*restorePool, error) {
+	for _, pool := range restorePools(cluster) {
+		sts := &appsv1.StatefulSet{}
+		err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: pool.name}, sts)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("read restore target pool %s: %w", pool.name, err)
+		}
+		// Disabled readers can still have an owned StatefulSet while they drain.
+		if pool.replicas == 0 && (apierrors.IsNotFound(err) || !metav1.IsControlledBy(sts, cluster)) {
+			continue
+		}
+		if err != nil || !pool.matches(cluster, sts) {
+			return &pool, nil
+		}
 	}
 	return nil, nil
 }

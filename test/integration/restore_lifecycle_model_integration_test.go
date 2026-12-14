@@ -425,6 +425,18 @@ func newRestoreModelNamespace(t *rapid.T) string {
 	return name
 }
 
+func createRestoreVoterPool(t rapid.TB, cluster *openbaov1alpha1.OpenBaoCluster) {
+	t.Helper()
+	sts := newScaleAdmissionStatefulSet(cluster.Namespace, cluster.Name, map[string]string{"app": cluster.Name})
+	sts.Spec.Replicas = &cluster.Spec.Replicas
+	sts.OwnerReferences = []metav1.OwnerReference{
+		*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+	}
+	if err := newRestoreModelControllerClient(t).Create(ctx, sts); err != nil {
+		t.Fatalf("create restore voter pool: %v", err)
+	}
+}
+
 func createRestoreModelCluster(t rapid.TB, namespace string) *openbaov1alpha1.OpenBaoCluster {
 	t.Helper()
 
@@ -437,6 +449,7 @@ func createRestoreModelCluster(t rapid.TB, namespace string) *openbaov1alpha1.Op
 	updateRestoreModelClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 	return getRestoreModelCluster(t, namespace, cluster.Name)
 }
 

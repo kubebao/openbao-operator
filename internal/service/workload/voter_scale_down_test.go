@@ -18,6 +18,12 @@ import (
 const previousVoterVersion = "2.4.3"
 
 func TestPlanVoterScaleDown(t *testing.T) {
+	legacyVoters := func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+		delete(s.Annotations, constants.AnnotationOpenBaoOwnerUID)
+		*s.Spec.Replicas = 2
+		s.Status.Replicas, s.Status.CurrentReplicas, s.Status.ReadyReplicas = 2, 2, 2
+		s.Status.CurrentRevision = s.Status.UpdateRevision
+	}
 	for _, tt := range []struct {
 		name   string
 		mutate func(*api.OpenBaoCluster, *appsv1.StatefulSet)
@@ -26,6 +32,15 @@ func TestPlanVoterScaleDown(t *testing.T) {
 		{name: "published ordinary rollout", want: continueVoterRollout},
 		{name: "settled rollout", want: checkScaleDownSafety, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Status.CurrentRevision = s.Status.UpdateRevision
+		}},
+		{name: "legacy two-to-one", want: backfillVoterOwnerUID, mutate: legacyVoters},
+		{name: "conflicting owner UID", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			legacyVoters(c, s)
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "different"
+		}},
+		{name: "legacy voter unavailable", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			legacyVoters(c, s)
+			s.Status.ReadyReplicas--
 		}},
 		{name: "frozen version", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.CurrentVersion = previousVoterVersion

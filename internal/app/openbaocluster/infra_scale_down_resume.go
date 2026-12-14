@@ -50,15 +50,9 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	if r.deps.ScaleDown.Membership == nil {
 		return false, fmt.Errorf("authenticated membership observation is required to resume scale down")
 	}
-	reader := r.deps.Kubernetes.APIReader
-	if reader == nil {
-		reader = r.deps.Kubernetes.Client
-	}
-	currentCluster := &openbaov1alpha1.OpenBaoCluster{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), currentCluster); err != nil {
-		return false, fmt.Errorf("read current cluster before scale-down resume: %w", err)
-	}
-	if err := r.validateScaleDownResumeCluster(cluster, currentCluster, observed.Name, desired, readReplica); err != nil {
+	reader := r.infraReader()
+	currentCluster, err := r.scaleDownResumeCluster(ctx, cluster, observed.Name, desired, readReplica)
+	if err != nil {
 		return false, err
 	}
 	cluster = currentCluster
@@ -88,11 +82,8 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	if err := r.confirmScaleDownResumeMembership(ctx, logger, cluster, victim, retained.roles); err != nil {
 		return false, err
 	}
-	confirmedCluster := &openbaov1alpha1.OpenBaoCluster{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), confirmedCluster); err != nil {
-		return false, fmt.Errorf("confirm cluster identity before scale-down resume: %w", err)
-	}
-	if err := r.validateScaleDownResumeCluster(cluster, confirmedCluster, sts.Name, desired, readReplica); err != nil {
+	confirmedCluster, err := r.scaleDownResumeCluster(ctx, cluster, sts.Name, desired, readReplica)
+	if err != nil {
 		return false, err
 	}
 	if retained.frozen != nil {
@@ -120,6 +111,26 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	}
 	logger.Info("Finished interrupted scale-down decrement", "statefulset", sts.Name, "victim", victim, "replicas", next)
 	return true, nil
+}
+
+func (r *infraReconciler) scaleDownResumeCluster(
+	ctx context.Context, observed *openbaov1alpha1.OpenBaoCluster, workloadName string, desired int32, readReplica bool,
+) (*openbaov1alpha1.OpenBaoCluster, error) {
+	current, err := r.currentScaleDownCluster(ctx, observed, requireSameOperation)
+	if err != nil {
+		return nil, err
+	}
+	decision := r.scaleDownDecision(current)
+	pool := decision.voter
+	if readReplica {
+		pool = decision.reader
+	} else if pool.skip {
+		return nil, fmt.Errorf("current voter workload reconciliation is suspended")
+	}
+	if pool.name != workloadName || pool.replicas != desired {
+		return nil, fmt.Errorf("workload no longer matches the current scale-down decision")
+	}
+	return current, nil
 }
 
 type scaleDownResumeTopology struct {

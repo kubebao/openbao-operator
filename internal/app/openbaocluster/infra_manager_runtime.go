@@ -3,6 +3,8 @@ package openbaocluster
 import (
 	"errors"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -37,12 +39,19 @@ func (r *infraReconciler) newBootstrapManager(effectiveOIDC *OIDCConfig) *bootst
 	)
 }
 
+func (r *infraReconciler) infraReader() client.Reader {
+	if reader := r.deps.Kubernetes.APIReader; reader != nil {
+		return reader
+	}
+	return r.deps.Kubernetes.Client
+}
+
 func (r *infraReconciler) newWorkloadManager() *workloadsvc.Manager {
 	return workloadsvc.NewManager(
 		r.deps.Kubernetes.Client,
 		r.deps.Kubernetes.Scheme,
 		r.deps.Kubernetes.Platform,
-	).WithReader(r.deps.Kubernetes.APIReader)
+	).WithReader(r.infraReader()).WithScaleDownCheck(r.checkScaleDown)
 }
 
 func (r *infraReconciler) newNetworkingManager() *networkingmanager.Manager {

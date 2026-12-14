@@ -411,6 +411,46 @@ func TestPrepareVoterStepDown(t *testing.T) {
 	require.Equal(t, []string{"read", "read", "prepare-local", "step-down"}, c.calls)
 }
 
+func allowScaleDown(context.Context) error { return nil }
+
+func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
+	changed := errors.New("restore acquired the operation lock")
+	for _, tc := range []struct {
+		name           string
+		reader, leader bool
+		stopAfter      string
+		want           []string
+	}{
+		{"Autopilot", false, false, "read-autopilot", []string{"read-autopilot"}},
+		{"step down", false, true, "read", []string{"read-autopilot", "configure", "read"}},
+		{"remove voter", false, false, "read", []string{"read-autopilot", "configure", "read"}},
+		{"remove reader", true, false, "read", []string{"read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
+				Servers: []portopenbao.RaftServer{{NodeID: "cluster-2", Voter: !tc.reader, Leader: tc.leader}},
+			}}}
+			mgr, cluster := newMaintenanceTestManager(c)
+			check := func(context.Context) error {
+				if len(c.calls) > 0 && c.calls[len(c.calls)-1] == tc.stopAfter {
+					return changed
+				}
+				return nil
+			}
+			var err error
+			if tc.reader {
+				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+			} else {
+				var removed bool
+				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+				require.False(t, removed)
+			}
+			require.ErrorIs(t, err, changed)
+			require.Equal(t, tc.want, c.calls)
+		})
+	}
+}
+
 func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	t.Parallel()
 
@@ -450,7 +490,8 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, provider, nil)
-	err := mgr.PrepareScaleDown(context.Background(), logr.Discard(), cluster, "cluster", 3, 2)
+	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.True(t, removed)
 	if err != nil {
 		t.Fatalf("PrepareScaleDown() error = %v", err)
 	}
@@ -523,7 +564,8 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	err := mgr.PrepareScaleDown(context.Background(), logr.Discard(), cluster, "cluster", 3, 2)
+	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.False(t, removed)
 	if err == nil || !strings.Contains(err.Error(), "waiting for leader step-down on cluster-2 to complete") {
 		t.Fatalf("expected step-down wait error, got %v", err)
 	}
@@ -577,7 +619,7 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1)
+	err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1, allowScaleDown)
 	if err != nil {
 		t.Fatalf("PrepareReadReplicaScaleDown() error = %v", err)
 	}
@@ -669,11 +711,14 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mgr, cluster := newMaintenanceTestManager(tt.client)
 			before := cluster.DeepCopy()
-			prepare := mgr.PrepareScaleDown
+			var err error
 			if tt.readReplica {
-				prepare = mgr.PrepareReadReplicaScaleDown
+				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+			} else {
+				var removed bool
+				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				require.False(t, removed)
 			}
-			err := prepare(context.Background(), logr.Discard(), cluster, "cluster", 3, 2)
 			if tt.wantError == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -709,10 +754,12 @@ func TestPrepareScaleDown_NoDownscaleSkipsValidation(t *testing.T) {
 
 	mgr := &Manager{}
 	for _, replicas := range []int32{2, 3} {
-		if err := mgr.PrepareScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas); err != nil {
+		removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), nil, "", 2, replicas, allowScaleDown)
+		require.False(t, removed)
+		if err != nil {
 			t.Errorf("PrepareScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
-		if err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas); err != nil {
+		if err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas, allowScaleDown); err != nil {
 			t.Errorf("PrepareReadReplicaScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
 	}
@@ -859,7 +906,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			}
 			var err error
 			if tt.scaleDown {
-				err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2)
+				_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
 				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
 			}
@@ -885,7 +932,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			if !tt.readFailure {
 				c.calls = nil
 				if tt.scaleDown {
-					err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2)
+					_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 				} else {
 					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
 				}

@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -140,6 +142,10 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 
 	result, err := r.reconcile(ctx, logger, cluster)
+	if errors.Is(err, errScaleDownChanged) {
+		logger.Info("Waiting for a fresh scale-down decision")
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	}
 	if maintenanceEnabled && (errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
 		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate)) {
 		// Allow maintenance on existing workloads without applying the rejected template.
@@ -183,31 +189,32 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	decrement, err := r.planReplicaOnlyDecrement(cluster, &voters, &reads, readAction)
+	step, err := r.planScaleDown(ctx, cluster, &voters, &reads, readAction)
 	if err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-
-	stagedScaleDown := false
-	if voters.sts != nil {
-		applied, err := r.handleScaleDownSafety(ctx, cluster, voters.spec.Replicas, voters.sts)
-		if err != nil {
-			return scaleDownWaitResult(logger, err, false), nil
+	if target := step.target; target != nil {
+		var voterRemoved bool
+		if target == &reads {
+			target.spec.Replicas, err = r.handleReadReplicaScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
+		} else {
+			target.spec.Replicas, voterRemoved, err = r.handleScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
 		}
-		voters.spec.Replicas = applied
-		stagedScaleDown = cluster.Status.Initialized && applied > cluster.Spec.Replicas
-	}
-	stagedReadReplicaScaleDown := false
-	if readAction == reconcileReads && reads.sts != nil {
-		applied, err := r.handleReadReplicaScaleDownSafety(ctx, cluster, reads.spec.Replicas, reads.sts)
 		if err != nil {
-			return scaleDownWaitResult(logger, err, true), nil
+			return scaleDownWaitResult(logger, err, target == &reads), nil
 		}
-		stagedReadReplicaScaleDown = cluster.Status.Initialized && applied > reads.spec.Replicas
-		reads.spec.Replicas = applied
-	}
-	if decrement != nil {
-		return r.applyReplicaOnlyDecrement(ctx, cluster, *decrement)
+		if step.replicaOnly {
+			action := requireSameOperation
+			if voterRemoved && target.spec.Replicas == 1 {
+				action = finishTwoToOne
+			}
+			return r.applyReplicaOnlyDecrement(ctx, cluster, *target, action)
+		}
+		// Stop before reconciling other resources if a restore started
+		// during peer removal. The writer also checks at the decrement.
+		if err := r.checkScaleDown(ctx, cluster); err != nil {
+			return recon.Result{}, err
+		}
 	}
 
 	stagedRestartOrdering := applyReadFirstRestartOrdering(cluster, &voters, &reads)
@@ -245,7 +252,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	if stagedScaleDown {
+	if voters.staged(cluster, cluster.Spec.Replicas) {
 		logger.Info(
 			"Staged scale down step applied; requeueing to continue safe replica reduction",
 			"appliedStatefulSetReplicas", voters.spec.Replicas,
@@ -253,7 +260,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		)
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	if stagedReadReplicaScaleDown {
+	if reads.staged(cluster, readSpec.Replicas) {
 		logger.Info(
 			"Staged read-replica scale down step applied; requeueing to continue safe replica reduction",
 			"appliedStatefulSetReplicas", reads.spec.Replicas,
@@ -291,20 +298,39 @@ func (r *infraReconciler) reconcileReadPool(
 }
 
 func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace string, spec workloadsvc.StatefulSetSpec) (guardedStatefulSet, error) {
-	reader := r.deps.Kubernetes.APIReader
-	if reader == nil {
-		reader = r.deps.Kubernetes.Client
-	}
 	sts := &appsv1.StatefulSet{}
-	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: spec.Name}, sts)
+	err := r.infraReader().Get(ctx, client.ObjectKey{Namespace: namespace, Name: spec.Name}, sts)
 	switch {
 	case err == nil:
 		return guardedStatefulSet{sts: sts, spec: spec}, nil
 	case apierrors.IsNotFound(err):
 		return guardedStatefulSet{spec: spec}, nil
 	default:
-		return guardedStatefulSet{}, operatorerrors.WrapTransientKubernetesAPI(err)
+		return guardedStatefulSet{}, infraReadError(err)
 	}
+}
+
+var errTransientInfraRead = errors.New("temporary Kubernetes read failure")
+
+func infraReadError(err error) error {
+	// Classify the read before wrapping all failures for reconciliation.
+	if operatorerrors.IsTransientKubernetesAPI(err) || interruptedInfraRead(err) {
+		err = fmt.Errorf("%w: %w", errTransientInfraRead, err)
+	}
+	return operatorerrors.WrapTransientKubernetesAPI(err)
+}
+
+func interruptedInfraRead(err error) bool {
+	// An API status can quote a connection failure in its message.
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return false
+	}
+	// Once the headers arrive, client-go can return a wrapped stream
+	// reset or a closed connection while reading the response body.
+	var streamErr http2.StreamError
+	return operatorerrors.IsTransientConnection(err) || errors.As(err, &streamErr) ||
+		utilnet.IsProbableEOF(err) || utilnet.IsHTTP2ConnectionLost(err)
 }
 
 // guardedStatefulSet pairs the live StatefulSet, if present, with the spec

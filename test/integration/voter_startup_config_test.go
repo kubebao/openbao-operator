@@ -153,7 +153,7 @@ func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	// The StatefulSet controller can report the departing voter unready
 	// between Raft removal and the replica write.
-	f.raft.afterRemoval = func() {
+	f.raft.afterPrepare = func() {
 		live := f.original.DeepCopy()
 		live.Status.ReadyReplicas = 1
 		require.NoError(t, k8sClient.Status().Update(ctx, live))

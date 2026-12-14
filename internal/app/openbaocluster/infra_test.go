@@ -40,14 +40,21 @@ type scaleDownRuntimeStub struct {
 	readPrepareFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
 }
 
-func (s scaleDownRuntimeStub) PrepareScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) (bool, error) {
 	if s.prepareFunc != nil {
-		return s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		err := s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		return err == nil, err
 	}
-	return nil
+	return false, nil
 }
 
-func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) error {
 	if s.readPrepareFunc != nil {
 		return s.readPrepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
@@ -199,7 +206,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -444,6 +451,7 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 			Namespace: "default",
 			UID:       types.UID("test-cluster-uid"),
 		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.7.3"},
 	}
 	currentReplicas := int32(1)
 	readSTS := &appsv1.StatefulSet{
@@ -491,6 +499,11 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	}
 
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
+	unowned := reads.sts.DeepCopy()
+	unowned.OwnerReferences = nil
+	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
+	assert.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
+
 	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)

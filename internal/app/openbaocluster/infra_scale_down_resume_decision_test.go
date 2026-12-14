@@ -1,18 +1,27 @@
 package openbaocluster
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -91,6 +100,10 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 			c.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "restore"}
 		}},
 		{name: "spec retarget", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Replicas++; c.Generation++ }},
+		{name: "maintenance edit", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			c.Generation++
+		}},
 		{name: "pause", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true; c.Generation++ }},
 		{name: "downgrade", mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.CurrentVersion = "2.7.0" }},
 	}
@@ -158,5 +171,209 @@ func TestScaleDownResumeClusterDecision(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestScaleDownRequiresCurrentCluster(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	cached := f.client(t, interceptor.Funcs{})
+	observed := f.cluster.DeepCopy()
+	// A lock renewal does not invalidate a decision, but an unchanged
+	// restore lock still blocks the first decrement.
+	f.cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore",
+	}
+	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{
+		Client: cached, APIReader: f.client(t, interceptor.Funcs{}),
+	}}}
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), f.cluster), errScaleDownChanged)
+	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+	require.NoError(t, err)
+	_, err = r.currentScaleDownCluster(t.Context(), f.cluster, finishTwoToOne)
+	require.ErrorIs(t, err, errScaleDownChanged)
+
+	readErr := errors.New("cluster read failed")
+	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	})
+	err = r.checkScaleDown(t.Context(), observed)
+	require.ErrorIs(t, err, readErr)
+	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
+	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestScaleDownPreparedReadRetries(t *testing.T) {
+	timeout := apierrors.NewTimeoutError("temporary read failure", 0)
+	reset := fmt.Errorf("read response body: %w", http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal})
+	closed := errors.New("http2: server sent GOAWAY and closed the connection")
+	lost := errors.New("http2: client connection lost")
+	for _, tc := range []struct {
+		name   string
+		action scaleDownAction
+		err    error
+		reads  int
+	}{
+		{"API timeout", finishTwoToOne, timeout, retry.DefaultRetry.Steps},
+		{"connection lost", finishTwoToOne, io.ErrUnexpectedEOF, retry.DefaultRetry.Steps},
+		{"HTTP/2 stream reset", finishTwoToOne, reset, retry.DefaultRetry.Steps},
+		{"HTTP/2 shutdown", finishTwoToOne, fmt.Errorf("read response body: %w", closed), retry.DefaultRetry.Steps},
+		{"HTTP/2 connection lost", finishTwoToOne, lost, retry.DefaultRetry.Steps},
+		{"permanent failure", finishTwoToOne, apierrors.NewUnauthorized("denied"), 1},
+		{"status quotes transport error", finishTwoToOne, apierrors.NewUnauthorized(lost.Error()), 1},
+		{"unknown failure", finishTwoToOne, errors.New("unexpected read failure"), 1},
+		{"no removal confirmation", requireSameOperation, timeout, 1},
+		{"reset without confirmation", requireSameOperation, reset, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			*f.sts.Spec.Replicas = 2
+			reads := 0
+			c := f.client(t, interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					reads++
+					return tc.err
+				},
+			})
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
+			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), f.cluster, "", "")}
+			err := r.patchPreparedDecrement(t.Context(), f.cluster, target, tc.action)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.reads, reads)
+		})
+	}
+}
+
+func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		paused  bool
+		rollout bool
+		wantErr error
+	}{
+		{name: "stale ownership check", paused: true, wantErr: errScaleDownChanged},
+		{name: "record owner UID"},
+		{name: "wait for publication", rollout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			f.cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+			reader := f.addWorkload(t, resourceidentity.ReadReplicaStatefulSetName(f.cluster), 1, false, false)
+			reader.Labels = resourceidentity.Labels(f.cluster)
+			f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			observed := f.cluster.DeepCopy()
+			if tc.paused {
+				f.cluster.Spec.Maintenance.Enabled = false
+				f.cluster.Spec.Paused = true
+				f.cluster.Generation++
+			}
+			*f.sts.Spec.Replicas = 2
+			f.sts.Status.Replicas, f.sts.Status.CurrentReplicas = 2, 2
+			f.sts.Labels = resourceidentity.Labels(f.cluster)
+			if tc.rollout {
+				f.sts.Status.UpdateRevision = "new"
+			} else {
+				delete(f.sts.Annotations, constants.AnnotationOpenBaoOwnerUID)
+			}
+			c := f.client(t, interceptor.Funcs{})
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
+			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), observed, "", "")}
+			wait, err := r.reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), observed, voters)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.True(t, wait)
+			stored := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(reader), stored))
+			if tc.rollout {
+				require.Equal(t, "true", stored.Annotations[constants.AnnotationMaintenance])
+			} else {
+				require.Equal(t, reader.ResourceVersion, stored.ResourceVersion, "ownership checks must leave readers unchanged")
+			}
+		})
+	}
+}
+
+func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	observed := f.cluster.DeepCopy()
+	f.cluster.Generation++
+	f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+	r := &infraReconciler{}
+	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
+	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+	require.NoError(t, err)
+}
+
+func TestScaleDownBackupLockChanges(t *testing.T) {
+	backup := &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup", AcquiredAt: &metav1.Time{Time: time.Unix(50, 0)},
+	}
+	reacquired := backup.DeepCopy()
+	reacquired.AcquiredAt = &metav1.Time{Time: time.Unix(100, 0)}
+	other := backup.DeepCopy()
+	other.Holder = "replacement-backup"
+	restore := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore"}
+	upgrade := &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: "upgrade"}
+	for _, tc := range []struct {
+		name         string
+		before, live *openbaov1alpha1.OperationLockStatus
+		canFinish    bool
+	}{
+		{"backup starts", nil, backup, true},
+		{"backup ends", backup, nil, true},
+		{"backup reacquired", backup, reacquired, true},
+		{"different backup holder", backup, other, true},
+		{"upgrade replaces backup", backup, upgrade, false},
+		{"backup replaces upgrade", upgrade, backup, false},
+		{"restore reserved after backup", backup, restore, true},
+		{"backup replaces restore", restore, backup, false},
+		{"restore already reserved", restore, restore, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.False(t, requireSameOperation.permitsLock(tc.before, tc.live))
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsLock(tc.before, tc.live))
+		})
+	}
+}
+
+func TestScaleDownTwoToOneStillChecksTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*openbaov1alpha1.OpenBaoCluster)
+	}{
+		{"restore hold", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Annotations = map[string]string{constants.AnnotationRestoreHold: "held"}
+		}},
+		{"replacement", func(c *openbaov1alpha1.OpenBaoCluster) { c.UID = "replacement-voter-cluster" }},
+		{"withdrawn reduction", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.Replicas = 2
+			c.Generation++
+		}},
+		{"new read pool", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+			c.Generation++
+		}},
+		{"paused", func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true }},
+		{"upgrade starts", func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+				Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: "upgrade",
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			observed := f.cluster.DeepCopy()
+			f.cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+				Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "restore",
+			}
+			tc.change(f.cluster)
+			r := &infraReconciler{}
+			r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
+			_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
+			require.ErrorIs(t, err, errScaleDownChanged)
+		})
 	}
 }

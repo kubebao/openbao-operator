@@ -663,7 +663,6 @@ var _ = Describe("Security Guardrails", Label("security", "critical"), Ordered, 
 					Version:           openBaoVersion,
 					Image:             openBaoImage,
 					Replicas:          1,
-					Paused:            true,
 					InitContainer: &openbaov1alpha1.InitContainerConfig{
 						Enabled: true,
 						Image:   configInitImage,
@@ -685,6 +684,15 @@ var _ = Describe("Security Guardrails", Label("security", "critical"), Ordered, 
 				},
 			}
 			Expect(admin.Create(ctx, cluster)).To(Succeed())
+
+			By("waiting for the operator to publish the target voter pool")
+			Eventually(func(g Gomega) {
+				voters, err := tenantFW.GetStatefulSet(ctx, clusterName)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(metav1.IsControlledBy(voters, cluster)).To(BeTrue())
+				g.Expect(voters.DeletionTimestamp).To(BeNil())
+				g.Expect(voters.Spec.Replicas).To(HaveValue(Equal(cluster.Spec.Replicas)))
+			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			restore := &openbaov1alpha1.OpenBaoRestore{
 				ObjectMeta: metav1.ObjectMeta{
