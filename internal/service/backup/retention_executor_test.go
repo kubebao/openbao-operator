@@ -34,7 +34,7 @@ func retentionSourcePod(t *testing.T, source *batchv1.Job, mode string) *corev1.
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: source.Name + "-pod", Namespace: source.Namespace,
-			Labels:          map[string]string{batchv1.JobNameLabel: source.Name},
+			Labels:          backupExecutorPodLabels(source),
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(source, batchv1.SchemeGroupVersion.WithKind("Job"))},
 		},
 		Spec: *source.Spec.Template.Spec.DeepCopy(),
@@ -125,6 +125,64 @@ func TestRetentionExecutorAcrossUpgrade(t *testing.T) {
 			require.Equal(t, "source-storage", template.Volumes[0].Secret.SecretName)
 		})
 	}
+}
+
+func TestSnapshotReportRequiresManagedBackupPod(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Pod)
+	}{
+		{"missing managed labels", func(p *corev1.Pod) {
+			p.Labels = map[string]string{batchv1.JobNameLabel: p.Labels[batchv1.JobNameLabel]}
+		}},
+		{"missing manager", func(p *corev1.Pod) { delete(p.Labels, constants.LabelAppManagedBy) }},
+		{"different cluster", func(p *corev1.Pod) { p.Labels[constants.LabelOpenBaoCluster] = "other" }},
+		{"different component", func(p *corev1.Pod) { p.Labels[constants.LabelOpenBaoComponent] = retentionComponent }},
+		{"different backup type", func(p *corev1.Pod) {
+			p.Labels[constants.LabelOpenBaoBackupType] = constants.BackupTypePreUpgrade
+		}},
+		{"different instance", func(p *corev1.Pod) { p.Labels[constants.LabelAppInstance] = "other" }},
+		{"not a controller", func(p *corev1.Pod) { p.OwnerReferences[0].Controller = nil }},
+		{"different owner name", func(p *corev1.Pod) { p.OwnerReferences[0].Name = "another-job" }},
+		{"different owner kind", func(p *corev1.Pod) { p.OwnerReferences[0].Kind = "CronJob" }},
+		{"different owner version", func(p *corev1.Pod) { p.OwnerReferences[0].APIVersion = "batch/v1beta1" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, source := newRetentionSource(t)
+			other := retentionSourcePod(t, source, constants.ExecutorModeRetentionGuarded)
+			other.Name += "-other"
+			tc.change(other)
+			m := newBackupManager(newTestClient(t, source, other))
+			report, err := m.snapshotReport(t.Context(), source)
+			require.NoError(t, err)
+			require.Nil(t, report, "an unrelated Pod cannot provide a summary or retention mode")
+
+			// Reject unrelated Pods before handling malformed or conflicting reports.
+			good := retentionSourcePod(t, source, constants.ExecutorModeRetentionGuarded)
+			good.Labels["example.org/extra"] = "value"
+			term := other.Status.ContainerStatuses[0].State.Terminated
+			conflict := strings.Replace(term.Message, "cluster-id", "other-id", 1)
+			for _, message := range []string{"invalid", conflict} {
+				term.Message = message
+				m = newBackupManager(newTestClient(t, source, good, other))
+				report, err = m.snapshotReport(t.Context(), source)
+				require.NoError(t, err)
+				require.NotNil(t, report)
+				require.Equal(t, "cluster-id", report.ClusterID)
+				require.Equal(t, constants.ExecutorModeRetentionGuarded, report.RetentionMode)
+			}
+		})
+	}
+}
+
+func TestSnapshotReportRequiresMatchingJobTemplate(t *testing.T) {
+	_, source := newRetentionSource(t)
+	pod := retentionSourcePod(t, source, constants.ExecutorModeRetentionGuarded)
+	delete(source.Spec.Template.Labels, constants.LabelAppManagedBy)
+	m := newBackupManager(newTestClient(t, source, pod))
+	report, err := m.snapshotReport(t.Context(), source)
+	require.NoError(t, err)
+	require.Nil(t, report)
 }
 
 func TestRetentionMalformedModePreservesSnapshotSummary(t *testing.T) {

@@ -1005,7 +1005,7 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{
 						Name:            "executor",
 						Namespace:       job.Namespace,
-						Labels:          map[string]string{batchv1.JobNameLabel: job.Name},
+						Labels:          backupExecutorPodLabels(job),
 						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
 					},
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{

@@ -15,6 +15,7 @@ verifiedBy:
   - internal/service/restore/manager_validation.go
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
+  - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_execution_test.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/retention_lifecycle.go
@@ -133,6 +134,8 @@ status, lock, and retention decisions remain in the control plane. After a resta
 retention for an already recorded success. The source Job UID prevents duplicate cleanup. An earlier success
 does not authorize retention for a failed Job.
 
+The controller checks the Pod's Job controller reference and the managed backup labels on both the Pod and
+the Job template before reading a snapshot report. Unrelated Pods cannot supply or invalidate a report.
 Before submitting a GCS or Azure retention Job, the controller checks the successful source executor's report for
 the required retention mode. It keeps the original image reference, including a verified digest. The report
 describes executor support and does not establish image provenance. After the controller records submission,

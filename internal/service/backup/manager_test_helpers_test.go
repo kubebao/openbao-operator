@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -47,7 +48,14 @@ func newBackupJobForCluster(cluster *openbaov1alpha1.OpenBaoCluster, name string
 		},
 	}
 	job.Labels[constants.LabelOpenBaoBackupType] = string(JobTypeScheduled)
+	job.Spec.Template.Labels = maps.Clone(job.Labels)
 	return managedBackupJobForCluster(job, cluster)
+}
+
+func backupExecutorPodLabels(job *batchv1.Job) map[string]string {
+	labels := maps.Clone(job.Spec.Template.Labels)
+	labels[batchv1.JobNameLabel] = job.Name
+	return labels
 }
 
 func managedBackupJobForCluster(

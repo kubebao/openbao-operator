@@ -419,7 +419,7 @@ func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{
 						Name:            "backup-executor",
 						Namespace:       source.Namespace,
-						Labels:          map[string]string{batchv1.JobNameLabel: source.Name},
+						Labels:          backupExecutorPodLabels(source),
 						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(source, batchv1.SchemeGroupVersion.WithKind("Job"))},
 					},
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{

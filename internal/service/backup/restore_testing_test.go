@@ -195,7 +195,7 @@ func TestSnapshotSummaryRequiresOwnedSuccessfulExecutor(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			data, err := json.Marshal(good)
 			require.NoError(t, err)
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: job.Namespace, Labels: map[string]string{"batch.kubernetes.io/job-name": job.Name},
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: job.Namespace, Labels: backupExecutorPodLabels(job),
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: ptr.To(true)}}},
 				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: ComponentBackup, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(data)}}}}}}
 			switch tc {

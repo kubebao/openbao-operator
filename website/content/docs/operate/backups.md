@@ -15,6 +15,7 @@ verifiedBy:
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
+  - internal/service/backup/manager_jobs.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/credential_http.go
@@ -250,8 +251,9 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
 A successful run advances `lastBackupTime` and `lastBackupName`. The operator records the duration and size when it has
-that information. It takes `lastBackupSize` from the validated backup Job report and leaves it unset if that report
-is missing or invalid. The controller does not query object storage for the size.
+that information. The operator accepts a snapshot report only from a Pod owned by the backup Job. The Pod and
+the Job template must carry the operator's backup labels for the same cluster. If no valid report is available,
+the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
 
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.

@@ -15,18 +15,21 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
+func backupJobSelector(clusterName, backupType string) labels.Selector {
+	return labels.SelectorFromSet(map[string]string{
+		constants.LabelAppInstance:       clusterName,
+		constants.LabelAppManagedBy:      constants.LabelValueAppManagedByOpenBaoOperator,
+		constants.LabelOpenBaoCluster:    clusterName,
+		constants.LabelOpenBaoComponent:  ComponentBackup,
+		constants.LabelOpenBaoBackupType: backupType,
+	})
+}
+
 // hasPreUpgradeBackupJob checks if there's a pre-upgrade backup job running or pending for this cluster.
 // This is used to prevent regular scheduled backups from starting when an upgrade is initiating.
 func (m *Manager) hasPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	jobList := &batchv1.JobList{}
-	labelSelector := labels.SelectorFromSet(map[string]string{
-		constants.LabelAppInstance:       cluster.Name,
-		constants.LabelAppManagedBy:      constants.LabelValueAppManagedByOpenBaoOperator,
-		constants.LabelOpenBaoCluster:    cluster.Name,
-		constants.LabelOpenBaoComponent:  ComponentBackup,
-		constants.LabelOpenBaoBackupType: "pre-upgrade",
-	})
-
+	labelSelector := backupJobSelector(cluster.Name, constants.BackupTypePreUpgrade)
 	if err := m.reader.List(ctx, jobList,
 		client.InNamespace(cluster.Namespace),
 		client.MatchingLabelsSelector{Selector: labelSelector},
@@ -66,14 +69,7 @@ type backupJobObservation struct {
 // observeBackupJobs reads active and terminal Job state from one live API snapshot.
 func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (backupJobObservation, error) {
 	jobList := &batchv1.JobList{}
-	labelSelector := labels.SelectorFromSet(map[string]string{
-		constants.LabelAppInstance:       cluster.Name,
-		constants.LabelAppManagedBy:      constants.LabelValueAppManagedByOpenBaoOperator,
-		constants.LabelOpenBaoCluster:    cluster.Name,
-		constants.LabelOpenBaoComponent:  ComponentBackup,
-		constants.LabelOpenBaoBackupType: constants.BackupTypeScheduled,
-	})
-
+	labelSelector := backupJobSelector(cluster.Name, constants.BackupTypeScheduled)
 	if err := m.reader.List(ctx, jobList,
 		client.InNamespace(cluster.Namespace),
 		client.MatchingLabelsSelector{Selector: labelSelector},
