@@ -21,8 +21,8 @@ To provision the target yourself, use a [restore request for an existing cluster
 
 {{< callout type="note" title="Guarantees and limits" >}}
 - The operator never adopts an existing cluster or data PVC, and never retries an uncertain target creation.
-- Application is confirmed when the target reports the expected source cluster ID and version with healthy
-  leadership. The ID and version are your assertion; supply `expectedDigest` to pin the exact snapshot bytes.
+- Check `status.target.appliedAt` for confirmation that the operator observed the expected source cluster ID
+  and version on a healthy leader. Set `expectedDigest` to pin the exact snapshot bytes.
 - Deleting a disposable target removes Kubernetes objects. It does not fence processes on unreachable nodes.
 - The operator does not create network isolation. See [Prepare a recovery namespace](../prepare-namespace/).
 {{< /callout >}}
@@ -160,14 +160,21 @@ spec:
 ```
 
 By default, the operator allows 30 minutes for the new cluster to bootstrap. The restore executor then
-reserves submission. The operator waits up to 10 minutes from `status.submissionClaim.claimedAt` to confirm
-that OpenBao applied the snapshot. Increasing the startup probe budget extends both waits.
+reserves submission. The application deadline is 10 minutes after `status.submissionClaim.claimedAt`.
+Increasing the startup probe budget extends both deadlines.
 
-The target's single voter must be initialized, unsealed, and active. If that voter reports the expected
-source cluster ID and version, the operator records `status.target.appliedAt` even after the deadline.
-If the health check fails or the identity does not match at or after the deadline, a `Disposable` target
-proceeds to cleanup and a `Retain` target awaits administrator recovery. The deadline does not stop OpenBao
-or authorize a second submission.
+To confirm that OpenBao applied the snapshot, the operator checks that the target's single voter is
+initialized, unsealed, and active. That voter must report the expected source cluster ID and version.
+While these checks continue, the operator can record `status.target.appliedAt` even after the deadline.
+The deadline does not stop OpenBao or authorize a second submission.
+
+If the health check fails or the identity does not match at or after the deadline, the next step depends
+on the [target lifecycle](#choose-a-lifecycle).
+
+- For `Disposable`, the operator starts cleanup. Once it records `status.target.cleanup` as `Pending`, it stops
+  checking whether OpenBao applied the snapshot, even if the cluster still exists.
+- For `Retain`, the operator waits for administrator recovery. It can still confirm application on the
+  original target while the hold remains in place and the managed restart has not started.
 
 Before `Resume`, the target has no Kubernetes API token, service registration, or peer discovery. The operator installs
 no NetworkPolicies or published endpoints for it.
