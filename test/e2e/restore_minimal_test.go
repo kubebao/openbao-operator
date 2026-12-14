@@ -393,7 +393,8 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 			request.Spec.Source.ExpectedClusterID = "different-source-id"
 			Expect(fixture.client.Create(ctx, request)).To(Succeed())
 			waitForHeldRestore(ctx, fixture.client, request)
-			Expect(request.Status.SubmissionClaim).NotTo(BeNil())
+			released := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+			Expect(released).To(BeNil(), "a disposable restore does not wait for administrator acknowledgement before cleanup")
 			claimedAt := request.Status.SubmissionClaim.ClaimedAt.DeepCopy()
 			Eventually(func(g Gomega) {
 				g.Expect(fixture.client.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())

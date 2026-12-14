@@ -1344,8 +1344,7 @@ func cleanupRestoreTenant(ctx context.Context, tenant *framework.Framework) {
 	}
 }
 
-// These helpers exercise administrator release on healthy local nodes. They do
-// not qualify process fencing when a Kubernetes node is unreachable.
+// Both administrator recovery and disposable cleanup start from a held target.
 func waitForHeldRestore(ctx context.Context, c client.Client, request *openbaov1alpha1.OpenBaoRestore) {
 	Eventually(func(g Gomega) {
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
@@ -1354,7 +1353,6 @@ func waitForHeldRestore(ctx context.Context, c client.Client, request *openbaov1
 		g.Expect(request.Status.Execution).NotTo(BeNil())
 		g.Expect(request.Status.Execution.Stage).To(Equal(openbaov1alpha1.RestoreExecutionStageUnknown))
 		g.Expect(request.Status.Execution.TerminalObservedAt).NotTo(BeNil())
-		g.Expect(meta.IsStatusConditionFalse(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)).To(BeTrue())
 		g.Expect(request.Status.Execution.TerminalResult).To(Equal(openbaov1alpha1.RestoreExecutionResultSucceeded))
 		cluster := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.Cluster}, cluster)).To(Succeed())
@@ -1363,7 +1361,12 @@ func waitForHeldRestore(ctx context.Context, c client.Client, request *openbaov1
 	}, 15*time.Minute, 10*time.Second).Should(Succeed())
 }
 
+// This exercises administrator release on healthy local nodes. It does not
+// qualify process fencing when a Kubernetes node is unreachable.
 func acknowledgeHealthyRestore(ctx context.Context, c client.Client, request *openbaov1alpha1.OpenBaoRestore) {
+	released := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+	Expect(released).To(HaveField("Status", metav1.ConditionFalse), "expected RecoveryReleased=False before Resume")
+
 	// The executor has terminated. Resume also requires direct health checks of
 	// every voter and managed Pod replacements; the status keeps the unconfirmed application outcome.
 	before := request.DeepCopy()
