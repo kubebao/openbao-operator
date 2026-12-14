@@ -218,6 +218,19 @@ func TestRollingFailureReporting(t *testing.T) {
 	}
 }
 
+func TestRollingRetryWaitRestoresFailedGauge(t *testing.T) {
+	cluster, _ := rollingLifecycleObjects(true)
+	cluster.Namespace = "failure-wait"
+	cluster.Status.Initialized = true
+	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonUpgradeFailed}
+	upgrade.NewMetrics(cluster.Namespace, cluster.Name).SetStatus(upgrade.UpgradeStatusRunning)
+	before := lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace)
+	_, err := (&Manager{}).Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.EqualValues(t, upgrade.UpgradeStatusFailed, lifecycleMetric(t, "openbao_upgrade_status", cluster.Namespace))
+	require.Equal(t, before, lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace))
+}
+
 func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) {
 	for _, failure := range []string{"none", lifecycleStatusWrite, "read-back", "identity-pruned"} {
 		t.Run(failure, func(t *testing.T) {

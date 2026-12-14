@@ -123,9 +123,15 @@ If the cluster was replaced after a successful write, the caller gets an error a
 Before recording rolling upgrade progress, failure or completion, AdminOps compares the live `status.upgrade`
 checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or undo a partition change
 within the same execution. An ordinary progress write can accept an identical result that another pass saved.
-If the API server accepts a rolling failure but the next read fails, the controller still updates failure
-metrics and reports the first failure through a warning event and an audit record. A rejected checkpoint
-write produces no such report.
+
+During rolling execution or lock contention on an active upgrade, the failure reporter updates metrics
+and emits a warning event and an audit record for the first failure. An acknowledged write is sufficient
+even if the next read fails. If the write response is lost, the reporter checks the cluster UID and the
+full failure checkpoint in a fresh read. It skips the report if it cannot confirm the write.
+
+Resume validation can record a timeout directly in status without these reports. While waiting for a retry,
+the controller sets the status gauge to Failed. It does not repeat warnings, audit records or counter
+increments. A restart before reporting can therefore leave a failure visible only in status and the gauge.
 
 Rolling retries and checkpoint retirement use an optimistic merge patch limited to `status.upgrade` and
 `status.upgradeRequests.lastHandledRetry`. Omitting fields from a server-side apply can leave values owned by

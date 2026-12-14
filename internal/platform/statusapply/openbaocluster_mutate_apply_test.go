@@ -150,7 +150,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ReadBackContract(t *testing.
 					},
 				})}
 				mutations := 0
-				updated, written, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
+				updated, outcome, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 					context.Background(), reader, c, cluster,
 					func(obj *openbaov1alpha1.OpenBaoCluster) error {
 						mutations++
@@ -158,8 +158,8 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ReadBackContract(t *testing.
 						return tt.mutate(obj)
 					}, OpenBaoClusterAdminOpsStatusApplyOptions{},
 				)
-				if !written {
-					t.Fatal("written = false for an accepted write")
+				if outcome != WriteAccepted {
+					t.Fatalf("outcome = %v, want WriteAccepted", outcome)
 				}
 				if readFails {
 					if !errors.Is(err, readErr) || updated != nil {
@@ -309,7 +309,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_PropagatesMutatorError(t *te
 		Build()
 
 	wantErr := errors.New("boom")
-	_, written, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
+	_, outcome, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 		context.Background(),
 		nil,
 		k8sClient,
@@ -319,8 +319,8 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_PropagatesMutatorError(t *te
 		},
 		OpenBaoClusterAdminOpsStatusApplyOptions{},
 	)
-	if written {
-		t.Fatal("written = true after the mutator rejected the update")
+	if outcome != NotWritten {
+		t.Fatalf("outcome = %v, want NotWritten after the mutator rejected the update", outcome)
 	}
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader() error = %v, want %v", err, wantErr)

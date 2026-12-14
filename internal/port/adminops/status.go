@@ -31,6 +31,10 @@ const (
 // caller could not refresh its observation. Reconcile again before acting.
 var ErrStatusReadBack = errors.New("adminops status written but read-back failed")
 
+// ErrStatusWriteUnconfirmed means the write may have committed. Verify the
+// intended change against live status before reporting success.
+var ErrStatusWriteUnconfirmed = errors.New("adminops status write unconfirmed")
+
 // StatusMutator persists AdminOps status and syncs the full plane
 // and resource version on cluster from the read-back result. On error, cluster
 // is unchanged. Check for ErrStatusReadBack to identify an accepted write.
