@@ -78,6 +78,19 @@ func TestBackupSuccessRequiresObservedProgress(t *testing.T) {
 	}
 }
 
+func TestBackupFailureTextMatchesStoredDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"  réseau indisponible\n", "réseau indisponible"},
+		{"response \xff at offset 5", "response \uFFFD at offset 5"},
+	} {
+		status := &api.BackupStatus{}
+		setBackupFailure(status, ReasonBackupFailed, tc.raw)
+		require.Equal(t, tc.want, status.LastFailureMessage)
+		require.True(t, backupFailureMatches(status, ReasonBackupFailed, tc.raw))
+		require.False(t, backupFailureMatches(status, ReasonBackupFailed, "other failure"))
+	}
+}
+
 func TestBackupVerificationFailurePreservesNewerReceipt(t *testing.T) {
 	for _, policy := range []string{"Block", "Warn"} {
 		t.Run(policy, func(t *testing.T) {

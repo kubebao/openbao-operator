@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -18,6 +20,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/port/imageverify"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
 func newBackupHistoryCluster(t *testing.T) *api.OpenBaoCluster {
@@ -59,6 +64,49 @@ func TestBackupManagerInitializationPreservesHistory(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(current), stale))
 	require.Equal(t, current.Status.Backup, stale.Status.Backup)
 	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+}
+
+type backupDiagnosticVerifier struct{}
+
+func (backupDiagnosticVerifier) Verify(context.Context, string, imageverify.VerifyConfig) (string, error) {
+	return "", errors.New("registry response: \xff unavailable")
+}
+
+func TestBackupManagerVerificationPolicyAfterStatusEncoding(t *testing.T) {
+	for _, policy := range []string{"Warn", "Block"} {
+		t.Run(policy, func(t *testing.T) {
+			cluster := newBackupHistoryCluster(t)
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			cluster.Spec.OperatorImageVerification = &api.ImageVerificationConfig{
+				Enabled: true, FailurePolicy: policy, Issuer: "https://issuer.example", Subject: "backup",
+			}
+			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "manual"}
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			manager := backup.NewManager(
+				newControllerClient(t), k8sScheme, portopenbao.ClientConfig{}, backupDiagnosticVerifier{}, "",
+			).WithReader(k8sClient).WithAdminOpsStatusMutator(adminopsstatus.NewMutator(k8sClient, k8sClient))
+
+			_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+			var stored api.OpenBaoCluster
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &stored))
+			require.NotNil(t, stored.Status.Backup)
+			require.Contains(t, stored.Status.Backup.LastFailureMessage, "registry response: \uFFFD unavailable")
+			var jobs batchv1.JobList
+			require.NoError(t, k8sClient.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
+			if policy == "Warn" {
+				require.NoError(t, err)
+				require.Len(t, jobs.Items, 1)
+				require.Equal(t, "manual", stored.Status.Backup.LastHandledManualTrigger)
+				require.NotContains(t, stored.Annotations, constants.AnnotationTriggerBackup)
+			} else {
+				require.ErrorContains(t, err, "policy=Block")
+				require.Empty(t, jobs.Items)
+				require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
+				require.Equal(t, "manual", stored.Annotations[constants.AnnotationTriggerBackup])
+				require.Nil(t, stored.Status.OperationLock)
+			}
+		})
+	}
 }
 
 func TestBackupManagerStatusRetryPreservesNewerSuccess(t *testing.T) {

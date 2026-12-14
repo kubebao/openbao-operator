@@ -79,11 +79,17 @@ func backupJobFailureMessage(job *batchv1.Job, failureHint string) string {
 	return message + " " + strings.TrimSpace(failureHint)
 }
 
+// A verifier error can contain non-UTF-8 bytes. Store the same text that
+// the API returns so encoding alone cannot invalidate a backup decision.
+func backupFailureText(message string) string {
+	return strings.ToValidUTF8(strings.TrimSpace(message), "\uFFFD")
+}
+
 func backupFailureMatches(status *openbaov1alpha1.BackupStatus, reason, message string) bool {
 	if status == nil {
 		return false
 	}
-	return status.LastFailureReason == strings.TrimSpace(reason) && status.LastFailureMessage == strings.TrimSpace(message)
+	return status.LastFailureReason == strings.TrimSpace(reason) && status.LastFailureMessage == backupFailureText(message)
 }
 
 func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message string) {
@@ -91,7 +97,7 @@ func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message stri
 		return
 	}
 	status.LastFailureReason = strings.TrimSpace(reason)
-	status.LastFailureMessage = strings.TrimSpace(message)
+	status.LastFailureMessage = backupFailureText(message)
 	now := metav1.NewTime(time.Now().Truncate(time.Second))
 	status.LastFailureTime = &now
 }
