@@ -45,7 +45,11 @@ func (m *Manager) ensureUpgradeLock(
 	action upgradeAction,
 ) (recon.Result, bool, error) {
 	if action == upgradeIdle || action == upgradeWaitForRetry {
-		upgrade.SetInactiveProgressMetrics(metrics)
+		if action == upgradeWaitForRetry {
+			upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusFailed)
+		} else {
+			upgrade.SetInactiveProgressMetrics(metrics)
+		}
 		if action == upgradeWaitForRetry && core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
 			if err := m.retireStepDownJobs(ctx, logger, cluster, action); err != nil {
 				if operatorerrors.IsTransientKubernetesAPI(err) {
@@ -116,6 +120,7 @@ func (m *Manager) handleBlockedUpgradeLock(
 		ctx,
 		logger,
 		cluster,
+		cluster.Status.Upgrade.DeepCopy(),
 		metrics,
 		strategy,
 		upgrade.ReasonUpgradeFailed,

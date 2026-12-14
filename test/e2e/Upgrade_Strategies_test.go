@@ -1459,6 +1459,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: recoveryCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
 				g.Expect(updated.Status.Upgrade).To(BeNil())
+				g.Expect(updated.Status.UpgradeRequests).NotTo(BeNil())
+				g.Expect(updated.Status.UpgradeRequests.LastHandledRetry).To(Equal(retryToken))
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
 			}, 30*time.Minute, 10*time.Second).Should(Succeed())
 		})

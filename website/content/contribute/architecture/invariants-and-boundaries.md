@@ -9,6 +9,7 @@ verifiedBy:
   - internal/controller/openbaocluster/split_reconcilers_test.go
   - internal/controller/openbaocluster/reconcile_integration_test.go
   - internal/controller/openbaocluster/security_events.go
+  - internal/app/openbaocluster/adminopsstatus/mutate.go
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/applications_test.go
   - internal/app/openbaocluster/patch.go
@@ -19,6 +20,10 @@ verifiedBy:
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_status.go
   - internal/service/upgrade/acknowledgements.go
+  - internal/service/upgrade/rolling/checkpoint_integration_test.go
+  - internal/service/upgrade/rolling/failure.go
+  - internal/service/upgrade/rolling/lifecycle.go
+  - internal/service/upgrade/rolling/retry.go
   - test/integration/adminops_acknowledgements_test.go
   - test/integration/adminops_upgrade_requests_test.go
   - test/integration/backup_history_test.go
@@ -110,10 +115,29 @@ emitting the events. If the controller stops between these steps, the event can 
 If the API server rejects the timestamps because the annotations exceed the size limit, Status checks the cluster
 again and queues any warnings still due. These warnings can repeat until the timestamps fit.
 
-AdminOps reads the cluster before each apply attempt, including retries. It checks the UID, changes its own fields,
-and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by
-the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
+AdminOps reads the cluster before each status write, including retries. It checks the UID and uses the resource
+version from that read. By default, AdminOps applies its complete status plane. Omitting a field owned by the
+same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
+
+Before recording rolling upgrade progress, failure or completion, AdminOps compares the live `status.upgrade`
+checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or undo a partition change
+within the same execution. An ordinary progress write can accept an identical result that another pass saved.
+
+During rolling execution or lock contention on an active upgrade, the failure reporter updates metrics
+and emits a warning event and an audit record for the first failure. An acknowledged write is sufficient
+even if the next read fails. If the write response is lost, the reporter checks the cluster UID and the
+full failure checkpoint in a fresh read. It skips the report if it cannot confirm the write.
+
+Resume validation can record a timeout directly in status without these reports. While waiting for a retry,
+the controller sets the status gauge to Failed. It does not repeat warnings, audit records or counter
+increments. A restart before reporting can therefore leave a failure visible only in status and the gauge.
+
+Rolling retries and checkpoint retirement use an optimistic merge patch limited to `status.upgrade` and
+`status.upgradeRequests.lastHandledRetry`. Omitting fields from a server-side apply can leave values owned by
+another writer. A retry records the new execution ID and the request receipt in the same write that clears the
+failure and the last step-down time. If a retry authorizes cleanup of a legacy attempt, AdminOps records the
+receipt when it removes the checkpoint.
 
 Backup initializes status only if it is still absent. Before it records a Job result or an image verification
 failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each

@@ -20,9 +20,8 @@ func NewMutator(reader client.Reader, c client.Client) adminops.StatusMutator {
 	}
 }
 
-// MutateWithReader applies an SSA read-modify-apply update for the
-// adminops-owned status plane and syncs its fields and resource version from
-// the read-back result. On error, cluster is unchanged, even if the apply
+// MutateWithReader writes AdminOps status and syncs its fields and resource
+// version from the read-back result. On error, cluster is unchanged, even if the write
 // succeeded and only the read-back failed.
 func MutateWithReader(
 	ctx context.Context,
@@ -38,26 +37,33 @@ func MutateWithReader(
 	if mutate == nil {
 		return fmt.Errorf("mutate function is required")
 	}
-	var forceOwnership bool
-	switch ownership {
-	case adminops.RespectOwnership, adminops.ForceOwnershipOnConflict:
-	case adminops.ForceOwnership:
-		forceOwnership = true
-	default:
-		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
-	}
-
-	applyAdminOps := func(forceOwnership bool) (*openbaov1alpha1.OpenBaoCluster, error) {
+	applyAdminOps := func(forceOwnership bool) (*openbaov1alpha1.OpenBaoCluster, statusapply.WriteOutcome, error) {
 		return statusapply.MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(ctx, reader, c, cluster, mutate, statusapply.OpenBaoClusterAdminOpsStatusApplyOptions{
 			ForceOwnership: forceOwnership,
 		})
 	}
 
-	updated, err := applyAdminOps(forceOwnership)
-	if err != nil && apierrors.IsConflict(err) && ownership == adminops.ForceOwnershipOnConflict {
-		updated, err = applyAdminOps(true)
+	var updated *openbaov1alpha1.OpenBaoCluster
+	var outcome statusapply.WriteOutcome
+	var err error
+	switch ownership {
+	case adminops.RespectOwnership, adminops.ForceOwnership, adminops.ForceOwnershipOnConflict:
+		updated, outcome, err = applyAdminOps(ownership == adminops.ForceOwnership)
+		if outcome == statusapply.NotWritten && apierrors.IsConflict(err) && ownership == adminops.ForceOwnershipOnConflict {
+			updated, outcome, err = applyAdminOps(true)
+		}
+	case adminops.PatchRollingCheckpoint:
+		updated, outcome, err = statusapply.MutateAndPatchRollingCheckpointWithReader(ctx, reader, c, cluster, mutate)
+	default:
+		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
 	}
 	if err != nil {
+		if outcome == statusapply.WriteAccepted {
+			return fmt.Errorf("%w: %w", adminops.ErrStatusReadBack, err)
+		}
+		if outcome == statusapply.WriteUnconfirmed {
+			err = fmt.Errorf("%w: %w", adminops.ErrStatusWriteUnconfirmed, err)
+		}
 		return fmt.Errorf("failed to apply adminops status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 

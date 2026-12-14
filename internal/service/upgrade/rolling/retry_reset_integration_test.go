@@ -39,8 +39,9 @@ func TestRetryRejectsVoterRecoveryBeforeDelete(t *testing.T) {
 	lower.Status.Conditions[0].Status = corev1.ConditionFalse
 	require.NoError(t, live.Status().Update(ctx, lower))
 
+	observed := cluster.Status.Upgrade.DeepCopy()
 	cluster.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady}
-	require.NoError(t, m.patchStatusSSA(ctx, cluster))
+	require.NoError(t, m.patchUpgradeStatus(ctx, cluster, observed))
 	cluster.Spec.Probes.Startup.FailureThreshold = 61
 	cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "correct-probe"}
 	require.NoError(t, live.Update(ctx, cluster))

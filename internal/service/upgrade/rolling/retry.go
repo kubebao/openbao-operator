@@ -34,64 +34,63 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 		return err
 	}
 
-	if err := m.patchRetryStatusSSA(ctx, cluster, retryRequest); err != nil {
+	if err := m.patchRetryStatus(ctx, cluster, retryRequest); err != nil {
 		return fmt.Errorf("failed to clear failed upgrade state for retry: %w", err)
-	}
-	if cluster.Status.Upgrade == nil {
-		return nil
 	}
 	logger.Info("Cleared failed rolling upgrade state and resumed upgrade")
 	m.emitNormalEvent(cluster, upgrade.ReasonRollingRetryAccepted, "Rolling upgrade retry accepted for target version %s", cluster.Status.Upgrade.TargetVersion)
 	return nil
 }
 
-func (m *Manager) patchRetryStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
+func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
-	expected := cluster.Status.Upgrade.DeepCopy()
+	expected := cluster.Status.Upgrade
+	if expected == nil || retryRequest == "" {
+		return rollingAttemptChanged()
+	}
 	executionID := string(uuid.NewUUID())
 
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.Status.UpgradeRequests != nil && obj.Status.UpgradeRequests.LastHandledRetry == retryRequest {
-			return nil
-		}
-		if !equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) ||
-			(expected != nil && obj.Spec.Version != expected.TargetVersion) {
+		current := obj.Status.Upgrade
+		if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
+			obj.Spec.Version != expected.TargetVersion || obj.Generation != cluster.Generation ||
+			upgrade.RetryRequestValue(obj) != retryRequest {
 			return rollingAttemptChanged()
 		}
-		if obj.Status.Upgrade == nil {
-			upgrade.MarkRetryRequestHandled(&obj.Status, retryRequest)
+		if retryAcknowledged(obj, retryRequest) {
 			return nil
 		}
+		if !upgrade.UpgradeFailed(expected) || !equality.Semantic.DeepEqual(current, expected) {
+			return rollingAttemptChanged()
+		}
+		if err := (upgrade.RequestAcknowledgements{Retry: retryRequest}).ApplyTo(cluster, obj); err != nil {
+			return rollingAttemptChanged()
+		}
 		clearUpgradeFailureForRetry(obj)
-		obj.Status.Upgrade.ExecutionID = executionID
-		upgrade.MarkRetryRequestHandled(&obj.Status, retryRequest)
+		current.ExecutionID = executionID
 		return nil
-	}, adminops.ForceOwnership); err != nil {
-		return fmt.Errorf("failed to apply cleared retry status: %w", err)
+	}, adminops.PatchRollingCheckpoint); err != nil {
+		return fmt.Errorf("failed to patch retry status: %w", err)
 	}
-	if expected != nil && cluster.Status.Upgrade == nil {
+	progress := cluster.Status.Upgrade
+	if progress == nil || progress.CompletedAt != nil || progress.TargetVersion != expected.TargetVersion ||
+		!retryAcknowledged(cluster, retryRequest) {
 		return rollingAttemptChanged()
 	}
-	if expected != nil && cluster.Status.Upgrade.ExecutionID == "" {
+	if progress.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if retryFailureFieldsRemain(cluster) {
-		return fmt.Errorf("failed to clear failed rolling-upgrade state via SSA")
+	if progress.Failure != nil || progress.LastStepDownTime != nil {
+		return rollingAttemptChanged()
 	}
 
 	return nil
 }
 
-func retryFailureFieldsRemain(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return false
-	}
-	return upgrade.UpgradeFailed(cluster.Status.Upgrade) ||
-		upgrade.UpgradeFailureMessage(cluster.Status.Upgrade) != "" ||
-		upgrade.UpgradeFailureAt(cluster.Status.Upgrade) != nil ||
-		cluster.Status.Upgrade.LastStepDownTime != nil
+func retryAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, request string) bool {
+	return cluster.Status.UpgradeRequests != nil && cluster.Status.UpgradeRequests.LastHandledRetry == request
 }
 
 func retryResetOrdinals(cluster *openbaov1alpha1.OpenBaoCluster) []int32 {

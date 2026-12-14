@@ -21,7 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
-func TestPatchStatusSSA_PreservesSiblingAdminOpsFieldsFromLatestObject(t *testing.T) {
+func TestPatchUpgradeStatus_PreservesSiblingAdminOpsFieldsFromLatestObject(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = openbaov1alpha1.AddToScheme(scheme)
 
@@ -58,8 +58,8 @@ func TestPatchStatusSSA_PreservesSiblingAdminOpsFieldsFromLatestObject(t *testin
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 
-	if err := mgr.patchStatusSSA(context.Background(), cluster); err != nil {
-		t.Fatalf("patchStatusSSA() error = %v", err)
+	if err := mgr.patchUpgradeStatus(context.Background(), cluster, stored.Status.Upgrade); err != nil {
+		t.Fatalf("patchUpgradeStatus() error = %v", err)
 	}
 
 	updated := &openbaov1alpha1.OpenBaoCluster{}
@@ -200,7 +200,12 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 
-	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster))
+	// A pass waiting for convergence must not replace newer status from the
+	// same execution, even if it is ready to publish completion.
+	earlier := cluster.Status.Upgrade.DeepCopy()
+	earlier.CurrentPartition = 1
+	require.ErrorIs(t, mgr.recordUpgradeCompletion(t.Context(), cluster, earlier), operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster, cluster.Status.Upgrade))
 	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
 	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""), operatorerrors.ErrTransientKubernetesAPI)
 

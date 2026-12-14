@@ -154,8 +154,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 
 	// Resume after the default deadline. The published threshold still gives
 	// these three voters an hour even though the pending edit removes it.
+	observed := cluster.Status.Upgrade.DeepCopy()
 	cluster.Status.Upgrade.StartedAt = ptr.To(metav1.NewTime(time.Now().Add(-12 * time.Minute)))
-	require.NoError(t, newManager().patchStatusSSA(ctx, cluster))
+	require.NoError(t, newManager().patchUpgradeStatus(ctx, cluster, observed))
 	require.Equal(t, time.Hour, rollingReadinessDeadline(cluster))
 	require.NoError(t, markResumeUpgradeTimeout(cluster, "bao-1"))
 	require.NoError(t, failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)))
@@ -253,8 +254,9 @@ func startPublishedRollingUpgrade(
 	require.NoError(t, live.Update(ctx, sts))
 	sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, 2, 1
 	require.NoError(t, live.Status().Update(ctx, sts))
+	observed := cluster.Status.Upgrade.DeepCopy()
 	cluster.Status.Upgrade.CurrentPartition, cluster.Status.Upgrade.CompletedPods = 2, []int32{2}
-	require.NoError(t, m.patchStatusSSA(ctx, cluster))
+	require.NoError(t, m.patchUpgradeStatus(ctx, cluster, observed))
 
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		revision := oldRaftRevision

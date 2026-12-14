@@ -11,7 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -50,26 +49,54 @@ func TestRollingRetryIdentityIsAtomicAndIdempotent(t *testing.T) {
 					obj.Status.Upgrade.ExecutionID = "newer-attempt"
 					return nil
 				}, adminops.RespectOwnership))
-				require.ErrorIs(t, m.patchRetryStatusSSA(t.Context(), stale, "retry-2"), operatorerrors.ErrTransientKubernetesAPI)
+				require.ErrorIs(t, m.patchRetryStatus(t.Context(), stale, "retry-2"), operatorerrors.ErrTransientKubernetesAPI)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 				require.Equal(t, "newer-attempt", cluster.Status.Upgrade.ExecutionID)
 				require.True(t, upgrade.RetryRequestPending(cluster))
 				return
 			}
-			require.NoError(t, m.patchRetryStatusSSA(t.Context(), cluster, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
 			accepted := cluster.Status.Upgrade.ExecutionID
 			require.NotEmpty(t, accepted)
 			require.NotEqual(t, "attempt-1", accepted)
 			require.Nil(t, cluster.Status.Upgrade.Failure)
-			require.NoError(t, m.patchRetryStatusSSA(t.Context(), stale, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), stale, "retry-2"))
 			require.Equal(t, accepted, stale.Status.Upgrade.ExecutionID, "a repeated acknowledgement must not rotate identity")
+		})
+	}
+}
+
+func TestRollingRetryRejectsStaleInputs(t *testing.T) {
+	t.Parallel()
+
+	cluster := retryExecutionCluster()
+	cluster.Generation = 2
+	cluster.Status.Upgrade.CurrentPartition = 2
+	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+		WithObjects(withoutUpgradeStatus(cluster)).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+	seedUpgradeStatus(t, c, cluster)
+	m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
+	for name, change := range map[string]func(*api.OpenBaoCluster){
+		"generation": func(old *api.OpenBaoCluster) { old.Generation-- },
+		"request":    func(old *api.OpenBaoCluster) { old.Spec.Upgrade.Requests.Retry = "earlier" },
+		"failure":    func(old *api.OpenBaoCluster) { old.Status.Upgrade.Failure.Message = "earlier" },
+		"partition":  func(old *api.OpenBaoCluster) { old.Status.Upgrade.CurrentPartition++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := cluster.DeepCopy()
+			change(old)
+			err := m.patchRetryStatus(t.Context(), old, upgrade.RetryRequestValue(old))
+			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+			stored := &api.OpenBaoCluster{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
+			require.Equal(t, cluster.Status, stored.Status)
 		})
 	}
 }
 
 func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 	for _, readBackFailure := range []bool{false, true} {
-		t.Run(map[bool]string{false: "apply", true: "read-back"}[readBackFailure], func(t *testing.T) {
+		t.Run(map[bool]string{false: "patch", true: "read-back"}[readBackFailure], func(t *testing.T) {
 			cluster := retryExecutionCluster()
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 				WithObjects(withoutUpgradeStatus(cluster)).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
@@ -77,11 +104,11 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 			writeErr := errors.New("injected retry checkpoint failure")
 			applied := false
 			c := interceptor.NewClient(base, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !readBackFailure {
 						return writeErr
 					}
-					err := c.SubResource(subresource).Apply(ctx, obj, opts...)
+					err := c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 					applied = err == nil
 					return err
 				},
@@ -93,7 +120,7 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 				},
 			})
 			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-			require.ErrorIs(t, m.patchRetryStatusSSA(t.Context(), cluster, "retry-2"), writeErr)
+			require.ErrorIs(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"), writeErr)
 			require.Equal(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			if !readBackFailure {
@@ -106,7 +133,7 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 			require.NotEqual(t, "attempt-1", accepted)
 			require.False(t, upgrade.RetryRequestPending(cluster))
 			m = &Manager{client: base, reader: base, adminOpsMutator: testAdminOpsMutator(base)}
-			require.NoError(t, m.patchRetryStatusSSA(t.Context(), cluster, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
 			require.Equal(t, accepted, cluster.Status.Upgrade.ExecutionID)
 		})
 	}
@@ -244,7 +271,7 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
 	require.Equal(t, first, cluster.Status.Upgrade.ExecutionID)
-	require.NoError(t, newManager().recordUpgradeCompletion(t.Context(), cluster))
+	require.NoError(t, newManager().recordUpgradeCompletion(t.Context(), cluster, cluster.Status.Upgrade))
 	original := cluster.DeepCopy()
 	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
 	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))

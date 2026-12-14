@@ -2,12 +2,14 @@ package rolling
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -23,12 +25,14 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-const lifecycleApply = "apply"
+const lifecycleStatusWrite = "status-write"
 
 func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 	const partitionWrite = "partition"
@@ -38,7 +42,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 		if completing {
 			operation = "complete"
 		}
-		for _, failure := range []string{"none", partitionWrite, lifecycleApply, "read-back"} {
+		for _, failure := range []string{"none", partitionWrite, lifecycleStatusWrite, "read-back"} {
 			if completing && failure == partitionWrite {
 				continue
 			}
@@ -65,14 +69,24 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 				if completing {
 					metricName = "openbao_upgrade_success_total"
 				}
-				before := lifecycleCounter(t, metricName, cluster.Namespace)
+				before := lifecycleMetric(t, metricName, cluster.Namespace)
 				var writes []string
 				applied := false
 				writeErr := errors.New("injected lifecycle write failure")
 				assertNotReported := func() {
 					t.Helper()
 					require.Empty(t, recorder.Events, "events must follow successful persistence and read-back")
-					require.Equal(t, before, lifecycleCounter(t, metricName, cluster.Namespace))
+					require.Equal(t, before, lifecycleMetric(t, metricName, cluster.Namespace))
+				}
+				recordStatusWrite := func(write func() error) error {
+					writes = append(writes, lifecycleStatusWrite)
+					assertNotReported()
+					if failure == lifecycleStatusWrite {
+						return writeErr
+					}
+					err := write()
+					applied = err == nil
+					return err
 				}
 				c := interceptor.NewClient(base, interceptor.Funcs{
 					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -84,14 +98,10 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 						return c.Patch(ctx, obj, patch, opts...)
 					},
 					SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-						writes = append(writes, lifecycleApply)
-						assertNotReported()
-						if failure == lifecycleApply {
-							return writeErr
-						}
-						err := c.SubResource(subresource).Apply(ctx, obj, opts...)
-						applied = err == nil
-						return err
+						return recordStatusWrite(func() error { return c.SubResource(subresource).Apply(ctx, obj, opts...) })
+					},
+					SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						return recordStatusWrite(func() error { return c.SubResource(subresource).Patch(ctx, obj, patch, opts...) })
 					},
 					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 						if _, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && applied {
@@ -122,7 +132,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 					assertNotReported()
 				} else {
 					require.NoError(t, err)
-					require.Equal(t, before+1, lifecycleCounter(t, metricName, cluster.Namespace))
+					require.Equal(t, before+1, lifecycleMetric(t, metricName, cluster.Namespace))
 					reason := upgrade.ReasonUpgradeStarted
 					if completing {
 						reason = upgrade.ReasonUpgradeComplete
@@ -135,8 +145,8 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 					wantWrites = nil
 				}
 				if failure != partitionWrite {
-					wantWrites = append(wantWrites, lifecycleApply)
-					if failure != lifecycleApply {
+					wantWrites = append(wantWrites, lifecycleStatusWrite)
+					if failure != lifecycleStatusWrite {
 						wantWrites = append(wantWrites, "read-back")
 					}
 				}
@@ -159,8 +169,70 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 	}
 }
 
+func TestRollingFailureReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		writeErr error
+		reported bool
+	}{
+		{"accepted", nil, true},
+		{"rejected", rollingAttemptChanged(), false},
+		{"read-back", fmt.Errorf("read cluster: %w", adminops.ErrStatusReadBack), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, _ := rollingLifecycleObjects(true)
+			cluster.Namespace = "failure-" + tc.name
+			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+			metrics.SetStatus(upgrade.UpgradeStatusRunning)
+			const failureMetric = "openbao_upgrade_failure_total"
+			before := lifecycleMetric(t, failureMetric, cluster.Namespace)
+			audits := 0
+			logger := funcr.NewJSON(func(line string) {
+				var fields map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &fields))
+				if fields["event_type"] == logging.EventUpgradeFailed {
+					audits++
+				}
+			}, funcr.Options{})
+			m := &Manager{adminOpsMutator: func(
+				context.Context, *openbaov1alpha1.OpenBaoCluster, func(*openbaov1alpha1.OpenBaoCluster) error, adminops.OwnershipPolicy,
+			) error {
+				require.Zero(t, audits)
+				require.Equal(t, before, lifecycleMetric(t, failureMetric, cluster.Namespace))
+				return tc.writeErr
+			}}
+			m.recordUpgradeFailure(t.Context(), logger, cluster, cluster.Status.Upgrade.DeepCopy(), metrics,
+				"rolling", upgrade.ReasonUpgradeFailed, "step failed", "write failed")
+			status := lifecycleMetric(t, "openbao_upgrade_status", cluster.Namespace)
+			failures := lifecycleMetric(t, failureMetric, cluster.Namespace) - before
+			if tc.reported {
+				require.EqualValues(t, upgrade.UpgradeStatusFailed, status)
+				require.EqualValues(t, 1, failures)
+				require.Equal(t, 1, audits)
+			} else {
+				require.EqualValues(t, upgrade.UpgradeStatusRunning, status)
+				require.Zero(t, failures)
+				require.Zero(t, audits)
+			}
+		})
+	}
+}
+
+func TestRollingRetryWaitRestoresFailedGauge(t *testing.T) {
+	cluster, _ := rollingLifecycleObjects(true)
+	cluster.Namespace = "failure-wait"
+	cluster.Status.Initialized = true
+	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonUpgradeFailed}
+	upgrade.NewMetrics(cluster.Namespace, cluster.Name).SetStatus(upgrade.UpgradeStatusRunning)
+	before := lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace)
+	_, err := (&Manager{}).Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.EqualValues(t, upgrade.UpgradeStatusFailed, lifecycleMetric(t, "openbao_upgrade_status", cluster.Namespace))
+	require.Equal(t, before, lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace))
+}
+
 func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) {
-	for _, failure := range []string{"none", lifecycleApply, "read-back", "identity-pruned"} {
+	for _, failure := range []string{"none", lifecycleStatusWrite, "read-back", "identity-pruned"} {
 		t.Run(failure, func(t *testing.T) {
 			cluster, objects := rollingLifecycleObjects(false)
 			cluster.UID = "checkpoint-cluster"
@@ -187,7 +259,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			applied, jobCreates := false, 0
 			c := interceptor.NewClient(base, interceptor.Funcs{
 				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					if failure == lifecycleApply {
+					if failure == lifecycleStatusWrite {
 						return writeErr
 					}
 					err := c.SubResource(subresource).Apply(ctx, obj, opts...)
@@ -269,7 +341,7 @@ func rollingLifecycleObjects(completing bool) (*openbaov1alpha1.OpenBaoCluster, 
 	return cluster, []client.Object{sts, pod, ca}
 }
 
-func lifecycleCounter(t *testing.T, metricName, namespace string) float64 {
+func lifecycleMetric(t *testing.T, metricName, namespace string) float64 {
 	t.Helper()
 	families, err := controllermetrics.Registry.Gather()
 	require.NoError(t, err)
@@ -280,6 +352,9 @@ func lifecycleCounter(t *testing.T, metricName, namespace string) float64 {
 		for _, metric := range family.Metric {
 			for _, label := range metric.Label {
 				if label.GetName() == "namespace" && label.GetValue() == namespace {
+					if metric.Gauge != nil {
+						return metric.GetGauge().GetValue()
+					}
 					return metric.GetCounter().GetValue()
 				}
 			}

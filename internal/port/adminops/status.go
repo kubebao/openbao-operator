@@ -4,12 +4,13 @@ package adminops
 
 import (
 	"context"
+	"errors"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-// OwnershipPolicy controls when an AdminOps status write can take SSA field
-// ownership. Conflict retries still use a fresh read under every policy.
+// OwnershipPolicy selects how AdminOps writes status. Conflict retries use a
+// fresh read under every policy.
 type OwnershipPolicy uint8
 
 const (
@@ -21,11 +22,22 @@ const (
 	ForceOwnershipOnConflict
 	// ForceOwnership forces field ownership from the first apply attempt.
 	ForceOwnership
+	// PatchRollingCheckpoint clears rolling state even if an earlier writer
+	// owns it. Only upgrade progress and the retry receipt can change.
+	PatchRollingCheckpoint
 )
 
-// StatusMutator persists the full AdminOps status plane and syncs its fields
+// ErrStatusReadBack means the API server accepted the status write, but the
+// caller could not refresh its observation. Reconcile again before acting.
+var ErrStatusReadBack = errors.New("adminops status written but read-back failed")
+
+// ErrStatusWriteUnconfirmed means the write may have committed. Verify the
+// intended change against live status before reporting success.
+var ErrStatusWriteUnconfirmed = errors.New("adminops status write unconfirmed")
+
+// StatusMutator persists AdminOps status and syncs the full plane
 // and resource version on cluster from the read-back result. On error, cluster
-// is unchanged, even if the apply succeeded and only the read-back failed.
+// is unchanged. Check for ErrStatusReadBack to identify an accepted write.
 // The callback can run more than once and must only mutate its supplied object.
 type StatusMutator func(
 	ctx context.Context,

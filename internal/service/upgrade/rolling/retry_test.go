@@ -2,9 +2,7 @@ package rolling
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -335,76 +333,37 @@ func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget
 	}
 }
 
-func TestPatchRetryStatusSSA_ApplyPayloadOmitsClearedFailureFields(t *testing.T) {
+func TestRetryPatchClearsFailureAndRecordsReceiptTogether(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add openbaov1alpha1 scheme: %v", err)
-	}
-
-	failedAt := metav1.NewTime(time.Unix(1_700_000_000, 0).UTC())
-	stepDownAt := metav1.NewTime(time.Unix(1_700_000_100, 0).UTC())
-	stored := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "retry-cluster",
-			Namespace: "default",
+	cluster := retryExecutionCluster()
+	now := metav1.Now()
+	cluster.Status.Upgrade.LastStepDownTime = &now
+	cluster.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "keep"}
+	base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+		WithStatusSubresource(cluster).WithObjects(withoutUpgradeStatus(cluster)).Build()
+	seedUpgradeStatus(t, base, cluster)
+	var patches []string
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			require.Equal(t, "status", sub)
+			require.Equal(t, types.MergePatchType, patch.Type())
+			data, err := patch.Data(obj)
+			require.NoError(t, err)
+			patches = append(patches, string(data))
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.5.0"},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				TargetVersion:    "2.5.0",
-				FromVersion:      "2.4.4",
-				CurrentPartition: 3,
-				Failure: &openbaov1alpha1.ControllerErrorStatus{
-					Reason:  upgrade.ReasonPodNotReady,
-					Message: "pod failed to become ready",
-					At:      &failedAt,
-				},
-				LastStepDownTime: &stepDownAt,
-			},
-		},
-	}
-
-	var capturedPayload string
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(withoutUpgradeStatus(stored)).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				payload, err := json.Marshal(obj)
-				if err != nil {
-					return err
-				}
-				capturedPayload = string(payload)
-				return c.Status().Apply(ctx, obj, opts...)
-			},
-		}).
-		Build()
-
-	manager := &Manager{
-		client:          k8sClient,
-		reader:          k8sClient,
-		adminOpsMutator: testAdminOpsMutator(k8sClient),
-	}
-	cluster := stored.DeepCopy()
-	seedUpgradeStatus(t, k8sClient, cluster)
-	if err := manager.patchRetryStatusSSA(context.Background(), cluster, "retry-now"); err != nil {
-		t.Fatalf("patchRetryStatusSSA() error = %v", err)
-	}
-
-	for _, forbidden := range []string{
-		`"failure":null`,
-		`"lastStepDownTime":null`,
-	} {
-		if strings.Contains(capturedPayload, forbidden) {
-			t.Fatalf("retry apply payload unexpectedly contains %s: %s", forbidden, capturedPayload)
-		}
-	}
-	if !strings.Contains(capturedPayload, `"lastHandledRetry":"retry-now"`) {
-		t.Fatalf("retry apply payload missing handled retry marker: %s", capturedPayload)
-	}
+	})
+	m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
+	previousVersion := cluster.ResourceVersion
+	require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
+	require.Len(t, patches, 1)
+	require.Contains(t, patches[0], `"resourceVersion":"`+previousVersion+`"`)
+	require.Contains(t, patches[0], `"failure":null`)
+	require.Contains(t, patches[0], `"lastStepDownTime":null`)
+	require.Contains(t, patches[0], `"executionID":"`+cluster.Status.Upgrade.ExecutionID+`"`)
+	require.Contains(t, patches[0], `"lastHandledRetry":"retry-2"`)
+	require.NotContains(t, patches[0], "lastHandledPromote")
 }
 
 func TestPrepareFailedUpgradeRetry_DeletesStaleCompletedPod(t *testing.T) {
