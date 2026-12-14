@@ -239,6 +239,91 @@ func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.
 	}
 }
 
+func TestPatchAdminOpsGuardsRollbackTransitions(t *testing.T) {
+	t.Parallel()
+	observed := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "rollback", Namespace: "default"}}
+	observed.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	observed.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseRollingBack, RollbackAttempt: 1}
+	observed.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{Nonce: "previous"}
+	failure := observed.DeepCopy()
+	failure.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{
+		Active: true, Nonce: "failure", Reason: openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed,
+	}
+	live := observed.DeepCopy()
+	upgrade.MarkPromoteRequestHandled(&live.Status, "newer")
+	upgrade.MarkRollbackRequestHandled(&live.Status, "newer")
+	ack := upgrade.RequestAcknowledgements{Promote: "older", Rollback: "older"}
+	patch := func(before, desired, current *openbaov1alpha1.OpenBaoCluster) error {
+		c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
+			WithStatusSubresource(current).WithObjects(current.DeepCopy()).Build()
+		return PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), before, desired, ack, "rollback")
+	}
+
+	// A second Job failure needs a new hold even if both ignored requests changed.
+	desired := failure.DeepCopy()
+	require.NoError(t, patch(observed, desired, live))
+	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
+	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
+
+	// Another pass saved the same recovered count before seeing the Job fail.
+	failure.Status.BlueGreen.BlueReplicas = 3
+	recovered := live.DeepCopy()
+	recovered.Status.BlueGreen.BlueReplicas = 3
+	desired = failure.DeepCopy()
+	require.NoError(t, patch(observed, desired, recovered))
+	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
+	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
+
+	const changed = "BlueGreen status changed"
+	newAttempt := recovered.DeepCopy()
+	newAttempt.Status.BlueGreen.RollbackAttempt++
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), newAttempt), changed)
+	otherCount := recovered.DeepCopy()
+	otherCount.Status.BlueGreen.BlueReplicas = 2
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherCount), changed)
+	otherStrategy := recovered.DeepCopy()
+	otherStrategy.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherStrategy), changed)
+	otherHold := recovered.DeepCopy()
+	otherHold.Status.BreakGlass.Nonce = "later"
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherHold), changed)
+
+	// Starting rollback depends on the request. A different receipt stops it.
+	start := observed.DeepCopy()
+	start.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
+	latest := start.DeepCopy()
+	upgrade.MarkRollbackRequestHandled(&latest.Status, "newer")
+	require.ErrorContains(t, patch(start, observed.DeepCopy(), latest), "acknowledgement")
+}
+
+func TestPatchAdminOpsPreservesNewerError(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"unchanged", "clear", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			original := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "newer-error", Namespace: "default"}}
+			original.Status.AdminOps = &openbaov1alpha1.AdminOpsControllerStatus{
+				LastError: &openbaov1alpha1.ControllerErrorStatus{Reason: "Initial"},
+			}
+			desired := original.DeepCopy()
+			switch action {
+			case "clear":
+				desired.Status.AdminOps.LastError = nil
+			case "replace":
+				desired.Status.AdminOps.LastError.Reason = "EarlierPass"
+			}
+			live := original.DeepCopy()
+			live.Status.AdminOps.LastError.Reason = "LaterPass"
+			c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
+				WithStatusSubresource(live).WithObjects(live).Build()
+			ack := upgrade.RequestAcknowledgements{Promote: "handled"}
+			require.NoError(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, desired, ack, action))
+			require.Equal(t, live.Status.AdminOps, desired.Status.AdminOps)
+			require.Equal(t, "handled", desired.Status.UpgradeRequests.LastHandledPromote)
+		})
+	}
+}
+
 func TestPatchAdminOpsOwnedFields_IgnoresManagerOwnedChanges(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
