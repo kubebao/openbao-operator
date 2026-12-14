@@ -74,10 +74,18 @@ that request advances the version. The controller leaves other requests' labels 
 The label does not establish lock ownership.
 
 If acquisition wins the race, the cancellation patch conflicts. The finalizer stays on the request
-so the controller can retry cleanup. If cancellation wins, the API server rejects the earlier lock
-patch even if the acquiring controller has stopped. For compatibility with older controllers that
-can finalize without a cluster write, the acquiring controller also checks the request again.
-This additional cleanup only releases a lock whose message identifies the cancelled request UID.
+so the controller can retry cleanup. If cancellation advances the cluster resource version first,
+the API server rejects the earlier lock patch even if the acquiring controller has stopped.
+
+An older controller can finalize cancellation without changing the cluster resource version.
+In that case, a delayed lock patch can still succeed. If the reconciliation context is still active,
+the acquiring controller checks the request again. It attempts to release the lock only if the
+lock message identifies the cancelled request UID.
+
+If the context is cancelled before that check or cleanup fails, the lock can outlive the request
+and block other operations. Once the request is gone, the controller cannot retry cleanup for it.
+A new restore with the same name can renew the lock under its own UID. `spec.overrideOperationLock`
+applies only to non-restore locks.
 
 When the controller receives confirmation that the hold was cleared, it attempts to release the lock
 even if the acknowledgement changes. Each attempt checks that the request UID still matches and the
