@@ -53,8 +53,6 @@ const (
 	azuriteName      = "azurite"
 	azuriteNamespace = "azure"
 	azuriteEndpoint  = "http://azurite.azure.svc.cluster.local:10000/devstoreaccount1"
-	azuriteAccount   = "devstoreaccount1"
-	azuriteKey       = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 	azuriteContainer = "openbao-backups"
 )
 
@@ -75,7 +73,7 @@ func ensureFakeGCS(ctx context.Context, c client.Client, namespace string) error
 }
 
 // ensureAzurite deploys Azurite in the cluster for Azure emulator testing.
-func ensureAzurite(ctx context.Context, c client.Client, namespace string) error {
+func ensureAzurite(ctx context.Context, c client.Client, restCfg *rest.Config, namespace string) error {
 	cfg := e2ehelpers.DefaultAzuriteConfig()
 	cfg.Namespace = namespace
 	cfg.Name = azuriteName
@@ -85,8 +83,7 @@ func ensureAzurite(ctx context.Context, c client.Client, namespace string) error
 		return fmt.Errorf("failed to deploy Azurite: %w", err)
 	}
 
-	_, _ = fmt.Fprintf(GinkgoWriter, "Azurite deployed successfully\n")
-	return nil
+	return e2ehelpers.CreateAzuriteContainer(ctx, restCfg, cfg, azuriteContainer)
 }
 
 // createAzureCredentialsSecret creates an Azure credentials Secret with account key.
@@ -98,7 +95,7 @@ func createAzureCredentialsSecret(ctx context.Context, c client.Client, namespac
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			"accountKey": []byte(azuriteKey),
+			"accountKey": []byte(e2ehelpers.AzuriteAccountKey),
 		},
 	}
 
@@ -1119,8 +1116,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		BeforeAll(func() {
 			var err error
 
-			err = ensureAzurite(ctx, admin, azuriteNamespace)
-			Expect(err).NotTo(HaveOccurred(), "Azurite deployment failed")
+			err = ensureAzurite(ctx, admin, cfg, azuriteNamespace)
+			Expect(err).NotTo(HaveOccurred(), "Azurite setup failed")
 
 			tenantFW, err = framework.New(ctx, admin, "tenant-azure-dr", operatorNamespace)
 			Expect(err).NotTo(HaveOccurred())
@@ -1132,10 +1129,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(err).NotTo(HaveOccurred())
 			credentialsSecret = &corev1.Secret{}
 			Expect(admin.Get(ctx, types.NamespacedName{Name: "azure-credentials", Namespace: tenantNamespace}, credentialsSecret)).To(Succeed())
-
-			// Initialize the container in Azurite (required because emulator starts empty)
-			err = e2ehelpers.CreateAzuriteContainer(ctx, cfg, admin, "azure", azuriteEndpoint, azuriteContainer, azuriteKey)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create container in Azurite")
 
 			// Create cluster with Azure backup/restore configuration
 			// Using BootstrapJWTAuth to auto-create backup and restore roles
@@ -1182,7 +1175,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 							Bucket:     "unused-legacy-container", // azure.container selects the actual destination.
 							PathPrefix: "clusters",
 							Azure: &openbaov1alpha1.AzureTargetConfig{
-								StorageAccount: azuriteAccount,
+								StorageAccount: e2ehelpers.AzuriteAccountName,
 								Container:      azuriteContainer,
 							},
 							CredentialsSecretRef: &corev1.LocalObjectReference{
@@ -1312,7 +1305,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 							Bucket:     "unused-legacy-container", // Preserve the Azure container alias for restores.
 							PathPrefix: "clusters",
 							Azure: &openbaov1alpha1.AzureTargetConfig{
-								StorageAccount: azuriteAccount,
+								StorageAccount: e2ehelpers.AzuriteAccountName,
 								Container:      azuriteContainer,
 							},
 							CredentialsSecretRef: &corev1.LocalObjectReference{
