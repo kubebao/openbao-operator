@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-func TestCreateAzuriteContainer(t *testing.T) {
+func TestCreateAzuriteContainerViaProxy(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
@@ -49,7 +49,7 @@ func TestCreateAzuriteContainer(t *testing.T) {
 
 			cfg := DefaultAzuriteConfig()
 			cfg.Namespace = "azure"
-			err := CreateAzuriteContainer(t.Context(), &rest.Config{Host: server.URL + "/cluster/"}, cfg, "openbao-backups")
+			err := CreateAzuriteContainerViaProxy(t.Context(), &rest.Config{Host: server.URL + "/cluster/"}, cfg, "openbao-backups")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("got error %v, want error %t", err, tt.wantErr)
 			}
@@ -80,14 +80,14 @@ func TestCreateAzuriteContainerWaitsForEndpoints(t *testing.T) {
 		cfg.Namespace = "azure"
 		proxy := &azuriteProxy{readyAt: 2}
 		api := &rest.Config{Host: "https://api.example.test", Transport: proxy}
-		if err := CreateAzuriteContainer(t.Context(), api, cfg, "openbao-backups"); err != nil {
+		if err := CreateAzuriteContainerViaProxy(t.Context(), api, cfg, "openbao-backups"); err != nil {
 			t.Fatalf("create container after Service becomes ready: %v", err)
 		}
 		if proxy.calls != 2 {
 			t.Fatalf("got %d requests, want 2", proxy.calls)
 		}
 		// The Service stays unavailable for the next container.
-		err := CreateAzuriteContainer(t.Context(), api, cfg, "second-container")
+		err := CreateAzuriteContainerViaProxy(t.Context(), api, cfg, "second-container")
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("got %v, want setup deadline", err)
 		}

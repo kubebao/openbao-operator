@@ -73,17 +73,20 @@ func ensureFakeGCS(ctx context.Context, c client.Client, namespace string) error
 }
 
 // ensureAzurite deploys Azurite in the cluster for Azure emulator testing.
-func ensureAzurite(ctx context.Context, c client.Client, restCfg *rest.Config, namespace string) error {
+func ensureAzurite(ctx context.Context, c client.Client, restCfg *rest.Config, existing bool) error {
 	cfg := e2ehelpers.DefaultAzuriteConfig()
-	cfg.Namespace = namespace
+	cfg.Namespace = azuriteNamespace
 	cfg.Name = azuriteName
 
-	_, _ = fmt.Fprintf(GinkgoWriter, "Deploying Azurite in namespace %q...\n", namespace)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Deploying Azurite in namespace %q...\n", cfg.Namespace)
 	if err := e2ehelpers.EnsureAzurite(ctx, c, cfg); err != nil {
 		return fmt.Errorf("failed to deploy Azurite: %w", err)
 	}
 
-	return e2ehelpers.CreateAzuriteContainer(ctx, restCfg, cfg, azuriteContainer)
+	if existing {
+		return e2ehelpers.CreateAzuriteContainerInPod(ctx, restCfg, c, cfg.Namespace, azuriteEndpoint, azuriteContainer)
+	}
+	return e2ehelpers.CreateAzuriteContainerViaProxy(ctx, restCfg, cfg, azuriteContainer)
 }
 
 // createAzureCredentialsSecret creates an Azure credentials Secret with account key.
@@ -1116,7 +1119,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		BeforeAll(func() {
 			var err error
 
-			err = ensureAzurite(ctx, admin, cfg, azuriteNamespace)
+			err = ensureAzurite(ctx, admin, cfg, useExistingCluster)
 			Expect(err).NotTo(HaveOccurred(), "Azurite setup failed")
 
 			tenantFW, err = framework.New(ctx, admin, "tenant-azure-dr", operatorNamespace)
