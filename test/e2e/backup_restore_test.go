@@ -53,8 +53,6 @@ const (
 	azuriteName      = "azurite"
 	azuriteNamespace = "azure"
 	azuriteEndpoint  = "http://azurite.azure.svc.cluster.local:10000/devstoreaccount1"
-	azuriteAccount   = "devstoreaccount1"
-	azuriteKey       = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 	azuriteContainer = "openbao-backups"
 )
 
@@ -75,18 +73,20 @@ func ensureFakeGCS(ctx context.Context, c client.Client, namespace string) error
 }
 
 // ensureAzurite deploys Azurite in the cluster for Azure emulator testing.
-func ensureAzurite(ctx context.Context, c client.Client, namespace string) error {
+func ensureAzurite(ctx context.Context, c client.Client, restCfg *rest.Config, existing bool) error {
 	cfg := e2ehelpers.DefaultAzuriteConfig()
-	cfg.Namespace = namespace
+	cfg.Namespace = azuriteNamespace
 	cfg.Name = azuriteName
 
-	_, _ = fmt.Fprintf(GinkgoWriter, "Deploying Azurite in namespace %q...\n", namespace)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Deploying Azurite in namespace %q...\n", cfg.Namespace)
 	if err := e2ehelpers.EnsureAzurite(ctx, c, cfg); err != nil {
 		return fmt.Errorf("failed to deploy Azurite: %w", err)
 	}
 
-	_, _ = fmt.Fprintf(GinkgoWriter, "Azurite deployed successfully\n")
-	return nil
+	if existing {
+		return e2ehelpers.CreateAzuriteContainerInPod(ctx, restCfg, c, cfg.Namespace, azuriteEndpoint, azuriteContainer)
+	}
+	return e2ehelpers.CreateAzuriteContainerViaProxy(ctx, restCfg, cfg, azuriteContainer)
 }
 
 // createAzureCredentialsSecret creates an Azure credentials Secret with account key.
@@ -98,7 +98,7 @@ func createAzureCredentialsSecret(ctx context.Context, c client.Client, namespac
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			"accountKey": []byte(azuriteKey),
+			"accountKey": []byte(e2ehelpers.AzuriteAccountKey),
 		},
 	}
 
@@ -228,14 +228,33 @@ func validateManagedLifecycleJobOwnerProof(
 	return nil
 }
 
-func waitForSuccessfulBackupJob(ctx context.Context, c client.Client, observation backupObservation, expected *batchv1.Job) {
+func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
+	observation backupObservation, expected *batchv1.Job) *openbaov1alpha1.OpenBaoCluster {
+	var cluster *openbaov1alpha1.OpenBaoCluster
 	Eventually(func(g Gomega) {
 		job := &batchv1.Job{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(expected), job)).To(Succeed())
-		cluster := &openbaov1alpha1.OpenBaoCluster{}
+		cluster = &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(observation.cluster), cluster)).To(Succeed())
 		g.Expect(observation.successfulJob(expected, job, cluster)).To(Succeed())
 	}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+	return cluster
+}
+
+func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, source *batchv1.Job) {
+	GinkgoHelper()
+	retention := cluster.Status.Backup.Retention
+	Expect(retention).NotTo(BeNil())
+	Expect(retention.Last).NotTo(BeNil())
+	Expect(retention.Last.SourceJobUID).To(Equal(source.UID))
+	Expect(retention.Last.Outcome).To(Equal(openbaov1alpha1.BackupRetentionSucceeded), "%s", retention.Last.Message)
+	worker := &batchv1.Job{}
+	Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: retention.Last.Name}, worker)).To(Succeed())
+	executor := worker.Spec.Template.Spec.Containers[0]
+	Expect(executor.Image).To(Equal(source.Spec.Template.Spec.Containers[0].Image))
+	Expect(executor.Env).To(ContainElement(corev1.EnvVar{
+		Name: constants.EnvExecutorMode, Value: constants.ExecutorModeRetentionGuarded,
+	}))
 }
 
 func newBackupNetworkPolicy(
@@ -1083,7 +1102,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			job := waitForBackupJobCreated(ctx, admin, observation)
 
 			By("waiting for the GCS backup job to complete successfully")
-			waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			expectGuardedRetention(ctx, admin, cluster, job)
 		})
 	})
 
@@ -1099,8 +1119,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		BeforeAll(func() {
 			var err error
 
-			err = ensureAzurite(ctx, admin, azuriteNamespace)
-			Expect(err).NotTo(HaveOccurred(), "Azurite deployment failed")
+			err = ensureAzurite(ctx, admin, cfg, useExistingCluster)
+			Expect(err).NotTo(HaveOccurred(), "Azurite setup failed")
 
 			tenantFW, err = framework.New(ctx, admin, "tenant-azure-dr", operatorNamespace)
 			Expect(err).NotTo(HaveOccurred())
@@ -1112,10 +1132,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(err).NotTo(HaveOccurred())
 			credentialsSecret = &corev1.Secret{}
 			Expect(admin.Get(ctx, types.NamespacedName{Name: "azure-credentials", Namespace: tenantNamespace}, credentialsSecret)).To(Succeed())
-
-			// Initialize the container in Azurite (required because emulator starts empty)
-			err = e2ehelpers.CreateAzuriteContainer(ctx, cfg, admin, "azure", azuriteEndpoint, azuriteContainer, azuriteKey)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create container in Azurite")
 
 			// Create cluster with Azure backup/restore configuration
 			// Using BootstrapJWTAuth to auto-create backup and restore roles
@@ -1162,7 +1178,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 							Bucket:     "unused-legacy-container", // azure.container selects the actual destination.
 							PathPrefix: "clusters",
 							Azure: &openbaov1alpha1.AzureTargetConfig{
-								StorageAccount: azuriteAccount,
+								StorageAccount: e2ehelpers.AzuriteAccountName,
 								Container:      azuriteContainer,
 							},
 							CredentialsSecretRef: &corev1.LocalObjectReference{
@@ -1226,7 +1242,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			job := waitForBackupJobCreated(ctx, admin, observation)
 
 			By("waiting for the Azure backup job to complete successfully")
-			waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			expectGuardedRetention(ctx, admin, cluster, job)
 
 			By("retaining the observed Azure Job's backup key for restore")
 			backupKey = job.Annotations[backupKeyAnnotation]
@@ -1291,7 +1308,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 							Bucket:     "unused-legacy-container", // Preserve the Azure container alias for restores.
 							PathPrefix: "clusters",
 							Azure: &openbaov1alpha1.AzureTargetConfig{
-								StorageAccount: azuriteAccount,
+								StorageAccount: e2ehelpers.AzuriteAccountName,
 								Container:      azuriteContainer,
 							},
 							CredentialsSecretRef: &corev1.LocalObjectReference{

@@ -15,6 +15,7 @@ verifiedBy:
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
+  - internal/service/backup/manager_jobs.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/credential_http.go
@@ -24,6 +25,8 @@ verifiedBy:
   - test/integration/backup_attempt_receipt_test.go
   - internal/service/backup/manager_trigger.go
   - internal/service/backup/retention_lifecycle.go
+  - internal/service/backup/retention_job.go
+  - cmd/bao-backup/main.go
   - cmd/bao-backup/retention_flow.go
   - internal/service/workloadidentity/readiness.go
   - internal/service/backup/manager_trigger_test.go
@@ -121,9 +124,6 @@ the same HTTPS host on port 443:
 For S3, anonymous GCS, and Azure shared-key or connection-string access, add a private storage CA under `caCert`
 in the referenced storage Secret. The executor adds the PEM bundle to its system trust roots. The bundle is
 separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
-
-Retention copies the image from the successful backup Job. After an operator upgrade, retention from an older Job
-uses that older executor's storage behavior until a backup succeeds with the updated image.
 
 A `caCert` entry alone does not select static credentials. Retain the required role or workload-identity configuration.
 For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
@@ -251,8 +251,9 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
 A successful run advances `lastBackupTime` and `lastBackupName`. The operator records the duration and size when it has
-that information. It takes `lastBackupSize` from the validated backup Job report and leaves it unset if that report
-is missing or invalid. The controller does not query object storage for the size.
+that information. The operator checks that the reporting Pod names the backup Job as its controller and that
+the Pod and Job template carry the operator's backup labels for the same cluster. If no valid report is
+available, the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
 
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
@@ -286,7 +287,30 @@ Check `status.backup.retention.active`, `status.backup.retention.last`, and the 
 `status.backup.retention.conditions`. `Succeeded`, `Failed`, and `Skipped` refer to cleanup, independently of
 `status.backup.lastBackupName`. A failed batch can have partial effects; unknown partial deletions are not counted
 as successful deletions. The worker uses the successful backup's frozen target and configuration generation.
-A configuration change before submission skips that attempt. A submitted worker finishes with its frozen plan.
+A configuration change before submission skips that attempt. A submitted worker keeps its frozen plan.
+
+### Upgrade the backup executor
+
+Upgrade the backup executor with the operator, including any mirror or `spec.backup.image` override. Retention
+reuses the successful backup Job's image reference and storage identity. Use immutable image references to keep
+the same build available to both Jobs.
+
+S3 retention continues to use `EXECUTOR_MODE=retention`. It does not require the snapshot report or compare
+the Pod and Job image references.
+
+For GCS and Azure, the operator checks the successful backup container's termination report before it records
+retention submission. The executor must report `"retentionMode":"retention-guarded-storage"` with the snapshot
+summary and accept `EXECUTOR_MODE=retention-guarded-storage`. Older bundled executors reject this mode at startup.
+
+For GCS and Azure, the backup Pod and its Job template must use the same executor image reference. If an
+admission webhook rewrites images, apply the same rewrite to the Job template. If the references differ or the
+report is missing, inconsistent, or lacks this mode, the operator skips cleanup and records `RetentionModeUnsupported` in
+`status.backup.retention.last.reason`. A Hardened Azure source that lacks the required HTTPS setting still reports
+`SourceAzureHTTPSRequired`.
+
+The snapshot remains successful. Check the executor image and run another backup. Repeated skips can increase
+storage use. If the operator already recorded submission before the upgrade, it continues to observe that Job
+and does not submit another one.
 
 {{< callout type="warning" title="Uncertain retention execution requires inspection" >}}
 A missing or replaced submitted Job, missing Pod evidence, or a container whose termination cannot be observed
@@ -294,9 +318,11 @@ keeps the retention reservation active. A deadline or Kubernetes deletion does n
 This blocks new backups and restore-test reservations and keeps the source cluster's deletion finalizer.
 Inspect executor termination and object-storage activity before an administrator records a failed or skipped last
 outcome for the active `sourceJobUID` and clears `active` through the status subresource. Preserve the source Job UID
-in the last outcome to prevent replay of that attempt. This disposition accepts any remaining process or provider uncertainty. Update custom backup images to an executor that
-supports `EXECUTOR_MODE=retention`; unsupported executors report a separate retention failure.
+in the last outcome to prevent replay of that attempt. This disposition accepts any remaining process or provider
+uncertainty.
 {{< /callout >}}
+
+### Require a pre-upgrade snapshot
 
 Enable `spec.upgrade.preUpgradeSnapshot: true` to require a snapshot before either upgrade strategy. Blue-green also
 accepts `spec.upgrade.blueGreen.preUpgradeSnapshot`, but the top-level field keeps one policy across strategies. The

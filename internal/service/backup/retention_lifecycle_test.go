@@ -135,7 +135,7 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 				})
 			}
 
-			c := newTestClient(t, cluster, source)
+			c := newTestClient(t, cluster, source, retentionSourcePod(t, source, constants.ExecutorModeRetentionGuarded))
 			now := time.Now().UTC()
 			require.NoError(t, newBackupManager(c).reserveRetention(t.Context(), cluster, source, now))
 			run := cluster.Status.Backup.Retention.Active
@@ -220,8 +220,7 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 			run.SubmittedAt = ptrToTime(time.Now().UTC())
 			run.UID = "worker-uid"
 			require.NoError(t, c.Status().Update(t.Context(), cluster))
-			job, err := buildRetentionJob(source, run)
-			require.NoError(t, err)
+			job := buildRetentionJob(source, run, retentionType)
 			job.UID = run.UID
 			if state == "replaced UID" {
 				job.UID = "replacement-retention-worker"
@@ -244,7 +243,7 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 			cluster.Generation++
 			cluster.Spec.Backup = nil
 			require.NoError(t, c.Update(t.Context(), cluster))
-			_, err = m.reconcileRetention(t.Context(), logr.Discard(), cluster, time.Now().Add(time.Hour))
+			_, err := m.reconcileRetention(t.Context(), logr.Discard(), cluster, time.Now().Add(time.Hour))
 			require.NoError(t, err)
 			require.Equal(t, beforeKey, cluster.Status.Backup.LastBackupName)
 			if state == "terminated" {
@@ -301,8 +300,7 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			_, source := newRetentionSource(t)
 			job, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: source.Annotations["openbao.org/backup-key"], VerifiedExecutorDigest: "registry/executor@sha256:verified"})
 			require.NoError(t, err)
-			worker, err := buildRetentionJob(job, &api.BackupRetentionRun{Name: "retention", SourceJobUID: source.UID})
-			require.NoError(t, err)
+			worker := buildRetentionJob(job, &api.BackupRetentionRun{Name: "retention", SourceJobUID: source.UID}, retentionType)
 			require.Equal(t, backupServiceAccountName(cluster), worker.Spec.Template.Spec.ServiceAccountName)
 			require.Equal(t, "registry/executor@sha256:verified", worker.Spec.Template.Spec.Containers[0].Image)
 			require.Equal(t, "true", worker.Spec.Template.Labels["azure.workload.identity/use"])
@@ -344,8 +342,7 @@ func TestRetentionWorkerPreservesNestedS3Identity(t *testing.T) {
 			}
 			source, err := BuildJob(cluster, JobOptions{JobName: "source", JobType: JobTypeScheduled})
 			require.NoError(t, err)
-			worker, err := buildRetentionJob(source, &api.BackupRetentionRun{Name: "retention", SourceJobUID: "source-uid"})
-			require.NoError(t, err)
+			worker := buildRetentionJob(source, &api.BackupRetentionRun{Name: "retention", SourceJobUID: "source-uid"}, retentionType)
 			env := map[string]string{}
 			for _, value := range worker.Spec.Template.Spec.Containers[0].Env {
 				env[value.Name] = value.Value
@@ -368,8 +365,7 @@ func TestRetentionWorkerPreservesNestedS3Identity(t *testing.T) {
 func TestRetentionConflictingReceiptsDoNotHideRunningExecutor(t *testing.T) {
 	m, c, cluster, source := reserveRetentionFixture(t)
 	run := cluster.Status.Backup.Retention.Active
-	job, err := buildRetentionJob(source, run)
-	require.NoError(t, err)
+	job := buildRetentionJob(source, run, retentionType)
 	job.UID = "worker-uid"
 	report := RetentionReport{SourceJobUID: string(source.UID), Key: run.Key, Succeeded: true, Reason: "Completed"}
 	for i := 0; i < 3; i++ {
@@ -423,7 +419,7 @@ func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{
 						Name:            "backup-executor",
 						Namespace:       source.Namespace,
-						Labels:          map[string]string{batchv1.JobNameLabel: source.Name},
+						Labels:          backupExecutorPodLabels(source),
 						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(source, batchv1.SchemeGroupVersion.WithKind("Job"))},
 					},
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
@@ -473,8 +469,7 @@ func TestRetentionWorkerDoesNotReuseSourceJobIdentityLabels(t *testing.T) {
 		source.Spec.Template.Labels[name] = value
 	}
 	source.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{batchv1.ControllerUidLabel: string(source.UID)}}
-	worker, err := buildRetentionJob(source, &api.BackupRetentionRun{Name: "retention-worker", SourceJobUID: source.UID})
-	require.NoError(t, err)
+	worker := buildRetentionJob(source, &api.BackupRetentionRun{Name: "retention-worker", SourceJobUID: source.UID}, retentionType)
 	for name, value := range labels {
 		require.NotContains(t, worker.Spec.Template.Labels, name)
 		require.NotContains(t, worker.Labels, name)

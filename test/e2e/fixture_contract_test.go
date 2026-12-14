@@ -10,12 +10,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -25,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -34,6 +38,58 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 )
+
+func TestE2EFixtureAzuriteSetup(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		existing bool
+	}{
+		{name: "Kind uses the Service proxy"},
+		{name: "existing cluster needs no Service proxy access", existing: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ready := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: azuriteName, Namespace: azuriteNamespace},
+				Status:     appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1},
+			}
+			var podName string
+			c := fake.NewClientBuilder().WithObjects(ready).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if pod, ok := obj.(*corev1.Pod); ok {
+						require.True(t, tt.existing, "Kind must not pull the Azure CLI image")
+						require.Equal(t, azuriteNamespace, pod.Namespace)
+						require.Equal(t, "azurite-container-create", pod.Labels["openbao.org/component"])
+						podName = pod.Name
+						pod.Status.Phase = corev1.PodSucceeded
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			}).Build()
+			var proxyCalled atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.existing {
+					if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/log") {
+						t.Errorf("unexpected API request %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				proxyCalled.Store(true)
+				assert.Equal(t, http.MethodPut, r.Method)
+				assert.Contains(t, r.URL.Path, "/services/http:azurite:blob/proxy/")
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, ensureAzurite(ctx, c, &rest.Config{Host: server.URL}, tt.existing))
+			require.Equal(t, tt.existing, podName != "")
+			require.Equal(t, !tt.existing, proxyCalled.Load())
+		})
+	}
+}
 
 func TestE2EFixtureJWTExpiryRequiresActualRejectionAfterLeeway(t *testing.T) {
 	statuses := []int{http.StatusOK, http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError}

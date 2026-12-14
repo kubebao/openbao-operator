@@ -3,17 +3,28 @@ package helpers
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Azurite's built-in development account is shared by the fixture and the test Jobs.
+const (
+	AzuriteAccountName = "devstoreaccount1"
+	AzuriteAccountKey  = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 )
 
 // AzuriteConfig defines how to run Azurite for Azure Blob Storage emulator testing.
@@ -181,16 +192,13 @@ func EnsureAzurite(ctx context.Context, c client.Client, cfg AzuriteConfig) erro
 	return waitForDeploymentReady(ctx, c, cfg.Namespace, cfg.Name, "Azurite")
 }
 
-// CreateAzuriteContainer creates a blob container in the Azurite emulator by running a Pod inside the cluster.
-// This is necessary because Azurite starts empty and OpenBao's backup job expects the container to exist.
-// Uses the default devstoreaccount1 account that Azurite provides.
-// The endpoint must be the complete Blob service URL, including /devstoreaccount1.
-// This function uses Azure CLI in a Pod to handle authentication properly.
-func CreateAzuriteContainer(
+// CreateAzuriteContainerInPod initializes the emulator on existing clusters.
+// The runner does not need update permission on services/proxy.
+func CreateAzuriteContainerInPod(
 	ctx context.Context,
 	restCfg *rest.Config,
 	c client.Client,
-	namespace, endpoint, containerName, accountKey string,
+	namespace, endpoint, containerName string,
 ) error {
 	if restCfg == nil {
 		return fmt.Errorf("rest config is required")
@@ -206,10 +214,6 @@ func CreateAzuriteContainer(
 	}
 	if containerName == "" {
 		return fmt.Errorf("container name is required")
-	}
-	if accountKey == "" {
-		// Use default Azurite account key if not provided
-		accountKey = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 	}
 
 	// Generate unique pod name
@@ -294,7 +298,7 @@ az storage container create \
     --output none
 
 echo "Successfully created container '%s'."
-`, accountKey, endpoint, containerName, containerName, containerName, containerName, containerName)},
+`, AzuriteAccountKey, endpoint, containerName, containerName, containerName, containerName, containerName)},
 					SecurityContext: &corev1.SecurityContext{
 						AllowPrivilegeEscalation: ptr.To(false),
 						Capabilities: &corev1.Capabilities{
@@ -328,5 +332,71 @@ echo "Successfully created container '%s'."
 	}
 
 	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	return nil
+}
+
+// CreateAzuriteContainerViaProxy uses the Kind Service proxy to initialize the
+// emulator without pulling a separate Azure CLI image.
+func CreateAzuriteContainerViaProxy(ctx context.Context, restCfg *rest.Config, cfg AzuriteConfig, name string) error {
+	if restCfg == nil || restCfg.Host == "" {
+		return fmt.Errorf("missing Kubernetes API server")
+	}
+	if cfg.Namespace == "" || cfg.Name == "" || name == "" {
+		return fmt.Errorf("missing Azurite namespace, Service or container name")
+	}
+	server, _, err := rest.DefaultServerUrlFor(restCfg)
+	if err != nil {
+		return fmt.Errorf("resolve Kubernetes API server: %w", err)
+	}
+	endpoint := server.JoinPath("api/v1/namespaces", cfg.Namespace, "services", "http:"+cfg.Name+":blob",
+		"proxy", AzuriteAccountName, name)
+
+	// The API server handles the Authorization header. Authorize only container
+	// creation in the emulator with a short-lived shared access signature.
+	cred, err := azblob.NewSharedKeyCredential(AzuriteAccountName, AzuriteAccountKey)
+	if err != nil {
+		return fmt.Errorf("configure Azurite development account: %w", err)
+	}
+	access, err := (sas.AccountSignatureValues{
+		Permissions:   (&sas.AccountPermissions{Create: true}).String(),
+		ResourceTypes: (&sas.AccountResourceTypes{Container: true}).String(),
+		ExpiryTime:    time.Now().UTC().Add(time.Minute),
+	}).SignWithSharedKey(cred)
+	if err != nil {
+		return fmt.Errorf("sign Azurite container request: %w", err)
+	}
+	transport, err := rest.TransportFor(restCfg)
+	if err != nil {
+		return fmt.Errorf("create Kubernetes API transport: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint.String(), nil)
+	if err != nil {
+		return fmt.Errorf("build Azurite container request: %w", err)
+	}
+	req.URL.RawQuery = "restype=container&" + access.Encode()
+	req.Header.Set("x-ms-version", access.Version())
+	err = wait.PollUntilContextTimeout(ctx, time.Second, defaultHTTPTimeout, true, func(ctx context.Context) (bool, error) {
+		resp, err := transport.RoundTrip(req.Clone(ctx))
+		if err != nil {
+			return false, fmt.Errorf("send Service proxy request: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		switch resp.StatusCode {
+		case http.StatusCreated:
+			return true, nil
+		case http.StatusConflict:
+			if resp.Header.Get("x-ms-error-code") == string(bloberror.ContainerAlreadyExists) {
+				return true, nil
+			}
+		case http.StatusServiceUnavailable:
+			// The Service can briefly have no ready endpoints after Deployment readiness.
+			return false, nil
+		}
+		return false, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	})
+	if err != nil {
+		return fmt.Errorf("create Azurite container %q through Service %s/%s: %w", name, cfg.Namespace, cfg.Name, err)
+	}
 	return nil
 }

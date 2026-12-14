@@ -5,6 +5,7 @@ package integration
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -498,7 +499,7 @@ func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *t
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            "backup-success-executor",
 			Namespace:       namespace,
-			Labels:          map[string]string{batchv1.JobNameLabel: successJob.Name},
+			Labels:          successJob.Spec.Template.Labels,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(successJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
 		},
 		Spec: corev1.PodSpec{
@@ -506,7 +507,9 @@ func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *t
 			Containers:    []corev1.Container{{Name: backup.ComponentBackup, Image: "busybox:1.36"}},
 		},
 	}
-	require.NoError(t, k8sClient.Create(ctx, executor))
+	jobController := newImpersonatedClientWithGroups(t,
+		"system:serviceaccount:kube-system:job-controller", "system:masters")
+	require.NoError(t, jobController.Create(ctx, executor))
 	executor.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: backup.ComponentBackup,
 		State: corev1.ContainerState{
@@ -655,6 +658,7 @@ func createCompletedBackupJobForCluster(
 			},
 		},
 	}
+	job.Spec.Template.Labels = maps.Clone(job.Labels)
 	if backupKey != "" {
 		job.Annotations["openbao.org/backup-key"] = backupKey
 	}

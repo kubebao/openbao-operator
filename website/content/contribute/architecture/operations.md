@@ -4,6 +4,7 @@ description: The coordination model for backup, restore, upgrade, status persist
 weight: 3
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
@@ -14,7 +15,13 @@ verifiedBy:
   - internal/platform/statusapply/openbaocluster_operationlock.go
   - internal/service/restore/manager_validation.go
   - internal/service/backup/manager_reconcile.go
-  - internal/service/backup/manager_retention_test.go
+  - internal/service/backup/manager_effects.go
+  - internal/service/backup/manager_jobs.go
+  - internal/service/backup/manager_execution_test.go
+  - internal/service/backup/retention_reservation.go
+  - internal/service/backup/retention_lifecycle.go
+  - internal/service/backup/retention_job.go
+  - internal/service/backup/snapshot_summary.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_helpers.go
   - internal/service/restore/manager_status.go
@@ -121,12 +128,23 @@ The backup service runs from the AdminOps path:
 3. Acquire the backup operation lock.
 4. Create an executor Job. The Job authenticates to OpenBao, streams the Raft snapshot, and uploads it to object storage.
 5. Observe the terminal Job result and update backup timing, success, or failure status once.
-6. If status already records a successful backup, attempt retention after terminal processing, then release the lock.
+6. If the Job being finalized succeeded, evaluate retention for that Job and release the lock when cleanup ends.
 
 The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,
-status, lock, and retention decisions remain in the control plane. A later failed attempt does not clear
-`status.backup.lastBackupTime`, so the current implementation can run retention after that failure using the last
-successful backup as its guard.
+status, lock, and retention decisions remain in the control plane. After a restart, the controller can recover
+retention for an already recorded success. The source Job UID prevents duplicate cleanup. An earlier success
+does not authorize retention for a failed Job.
+
+Before reading a snapshot report, the controller checks the Pod's Job controller reference and the managed
+backup labels on the Pod and Job template. If the `openbao-lock-managed-resource-mutations` admission policy
+prevents a caller from setting the managed Pod identity, that caller cannot supply or invalidate a report
+through an unrelated Pod. Without policy enforcement, matching metadata alone cannot establish who created
+the Pod.
+
+Before submitting a GCS or Azure retention Job, the controller checks the successful source executor's report for
+the required retention mode. It keeps the original image reference, including a verified digest. The report
+describes executor support and does not establish image provenance. After the controller records submission,
+it observes the original Job even if the source report disappears.
 
 ## Restore through an explicit request
 

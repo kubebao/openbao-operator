@@ -65,6 +65,11 @@ Ordinary CI upgrades to `OPERATOR_UPGRADE_TARGET_RELEASE` from `versions.env`, o
 The `backup-restore` lane covers storage-provider backup and restore. The `restore-tests` lane covers managed targets,
 scheduled restore tests, and cleanup after the full confirmation timeout. They run in separate clusters.
 
+For Azure tests, the Kind harness creates the blob container through the Azurite Service proxy.
+With `make test-e2e-existing`, the harness runs an Azure CLI Pod in the `azure` namespace instead.
+That cluster must be able to pull `mcr.microsoft.com/azure-cli:latest`. The Azure fixture does not require
+the existing-cluster runner to have `update` permission on `services/proxy`.
+
 `restore-minimal` has two independently owned fixture groups, so it can run with `E2E_PARALLEL_NODES=2`. Each group
 owns its source and destination namespaces, Transit service, storage emulator, and credentials. The emulator runs as
 root in its own namespace so the source and destination keep restricted Pod Security. Run `make test-e2e-support` to

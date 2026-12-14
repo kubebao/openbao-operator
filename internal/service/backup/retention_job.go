@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,19 +14,61 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
+
+type retentionSubmission struct {
+	job             *batchv1.Job
+	reason, message string
+}
+
+// A reservation can outlive the controller that created it. Only the successful
+// source executor can report its supported mode, including for mirrored images
+// and images pinned to a digest during verification.
+func (m *Manager) retentionJobForSource(ctx context.Context, profile api.Profile,
+	source *batchv1.Job, run *api.BackupRetentionRun) (retentionSubmission, error) {
+	containers := source.Spec.Template.Spec.Containers
+	if len(containers) != 1 || containers[0].Name != ComponentBackup || containers[0].Image == "" {
+		return retentionSubmission{reason: "UnsupportedExecutor",
+			message: "Retention needs a supported backup executor template. Update the executor before the next backup."}, nil
+	}
+	provider, https := retentionStorageSettings(containers[0].Env)
+	if profile == api.ProfileHardened && provider == constants.StorageProviderAzure && !https {
+		return retentionSubmission{reason: "SourceAzureHTTPSRequired",
+			message: "Retention skipped because the source backup Job does not enforce HTTPS for Azure Blob Storage. The next compliant backup can run retention."}, nil
+	}
+	mode := retentionType
+	switch provider {
+	case constants.StorageProviderS3:
+		// S3 uses the original retention protocol.
+	case constants.StorageProviderGCS, constants.StorageProviderAzure:
+		report, err := m.snapshotReport(ctx, source)
+		if err != nil {
+			return retentionSubmission{}, fmt.Errorf("observe source backup executor: %w", err)
+		}
+		if report == nil || report.RetentionMode != constants.ExecutorModeRetentionGuarded {
+			return retentionSubmission{reason: "RetentionModeUnsupported",
+				message: "The source backup did not confirm support for guarded retention. Use an updated backup executor for the next backup."}, nil
+		}
+		mode = constants.ExecutorModeRetentionGuarded
+	default:
+		return retentionSubmission{reason: "UnsupportedExecutor",
+			message: "Retention needs a known storage provider in the source backup Job."}, nil
+	}
+	return retentionSubmission{job: buildRetentionJob(source, run, mode)}, nil
+}
 
 // buildRetentionJob keeps the successful backup's image and storage identity,
 // without its OpenBao credentials, trust bundle, or Kubernetes API access.
-func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batchv1.Job, error) {
-	if len(source.Spec.Template.Spec.Containers) != 1 || source.Spec.Template.Spec.Containers[0].Name != ComponentBackup {
-		return nil, fmt.Errorf("successful backup Job has no supported executor template")
-	}
+func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun, mode string) *batchv1.Job {
 	template := source.Spec.Template.DeepCopy()
 	// The API server adds these labels to the source template. A new Job must
 	// receive its own generated name and UID, including the legacy labels.
 	for _, name := range []string{batchv1.ControllerUidLabel, batchv1.JobNameLabel, "controller-uid", "job-name"} {
 		delete(template.Labels, name)
+	}
+	if template.Labels == nil {
+		template.Labels = make(map[string]string)
 	}
 	template.Labels[constants.LabelOpenBaoBackupType] = retentionType
 	template.Labels[labelRetentionRun] = string(run.SourceJobUID)
@@ -37,7 +80,7 @@ func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batch
 	executor.EnvFrom = nil
 	executor.Env = retentionStorageEnv(executor.Env)
 	executor.Env = append(executor.Env,
-		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: retentionType},
+		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: mode},
 		corev1.EnvVar{Name: EnvRetentionPrefix, Value: run.Prefix},
 		corev1.EnvVar{Name: EnvRetentionKey, Value: run.Key},
 		corev1.EnvVar{Name: EnvRetentionRestoreTestKey, Value: run.RestoreTestKey},
@@ -66,7 +109,7 @@ func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batch
 			Annotations: map[string]string{annotationBackupGeneration: fmt.Sprint(run.Generation)}},
 		Spec: batchv1.JobSpec{Template: *template, BackoffLimit: ptr.To(int32(0)),
 			ActiveDeadlineSeconds: ptr.To(retentionJobDeadlineSeconds)},
-	}, nil
+	}
 }
 
 func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
@@ -86,22 +129,20 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 	return env
 }
 
-// A legacy backup template predates HTTPS enforcement in the executor.
-// Setting the flag on its retention worker would not update the inherited image.
-func retentionMissingAzureHTTPS(profile api.Profile, env []corev1.EnvVar) bool {
-	if profile != api.ProfileHardened {
-		return false
-	}
+func retentionStorageSettings(env []corev1.EnvVar) (string, bool) {
 	var provider, httpsPolicy string
 	for _, value := range env {
 		switch value.Name {
 		case constants.EnvBackupProvider:
+			if value.ValueFrom != nil {
+				return "", false
+			}
 			provider = strings.TrimSpace(value.Value)
 		case constants.EnvBackupAzureRequireHTTPS:
 			httpsPolicy = value.Value
 		}
 	}
-	return provider == constants.StorageProviderAzure && httpsPolicy != "true"
+	return blobstore.EffectiveProvider(provider), httpsPolicy == "true"
 }
 
 func retentionStorageVolume(name string) bool {
