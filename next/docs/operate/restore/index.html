@@ -105,7 +105,14 @@ You must have permission to delete the request. If deletion reaches the API serv
 conflicts and the controller does not create the Job. If commitment wins, an existing-target or <code>Retain</code> restore can
 proceed and admission rejects deletion until recovery permits it. A <code>Disposable</code> request permits deletion after
 commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
-Inspect the current request after either response; a client-side timeout does not prove cancellation.</p><p>After commitment, use the <a href=recover-uncertain/>uncertain-restore recovery procedure</a> when execution cannot be proved.
+Inspect the current request after either response. A client-side timeout does not prove cancellation.</p><p>If a lock acquisition can still succeed, the controller can record the request UID in
+<code>status.restoreCancellationUID</code> on the target cluster to invalidate the pending write.
+The UID can remain there after the request is gone. It does not indicate lock ownership
+or confirm that cancellation finished.</p><p>Install the matching <code>OpenBaoCluster</code> custom resource definition (CRD) before upgrading the
+controller. If the API server discards <code>status.restoreCancellationUID</code>, the controller keeps
+the restore finalizer. Update the CRD so the controller can retry cancellation.</p><p>If you reuse a request name, compare the new request&rsquo;s <code>metadata.uid</code> with the UID in the target
+cluster&rsquo;s <code>status.operationLock.message</code>. The lock holder uses the request name, so it can be the
+same for both requests. Older lock messages can omit the UID.</p><p>After commitment, use the <a href=recover-uncertain/>uncertain-restore recovery procedure</a> when execution cannot be proved.
 Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.</p><h2 id=monitor-the-lifecycle>Monitor the lifecycle</h2><div class=command-block><div class=command-head><div><span>verify</span><p>Watch restore and cluster state together</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get openbaorestore &lt;restore-name&gt; -w
 kubectl -n &lt;namespace&gt; get openbaorestore &lt;restore-name&gt; -o yaml
 kubectl -n &lt;namespace&gt; get jobs -l openbao.org/cluster=&lt;cluster&gt;
