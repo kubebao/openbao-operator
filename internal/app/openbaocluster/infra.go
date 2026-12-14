@@ -310,17 +310,21 @@ func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace stri
 	}
 }
 
-var errTransientInfraRead = errors.New("temporary Kubernetes read failure")
-
 func infraReadError(err error) error {
 	// Classify the read before wrapping all failures for reconciliation.
-	if operatorerrors.IsTransientKubernetesAPI(err) || interruptedInfraRead(err) {
-		err = fmt.Errorf("%w: %w", errTransientInfraRead, err)
-	}
-	return operatorerrors.WrapTransientKubernetesAPI(err)
+	return operatorerrors.WrapTransientKubernetesAPI(classifyReadError(err))
 }
 
-func interruptedInfraRead(err error) bool {
+var errTransientRead = errors.New("temporary Kubernetes read failure")
+
+func classifyReadError(err error) error {
+	if operatorerrors.IsTransientKubernetesAPI(err) || interruptedRead(err) {
+		return fmt.Errorf("%w: %w", errTransientRead, err)
+	}
+	return err
+}
+
+func interruptedRead(err error) bool {
 	// An API status can quote a connection failure in its message.
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {

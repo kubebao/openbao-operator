@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -95,6 +97,42 @@ func TestPatchStatusOwnedFields_RejectsFieldOwnershipConflict(t *testing.T) {
 	}).Build()
 	require.ErrorIs(t, PatchStatusOwnedFields(t.Context(), c, c, cluster), conflict)
 	require.Equal(t, 1, applies)
+}
+
+func TestWorkloadConfirmationReadBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+		err       error
+		reads     int
+	}{
+		{"interrupted refresh", true, io.ErrUnexpectedEOF, retry.DefaultRetry.Steps - 1},
+		{"permanent failure", true, apierrors.NewUnauthorized("denied"), 1},
+		{"progress only", false, io.ErrUnexpectedEOF, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "original", ResourceVersion: "11"},
+			}
+			desired := original.DeepCopy()
+			desired.Status.Initialized = tc.confirmed
+			desired.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{PolicyRevision: "new"}
+			reads, writes := 0, 0
+			c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					reads++
+					return tc.err
+				},
+				SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+					writes++
+					return apierrors.NewConflict(schema.GroupResource{Resource: "openbaoclusters"}, original.Name, nil)
+				},
+			}).Build()
+			require.ErrorIs(t, PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, desired, "test"), tc.err)
+			require.Equal(t, tc.reads, reads)
+			require.Equal(t, 1, writes)
+		})
+	}
 }
 
 func TestClusterStatusRejectsMixedObservations(t *testing.T) {

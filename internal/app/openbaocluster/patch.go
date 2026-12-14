@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -45,14 +46,27 @@ func applyObservedStatus(
 		},
 		Status: status,
 	}
+	initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &status)
+	confirmed := owner == constants.FieldOwnerWorkloadStatus && (initialized || selfInitialized)
 	retryable := func(err error) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		// A later pass may no longer be able to confirm initialization.
+		// Share the conflict budget with failed refreshes in this pass.
+		if confirmed && errors.Is(err, errTransientRead) {
+			return true
+		}
 		return apierrors.IsConflict(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)
 	}
 	return retry.OnError(retry.DefaultRetry, retryable, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if target.ResourceVersion == "" {
 			var live openbaov1alpha1.OpenBaoCluster
 			if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), &live); err != nil {
-				return fmt.Errorf("refresh cluster before status apply: %w", err)
+				return fmt.Errorf("refresh cluster before status apply: %w", classifyReadError(err))
 			}
 			refreshed, err := statusForRetry(observed, &live, status, owner)
 			if err != nil {
@@ -74,6 +88,10 @@ func applyObservedStatus(
 	})
 }
 
+func newlyConfirmedInitialization(observed, desired *openbaov1alpha1.OpenBaoClusterStatus) (initialized, selfInitialized bool) {
+	return desired.Initialized && !observed.Initialized, desired.SelfInitialized && !observed.SelfInitialized
+}
+
 func statusForRetry(
 	observed, live *openbaov1alpha1.OpenBaoCluster,
 	desired openbaov1alpha1.OpenBaoClusterStatus,
@@ -88,8 +106,7 @@ func statusForRetry(
 	if owner == constants.FieldOwnerWorkloadStatus {
 		// Initialization is a fact about this cluster. Carry only new
 		// confirmations and never clear flags confirmed by another pass.
-		initialized := desired.Initialized && !observed.Status.Initialized
-		selfInitialized := desired.SelfInitialized && !observed.Status.SelfInitialized
+		initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &desired)
 		desired.Initialized = live.Status.Initialized || initialized
 		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
 		if live.Generation != observed.Generation && (initialized || selfInitialized) {

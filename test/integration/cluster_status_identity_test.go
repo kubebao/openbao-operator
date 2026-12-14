@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -183,9 +184,11 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 func TestWorkloadInitializationConflict(t *testing.T) {
 	// Create both legacy clusters before installing the admission policy.
 	// New clusters must use Target, which requires self-init.
-	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
+	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
+	base, err := client.NewWithWatch(config, client.Options{Scheme: scheme})
+	require.NoError(t, err)
 	ns := createNamespace(t, ctx, c)
 	native := newMinimalClusterObj(ns, "native")
 	native.Spec.ControllerJWTMode = api.ControllerJWTModeShared
@@ -228,7 +231,23 @@ func TestWorkloadInitializationConflict(t *testing.T) {
 				require.Equal(t, revision, got.Status.Workload.PolicyRevision)
 			}
 			patch(edited, current)
-			patch(observed, confirmed)
+
+			// The first apply conflicts with the edit. The confirmation must
+			// survive a temporary failure of the subsequent direct read.
+			reads := 0
+			reader := interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption,
+				) error {
+					reads++
+					if reads == 1 {
+						return apierrors.NewServiceUnavailable("temporary refresh failure")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			require.NoError(t, app.PatchWorkloadOwnedFields(ctx, reader, c, logr.Discard(), observed, confirmed, "test"))
+			require.Equal(t, 2, reads)
 			assertInitialized("live")
 
 			// A pass started after the edit but before confirmation must not

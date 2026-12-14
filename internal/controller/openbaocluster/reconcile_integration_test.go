@@ -5,6 +5,7 @@ package openbaocluster
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -164,6 +166,22 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 			// A second pass can still receive the original cached object.
 			Expect(reconcileCachedStatus(cached, recorder)).To(Succeed())
 			Expect(recorder.Events).NotTo(Receive())
+		})
+
+		It("queues due warnings when the warning timestamp exceeds the annotation limit", func() {
+			cluster := createMinimalCluster("status-warning-limit", false)
+			cluster.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			const key = "example.com/note"
+			cluster.Annotations = map[string]string{key: strings.Repeat("x", validation.TotalAnnotationSizeLimitB-len(key))}
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+
+			recorder := events.NewFakeRecorder(20)
+			Expect(reconcileCachedStatus(cluster, recorder)).To(Succeed())
+			Expect(recorder.Events).To(Receive(ContainSubstring(ReasonDevelopmentProfile)))
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current)).To(Succeed())
+			Expect(current.Annotations).To(Equal(cluster.Annotations))
+			Expect(current.Status.ObservedGeneration).To(Equal(cluster.Generation))
 		})
 
 		It("retries paused Status with a direct read after a label edit", func() {

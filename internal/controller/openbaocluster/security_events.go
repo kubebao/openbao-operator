@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,21 +32,27 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 
 	now := time.Now().UTC()
 	current := cluster
+	refresh := func() error {
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+		var live openbaov1alpha1.OpenBaoCluster
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+			return err
+		}
+		if live.UID != cluster.UID || live.Generation != cluster.Generation || !live.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("cluster changed before recording warning timestamps")
+		}
+		current = &live
+		return nil
+	}
 	var pending []securityWarning
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if current == nil {
-			reader := r.APIReader
-			if reader == nil {
-				reader = r.Client
-			}
-			var live openbaov1alpha1.OpenBaoCluster
-			if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+			if err := refresh(); err != nil {
 				return err
 			}
-			if live.UID != cluster.UID || live.Generation != cluster.Generation || !live.DeletionTimestamp.IsZero() {
-				return fmt.Errorf("cluster changed before recording warning timestamps")
-			}
-			current = &live
 		}
 		pending = dueSecurityWarnings(current, now)
 		if len(pending) == 0 {
@@ -60,7 +68,18 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
 		if err := r.Patch(ctx, updated, patch); err != nil {
 			current = nil
-			return err
+			cause, ok := apierrors.StatusCause(err, metav1.CauseTypeTooLong)
+			if !apierrors.IsInvalid(err) || !ok || cause.Field != "metadata.annotations" {
+				return err
+			}
+			// The API server rejected the timestamps. Check the target and
+			// any concurrent timestamps before queuing unthrottled warnings.
+			if refreshErr := refresh(); refreshErr != nil {
+				return refreshErr
+			}
+			pending = dueSecurityWarnings(current, now)
+			logger.Error(err, "Warning timestamps exceed the annotation limit. Warnings can repeat")
+			return nil
 		}
 		// Only an uncontested patch can advance the original observation.
 		// Status must validate its own projection after a concurrent edit.
@@ -74,7 +93,7 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		return fmt.Errorf("failed to persist security warning timestamps on OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 	for _, warning := range pending {
-		r.Recorder.Eventf(cluster, nil, warning.eventType, warning.reason, warning.reason, "%s", warning.message)
+		r.Recorder.Eventf(current, nil, warning.eventType, warning.reason, warning.reason, "%s", warning.message)
 	}
 	if len(pending) > 0 {
 		logger.V(1).Info("Emitted security warning events", "count", len(pending))
