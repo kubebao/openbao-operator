@@ -147,14 +147,12 @@ func (m *Manager) ensureFinalizer(ctx context.Context, restore *openbaov1alpha1.
 		return nil
 	}
 
-	original := restore.DeepCopy()
-	controllerutil.AddFinalizer(restore, openbaov1alpha1.OpenBaoRestoreFinalizer)
-	if err := m.client.Patch(ctx, restore, client.MergeFrom(original)); err != nil {
+	next := restore.DeepCopy()
+	controllerutil.AddFinalizer(next, openbaov1alpha1.OpenBaoRestoreFinalizer)
+	if err := m.client.Patch(ctx, next, client.MergeFromWithOptions(restore, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to add finalizer: %w", err)
 	}
-	if err := m.client.Get(ctx, client.ObjectKeyFromObject(restore), restore); err != nil {
-		return fmt.Errorf("failed to refresh restore after adding finalizer: %w", err)
-	}
+	*restore = *next
 	return nil
 }
 
@@ -203,11 +201,12 @@ func (m *Manager) finalizeRestoreDeletion(
 		return ctrl.Result{}, fmt.Errorf("failed to release cluster operation lock during restore deletion: %w", err)
 	}
 
-	original := restore.DeepCopy()
-	controllerutil.RemoveFinalizer(restore, openbaov1alpha1.OpenBaoRestoreFinalizer)
-	if err := m.client.Patch(ctx, restore, client.MergeFrom(original)); err != nil {
+	next := restore.DeepCopy()
+	controllerutil.RemoveFinalizer(next, openbaov1alpha1.OpenBaoRestoreFinalizer)
+	if err := m.client.Patch(ctx, next, client.MergeFromWithOptions(restore, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to remove finalizer: %w", err)
 	}
+	*restore = *next
 
 	return ctrl.Result{}, nil
 }
@@ -260,7 +259,10 @@ func (m *Manager) releaseClusterLock(ctx context.Context, logger logr.Logger, re
 	}
 	// A lost commitment response can leave a hold on an uncommitted request.
 	// No executor can claim that request, so cancellation can release this hold.
-	if restoreSubmissionExcluded(restore) && cluster.Annotations[constants.AnnotationRestoreHold] == restoreExecutionOperationID(restore) {
+	if unsubmittedRestoreHold(restore, cluster) {
+		if err := m.checkRequest(ctx, restore); err != nil {
+			return err
+		}
 		before := cluster.DeepCopy()
 		delete(cluster.Annotations, constants.AnnotationRestoreHold)
 		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -268,7 +270,7 @@ func (m *Manager) releaseClusterLock(ctx context.Context, logger logr.Logger, re
 		}
 	}
 	lock := restoreOperationLock(restore)
-	if err := opslifecycle.ReleaseWithReader(ctx, m.reader, m.client, cluster, lock); err != nil {
+	if err := m.releaseRestoreLock(ctx, restore, cluster); err != nil {
 		if opslifecycle.IsLockHeld(err) {
 			return nil
 		}

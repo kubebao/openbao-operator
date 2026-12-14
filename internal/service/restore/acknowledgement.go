@@ -37,6 +37,9 @@ func (m *Manager) holdTarget(
 	if request.Spec.ClusterTemplate == nil && restorePools(cluster) != restorePools(live) {
 		return fmt.Errorf("restore target pools changed while building the Job")
 	}
+	if err := m.checkRequest(ctx, request); err != nil {
+		return err
+	}
 
 	if value := live.Annotations[constants.AnnotationRestoreHold]; value != "" {
 		if value != marker {
@@ -85,6 +88,9 @@ func (m *Manager) reconcileAcknowledgement(
 	if request.Status.AdministratorDisposition == "" {
 		blocked, err := m.releaseAcknowledgedTarget(ctx, request, action)
 		if err != nil {
+			if errors.Is(err, errRestoreObservationChanged) {
+				return ctrl.Result{}, err
+			}
 			if action == openbaov1alpha1.RestoreAdministratorResume {
 				var issue *recoveryIssue
 				if errors.As(err, &issue) {
@@ -176,6 +182,9 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 	if cluster.Annotations[constants.AnnotationRestoreHold] == restoreExecutionOperationID(request) ||
 		(action == openbaov1alpha1.RestoreAdministratorAbandon && cluster.Annotations[constants.AnnotationRestoreHold] == "" &&
 			(cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID) || request.Status.Restart != nil)) {
+		if err := m.checkRequest(ctx, request); err != nil {
+			return "", err
+		}
 		before := cluster.DeepCopy()
 		if action == openbaov1alpha1.RestoreAdministratorAbandon {
 			cluster.Spec.Paused = true
@@ -188,7 +197,7 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 			return "", err
 		}
 	}
-	if err := opslifecycle.ReleaseWithReader(ctx, m.reader, m.client, cluster, restoreOperationLock(request)); err != nil && !opslifecycle.IsLockHeld(err) {
+	if err := m.releaseRestoreLock(ctx, request, cluster); err != nil && !opslifecycle.IsLockHeld(err) {
 		return "", err
 	}
 	return "", nil

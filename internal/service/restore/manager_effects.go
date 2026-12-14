@@ -147,9 +147,7 @@ func (m *Manager) renewRunningRestoreLock(
 ) (bool, error) {
 	lock := restoreOperationLock(restore)
 	lockHeldByUs := lock.IsHeldBy(cluster.Status.OperationLock)
-	if err := opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
-		Message: restoreLockMessage(restore),
-	}); err != nil {
+	if _, err := m.acquireRestoreLock(ctx, restore, cluster, nil); err != nil {
 		if opslifecycle.IsLockHeld(err) {
 			logging.LogAuditEvent(logger, logging.EventRestoreLockLost, map[string]string{
 				"cluster_namespace": restore.Namespace,

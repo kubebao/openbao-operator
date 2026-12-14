@@ -70,15 +70,11 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 		return nil, false, &result, err
 	}
 
-	acquireResult, err := opslifecycle.AcquireWithReaderResult(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
-		Message: restoreLockMessage(restore),
-		ForceIf: func(current *openbaov1alpha1.OperationLockStatus) bool {
-			return restore.Spec.OverrideOperationLock &&
-				restore.Spec.Force &&
-				current != nil &&
-				current.Operation != openbaov1alpha1.ClusterOperationRestore
-		},
-	})
+	forceIf := func(current *openbaov1alpha1.OperationLockStatus) bool {
+		return restore.Spec.OverrideOperationLock && restore.Spec.Force &&
+			current != nil && current.Operation != openbaov1alpha1.ClusterOperationRestore
+	}
+	acquireResult, err := m.acquireRestoreLock(ctx, restore, cluster, forceIf)
 	if err != nil {
 		if opslifecycle.IsLockHeld(err) {
 			fields := map[string]string{

@@ -15,6 +15,11 @@ verifiedBy:
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_retention_test.go
   - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_helpers.go
+  - internal/service/restore/manager_status.go
+  - internal/service/restore/request.go
+  - internal/service/restore/request_test.go
+  - test/integration/restore_request_identity_test.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
   - internal/service/upgrade/bluegreen/manager_phase_machine_test.go
@@ -44,7 +49,19 @@ holder. Acquisition renews an exact matching lock, and release succeeds only for
 The operator patches the lock separately from [AdminOps status](../invariants-and-boundaries/#treat-status-as-owned-planes).
 On a resource version conflict, it reads the cluster again and rechecks the lock holder. A conflicting operation
 normally waits and requeues. A restore can take over a non-restore lock only when the request sets both
-`spec.force` and `spec.overrideOperationLock` to `true`.
+`spec.force` and `spec.overrideOperationLock` to `true`. An active backup retention reservation blocks
+even a forced takeover. A lock change cannot stop a running Job or revoke an accepted Raft operation.
+
+The restore lock holder includes the request name. A new request can reuse that name. Before the
+controller acquires, renews, or releases the lock, it checks the request UID and resource version
+against the API server. It repeats the check on a cluster patch conflict. Finalizer patches also
+require the observed request resource version.
+
+The request and cluster are separate objects. Cancellation can finish while the first lock write
+is in flight. The controller checks the request again after the write, including when it loses the
+response. If cancellation won, the controller attempts to release only a matching lock whose
+message identifies that request UID. This cleanup has a bounded retry window. A controller exit
+or a persistent API failure can leave a reservation behind.
 
 ## Check policy readiness per operation
 
