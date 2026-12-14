@@ -251,9 +251,9 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
 A successful run advances `lastBackupTime` and `lastBackupName`. The operator records the duration and size when it has
-that information. The operator accepts a snapshot report only from a Pod owned by the backup Job. The Pod and
-the Job template must carry the operator's backup labels for the same cluster. If no valid report is available,
-the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
+that information. The operator checks that the reporting Pod names the backup Job as its controller and that
+the Pod and Job template carry the operator's backup labels for the same cluster. If no valid report is
+available, the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
 
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
@@ -295,14 +295,16 @@ Upgrade the backup executor with the operator, including any mirror or `spec.bac
 reuses the successful backup Job's image reference and storage identity. Use immutable image references to keep
 the same build available to both Jobs.
 
+S3 retention continues to use `EXECUTOR_MODE=retention`. It does not require the snapshot report or compare
+the Pod and Job image references.
+
 For GCS and Azure, the operator checks the successful backup container's termination report before it records
 retention submission. The executor must report `"retentionMode":"retention-guarded-storage"` with the snapshot
 summary and accept `EXECUTOR_MODE=retention-guarded-storage`. Older bundled executors reject this mode at startup.
-S3 continues to use `EXECUTOR_MODE=retention`.
 
-The backup Pod and its Job template must use the same executor image reference. If an admission webhook rewrites
-images, apply the same rewrite to the Job template. If the references differ or the report is missing, inconsistent,
-or lacks this mode, the operator skips cleanup and records `RetentionModeUnsupported` in
+For GCS and Azure, the backup Pod and its Job template must use the same executor image reference. If an
+admission webhook rewrites images, apply the same rewrite to the Job template. If the references differ or the
+report is missing, inconsistent, or lacks this mode, the operator skips cleanup and records `RetentionModeUnsupported` in
 `status.backup.retention.last.reason`. A Hardened Azure source that lacks the required HTTPS setting still reports
 `SourceAzureHTTPSRequired`.
 

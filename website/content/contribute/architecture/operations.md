@@ -4,6 +4,7 @@ description: The coordination model for backup, restore, upgrade, status persist
 weight: 3
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
@@ -134,8 +135,12 @@ status, lock, and retention decisions remain in the control plane. After a resta
 retention for an already recorded success. The source Job UID prevents duplicate cleanup. An earlier success
 does not authorize retention for a failed Job.
 
-The controller checks the Pod's Job controller reference and the managed backup labels on both the Pod and
-the Job template before reading a snapshot report. Unrelated Pods cannot supply or invalidate a report.
+Before reading a snapshot report, the controller checks the Pod's Job controller reference and the managed
+backup labels on the Pod and Job template. If the `openbao-lock-managed-resource-mutations` admission policy
+prevents a caller from setting the managed Pod identity, that caller cannot supply or invalidate a report
+through an unrelated Pod. Without policy enforcement, matching metadata alone cannot establish who created
+the Pod.
+
 Before submitting a GCS or Azure retention Job, the controller checks the successful source executor's report for
 the required retention mode. It keeps the original image reference, including a verified digest. The report
 describes executor support and does not establish image provenance. After the controller records submission,
