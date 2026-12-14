@@ -132,16 +132,16 @@ func TestRestoreCancellationRetriesInterruptedTargetWrite(t *testing.T) {
 			err := f.step(t)
 			if lost {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.Equal(t, string(request.UID), f.cluster(t).Annotations[constants.AnnotationRestoreCancellation])
+				require.Equal(t, "true", f.cluster(t).Labels[constants.LabelOpenBaoRestoreCancellation])
 			} else {
 				require.NoError(t, err)
-				require.NotContains(t, f.cluster(t).Annotations, constants.AnnotationRestoreCancellation)
+				require.NotContains(t, f.cluster(t).Labels, constants.LabelOpenBaoRestoreCancellation)
 			}
 			require.Contains(t, f.restore(t).Finalizers, api.OpenBaoRestoreFinalizer)
 			f.client = f.base
 			require.NoError(t, f.step(t))
 			require.True(t, apierrors.IsNotFound(f.base.Get(t.Context(), f.key, &api.OpenBaoRestore{})))
-			require.NotContains(t, f.cluster(t).Annotations, constants.AnnotationRestoreCancellation)
+			require.NotContains(t, f.cluster(t).Labels, constants.LabelOpenBaoRestoreCancellation)
 			require.Nil(t, f.cluster(t).Status.OperationLock)
 			require.Zero(t, f.jobCreates)
 		})

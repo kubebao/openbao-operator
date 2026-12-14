@@ -141,8 +141,8 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 		return nil
 	}
 
-	const key = constants.AnnotationRestoreCancellation
-	_, marked := cluster.Annotations[key]
+	const key = constants.LabelOpenBaoRestoreCancellation
+	_, marked := cluster.Labels[key]
 	held := cluster.Status.OperationLock
 	// Releasing our own lock changes the version. A different holder
 	// already excludes a pending acquisition unless takeover is possible.
@@ -150,21 +150,21 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 		return nil
 	}
 
-	// A no-op patch need not advance the resource version. Add and remove
-	// one transient annotation. After an interrupted patch, removing an
-	// existing annotation also suffices. Never rely on its value as proof.
+	// A no-op patch need not advance the resource version. Use a temporary
+	// label so cancellation also works at the annotation size limit. After
+	// an interruption, removing the label alone advances the version.
 	for range 2 {
 		if err := m.checkRequest(ctx, request); err != nil {
 			return err
 		}
 		before := cluster.DeepCopy()
-		if _, ok := cluster.Annotations[key]; ok {
-			delete(cluster.Annotations, key)
+		if _, ok := cluster.Labels[key]; ok {
+			delete(cluster.Labels, key)
 		} else {
-			if cluster.Annotations == nil {
-				cluster.Annotations = make(map[string]string)
+			if cluster.Labels == nil {
+				cluster.Labels = make(map[string]string)
 			}
-			cluster.Annotations[key] = string(request.UID)
+			cluster.Labels[key] = "true"
 		}
 		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return fmt.Errorf("invalidate outstanding restore lock write: %w", err)
@@ -172,7 +172,7 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 		if cluster.ResourceVersion == before.ResourceVersion {
 			return errRestoreObservationChanged
 		}
-		if _, ok := cluster.Annotations[key]; !ok {
+		if _, ok := cluster.Labels[key]; !ok {
 			return nil
 		}
 	}

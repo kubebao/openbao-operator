@@ -5,8 +5,6 @@ import "time"
 // Restore staging uses disk-backed storage. These bounds also apply to legacy
 // key-only sources, whose size is unknown until the executor reads object metadata.
 const (
-	// AnnotationRestoreCancellation temporarily advances a target's resource version during cancellation.
-	AnnotationRestoreCancellation = "openbao.org/restore-cancellation"
 	// AnnotationRestoreHold blocks ordinary management until administrator release.
 	AnnotationRestoreHold = "openbao.org/restore-hold"
 	// AnnotationRestoreAcknowledge carries <operationID>/Resume or /Abandon.

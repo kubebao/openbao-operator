@@ -68,8 +68,9 @@ An empty lock does not prove that an earlier acquisition stopped. Before it fina
 of an unsubmitted restore, the controller invalidates any lock patch that can still succeed.
 Releasing the request's lock advances the cluster resource version. When the lock is free or the
 request can override its holder, the controller adds and removes the temporary
-`openbao.org/restore-cancellation` annotation with conditional patches. Removing an existing marker
-also advances the version. The controller does not use the marker's value as evidence of ownership.
+`openbao.org/restore-cancellation` label with conditional patches. The label works even when the
+cluster's annotations reach the Kubernetes size limit. Removing an existing label also advances
+the version. The label does not establish lock ownership.
 
 If acquisition wins the race, the cancellation patch conflicts. The finalizer stays on the request
 so the controller can retry cleanup. If cancellation wins, the API server rejects the earlier lock

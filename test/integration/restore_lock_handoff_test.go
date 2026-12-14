@@ -12,6 +12,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -52,7 +53,7 @@ func (f *restoreHandoff) delayAcquisition(t *testing.T) func() error {
 
 func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 	installRestoreExecutionPolicy(t)
-	for _, name := range []string{"unlocked", "forced takeover"} {
+	for _, name := range []string{"unlocked", "forced takeover", "full annotations"} {
 		t.Run(name, func(t *testing.T) {
 			var f *restoreHandoff
 			if name == "forced takeover" {
@@ -69,6 +70,14 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 				f = newRestoreHandoff(t, 1)
 			}
 			original := f.target(t)
+			if name == "full annotations" {
+				const key = "example.org/note"
+				original.Annotations = map[string]string{
+					key: strings.Repeat("x", validation.TotalAnnotationSizeLimitB-len(key)),
+				}
+				original.Labels = map[string]string{"example.org/keep": "yes"}
+				require.NoError(t, k8sClient.Update(ctx, original))
+			}
 			pending := f.delayAcquisition(t)
 			f.advance(t, 1)
 			key := client.ObjectKeyFromObject(f.request)
@@ -77,6 +86,7 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 			after := f.target(t)
 			require.Equal(t, original.Generation, after.Generation)
 			require.Equal(t, original.Annotations, after.Annotations)
+			require.Equal(t, original.Labels, after.Labels)
 			require.Equal(t, original.Status.OperationLock, after.Status.OperationLock)
 			f.requireNoJob(t)
 		})
@@ -107,7 +117,7 @@ func TestRestoreLockWinsDuringCancellation(t *testing.T) {
 	require.NotNil(t, lock)
 	require.Contains(t, lock.Message, string(deleting.UID))
 	f.retire(t)
-	require.NotContains(t, f.target(t).Annotations, constants.AnnotationRestoreCancellation)
+	require.NotContains(t, f.target(t).Labels, constants.LabelOpenBaoRestoreCancellation)
 	f.requireNoJob(t)
 }
 
