@@ -135,6 +135,7 @@ func TestRestoreClaimAdmissionAndConcurrency(t *testing.T) {
 	cluster := newValidHardenedAdmissionCluster(namespace, "target")
 	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
 	require.NoError(t, k8sClient.Create(ctx, cluster))
+	generation := cluster.Generation
 	original := cluster.DeepCopy()
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreHold: string(lost.UID)}
 	requireAdmissionDenied(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
@@ -152,9 +153,14 @@ func TestRestoreClaimAdmissionAndConcurrency(t *testing.T) {
 	delete(cluster.Annotations, constants.AnnotationRestoreHold)
 	requireAdmissionDenied(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
 	require.NoError(t, newControllerClient(t).Patch(ctx, cluster, client.MergeFrom(original)))
+	require.Equal(t, generation, cluster.Generation, "hold and annotation edits do not change the target spec")
 	original = cluster.DeepCopy()
 	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
 	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
+	original = cluster.DeepCopy()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(original)))
+	require.Greater(t, cluster.Generation, generation, "editing and restoring the profile must invalidate an old readiness result")
 
 	t.Run("failed before submission permits deletion", func(t *testing.T) {
 		failed := newClaimRequest(t, namespace, "failed-before-claim")

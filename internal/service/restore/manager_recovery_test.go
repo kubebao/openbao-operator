@@ -56,6 +56,38 @@ func TestPreparedRestoreRechecksProfileBeforeCommitment(t *testing.T) {
 }
 
 func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
+	t.Run("metadata edit preserves a valid failure", func(t *testing.T) {
+		f, secret := newPreparedS3ProfileFixture(t)
+		target := f.cluster(t)
+		live := target.DeepCopy()
+		live.Labels = map[string]string{"example.com/note": "edited"}
+		require.NoError(t, f.base.Update(t.Context(), live))
+		delete(secret.Data, "secretAccessKey")
+		require.NoError(t, f.base.Update(t.Context(), secret))
+
+		manager := NewManager(f.client, f.scheme, nil, nil, "")
+		result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), target)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		stored := f.restore(t)
+		require.Equal(t, openbaov1alpha1.RestorePhaseFailed, stored.Status.Phase)
+		condition := meta.FindStatusCondition(stored.Status.Conditions, RestoreConfigurationConditionType)
+		require.NotNil(t, condition)
+		require.Equal(t, constants.ReasonCredentialsSecretInvalid, condition.Reason)
+		require.Nil(t, f.cluster(t).Status.OperationLock)
+		require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+		require.Zero(t, f.jobCreates)
+	})
+	t.Run("profile changes", func(t *testing.T) {
+		checkPreparedRestoreProfileChange(t, false)
+	})
+	t.Run("profile changes back after the Secret read", func(t *testing.T) {
+		checkPreparedRestoreProfileChange(t, true)
+	})
+}
+
+func newPreparedS3ProfileFixture(t *testing.T) (*restoreRecoveryFixture, *corev1.Secret) {
+	t.Helper()
 	request := preparedRestoreRequest()
 	request.Spec.JWTAuthRole = "prepared-restore"
 	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
@@ -77,6 +109,12 @@ func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
 		Data:       map[string][]byte{"accessKeyId": []byte("test"), "secretAccessKey": []byte("test")},
 	}
 	require.NoError(t, f.base.Create(t.Context(), secret))
+	return f, secret
+}
+
+func checkPreparedRestoreProfileChange(t *testing.T, changeBack bool) {
+	t.Helper()
+	f, secret := newPreparedS3ProfileFixture(t)
 	changed := false
 	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
@@ -84,25 +122,50 @@ func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
 			if _, ok := obj.(*corev1.Secret); ok && key.Name == secret.Name && !changed {
 				target := f.cluster(t)
 				target.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+				// The fake client does not advance generation for spec changes.
+				target.Generation++
 				require.NoError(t, c.Update(ctx, target))
+				pair := secret.Data
 				secret.Data = map[string][]byte{"caCert": []byte("CA")}
 				require.NoError(t, c.Update(ctx, secret))
 				changed = true
+				if changeBack {
+					require.NoError(t, c.Get(ctx, key, obj, opts...))
+					secret.Data = pair
+					require.NoError(t, c.Update(ctx, secret))
+					target.Spec.Profile = openbaov1alpha1.ProfileHardened
+					target.Generation++
+					return c.Update(ctx, target)
+				}
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
 	manager := NewManager(f.client, f.scheme, nil, nil, "")
-	result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
+	before := f.restore(t)
+	result, err := manager.validatePreparedRestore(t.Context(), testLogger(), before.DeepCopy(), f.cluster(t))
 	require.True(t, changed, "did not read the source Secret: %s", f.restore(t).Status.Message)
-	require.ErrorContains(t, err, "profile changed")
+	if changeBack {
+		require.ErrorContains(t, err, "generation changed")
+	} else {
+		require.ErrorContains(t, err, "profile changed")
+	}
 	require.Nil(t, result)
-	require.Equal(t, openbaov1alpha1.RestorePhaseRunning, f.restore(t).Status.Phase)
-	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Equal(t, before.Status, f.restore(t).Status)
 	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 	f.requireLockHeld(t)
 	require.Zero(t, f.jobCreates)
 	f.client = f.base
+	if changeBack {
+		// Check the restored key pair without invoking image verification.
+		result, err = manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
+		require.NoError(t, err)
+		require.Nil(t, result)
+		condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
+		require.NotNil(t, condition)
+		require.Equal(t, metav1.ConditionTrue, condition.Status)
+		return
+	}
 	require.NoError(t, f.step(t))
 	f.requireCreatedIdentity(t)
 }
