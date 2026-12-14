@@ -106,3 +106,70 @@ func TestRestoreLostAcquisitionResponseKeepsLiveReservation(t *testing.T) {
 	f.requireCreatedIdentity(t)
 	require.Equal(t, 1, f.jobCreates)
 }
+
+func TestRestoreCancelledLockConfirmationUsesTargetVersion(t *testing.T) {
+	t.Parallel()
+	f := newRestoreRecoveryFixture(t)
+	m := NewManager(f.base, f.scheme, nil, nil, "")
+	request, target := f.restore(t), f.cluster(t)
+	target.Status.OperationLock = nil
+	require.NoError(t, f.base.Status().Update(t.Context(), target))
+	version := target.ResourceVersion
+	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreLockPending)
+	require.NoError(t, f.base.Delete(t.Context(), request))
+	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreLockPending)
+
+	// Any intervening write invalidates the original optimistic lock patch.
+	target.Labels = map[string]string{"example.org/change": "unrelated"}
+	require.NoError(t, f.base.Update(t.Context(), target))
+	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target, version), errRestoreObservationChanged)
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+}
+
+func TestRestoreHoldReleaseRechecksOwnerOnConflict(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"new request", "new hold", "unrelated edit", "interrupted unlock"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			f := newRestoreRecoveryFixture(t)
+			request := f.restore(t)
+			attempts := 0
+			c := interceptor.NewClient(f.base, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption,
+				) error {
+					attempts++
+					if attempts == 1 {
+						target := f.cluster(t)
+						target.Labels = map[string]string{"example.org/change": "conflict"}
+						switch change {
+						case "interrupted unlock":
+							return io.ErrUnexpectedEOF
+						case "new request":
+							current := f.restore(t)
+							current.Finalizers = nil
+							require.NoError(t, f.base.Update(ctx, current))
+							require.NoError(t, f.base.Delete(ctx, current))
+							current.UID, current.ResourceVersion = "successor", ""
+							require.NoError(t, f.base.Create(ctx, current))
+						case "new hold":
+							target.Annotations = map[string]string{constants.AnnotationRestoreHold: "another-operation"}
+						}
+						require.NoError(t, f.base.Update(ctx, target))
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			err := NewManager(c, f.scheme, nil, nil, "").finishHoldRelease(t.Context(), request, f.cluster(t))
+			if change == "unrelated edit" || change == "interrupted unlock" {
+				require.NoError(t, err)
+				require.Equal(t, 2, attempts)
+				require.Nil(t, f.cluster(t).Status.OperationLock)
+				return
+			}
+			require.ErrorIs(t, err, errRestoreObservationChanged)
+			require.Equal(t, 1, attempts)
+			f.requireLockHeld(t)
+		})
+	}
+}

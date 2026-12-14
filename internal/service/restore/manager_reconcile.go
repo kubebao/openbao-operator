@@ -140,10 +140,9 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 		return ctrl.Result{}, err
 	}
 
-	// Handle lock override event if needed
 	if forceAcquired && lockBefore != nil {
 		original := restore.DeepCopy()
-		m.handleLockOverride(restore, lockBefore)
+		setLockOverrideCondition(restore, lockBefore)
 		if err := m.patchStatus(ctx, restore, original); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to patch restore status after lock override: %w", err)
 		}

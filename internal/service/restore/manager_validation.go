@@ -75,6 +75,23 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 			current != nil && current.Operation != openbaov1alpha1.ClusterOperationRestore
 	}
 	acquireResult, err := m.acquireRestoreLock(ctx, restore, cluster, forceIf)
+	lockBefore := acquireResult.PreviousLock
+	forceAcquired := acquireResult.Forced
+	// A confirmed takeover cannot be reconstructed on renewal. Report it
+	// even when a later request check stops this pass before the status write.
+	if forceAcquired && lockBefore != nil {
+		logging.LogAuditEvent(logger, logging.EventOperationLockForceAcquired, map[string]string{
+			"cluster_namespace":  restore.Namespace,
+			"cluster_name":       restore.Spec.Cluster,
+			"restore_name":       restore.Name,
+			"operation":          string(openbaov1alpha1.ClusterOperationRestore),
+			"holder":             lock.Holder,
+			"replaced_operation": string(lockBefore.Operation),
+			"replaced_holder":    lockBefore.Holder,
+		})
+		m.emitWarningEvent(restore, ReasonOperationLockOverride,
+			"OverrideOperationLock used; cleared existing lock operation=%s holder=%s", lockBefore.Operation, lockBefore.Holder)
+	}
 	if err != nil {
 		if opslifecycle.IsLockHeld(err) {
 			fields := map[string]string{
@@ -97,20 +114,7 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 		}
 		return nil, false, nil, fmt.Errorf("failed to acquire cluster operation lock: %w", err)
 	}
-	lockBefore := acquireResult.PreviousLock
-	forceAcquired := acquireResult.Forced
-
-	if forceAcquired && lockBefore != nil {
-		logging.LogAuditEvent(logger, logging.EventOperationLockForceAcquired, map[string]string{
-			"cluster_namespace":  restore.Namespace,
-			"cluster_name":       restore.Spec.Cluster,
-			"restore_name":       restore.Name,
-			"operation":          string(openbaov1alpha1.ClusterOperationRestore),
-			"holder":             lock.Holder,
-			"replaced_operation": string(lockBefore.Operation),
-			"replaced_holder":    lockBefore.Holder,
-		})
-	} else if !lock.IsHeldBy(lockBefore) {
+	if !forceAcquired && !lock.IsHeldBy(lockBefore) {
 		logging.LogAuditEvent(logger, logging.EventOperationLockAcquired, map[string]string{
 			"cluster_namespace": restore.Namespace,
 			"cluster_name":      restore.Spec.Cluster,
@@ -123,12 +127,7 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 	return lockBefore, forceAcquired, nil, nil
 }
 
-// handleLockOverride records an event and sets a condition when a lock override occurs.
-func (m *Manager) handleLockOverride(restore *openbaov1alpha1.OpenBaoRestore, lockBefore *openbaov1alpha1.OperationLockStatus) {
-	if m.recorder != nil {
-		m.recorder.Eventf(restore, nil, corev1.EventTypeWarning, ReasonOperationLockOverride, ReasonOperationLockOverride,
-			"OverrideOperationLock used; cleared existing lock operation=%s holder=%s", lockBefore.Operation, lockBefore.Holder)
-	}
+func setLockOverrideCondition(restore *openbaov1alpha1.OpenBaoRestore, lockBefore *openbaov1alpha1.OperationLockStatus) {
 	meta.SetStatusCondition(&restore.Status.Conditions, metav1.Condition{
 		Type:               constants.ConditionTypeOperationLockOverride,
 		Status:             metav1.ConditionTrue,

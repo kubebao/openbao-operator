@@ -15,7 +15,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-var errRestoreObservationChanged = errors.New("restore observation changed during reconciliation")
+var (
+	errRestoreObservationChanged = errors.New("restore observation changed during reconciliation")
+	errRestoreLockPending        = errors.New("restore lock write may still be in flight")
+)
 
 func (m *Manager) readRequest(ctx context.Context, request *api.OpenBaoRestore) (*api.OpenBaoRestore, error) {
 	current := &api.OpenBaoRestore{}
@@ -46,39 +49,67 @@ func (m *Manager) acquireRestoreLock(
 	forceIf func(*api.OperationLockStatus) bool,
 ) (opslifecycle.AcquireResult, error) {
 	lock := restoreOperationLock(request)
-	var acquiring bool
+	var acquisitionVersion string
 	result, err := opslifecycle.AcquireWithReaderResult(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
 		Message: restoreLockMessage(request),
 		ForceIf: forceIf,
 		Check: func(live *api.OpenBaoCluster) error {
+			acquisitionVersion = ""
 			if err := m.checkRequest(ctx, request); err != nil {
 				return err
 			}
-			acquiring = !lock.IsHeldBy(live.Status.OperationLock)
+			if !lock.IsHeldBy(live.Status.OperationLock) {
+				acquisitionVersion = live.ResourceVersion
+			}
 			return nil
 		},
 	})
-	if !acquiring || opslifecycle.IsLockHeld(err) {
+	if acquisitionVersion == "" || opslifecycle.IsLockHeld(err) {
 		return result, err
 	}
 
 	// A lost response can hide an accepted patch. If the request disappeared,
 	// there may be no later pass. Retry only confirmation and cleanup.
-	retryable := func(err error) bool {
-		return ctx.Err() == nil &&
-			(operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err))
+	var status apierrors.APIStatus
+	if err == nil || (errors.As(err, &status) && status.Status().Code < 500) {
+		acquisitionVersion = ""
 	}
-	if checkErr := retry.OnError(retry.DefaultRetry, retryable, func() error {
-		return m.confirmRestoreLock(ctx, request, cluster)
-	}); checkErr != nil {
+	checkErr := retryRestoreLockCleanup(ctx, func() error {
+		return m.confirmRestoreLock(ctx, request, cluster, acquisitionVersion)
+	})
+	if checkErr != nil && !errors.Is(checkErr, errRestoreLockPending) {
 		return result, checkErr
 	}
 	return result, err
 }
 
+func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
+	retryable := func(err error) bool {
+		return ctx.Err() == nil &&
+			(errors.Is(err, errRestoreLockPending) || operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err))
+	}
+	return retry.OnError(retry.DefaultRetry, retryable, cleanup)
+}
+
 // Cancellation can finish while the first lock patch is in flight. If there
 // was no lock to release, the target resource version need not have changed.
-func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+func (m *Manager) confirmRestoreLock(
+	ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, pendingVersion string,
+) error {
+	// Check the target first. The request can still disappear while an
+	// unanswered patch can replace an empty lock or the previous holder.
+	if pendingVersion != "" {
+		target := &api.OpenBaoCluster{}
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), target); err != nil {
+			return fmt.Errorf("check pending restore lock write: %w", err)
+		}
+		if target.UID != cluster.UID {
+			return errRestoreObservationChanged
+		}
+		if target.ResourceVersion == pendingVersion {
+			return errRestoreLockPending
+		}
+	}
 	current, err := m.readRequest(ctx, request)
 	if err != nil {
 		return err
@@ -116,6 +147,25 @@ func (m *Manager) releaseRestoreLock(ctx context.Context, request *api.OpenBaoRe
 		return m.checkRequest(ctx, request)
 	}
 	return opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, restoreOperationLock(request), check)
+}
+
+// Once the target patch clears the hold, withdrawing the acknowledgement
+// cannot undo it. Finish the unlock for that UID. The disposition patch
+// still requires the request version that authorized the target change.
+func (m *Manager) finishHoldRelease(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+	check := func(live *api.OpenBaoCluster) error {
+		current, err := m.readRequest(ctx, request)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.UID != request.UID || live.Annotations[constants.AnnotationRestoreHold] != "" {
+			return errRestoreObservationChanged
+		}
+		return nil
+	}
+	return retryRestoreLockCleanup(ctx, func() error {
+		return opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, restoreOperationLock(request), check)
+	})
 }
 
 func unsubmittedRestoreHold(request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) bool {

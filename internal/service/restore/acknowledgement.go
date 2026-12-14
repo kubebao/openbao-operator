@@ -179,6 +179,7 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 		}
 	}
 
+	var releaseErr error
 	if cluster.Annotations[constants.AnnotationRestoreHold] == restoreExecutionOperationID(request) ||
 		(action == openbaov1alpha1.RestoreAdministratorAbandon && cluster.Annotations[constants.AnnotationRestoreHold] == "" &&
 			(cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID) || request.Status.Restart != nil)) {
@@ -196,9 +197,12 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return "", err
 		}
+		releaseErr = m.finishHoldRelease(ctx, request, cluster)
+	} else {
+		releaseErr = m.releaseRestoreLock(ctx, request, cluster)
 	}
-	if err := m.releaseRestoreLock(ctx, request, cluster); err != nil && !opslifecycle.IsLockHeld(err) {
-		return "", err
+	if releaseErr != nil && !opslifecycle.IsLockHeld(releaseErr) {
+		return "", releaseErr
 	}
 	return "", nil
 }

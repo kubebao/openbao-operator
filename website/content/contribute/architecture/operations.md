@@ -17,8 +17,10 @@ verifiedBy:
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_helpers.go
   - internal/service/restore/manager_status.go
+  - internal/service/restore/acknowledgement.go
   - internal/service/restore/request.go
   - internal/service/restore/request_test.go
+  - test/integration/restore_lock_handoff_test.go
   - test/integration/restore_request_identity_test.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
@@ -52,16 +54,22 @@ normally waits and requeues. A restore can take over a non-restore lock only whe
 `spec.force` and `spec.overrideOperationLock` to `true`. An active backup retention reservation blocks
 even a forced takeover. A lock change cannot stop a running Job or revoke an accepted Raft operation.
 
-The restore lock holder includes the request name. A new request can reuse that name. Before the
-controller acquires, renews, or releases the lock, it checks the request UID and resource version
-against the API server. It repeats the check on a cluster patch conflict. Finalizer patches also
-require the observed request resource version.
+The restore lock holder includes the request name. A new request can reuse that name. The controller
+checks the request UID and resource version before it acquires or renews the lock, changes the hold,
+or releases the lock during ordinary cleanup. It repeats the lock checks on a cluster patch conflict.
+Finalizer patches also require the observed request resource version. A confirmed forced takeover
+produces an audit record and a Warning Event even if a later request edit stops reconciliation.
 
 The request and cluster are separate objects. Cancellation can finish while the first lock write
 is in flight. The controller checks the request again after the write, including when it loses the
-response. If cancellation won, the controller attempts to release only a matching lock whose
-message identifies that request UID. This cleanup has a bounded retry window. A controller exit
-or a persistent API failure can leave a reservation behind.
+response. After cancellation, an empty lock at the original cluster resource version does not rule
+out a delayed write. The controller retries confirmation while that version can still accept the
+patch. It releases only a matching lock whose message identifies the cancelled request UID. A
+controller exit or a write that takes longer than the bounded retry window can leave a reservation behind.
+
+After an acknowledgement clears the hold, the controller finishes releasing the lock even if the
+acknowledgement changes. Each unlock attempt checks that the same request UID still exists and that
+the target has no new hold. Recording the disposition still requires the original request resource version.
 
 ## Check policy readiness per operation
 

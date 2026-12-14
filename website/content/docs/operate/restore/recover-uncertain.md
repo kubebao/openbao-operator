@@ -5,6 +5,7 @@ weight: 1
 verifiedBy:
   - internal/service/backup/manager_preconditions.go
   - internal/service/restore/acknowledgement.go
+  - internal/service/restore/request.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/target_health.go
   - internal/service/restore/recovery_restart.go
@@ -12,6 +13,7 @@ verifiedBy:
   - internal/service/restore/recovery_status.go
   - config/policy/openbao-protect-restore-execution.yaml
   - test/integration/backup_after_restore_test.go
+  - test/integration/restore_lock_handoff_test.go
   - test/e2e/backup_restore_test.go
 ---
 
@@ -98,6 +100,11 @@ before switching.
 Before `Abandon`, suspend GitOps reconciliation for the target or ensure its desired configuration keeps
 `spec.paused: true`. Otherwise GitOps can revert the pause and allow normal management to resume. Pausing management
 does not stop running Pods or client traffic.
+
+Keep the `/Abandon` acknowledgement in place until you see `RecoveryReleased=True`. Removing it after the
+controller pauses the cluster and clears the hold does not undo the pause. The controller can release the
+lock before it records the disposition. If the disposition is missing, verify the request UID and reapply
+`/Abandon` for that UID to complete the handoff.
 
 ## Resume backups
 
