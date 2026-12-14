@@ -242,6 +242,7 @@ func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.
 func TestPatchAdminOpsGuardsRollbackTransitions(t *testing.T) {
 	t.Parallel()
 	observed := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "rollback", Namespace: "default"}}
+	observed.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
 	observed.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseRollingBack, RollbackAttempt: 1}
 	observed.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{Nonce: "previous"}
 	failure := observed.DeepCopy()
@@ -264,9 +265,28 @@ func TestPatchAdminOpsGuardsRollbackTransitions(t *testing.T) {
 	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
 	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
 
-	newAttempt := live.DeepCopy()
+	// Another pass saved the same recovered count before seeing the Job fail.
+	failure.Status.BlueGreen.BlueReplicas = 3
+	recovered := live.DeepCopy()
+	recovered.Status.BlueGreen.BlueReplicas = 3
+	desired = failure.DeepCopy()
+	require.NoError(t, patch(observed, desired, recovered))
+	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
+	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
+
+	const changed = "BlueGreen status changed"
+	newAttempt := recovered.DeepCopy()
 	newAttempt.Status.BlueGreen.RollbackAttempt++
-	require.ErrorContains(t, patch(observed, failure.DeepCopy(), newAttempt), "BlueGreen status changed")
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), newAttempt), changed)
+	otherCount := recovered.DeepCopy()
+	otherCount.Status.BlueGreen.BlueReplicas = 2
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherCount), changed)
+	otherStrategy := recovered.DeepCopy()
+	otherStrategy.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherStrategy), changed)
+	otherHold := recovered.DeepCopy()
+	otherHold.Status.BreakGlass.Nonce = "later"
+	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherHold), changed)
 
 	// Starting rollback depends on the request. A different receipt stops it.
 	start := observed.DeepCopy()

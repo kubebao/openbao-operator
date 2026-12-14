@@ -121,7 +121,9 @@ original value.
 Acknowledging a break-glass hold can advance the rollback attempt. AdminOps checks the accepted strategy,
 BlueGreen status and hold together before writing that transition. During rollback, AdminOps ignores promotion
 and rollback requests. If a rollback Job fails, AdminOps preserves any changed receipts for those requests and
-records the new hold for the same attempt. A pass that only reports an error preserves the current hold.
+records the new hold for the same attempt. If another pass has saved the same recovered strategy and BlueGreen
+status, AdminOps can still record the failure while the previous hold is unchanged. A pass that only reports an
+error preserves the current hold.
 
 ## Account for tenancy watch boundaries
 

@@ -229,10 +229,15 @@ func PatchAdminOpsOwnedFieldsWithReader(
 		// Acknowledging a recovery hold can advance the rollback attempt.
 		// Check and persist both parts of the transition together on every retry.
 		if transitionChanged {
-			if !sameBlueGreenState(obj, original) && !sameBlueGreenState(obj, cluster) {
+			enteringHold := enteringRollbackHold(original, cluster)
+			// A pass that saw the Job running may have saved the same recovered
+			// inputs. Record the failure only if the previous hold is unchanged.
+			recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
+				reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
+			if !recovered && !sameBlueGreenState(obj, original) && !sameBlueGreenState(obj, cluster) {
 				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
 			}
-			if enteringRollbackHold(original, cluster) {
+			if enteringHold {
 				pending = pending.ForRollbackHold(original, obj)
 			}
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
@@ -263,7 +268,10 @@ func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoCluster) bool {
 }
 
 func sameBlueGreenState(a, b *openbaov1alpha1.OpenBaoCluster) bool {
+	return sameBlueGreenProgress(a, b) && reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
+}
+
+func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoCluster) bool {
 	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
-		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen) &&
-		reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
+		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
 }

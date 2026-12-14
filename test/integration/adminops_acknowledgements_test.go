@@ -88,6 +88,69 @@ func TestAdminOpsPreservesNewerRollbackAcknowledgement(t *testing.T) {
 	require.ErrorContains(t, err, "acknowledgement")
 }
 
+func startAdminOpsRollbackJob(
+	t *testing.T,
+	phase api.BlueGreenPhase,
+	action bluegreen.ExecutorAction,
+) (*api.OpenBaoCluster, *batchv1.Job) {
+	t.Helper()
+	cluster := newMinimalClusterObj(newTestNamespace(t), "rollback-failure")
+	cluster.Spec.Upgrade = &api.UpgradeConfig{
+		Strategy: api.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade",
+	}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, cluster.Namespace, cluster.Name)
+	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
+		status.Initialized = true
+		status.CurrentVersion = testPreviousOpenBaoVersion
+		status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+		status.BlueGreen = &api.BlueGreenStatus{
+			Phase: phase, OperationID: "bg-v2-rollback", BlueRevision: "blue", GreenRevision: "green",
+			BlueReplicas: cluster.Spec.Replicas, GreenReplicas: cluster.Spec.Replicas,
+			GreenImage: cluster.Spec.Image, GreenVersion: cluster.Spec.Version,
+		}
+	})
+	key := client.ObjectKeyFromObject(cluster)
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, cluster))
+	job := findUpgradeJobByAction(t, cluster.Namespace, string(action))
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	return cluster, job
+}
+
+// A failed Job must leave a durable hold even if the Job expires before the next pass.
+func requireRollbackFailureHold(
+	t *testing.T,
+	writer client.Client,
+	cluster *api.OpenBaoCluster,
+	job *batchv1.Job,
+	reason api.BreakGlassReason,
+) *api.OpenBaoCluster {
+	t.Helper()
+	job.Status.StartTime = job.CreationTimestamp.DeepCopy()
+	job.Status.Failed = 1
+	job.Status.Conditions = []batchv1.JobCondition{
+		{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue},
+		{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, job))
+	require.NoError(t, reconcileAdminOpsStatusPass(writer, cluster))
+	stored := &api.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
+	require.NotNil(t, stored.Status.BreakGlass)
+	require.True(t, stored.Status.BreakGlass.Active)
+	require.Equal(t, reason, stored.Status.BreakGlass.Reason)
+	require.NotEmpty(t, stored.Status.BreakGlass.Nonce)
+	// Simulate Job expiry and restart AdminOps without a hold acknowledgement.
+	require.NoError(t, k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})))
+	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, stored))
+	jobs := &batchv1.JobList{}
+	require.NoError(t, k8sClient.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
+	require.Empty(t, jobs.Items, "AdminOps must wait for the hold acknowledgement")
+	return stored
+}
+
 func TestAdminOpsRecordsRollbackFailureDespiteIgnoredRequest(t *testing.T) {
 	const newerRollback = "later-rollback"
 	persist := adminopsstatus.NewMutator(k8sClient, k8sClient)
@@ -100,27 +163,8 @@ func TestAdminOpsRecordsRollbackFailureDespiteIgnoredRequest(t *testing.T) {
 		{api.PhaseRollbackCleanup, bluegreen.ActionRemoveGreenPeers, api.BreakGlassReasonRollbackCleanupPeerRemovalFailed},
 	} {
 		t.Run(string(tt.phase), func(t *testing.T) {
-			cluster := newMinimalClusterObj(newTestNamespace(t), "rollback-failure")
-			cluster.Spec.Upgrade = &api.UpgradeConfig{
-				Strategy: api.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade",
-			}
-			require.NoError(t, k8sClient.Create(ctx, cluster))
-			createTLSSecret(t, cluster.Namespace, cluster.Name)
-			updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
-				status.Initialized = true
-				status.CurrentVersion = testPreviousOpenBaoVersion
-				status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				status.BlueGreen = &api.BlueGreenStatus{
-					Phase: tt.phase, OperationID: "bg-v2-rollback", BlueRevision: "blue", GreenRevision: "green",
-					BlueReplicas: cluster.Spec.Replicas, GreenReplicas: cluster.Spec.Replicas,
-					GreenImage: cluster.Spec.Image, GreenVersion: cluster.Spec.Version,
-				}
-			})
+			cluster, job := startAdminOpsRollbackJob(t, tt.phase, tt.action)
 			key := client.ObjectKeyFromObject(cluster)
-			require.NoError(t, k8sClient.Get(ctx, key, cluster))
-			require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, cluster))
-			job := findUpgradeJobByAction(t, cluster.Namespace, string(tt.action))
-			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Rollback: "rollback-request", Promote: "promote-request"}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 
@@ -136,34 +180,40 @@ func TestAdminOpsRecordsRollbackFailureDespiteIgnoredRequest(t *testing.T) {
 					return nil
 				}, adminops.RespectOwnership))
 			})
-			job.Status.StartTime = job.CreationTimestamp.DeepCopy()
-			job.Status.Failed = 1
-			job.Status.Conditions = []batchv1.JobCondition{
-				{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue},
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
-			}
-			require.NoError(t, k8sClient.Status().Update(ctx, job))
-			require.NoError(t, reconcileAdminOpsStatusPass(writer, cluster))
-			stored := &api.OpenBaoCluster{}
-			require.NoError(t, k8sClient.Get(ctx, key, stored))
-			require.NotNil(t, stored.Status.BreakGlass)
-			require.True(t, stored.Status.BreakGlass.Active)
-			require.Equal(t, tt.reason, stored.Status.BreakGlass.Reason)
-			require.NotEmpty(t, stored.Status.BreakGlass.Nonce)
+			stored := requireRollbackFailureHold(t, writer, cluster, job, tt.reason)
 			require.Equal(t, cluster.Status.BlueGreen, stored.Status.BlueGreen)
 			require.NotNil(t, stored.Status.UpgradeRequests)
 			require.Equal(t, newerRollback, stored.Status.UpgradeRequests.LastHandledRollback)
 			require.Equal(t, cluster.Spec.Upgrade.Requests.Promote, stored.Status.UpgradeRequests.LastHandledPromote)
-
-			// Simulate Job expiry and restart AdminOps without a hold acknowledgement.
-			require.NoError(t, k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
-			require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})))
-			require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, stored))
-			jobs := &batchv1.JobList{}
-			require.NoError(t, k8sClient.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
-			require.Empty(t, jobs.Items, "AdminOps must wait for the hold acknowledgement")
 		})
 	}
+}
+
+func TestAdminOpsRecordsRollbackFailureAfterInputRecovery(t *testing.T) {
+	cluster, job := startAdminOpsRollbackJob(t, api.PhaseRollingBack, bluegreen.ActionRepairConsensus)
+	expected := cluster.Status.BlueGreen.DeepCopy()
+	// An older controller left the Job running without a recorded Blue replica count.
+	blue := newScaleAdmissionStatefulSet(
+		cluster.Namespace, upgrade.StableVoterStatefulSetName(cluster), map[string]string{"app": cluster.Name},
+	)
+	require.NoError(t, k8sClient.Create(ctx, blue))
+	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
+		status.BlueGreen.BlueReplicas = 0
+	})
+	key := client.ObjectKeyFromObject(cluster)
+	observed := &api.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(ctx, key, observed))
+	require.Zero(t, observed.Status.BlueGreen.BlueReplicas)
+
+	// Both passes start with the same missing count. The first saves it while the
+	// Job is running. The other recovers the same count and sees the Job fail.
+	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, observed.DeepCopy()))
+	live := &api.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(ctx, key, live))
+	require.Equal(t, expected, live.Status.BlueGreen)
+	require.Nil(t, live.Status.BreakGlass)
+	stored := requireRollbackFailureHold(t, k8sClient, observed, job, api.BreakGlassReasonRollbackConsensusRepairFailed)
+	require.Equal(t, expected, stored.Status.BlueGreen)
 }
 
 func TestAdminOpsPreservesNewerRecoveryHold(t *testing.T) {
