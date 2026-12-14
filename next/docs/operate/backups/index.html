@@ -57,7 +57,9 @@ remains a compatibility alias; a nonempty value takes precedence over <code>buck
 top-level compatibility field. Omitted nested fields use the top-level value, including its existing CRD default.
 The nested block has no defaults: <code>s3: {}</code> preserves the compatibility values, <code>s3.usePathStyle: false</code> overrides
 top-level <code>true</code>, and <code>s3.roleArn: ""</code> disables the top-level role path. An empty <code>s3.region</code> uses <code>us-east-1</code>.
-Existing top-level S3 manifests remain supported. The <code>s3</code> block is accepted only for <code>provider: s3</code>.</p><p>For Azure, <code>target.endpoint</code> is the complete Blob service URL. The operator uses it without adding the storage
+Existing top-level S3 manifests remain supported. The <code>s3</code> block is accepted only for <code>provider: s3</code>.</p><p>For S3 backups, including pre-upgrade snapshots, the executor tries to create the destination bucket if the
+bucket check fails. Retention lists the existing bucket and never creates it. If the bucket is missing or the
+storage identity cannot list it, retention fails without changing the backup result.</p><p>For Azure, <code>target.endpoint</code> is the complete Blob service URL. The operator uses it without adding the storage
 account name. Omit it to use <code>https://&lt;storageAccount>.blob.core.windows.net</code>, including when private DNS resolves
 that hostname to a private endpoint. For Azurite, include the account path, for example
 <code>http://azurite.azure.svc.cluster.local:10000/devstoreaccount1</code>. A credential Secret&rsquo;s <code>connectionString</code> supplies
