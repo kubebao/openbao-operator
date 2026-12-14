@@ -159,13 +159,15 @@ spec:
         tlsCACert: /etc/bao/seal-creds/ca.crt
 ```
 
-The operator allows 30 minutes for the new cluster to bootstrap. The restore executor then reserves
-submission. The operator waits up to 10 minutes from `status.submissionClaim.claimedAt` for the target to
-report the source cluster ID and version. Increasing the startup probe budget extends both waits.
+By default, the operator allows 30 minutes for the new cluster to bootstrap. The restore executor then
+reserves submission. The operator waits up to 10 minutes from `status.submissionClaim.claimedAt` to confirm
+that OpenBao applied the snapshot. Increasing the startup probe budget extends both waits.
 
-If the identity matches when the operator checks, it records `status.target.appliedAt` even if the deadline
-has passed. The deadline limits how long the operator waits for a match. It does not stop OpenBao or
-authorize a second submission.
+The target's single voter must be initialized, unsealed, and active. If that voter reports the expected
+source cluster ID and version, the operator records `status.target.appliedAt` even after the deadline.
+If the health check fails or the identity does not match at or after the deadline, a `Disposable` target
+proceeds to cleanup and a `Retain` target awaits administrator recovery. The deadline does not stop OpenBao
+or authorize a second submission.
 
 Before `Resume`, the target has no Kubernetes API token, service registration, or peer discovery. The operator installs
 no NetworkPolicies or published endpoints for it.
