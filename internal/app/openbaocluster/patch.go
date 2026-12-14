@@ -2,12 +2,14 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -18,48 +20,134 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-// PatchStatusOwnedFields patches only status-controller owned status fields.
-func PatchStatusOwnedFields(ctx context.Context, c client.Client, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if cluster == nil {
-		return fmt.Errorf("cluster is required")
+// Workload and Status use the observed resource version for the first apply.
+// After a conflict, validate each new observation before retrying the write.
+func applyObservedStatus(
+	ctx context.Context,
+	reader client.Reader,
+	c client.Client,
+	observed *openbaov1alpha1.OpenBaoCluster,
+	status openbaov1alpha1.OpenBaoClusterStatus,
+	owner client.FieldOwner,
+	nulls ...string,
+) error {
+	if reader == nil {
+		reader = c
 	}
-
-	applyCluster := &openbaov1alpha1.OpenBaoCluster{
+	target := &openbaov1alpha1.OpenBaoCluster{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: openbaov1alpha1.GroupVersion.String(),
 			Kind:       "OpenBaoCluster",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name,
-			Namespace: cluster.Namespace,
+			Name:            observed.Name,
+			Namespace:       observed.Namespace,
+			ResourceVersion: observed.ResourceVersion,
 		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			ObservedGeneration: cluster.Status.ObservedGeneration,
-			Phase:              cluster.Status.Phase,
-			ActiveLeader:       cluster.Status.ActiveLeader,
-			ReadyReplicas:      cluster.Status.ReadyReplicas,
-			ReadReplicas:       cluster.Status.ReadReplicas,
-			CurrentVersion:     cluster.Status.CurrentVersion,
-			Conditions:         cluster.Status.Conditions,
-		},
+		Status: status,
+	}
+	initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &status)
+	confirmed := owner == constants.FieldOwnerWorkloadStatus && (initialized || selfInitialized)
+	retryable := func(err error) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		// A later pass may no longer be able to confirm initialization.
+		// Share the conflict budget with failed refreshes in this pass.
+		if confirmed && errors.Is(err, errTransientRead) {
+			return true
+		}
+		return apierrors.IsConflict(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)
+	}
+	return retry.OnError(retry.DefaultRetry, retryable, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if target.ResourceVersion == "" {
+			var live openbaov1alpha1.OpenBaoCluster
+			if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), &live); err != nil {
+				return fmt.Errorf("refresh cluster before status apply: %w", classifyReadError(err))
+			}
+			refreshed, err := statusForRetry(observed, &live, status, owner)
+			if err != nil {
+				return err
+			}
+			target.Status = refreshed
+			target.ResourceVersion = live.ResourceVersion
+		}
+		config, err := statusapply.ToApplyConfigurationWithExplicitNulls(target, c, nulls...)
+		if err != nil {
+			return fmt.Errorf("convert cluster status to apply configuration: %w", err)
+		}
+		err = c.Status().Apply(ctx, config, owner)
+		if err != nil {
+			// A retry must validate the live object before reusing this projection.
+			target.ResourceVersion = ""
+		}
+		return err
+	})
+}
+
+func newlyConfirmedInitialization(observed, desired *openbaov1alpha1.OpenBaoClusterStatus) (initialized, selfInitialized bool) {
+	return desired.Initialized && !observed.Initialized, desired.SelfInitialized && !observed.SelfInitialized
+}
+
+func statusForRetry(
+	observed, live *openbaov1alpha1.OpenBaoCluster,
+	desired openbaov1alpha1.OpenBaoClusterStatus,
+	owner client.FieldOwner,
+) (openbaov1alpha1.OpenBaoClusterStatus, error) {
+	if live.UID != observed.UID {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster UID changed before status apply")
+	}
+	if live.ResourceVersion == "" {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster resource version is missing")
+	}
+	if owner == constants.FieldOwnerWorkloadStatus {
+		// Initialization is a fact about this cluster. Carry only new
+		// confirmations and never clear flags confirmed by another pass.
+		initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &desired)
+		desired.Initialized = live.Status.Initialized || initialized
+		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
+		if live.Generation != observed.Generation && (initialized || selfInitialized) {
+			// Omitting the same manager's progress would clear it on apply.
+			desired.Workload = live.Status.Workload
+			return desired, nil
+		}
+	}
+	if live.Generation != observed.Generation {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
+	}
+	return desired, nil
+}
+
+// PatchStatusOwnedFields patches only status-controller owned status fields.
+func PatchStatusOwnedFields(
+	ctx context.Context, reader client.Reader, c client.Client, cluster *openbaov1alpha1.OpenBaoCluster,
+) error {
+	if cluster == nil {
+		return fmt.Errorf("cluster is required")
 	}
 
-	explicitNullPaths := make([]string, 0, 1)
+	var nulls []string
 	if cluster.Status.ReadReplicas == nil {
-		explicitNullPaths = append(explicitNullPaths, "status.readReplicas")
+		nulls = append(nulls, "status.readReplicas")
 	}
-
-	applyConfig, err := statusapply.ToApplyConfigurationWithExplicitNulls(applyCluster, c, explicitNullPaths...)
-	if err != nil {
-		return fmt.Errorf("failed to convert cluster to ApplyConfiguration: %w", err)
-	}
-
-	return c.Status().Apply(ctx, applyConfig, client.FieldOwner(constants.FieldOwnerStatus))
+	return applyObservedStatus(ctx, reader, c, cluster, openbaov1alpha1.OpenBaoClusterStatus{
+		ObservedGeneration: cluster.Status.ObservedGeneration,
+		Phase:              cluster.Status.Phase,
+		ActiveLeader:       cluster.Status.ActiveLeader,
+		ReadyReplicas:      cluster.Status.ReadyReplicas,
+		ReadReplicas:       cluster.Status.ReadReplicas,
+		CurrentVersion:     cluster.Status.CurrentVersion,
+		Conditions:         cluster.Status.Conditions,
+	}, constants.FieldOwnerStatus, nulls...)
 }
 
 // PatchWorkloadOwnedFields patches only workload-controller owned status fields.
 func PatchWorkloadOwnedFields(
 	ctx context.Context,
+	reader client.Reader,
 	c client.Client,
 	logger logr.Logger,
 	original *openbaov1alpha1.OpenBaoCluster,
@@ -68,6 +156,9 @@ func PatchWorkloadOwnedFields(
 ) error {
 	if original == nil || cluster == nil {
 		return nil
+	}
+	if cluster.UID != original.UID {
+		return fmt.Errorf("cluster UID changed during workload reconciliation")
 	}
 
 	if original.Status.Initialized == cluster.Status.Initialized &&
@@ -81,28 +172,12 @@ func PatchWorkloadOwnedFields(
 		workload = &openbaov1alpha1.WorkloadControllerStatus{}
 	}
 
-	applyCluster := &openbaov1alpha1.OpenBaoCluster{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: openbaov1alpha1.GroupVersion.String(),
-			Kind:       "OpenBaoCluster",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name,
-			Namespace: cluster.Namespace,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized:     cluster.Status.Initialized,
-			SelfInitialized: cluster.Status.SelfInitialized,
-			Workload:        workload,
-		},
-	}
-
-	applyConfig, err := statusapply.ToApplyConfiguration(applyCluster, c)
+	err := applyObservedStatus(ctx, reader, c, original, openbaov1alpha1.OpenBaoClusterStatus{
+		Initialized:     cluster.Status.Initialized,
+		SelfInitialized: cluster.Status.SelfInitialized,
+		Workload:        workload,
+	}, constants.FieldOwnerWorkloadStatus)
 	if err != nil {
-		return fmt.Errorf("failed to convert cluster to ApplyConfiguration: %w", err)
-	}
-
-	if err := c.Status().Apply(ctx, applyConfig, client.FieldOwner(constants.FieldOwnerWorkloadStatus)); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.V(1).Info("Skipping workload status patch because OpenBaoCluster no longer exists", "reason", reason)
 			return nil
@@ -131,6 +206,9 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	if original == nil || cluster == nil {
 		return nil
 	}
+	if cluster.UID != original.UID {
+		return fmt.Errorf("cluster UID changed during adminops reconciliation")
+	}
 
 	// Manager-owned fields do not trigger a final patch. When application fields
 	// change, the gateway still applies the full current AdminOps plane so shared
@@ -148,12 +226,11 @@ func PatchAdminOpsOwnedFieldsWithReader(
 		adminOps = &openbaov1alpha1.AdminOpsControllerStatus{}
 	}
 
-	cluster.Status.AdminOps = adminOps
 	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		// Check every fresh read, including conflict retries. A late completion
 		// must not clear a newer attempt. Preserve the live fields on other writes.
 		if transitionChanged {
-			if obj.UID != original.UID || (!sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster)) {
+			if !sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster) {
 				return fmt.Errorf("upgrade strategy or BlueGreen status changed during reconciliation")
 			}
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy

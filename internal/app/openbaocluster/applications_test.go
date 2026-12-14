@@ -213,7 +213,7 @@ func TestTerminalPodCleanupReadErrorsDoNotBlockWorkload(t *testing.T) {
 					},
 				}).Build()
 			continued := false
-			_, err := RunWorkloadReconcilers(t.Context(), c, logr.Discard(), cluster.DeepCopy(), cluster,
+			_, err := RunWorkloadReconcilers(t.Context(), c, c, logr.Discard(), cluster.DeepCopy(), cluster,
 				[]SubReconciler{NewTerminalPodCleanupReconciler(c, c), workloadStepFunc(
 					func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 						continued = true

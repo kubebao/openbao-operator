@@ -47,9 +47,9 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 
 	original := cluster.DeepCopy()
 	cluster.Status.Initialized = true
-	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, logger, original, cluster, "fixture"))
+	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, operator, logger, original, cluster, "fixture"))
 	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, cluster))
+	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
 	target := cluster.Spec.Version
 	revision := upgrade.OpenBaoClusterRevision(target, cluster.Spec.Image, cluster.Spec.Replicas)
 	// Cleanup promoted Green. The read pool is no longer requested, so the
@@ -87,7 +87,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 
 	current := read()
 	statusops.ReconcileCurrentVersion(logger, current, &statusops.StatusState{}, "")
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, current))
+	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, current))
 	require.Equal(t, target, read().Status.CurrentVersion)
 	require.Zero(t, reconcile())
 	current = read()

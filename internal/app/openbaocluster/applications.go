@@ -17,6 +17,7 @@ import (
 // three OpenBaoCluster controller-runtime controllers.
 type ApplicationsConfig struct {
 	Client                   client.Client
+	APIReader                client.Reader
 	WorkloadReconcilers      []SubReconciler
 	PolicyReconciler         SubReconciler
 	WorkloadPolicy           WorkloadResultPolicy
@@ -56,6 +57,7 @@ func (a *Applications) ReconcileWorkload(
 
 	return RunWorkloadReconcilers(
 		ctx,
+		a.config.APIReader,
 		a.config.Client,
 		logger,
 		original,

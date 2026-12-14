@@ -97,6 +97,41 @@ func TestMutateWithReader_OwnershipPolicy(t *testing.T) {
 	}
 }
 
+func TestMutateWithReader_RejectsReplacementBeforeForcedApply(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default", UID: "original", ResourceVersion: "1"},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster.DeepCopy()).Build()
+	applies := 0
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if applies == retry.DefaultRetry.Steps {
+				obj.SetUID("replacement")
+				obj.SetResourceVersion("2")
+			}
+			return nil
+		},
+		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+			applies++
+			return apierrors.NewApplyConflict(nil, "field owned by another manager")
+		},
+	})
+	mutations := 0
+	err := MutateWithReader(t.Context(), c, c, cluster, func(*openbaov1alpha1.OpenBaoCluster) error {
+		mutations++
+		return nil
+	}, adminops.ForceOwnershipOnConflict)
+	require.ErrorContains(t, err, "UID changed")
+	require.Equal(t, retry.DefaultRetry.Steps, applies)
+	require.Equal(t, applies, mutations)
+}
+
 func TestMutateWithReader_RejectsUnknownOwnershipPolicy(t *testing.T) {
 	t.Parallel()
 	err := MutateWithReader(t.Context(), nil, nil, &openbaov1alpha1.OpenBaoCluster{}, func(*openbaov1alpha1.OpenBaoCluster) error {

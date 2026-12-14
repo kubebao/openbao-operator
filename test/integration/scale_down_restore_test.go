@@ -100,13 +100,17 @@ func (f *restoreScaleDownFixture) checkCount(t *testing.T, count int32) {
 	require.Equal(t, f.target.Spec.Template, stored.Spec.Template)
 }
 
+func (f *restoreScaleDownFixture) workload() *app.Applications {
+	return app.NewApplications(app.ApplicationsConfig{
+		Client: f.operator, APIReader: f.deps.Kubernetes.APIReader,
+		WorkloadReconcilers: []app.SubReconciler{app.NewInfraReconciler(f.deps)},
+		WorkloadPolicy:      app.DefaultWorkloadResultPolicy(),
+	})
+}
+
 func (f *restoreScaleDownFixture) expectWait(t *testing.T, observed *api.OpenBaoCluster) {
 	t.Helper()
-	a := app.NewApplications(app.ApplicationsConfig{
-		Client: f.operator, WorkloadReconcilers: []app.SubReconciler{app.NewInfraReconciler(f.deps)},
-		WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
-	})
-	result, err := a.ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
+	result, err := f.workload().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
 	require.NoError(t, err)
 	if observed.Annotations[constants.AnnotationRestoreHold] == "" {
 		require.Positive(t, result.RequeueAfter)
@@ -171,8 +175,17 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			})
 			// Isolate identity from generation and status checks.
 			observed.Generation = replacement.Generation
-			f.expectWait(t, observed)
+			// Infrastructure waits. The application must also reject the
+			// resulting status write to the replacement.
+			live := getRestoreModelCluster(t, replacement.Namespace, replacement.Name)
+			result, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), observed.DeepCopy())
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			_, err = f.workload().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
+			require.ErrorContains(t, err, "cluster UID")
+			assertStatusTargetUnchanged(t, live)
 			require.Empty(t, f.raft.steps)
+			f.checkCount(t, *f.target.Spec.Replicas)
 		})
 	}
 }

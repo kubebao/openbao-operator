@@ -7,10 +7,16 @@ verifiedBy:
   - .ast-grep/policy/architecture-boundaries.yml
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/controller/openbaocluster/split_reconcilers_test.go
+  - internal/controller/openbaocluster/reconcile_integration_test.go
+  - internal/controller/openbaocluster/security_events.go
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/applications_test.go
+  - internal/app/openbaocluster/patch.go
   - internal/app/openbaocluster/patch_test.go
+  - internal/platform/statusapply/openbaocluster_mutate_apply.go
+  - internal/platform/statusapply/openbaocluster_operationlock.go
   - internal/platform/statusapply/openbaocluster_test.go
+  - test/integration/cluster_status_identity_test.go
 ---
 
 The operator is a lifecycle supervisor for operator-owned `OpenBaoCluster` resources. It is not an import layer for
@@ -75,7 +81,8 @@ own their write surfaces. Controllers must not accumulate broad business orchest
 
 ## Treat status as owned planes
 
-The `OpenBaoCluster` status is divided among server-side apply field managers.
+Each writer updates only its part of `OpenBaoCluster` status. Status, Workload, and AdminOps use separate server-side
+apply field managers. The operation lock uses an optimistic merge patch.
 
 | Plane | Owns |
 | --- | --- |
@@ -84,9 +91,23 @@ The `OpenBaoCluster` status is divided among server-side apply field managers.
 | AdminOps status | Backup, restore, upgrade, accepted upgrade strategy, blue-green, requests, break-glass, and AdminOps state |
 | Operation lock | `status.operationLock` only |
 
-A writer applies only its plane. Within the shared AdminOps plane, a writer must read the latest object, mutate its
-concern, and apply the complete plane; omitting a sibling field with the same field manager can clear it. Read directly
-from the API after a write when the next decision depends on the committed value because the controller cache can lag.
+Status and Workload include the observed `metadata.resourceVersion` in the apply request. After a version conflict,
+they read directly from the API server. A different UID stops the write. A change to the spec invalidates progress
+computed from the previous generation. Workload can still record newly confirmed initialization or self-initialization
+for the same UID. In that case, it preserves the live workload progress. The initial write, version conflicts and
+temporary read failures share a limit of five attempts. A retry preserves initialization flags that another pass
+has set.
+
+Status checks the resource version when it updates finalizers or warning timestamps. After a timestamp conflict,
+Status checks the UID and generation and recalculates which warnings are due. It records the timestamps before
+emitting the events. If the controller stops between these steps, the event can be missed for one warning interval.
+If the API server rejects the timestamps because the annotations exceed the size limit, Status checks the cluster
+again and queues any warnings still due. These warnings can repeat until the timestamps fit.
+
+AdminOps reads the cluster before each apply attempt, including retries. It checks the UID, changes its own fields,
+and applies the complete AdminOps plane with the resource version from that read. Omitting a sibling field owned by
+the same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
+If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
 
 ## Account for tenancy watch boundaries
 

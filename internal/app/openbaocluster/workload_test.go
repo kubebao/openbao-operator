@@ -308,7 +308,7 @@ func TestPolicyCheckFollowsWorkloadAttempt(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).WithReturnManagedFields().Build()
 			original := cluster.DeepCopy()
 			cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: &openbaov1alpha1.ControllerErrorStatus{Reason: "Previous"}}
-			require.NoError(t, PatchWorkloadOwnedFields(t.Context(), c, logr.Discard(), original, cluster, "test-setup"))
+			require.NoError(t, PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, cluster, "test-setup"))
 			var calls []string
 			manager := &configuration.PolicyManager{ClientFor: func(context.Context, *openbaov1alpha1.OpenBaoCluster) (portopenbao.PolicyClient, error) {
 				require.Equal(t, []string{"infrastructure"}, calls, "infrastructure runs before an unavailable policy endpoint can delay it")

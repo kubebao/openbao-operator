@@ -128,7 +128,7 @@ func (r *infraReconciler) patchPreparedDecrement(
 	// conflict budget with transient reads, without repeating a Raft action.
 	retryable := func(err error) bool {
 		return ctx.Err() == nil && (apierrors.IsConflict(err) ||
-			(action == finishTwoToOne && errors.Is(err, errTransientInfraRead)))
+			(action == finishTwoToOne && errors.Is(err, errTransientRead)))
 	}
 	return retry.OnError(retry.DefaultRetry, retryable, func() error {
 		if err := ctx.Err(); err != nil {

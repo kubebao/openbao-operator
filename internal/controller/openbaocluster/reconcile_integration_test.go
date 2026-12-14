@@ -5,6 +5,8 @@ package openbaocluster
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -12,8 +14,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -71,6 +77,126 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 			for i := range clusterList.Items {
 				_ = k8sClient.Delete(ctx, &clusterList.Items[i])
 			}
+		})
+
+		// Hold only the initial cluster observation back. Writes and the
+		// controller's APIReader still reach the test API server.
+		reconcileCachedStatus := func(cached *openbaov1alpha1.OpenBaoCluster, recorder events.EventRecorder) error {
+			key := client.ObjectKeyFromObject(cached)
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			parent := newReconciler().parent
+			parent.Recorder = recorder
+			parent.Client = interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if cluster, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && k == key {
+						cached.DeepCopyInto(cluster)
+						return nil
+					}
+					return c.Get(ctx, k, obj, opts...)
+				},
+			})
+			status := &openBaoClusterStatusReconciler{parent: parent}
+			_, err = status.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			return err
+		}
+
+		It("preserves a concurrent finalizer when Status adds its own", func() {
+			cached := createMinimalCluster("status-finalizer-conflict", false)
+			live := cached.DeepCopy()
+			const other = "example.com/another-controller"
+			live.Finalizers = []string{other}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			Expect(apierrors.IsConflict(reconcileCachedStatus(cached, nil))).To(BeTrue())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(live.ResourceVersion))
+			Expect(reconcileCachedStatus(current, nil)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
+			Expect(current.Finalizers).To(ConsistOf(other, openbaov1alpha1.OpenBaoClusterFinalizer))
+		})
+
+		It("keeps a replacement out of the warning timestamp and Status writes", func() {
+			cached := createMinimalCluster("status-warning-replacement", false)
+			cached.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			Expect(k8sClient.Update(ctx, cached)).To(Succeed())
+			old := cached.DeepCopy()
+			old.Finalizers = nil
+			Expect(k8sClient.Update(ctx, old)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+			replacement := createMinimalCluster(cached.Name, true)
+			Expect(replacement.UID).NotTo(Equal(cached.UID))
+
+			recorder := events.NewFakeRecorder(20)
+			Expect(reconcileCachedStatus(cached, recorder)).To(HaveOccurred())
+			Expect(recorder.Events).NotTo(Receive())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(replacement.ResourceVersion))
+			Expect(current.Annotations).To(Equal(replacement.Annotations))
+			Expect(current.Status).To(Equal(replacement.Status))
+		})
+
+		It("retries a warning timestamp after a label edit and respects newer timestamps", func() {
+			cached := createMinimalCluster("status-warning-conflict", false)
+			cached.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			Expect(k8sClient.Update(ctx, cached)).To(Succeed())
+			live := cached.DeepCopy()
+			live.Labels = map[string]string{"example.com/change": "preserve"}
+			recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+			live.Annotations = map[string]string{
+				annotationLastStaticUnsealWarning:    recent,
+				annotationLastRootTokenWarning:       recent,
+				annotationLastUnsafeAdmissionWarning: recent,
+			}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			recorder := events.NewFakeRecorder(20)
+			Expect(reconcileCachedStatus(cached, recorder)).To(Succeed())
+			Expect(recorder.Events).To(Receive(ContainSubstring(ReasonDevelopmentProfile)))
+			Expect(recorder.Events).NotTo(Receive())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
+			Expect(current.Labels).To(Equal(live.Labels))
+			Expect(current.Annotations).To(HaveKeyWithValue(annotationLastDevelopmentWarning, Not(BeEmpty())))
+			Expect(current.Annotations).To(HaveKeyWithValue(annotationLastRootTokenWarning, recent))
+			Expect(current.Status.ObservedGeneration).To(Equal(live.Generation))
+
+			// A second pass can still receive the original cached object.
+			Expect(reconcileCachedStatus(cached, recorder)).To(Succeed())
+			Expect(recorder.Events).NotTo(Receive())
+		})
+
+		It("queues due warnings when the warning timestamp exceeds the annotation limit", func() {
+			cluster := createMinimalCluster("status-warning-limit", false)
+			cluster.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			const key = "example.com/note"
+			cluster.Annotations = map[string]string{key: strings.Repeat("x", validation.TotalAnnotationSizeLimitB-len(key))}
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+
+			recorder := events.NewFakeRecorder(20)
+			Expect(reconcileCachedStatus(cluster, recorder)).To(Succeed())
+			Expect(recorder.Events).To(Receive(ContainSubstring(ReasonDevelopmentProfile)))
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current)).To(Succeed())
+			Expect(current.Annotations).To(Equal(cluster.Annotations))
+			Expect(current.Status.ObservedGeneration).To(Equal(cluster.Generation))
+		})
+
+		It("retries paused Status with a direct read after a label edit", func() {
+			cached := createMinimalCluster("status-paused-label", true)
+			cached.Finalizers = []string{openbaov1alpha1.OpenBaoClusterFinalizer}
+			Expect(k8sClient.Update(ctx, cached)).To(Succeed())
+			live := cached.DeepCopy()
+			live.Labels = map[string]string{"example.com/change": "preserve"}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			Expect(reconcileCachedStatus(cached, nil)).To(Succeed())
+			current := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
+			Expect(current.Status.ObservedGeneration).To(Equal(live.Generation))
+			Expect(current.Labels).To(Equal(live.Labels))
 		})
 
 		It("adds a finalizer to new clusters", func() {
