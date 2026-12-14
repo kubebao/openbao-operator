@@ -28,7 +28,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-const lifecycleApply = "apply"
+const lifecycleStatusWrite = "status-write"
 
 func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 	const partitionWrite = "partition"
@@ -38,7 +38,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 		if completing {
 			operation = "complete"
 		}
-		for _, failure := range []string{"none", partitionWrite, lifecycleApply, "read-back"} {
+		for _, failure := range []string{"none", partitionWrite, lifecycleStatusWrite, "read-back"} {
 			if completing && failure == partitionWrite {
 				continue
 			}
@@ -74,6 +74,16 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 					require.Empty(t, recorder.Events, "events must follow successful persistence and read-back")
 					require.Equal(t, before, lifecycleCounter(t, metricName, cluster.Namespace))
 				}
+				recordStatusWrite := func(write func() error) error {
+					writes = append(writes, lifecycleStatusWrite)
+					assertNotReported()
+					if failure == lifecycleStatusWrite {
+						return writeErr
+					}
+					err := write()
+					applied = err == nil
+					return err
+				}
 				c := interceptor.NewClient(base, interceptor.Funcs{
 					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 						writes = append(writes, partitionWrite)
@@ -84,14 +94,10 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 						return c.Patch(ctx, obj, patch, opts...)
 					},
 					SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-						writes = append(writes, lifecycleApply)
-						assertNotReported()
-						if failure == lifecycleApply {
-							return writeErr
-						}
-						err := c.SubResource(subresource).Apply(ctx, obj, opts...)
-						applied = err == nil
-						return err
+						return recordStatusWrite(func() error { return c.SubResource(subresource).Apply(ctx, obj, opts...) })
+					},
+					SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						return recordStatusWrite(func() error { return c.SubResource(subresource).Patch(ctx, obj, patch, opts...) })
 					},
 					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 						if _, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && applied {
@@ -135,8 +141,8 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 					wantWrites = nil
 				}
 				if failure != partitionWrite {
-					wantWrites = append(wantWrites, lifecycleApply)
-					if failure != lifecycleApply {
+					wantWrites = append(wantWrites, lifecycleStatusWrite)
+					if failure != lifecycleStatusWrite {
 						wantWrites = append(wantWrites, "read-back")
 					}
 				}
@@ -160,7 +166,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 }
 
 func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) {
-	for _, failure := range []string{"none", lifecycleApply, "read-back", "identity-pruned"} {
+	for _, failure := range []string{"none", lifecycleStatusWrite, "read-back", "identity-pruned"} {
 		t.Run(failure, func(t *testing.T) {
 			cluster, objects := rollingLifecycleObjects(false)
 			cluster.UID = "checkpoint-cluster"
@@ -187,7 +193,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			applied, jobCreates := false, 0
 			c := interceptor.NewClient(base, interceptor.Funcs{
 				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					if failure == lifecycleApply {
+					if failure == lifecycleStatusWrite {
 						return writeErr
 					}
 					err := c.SubResource(subresource).Apply(ctx, obj, opts...)

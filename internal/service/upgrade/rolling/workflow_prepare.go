@@ -30,8 +30,10 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{}, false, err
 	}
 
+	// Resume validation can record a timeout on the checkpoint.
+	observed := cluster.Status.Upgrade.DeepCopy()
 	if err := m.ensureUpgradePrerequisites(ctx, logger, cluster); err != nil {
-		return recon.Result{}, false, m.handlePreStartUpgradeFailure(ctx, logger, cluster, err)
+		return recon.Result{}, false, m.handlePreStartUpgradeFailure(ctx, logger, cluster, observed, err)
 	}
 
 	if result, waiting, err := m.ensurePreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
@@ -67,10 +69,13 @@ func (m *Manager) handlePreStartUpgradeFailure(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	observed *openbaov1alpha1.UpgradeProgress,
 	cause error,
 ) error {
-	if persistErr := m.persistValidationFailure(ctx, cluster, cause); persistErr != nil {
-		return persistErr
+	if observed != nil {
+		if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
+			return fmt.Errorf("failed to persist rolling upgrade status after validation failure: %w (validation error: %w)", err, cause)
+		}
 	}
 
 	return core.ReleaseUpgradeLockOnErrorIfHeldWithReader(
@@ -175,16 +180,6 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		return m.clearRetiredUpgrade(ctx, cluster, decision.retryRequest)
 	case upgradeRetry:
 		return m.prepareFailedUpgradeRetry(ctx, logger, cluster, decision.retryRequest)
-	}
-	return nil
-}
-
-func (m *Manager) persistValidationFailure(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, validationErr error) error {
-	if cluster.Status.Upgrade == nil {
-		return nil
-	}
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
-		return fmt.Errorf("failed to persist rolling upgrade status after validation failure: %w (validation error: %w)", err, validationErr)
 	}
 	return nil
 }

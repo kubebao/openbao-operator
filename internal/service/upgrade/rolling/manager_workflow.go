@@ -116,6 +116,7 @@ func (m *Manager) handleBlockedUpgradeLock(
 		ctx,
 		logger,
 		cluster,
+		cluster.Status.Upgrade.DeepCopy(),
 		metrics,
 		strategy,
 		upgrade.ReasonUpgradeFailed,

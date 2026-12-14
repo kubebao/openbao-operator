@@ -51,6 +51,7 @@ func (m *Manager) recordUpgradeFailure(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	observed *openbaov1alpha1.UpgradeProgress,
 	metrics *upgrade.Metrics,
 	strategy string,
 	defaultReason string,
@@ -58,6 +59,10 @@ func (m *Manager) recordUpgradeFailure(
 	patchErrorLog string,
 ) {
 	details := resolveUpgradeFailure(cluster, defaultReason, defaultMessage)
+	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
+		logger.Error(err, patchErrorLog)
+		return
+	}
 
 	if metrics != nil {
 		metrics.SetStatus(upgrade.UpgradeStatusFailed)
@@ -75,12 +80,4 @@ func (m *Manager) recordUpgradeFailure(
 		})
 		m.emitWarningEvent(cluster, details.Reason, upgrade.MessageUpgradeFailed, details.Message)
 	}
-
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
-		logger.Error(err, patchErrorLog)
-	}
-}
-
-func (m *Manager) patchUpgradeStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return m.patchStatusSSA(ctx, cluster)
 }

@@ -19,7 +19,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
-func (m *Manager) recordUpgradeCompletion(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) recordUpgradeCompletion(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *openbaov1alpha1.UpgradeProgress,
+) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
@@ -29,8 +31,8 @@ func (m *Manager) recordUpgradeCompletion(ctx context.Context, cluster *openbaov
 	progress.CompletedAt = &completedAt
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		current := obj.Status.Upgrade
-		if current == nil || current.ExecutionID != progress.ExecutionID || current.TargetVersion != progress.TargetVersion ||
-			current.CompletedAt != nil || obj.Generation != cluster.Generation {
+		if current == nil || current.CompletedAt != nil || obj.Generation != cluster.Generation ||
+			!equality.Semantic.DeepEqual(current, observed) {
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade = progress
@@ -38,22 +40,34 @@ func (m *Manager) recordUpgradeCompletion(ctx context.Context, cluster *openbaov
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to record rolling upgrade completion: %w", err)
 	}
-	if cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CompletedAt == nil {
+	if cluster.Status.Upgrade == nil || cluster.Status.Upgrade.ExecutionID != progress.ExecutionID ||
+		cluster.Status.Upgrade.TargetVersion != progress.TargetVersion {
+		return rollingAttemptChanged()
+	}
+	if cluster.Status.Upgrade.CompletedAt == nil {
 		return fmt.Errorf("rolling upgrade completion checkpoint was not persisted; install the matching OpenBaoCluster CRD")
 	}
 	return nil
 }
 
-// patchStatusSSA persists rolling progress while preserving the latest request
-// acknowledgements and sibling AdminOps fields through the shared mutation gateway.
-func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// Only start may create a checkpoint. Recheck the entire observed checkpoint
+// on every write attempt, including advances within the same execution.
+func (m *Manager) patchUpgradeStatus(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *openbaov1alpha1.UpgradeProgress,
+) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.Status.Upgrade != nil && cluster.Status.Upgrade != nil &&
-			obj.Status.Upgrade.ExecutionID != cluster.Status.Upgrade.ExecutionID {
+		if observed == nil || obj.Status.Upgrade == nil || cluster.Status.Upgrade == nil ||
+			cluster.Status.Upgrade.ExecutionID != observed.ExecutionID {
+			return rollingAttemptChanged()
+		}
+		if equality.Semantic.DeepEqual(obj.Status.Upgrade, cluster.Status.Upgrade) {
+			return nil
+		}
+		if !equality.Semantic.DeepEqual(obj.Status.Upgrade, observed) {
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade = cluster.Status.Upgrade
@@ -73,7 +87,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 	}
 	expected := cluster.Status.Upgrade.DeepCopy()
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.UID != cluster.UID || obj.Generation != cluster.Generation ||
+		if expected == nil || obj.UID != cluster.UID || obj.Generation != cluster.Generation ||
 			!equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) ||
 			(expected.CompletedAt != nil && obj.Status.CurrentVersion != expected.TargetVersion) {
 			return rollingAttemptChanged()
@@ -82,12 +96,17 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 			if legacyCleanupRetry(obj) != retry {
 				return rollingAttemptChanged()
 			}
-			upgrade.MarkRetryRequestHandled(&obj.Status, retry)
+			if err := (upgrade.RequestAcknowledgements{Retry: retry}).ApplyTo(cluster, obj); err != nil {
+				return rollingAttemptChanged()
+			}
 		}
 		core.ClearUpgrade(&obj.Status)
 		return nil
-	}, adminops.ForceOwnership); err != nil {
+	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to clear retired rolling upgrade: %w", err)
+	}
+	if cluster.Status.Upgrade != nil || (retry != "" && !retryAcknowledged(cluster, retry)) {
+		return rollingAttemptChanged()
 	}
 	return nil
 }
@@ -98,8 +117,9 @@ func rollingAttemptChanged() error {
 
 func (m *Manager) failUnpersistedExecution(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cause := fmt.Errorf("rolling execution identity was not persisted; install the matching OpenBaoCluster CRD and submit a new retry request")
+	observed := cluster.Status.Upgrade.DeepCopy()
 	core.SetUpgradeFailed(&cluster.Status, upgrade.ReasonUpgradeFailed, cause.Error())
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
+	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
 		return fmt.Errorf("%w: failed to hold rolling upgrade: %w", cause, err)
 	}
 	return cause

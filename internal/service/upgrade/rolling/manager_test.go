@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -384,6 +385,8 @@ func TestReconcile_PersistsResumeValidationFailureStatus(t *testing.T) {
 		rollingTestClientFactory(), nil,
 	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
 
+	// Compare the checkpoint as encoded by the API, including timestamp precision.
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 	if err == nil {
 		t.Fatal("expected reconcile error")

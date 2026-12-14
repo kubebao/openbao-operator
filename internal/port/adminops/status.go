@@ -8,8 +8,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-// OwnershipPolicy controls when an AdminOps status write can take SSA field
-// ownership. Conflict retries still use a fresh read under every policy.
+// OwnershipPolicy selects how AdminOps writes status. Conflict retries use a
+// fresh read under every policy.
 type OwnershipPolicy uint8
 
 const (
@@ -21,11 +21,14 @@ const (
 	ForceOwnershipOnConflict
 	// ForceOwnership forces field ownership from the first apply attempt.
 	ForceOwnership
+	// PatchRollingCheckpoint clears rolling state even if an earlier writer
+	// owns it. Only upgrade progress and the retry receipt can change.
+	PatchRollingCheckpoint
 )
 
-// StatusMutator persists the full AdminOps status plane and syncs its fields
+// StatusMutator persists AdminOps status and syncs the full plane
 // and resource version on cluster from the read-back result. On error, cluster
-// is unchanged, even if the apply succeeded and only the read-back failed.
+// is unchanged, even if the write succeeded and only the read-back failed.
 // The callback can run more than once and must only mutate its supplied object.
 type StatusMutator func(
 	ctx context.Context,

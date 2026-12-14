@@ -132,6 +132,36 @@ func TestMutateWithReader_RejectsReplacementBeforeForcedApply(t *testing.T) {
 	require.Equal(t, applies, mutations)
 }
 
+func TestRollingCheckpointPatchLimitsWrites(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "rolling", Namespace: "default"},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			CurrentVersion:  "2.7.1",
+			Upgrade:         &openbaov1alpha1.UpgradeProgress{TargetVersion: "2.7.2"},
+			UpgradeRequests: &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "keep"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster.DeepCopy()).Build()
+	want := cluster.DeepCopy()
+	want.Status.Upgrade = nil
+	want.Status.UpgradeRequests.LastHandledRetry = "handled"
+	require.NoError(t, MutateWithReader(t.Context(), c, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		obj.Status.Upgrade = nil
+		obj.Status.UpgradeRequests.LastHandledRetry = "handled"
+		obj.Status.UpgradeRequests.LastHandledPromote = ""
+		obj.Status.CurrentVersion = "unrelated"
+		return nil
+	}, adminops.PatchRollingCheckpoint))
+	stored := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
+	require.Equal(t, want.Status, stored.Status)
+	require.Equal(t, stored.Status, cluster.Status)
+}
+
 func TestMutateWithReader_RejectsUnknownOwnershipPolicy(t *testing.T) {
 	t.Parallel()
 	err := MutateWithReader(t.Context(), nil, nil, &openbaov1alpha1.OpenBaoCluster{}, func(*openbaov1alpha1.OpenBaoCluster) error {

@@ -20,9 +20,8 @@ func NewMutator(reader client.Reader, c client.Client) adminops.StatusMutator {
 	}
 }
 
-// MutateWithReader applies an SSA read-modify-apply update for the
-// adminops-owned status plane and syncs its fields and resource version from
-// the read-back result. On error, cluster is unchanged, even if the apply
+// MutateWithReader writes AdminOps status and syncs its fields and resource
+// version from the read-back result. On error, cluster is unchanged, even if the write
 // succeeded and only the read-back failed.
 func MutateWithReader(
 	ctx context.Context,
@@ -38,24 +37,24 @@ func MutateWithReader(
 	if mutate == nil {
 		return fmt.Errorf("mutate function is required")
 	}
-	var forceOwnership bool
-	switch ownership {
-	case adminops.RespectOwnership, adminops.ForceOwnershipOnConflict:
-	case adminops.ForceOwnership:
-		forceOwnership = true
-	default:
-		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
-	}
-
 	applyAdminOps := func(forceOwnership bool) (*openbaov1alpha1.OpenBaoCluster, error) {
 		return statusapply.MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(ctx, reader, c, cluster, mutate, statusapply.OpenBaoClusterAdminOpsStatusApplyOptions{
 			ForceOwnership: forceOwnership,
 		})
 	}
 
-	updated, err := applyAdminOps(forceOwnership)
-	if err != nil && apierrors.IsConflict(err) && ownership == adminops.ForceOwnershipOnConflict {
-		updated, err = applyAdminOps(true)
+	var updated *openbaov1alpha1.OpenBaoCluster
+	var err error
+	switch ownership {
+	case adminops.RespectOwnership, adminops.ForceOwnership, adminops.ForceOwnershipOnConflict:
+		updated, err = applyAdminOps(ownership == adminops.ForceOwnership)
+		if apierrors.IsConflict(err) && ownership == adminops.ForceOwnershipOnConflict {
+			updated, err = applyAdminOps(true)
+		}
+	case adminops.PatchRollingCheckpoint:
+		updated, err = statusapply.MutateAndPatchRollingCheckpointWithReader(ctx, reader, c, cluster, mutate)
+	default:
+		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to apply adminops status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)

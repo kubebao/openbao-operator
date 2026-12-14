@@ -23,6 +23,8 @@ func (m *Manager) reconcileUpgradeExecution(
 	metrics *upgrade.Metrics,
 	strategy string,
 ) (recon.Result, error) {
+	// Pod checks can change the partition, step-down time or failure in place.
+	observed := cluster.Status.Upgrade.DeepCopy()
 	podStartTime := time.Now()
 	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster, metrics)
 	if err != nil {
@@ -31,19 +33,22 @@ func (m *Manager) reconcileUpgradeExecution(
 			m.emitWarningEvent(cluster, upgrade.ReasonRollingPartitionRetry, "Holding rolling upgrade: %s", err.Error())
 			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
-		return m.handleUpgradeExecutionFailure(ctx, logger, cluster, metrics, strategy, err)
+		m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
+			upgrade.ReasonUpgradeFailed, err.Error(), "Failed to update status after upgrade failure")
+		return recon.Result{}, err
 	}
 	if !readyToFinalize {
-		return m.requeueAfterProgressPatch(ctx, cluster, "failed to update upgrade progress")
+		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to update upgrade progress")
 	}
 
-	return m.finalizeConvergedUpgrade(ctx, logger, cluster, metrics, podStartTime)
+	return m.finalizeConvergedUpgrade(ctx, logger, cluster, observed, metrics, podStartTime)
 }
 
 func (m *Manager) finalizeConvergedUpgrade(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	observed *openbaov1alpha1.UpgradeProgress,
 	metrics *upgrade.Metrics,
 	podStartTime time.Time,
 ) (recon.Result, error) {
@@ -52,7 +57,7 @@ func (m *Manager) finalizeConvergedUpgrade(
 		return recon.Result{}, err
 	}
 	if !converged {
-		return m.requeueAfterProgressPatch(ctx, cluster, "failed to persist upgrade progress while waiting for convergence")
+		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to persist upgrade progress while waiting for convergence")
 	}
 	target, completed, err := nextRolloutTargetPod(cluster)
 	if err != nil {
@@ -61,7 +66,7 @@ func (m *Manager) finalizeConvergedUpgrade(
 	if !completed {
 		recordCompletedTargetPodUpgrade(logger, cluster, metrics, target, podStartTime)
 	}
-	if err := m.recordUpgradeCompletion(ctx, cluster); err != nil {
+	if err := m.recordUpgradeCompletion(ctx, cluster, observed); err != nil {
 		return recon.Result{}, err
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
@@ -110,29 +115,13 @@ func (m *Manager) finishPublishedUpgrade(
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
-func (m *Manager) handleUpgradeExecutionFailure(
+func (m *Manager) requeueAfterProgressPatch(
 	ctx context.Context,
-	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
-	cause error,
+	observed *openbaov1alpha1.UpgradeProgress,
+	errorMessage string,
 ) (recon.Result, error) {
-	m.recordUpgradeFailure(
-		ctx,
-		logger,
-		cluster,
-		metrics,
-		strategy,
-		upgrade.ReasonUpgradeFailed,
-		cause.Error(),
-		"Failed to update status after upgrade failure",
-	)
-	return recon.Result{}, cause
-}
-
-func (m *Manager) requeueAfterProgressPatch(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, errorMessage string) (recon.Result, error) {
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
+	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
 		return recon.Result{}, fmt.Errorf("%s: %w", errorMessage, err)
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
