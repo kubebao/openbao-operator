@@ -458,6 +458,9 @@ resources:
       - path: status.readyReplicas
         classification: stable-automation
         owner: workload-status
+      - path: status.restoreCancellationUID
+        classification: informational
+        owner: lifecycle-status
       - path: status.selfInitialized
         classification: stable-automation
         owner: bootstrap-status

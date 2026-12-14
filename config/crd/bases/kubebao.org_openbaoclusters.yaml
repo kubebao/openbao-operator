@@ -7553,6 +7553,12 @@ spec:
                       earlier release.
                     type: string
                 type: object
+              restoreCancellationUID:
+                description: |-
+                  RestoreCancellationUID identifies the last restore request that needed a
+                  separate status write to invalidate a pending lock acquisition. It does
+                  not indicate lock ownership or completion of cancellation.
+                type: string
               selfInitialized:
                 description: |-
                   SelfInitialized indicates whether the cluster was initialized using

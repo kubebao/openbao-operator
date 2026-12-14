@@ -22,7 +22,9 @@ func restoreOperationLock(restore *openbaov1alpha1.OpenBaoRestore) opslifecycle.
 }
 
 func restoreLockMessage(restore *openbaov1alpha1.OpenBaoRestore) string {
-	return fmt.Sprintf("restore %s/%s", restore.Namespace, restore.Name)
+	// A successor can renew the same holder in the same second. Include the
+	// request UID so the two reservations still have distinct lock records.
+	return fmt.Sprintf("restore %s/%s (UID %s)", restore.Namespace, restore.Name, restore.UID)
 }
 
 func restoreWaitingForOperationLockStatusMessage(err error) string {

@@ -3,6 +3,7 @@ title: Operations
 description: The coordination model for backup, restore, upgrade, status persistence, and operation locks.
 weight: 3
 verifiedBy:
+  - api/v1alpha1/openbaocluster_status_types.go
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
@@ -15,6 +16,13 @@ verifiedBy:
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_retention_test.go
   - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_helpers.go
+  - internal/service/restore/manager_status.go
+  - internal/service/restore/acknowledgement.go
+  - internal/service/restore/request.go
+  - internal/service/restore/request_test.go
+  - test/integration/restore_lock_handoff_test.go
+  - test/integration/restore_request_identity_test.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
   - internal/service/upgrade/bluegreen/manager_phase_machine_test.go
@@ -44,7 +52,52 @@ holder. Acquisition renews an exact matching lock, and release succeeds only for
 The operator patches the lock separately from [AdminOps status](../invariants-and-boundaries/#treat-status-as-owned-planes).
 On a resource version conflict, it reads the cluster again and rechecks the lock holder. A conflicting operation
 normally waits and requeues. A restore can take over a non-restore lock only when the request sets both
-`spec.force` and `spec.overrideOperationLock` to `true`.
+`spec.force` and `spec.overrideOperationLock` to `true`. An active backup retention reservation blocks
+even a forced takeover. A lock change cannot stop a running Job or revoke an accepted Raft operation.
+
+The restore lock holder includes the request name. A new request can reuse that name. The controller
+checks the request UID and resource version before it acquires or renews the lock, changes the hold,
+or releases the lock during ordinary cleanup. It repeats the lock checks on a cluster patch conflict.
+Finalizer patches also require the observed request resource version. A confirmed forced takeover
+produces an audit record and a Warning Event even if a later request edit stops reconciliation.
+
+Lock acquisition reads the cluster before it checks the request. Each lock patch requires that
+cluster resource version. A fresh target must match the UID recorded during provisioning.
+For an existing target, the controller records the UID when it prepares the execution.
+
+An empty lock does not prove that an earlier acquisition stopped. Before it finalizes cancellation
+of an unsubmitted restore, the controller invalidates any lock patch that can still succeed.
+Releasing the request's lock advances the cluster resource version. A different holder already
+blocks acquisition unless the request can override that holder.
+
+When the lock is free or the request can override its holder, the controller writes the request UID
+to `status.restoreCancellationUID` on the target cluster. The patch requires the observed cluster
+resource version. It leaves the lock, labels, and annotations unchanged. The controller checks that
+the response contains the UID and a new resource version. If the response is lost, the next pass
+can use the stored UID to confirm the write. A later cancellation can replace the UID.
+
+If acquisition wins the race, the cancellation patch conflicts. The finalizer stays on the request
+so the controller can retry cleanup. If cancellation advances the cluster resource version first,
+the API server rejects the earlier lock patch even if the acquiring controller has stopped.
+
+An older controller can finalize cancellation without changing the cluster resource version.
+In that case, a delayed lock patch can still succeed. If the reconciliation context is still active,
+the acquiring controller checks the request again. It attempts to release the lock only if the
+lock message identifies the cancelled request UID.
+
+If the context is cancelled before that check or cleanup fails, the lock can outlive the request
+and block other operations. Once the request is gone, the controller cannot retry cleanup for it.
+A new restore with the same name can renew the lock under its own UID. `spec.overrideOperationLock`
+applies only to non-restore locks.
+
+When the controller receives confirmation that the hold was cleared, it attempts to release the lock
+even if the acknowledgement changes. Each attempt checks that the request UID still matches and the
+target has no new hold. Recording the disposition still requires the original request resource version.
+
+The target can accept an `Abandon` patch even if the controller loses the response. If the administrator
+then withdraws the acknowledgement and no managed restart was recorded, the target can remain paused
+with the lock held. If the disposition is missing, verify the request UID and
+[reapply `Abandon`](../../../docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
 
 ## Check policy readiness per operation
 
@@ -127,6 +180,7 @@ Blue-green needs a second workload revision and approximately doubles storage us
 | `status.upgradeRequests` | Edge-trigger bookkeeping for retry, promote, and rollback requests |
 | `status.breakGlass` | Nonce and diagnostics for manual acknowledgement |
 | `status.operationLock` | Current disruptive operation and exact holder |
+| `status.restoreCancellationUID` | Last restore request that needed a separate write to invalidate a pending lock acquisition |
 
 Pre-upgrade snapshot flows and routine backup flows share backup port types and Job-building/runtime contracts, but the
 upgrade snapshot package owns pre-upgrade orchestration. This preserves the service dependency boundary while keeping

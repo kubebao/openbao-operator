@@ -2,6 +2,7 @@ package restore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -18,6 +19,17 @@ import (
 // Reconcile processes an OpenBaoRestore resource through its lifecycle.
 // Returns (result, error) where result.RequeueAfter indicates if reconciliation should be rescheduled.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (ctrl.Result, error) {
+	result, err := m.reconcile(ctx, logger, restore)
+	if errors.Is(err, errRestoreObservationChanged) {
+		return ctrl.Result{RequeueAfter: restoreRequeueImmediately}, nil
+	}
+	return result, err
+}
+
+func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (ctrl.Result, error) {
+	if err := m.checkRequest(ctx, restore); err != nil {
+		return ctrl.Result{}, err
+	}
 	if restore.DeletionTimestamp != nil {
 		return m.handleDeletion(ctx, logger, restore)
 	}
@@ -128,10 +140,9 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 		return ctrl.Result{}, err
 	}
 
-	// Handle lock override event if needed
 	if forceAcquired && lockBefore != nil {
 		original := restore.DeepCopy()
-		m.handleLockOverride(restore, lockBefore)
+		setLockOverrideCondition(restore, lockBefore)
 		if err := m.patchStatus(ctx, restore, original); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to patch restore status after lock override: %w", err)
 		}

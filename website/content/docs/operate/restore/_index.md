@@ -3,6 +3,7 @@ title: Restore a snapshot
 description: Choose a restore method or submit an OpenBaoRestore request for an existing cluster.
 weight: 11
 verifiedBy:
+  - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
@@ -14,7 +15,10 @@ verifiedBy:
   - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/manager_status.go
+  - internal/service/restore/manager_helpers.go
+  - internal/service/restore/request.go
   - test/integration/restore_authority_test.go
+  - test/integration/restore_request_identity_test.go
   - test/integration/scale_down_restore_test.go
   - internal/adapter/openbao/client_bootstrap.go
   - internal/adapter/config/selfinit_gohcl.go
@@ -219,7 +223,20 @@ You must have permission to delete the request. If deletion reaches the API serv
 conflicts and the controller does not create the Job. If commitment wins, an existing-target or `Retain` restore can
 proceed and admission rejects deletion until recovery permits it. A `Disposable` request permits deletion after
 commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
-Inspect the current request after either response; a client-side timeout does not prove cancellation.
+Inspect the current request after either response. A client-side timeout does not prove cancellation.
+
+If a lock acquisition can still succeed, the controller can record the request UID in
+`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
+The UID can remain there after the request is gone. It does not indicate lock ownership
+or confirm that cancellation finished.
+
+Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
+controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
+the restore finalizer. Update the CRD so the controller can retry cancellation.
+
+If you reuse a request name, compare the new request's `metadata.uid` with the UID in the target
+cluster's `status.operationLock.message`. The lock holder uses the request name, so it can be the
+same for both requests. Older lock messages can omit the UID.
 
 After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
 Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.
