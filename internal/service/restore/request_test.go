@@ -104,46 +104,52 @@ func TestRestoreLockSkipsReplacedFreshTarget(t *testing.T) {
 
 func TestRestoreCancellationRetriesInterruptedTargetWrite(t *testing.T) {
 	t.Parallel()
-	for _, lost := range []bool{false, true} {
-		name := "unchanged response"
-		if lost {
-			name = "lost response"
-		}
-		t.Run(name, func(t *testing.T) {
+	const lostResponse = "lost response"
+	for _, response := range []string{"unchanged response", "pruned field", lostResponse} {
+		t.Run(response, func(t *testing.T) {
 			t.Parallel()
 			f := newRestoreRecoveryFixture(t)
 			cluster := f.cluster(t)
 			cluster.Status.OperationLock = nil
 			require.NoError(t, f.base.Status().Update(t.Context(), cluster))
 			request := f.restore(t)
-			key := constants.LabelOpenBaoRestoreCancellationPrefix + string(request.UID)
 			require.NoError(t, f.base.Delete(t.Context(), request))
 			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
-				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
-					patch client.Patch, opts ...client.PatchOption,
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption,
 				) error {
-					require.IsType(t, &api.OpenBaoCluster{}, obj)
-					if !lost {
-						return nil
+					target := obj.(*api.OpenBaoCluster)
+					require.Equal(t, request.UID, target.Status.RestoreCancellationUID)
+					switch response {
+					case lostResponse:
+						require.NoError(t, c.SubResource(sub).Patch(ctx, obj, patch, opts...))
+						return io.ErrUnexpectedEOF
+					case "pruned field":
+						target.ResourceVersion += "1"
+						target.Status.RestoreCancellationUID = ""
 					}
-					require.NoError(t, c.Patch(ctx, obj, patch, opts...))
-					return io.ErrUnexpectedEOF
+					return nil
 				},
 			})
 			err := f.step(t)
-			if lost {
+			current := f.cluster(t)
+			if response == lostResponse {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.Equal(t, "true", f.cluster(t).Labels[key])
+				require.Equal(t, request.UID, current.Status.RestoreCancellationUID)
 			} else {
-				require.NoError(t, err)
-				require.NotContains(t, f.cluster(t).Labels, key)
+				require.ErrorContains(t, err, "status.restoreCancellationUID")
+				require.Empty(t, current.Status.RestoreCancellationUID)
 			}
 			require.Contains(t, f.restore(t).Finalizers, api.OpenBaoRestoreFinalizer)
 			f.client = f.base
 			require.NoError(t, f.step(t))
 			require.True(t, apierrors.IsNotFound(f.base.Get(t.Context(), f.key, &api.OpenBaoRestore{})))
-			require.NotContains(t, f.cluster(t).Labels, key)
-			require.Nil(t, f.cluster(t).Status.OperationLock)
+			after := f.cluster(t)
+			require.Equal(t, request.UID, after.Status.RestoreCancellationUID)
+			if response == lostResponse {
+				require.Equal(t, current.ResourceVersion, after.ResourceVersion)
+			}
+			require.Nil(t, after.Status.OperationLock)
 			require.Zero(t, f.jobCreates)
 		})
 	}

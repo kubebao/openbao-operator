@@ -23,8 +23,6 @@ const (
 	LabelOpenBaoSensitive          = "openbao.org/sensitive"
 	// LabelOpenBaoDigestEnforcement indicates whether digest-only image refs are required.
 	LabelOpenBaoDigestEnforcement = "openbao.org/digest-enforcement"
-	// LabelOpenBaoRestoreCancellationPrefix is followed by the UID of the cancelling restore.
-	LabelOpenBaoRestoreCancellationPrefix = "openbao.org/restore-cancellation-"
 )
 
 // Common label values used by the operator.

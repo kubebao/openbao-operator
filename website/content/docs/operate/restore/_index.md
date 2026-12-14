@@ -3,6 +3,7 @@ title: Restore a snapshot
 description: Choose a restore method or submit an OpenBaoRestore request for an existing cluster.
 weight: 11
 verifiedBy:
+  - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
@@ -224,11 +225,14 @@ proceed and admission rejects deletion until recovery permits it. A `Disposable`
 commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
 Inspect the current request after either response. A client-side timeout does not prove cancellation.
 
-During cancellation, the controller can temporarily add the `openbao.org/restore-cancellation-<restore-uid>`
-label to the target cluster to invalidate an outstanding lock write. The suffix is the UID of the
-`OpenBaoRestore` request. The controller removes only that request's label and retries interrupted
-cleanup while the request still has its finalizer. Reserve this label prefix for the controller.
-The presence of the label does not indicate that cancellation finished.
+If a lock acquisition can still succeed, the controller can record the request UID in
+`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
+The UID can remain there after the request is gone. It does not indicate lock ownership
+or confirm that cancellation finished.
+
+Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
+controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
+the restore finalizer. Update the CRD so the controller can retry cancellation.
 
 If you reuse a request name, compare the new request's `metadata.uid` with the UID in the target
 cluster's `status.operationLock.message`. The lock holder uses the request name, so it can be the

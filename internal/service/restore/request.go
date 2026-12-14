@@ -12,6 +12,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/statuspatch"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -141,43 +142,33 @@ func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api
 		return nil
 	}
 
-	// Only clean up a label for this request, including after a lost response.
-	key := constants.LabelOpenBaoRestoreCancellationPrefix + string(request.UID)
-	_, marked := cluster.Labels[key]
-	held := cluster.Status.OperationLock
 	// Releasing our own lock changes the version. A different holder
 	// already excludes a pending acquisition unless takeover is possible.
-	if !marked && held != nil && !canOverrideRestoreLock(request, held) {
+	if held := cluster.Status.OperationLock; held != nil && !canOverrideRestoreLock(request, held) {
 		return nil
 	}
 
-	// A no-op patch need not advance the resource version. Use a temporary
-	// label so cancellation also works at the annotation size limit.
-	// Removing a label left by this request also advances the version.
-	for range 2 {
-		if err := m.checkRequest(ctx, request); err != nil {
-			return err
-		}
-		before := cluster.DeepCopy()
-		if _, ok := cluster.Labels[key]; ok {
-			delete(cluster.Labels, key)
-		} else {
-			if cluster.Labels == nil {
-				cluster.Labels = make(map[string]string)
-			}
-			cluster.Labels[key] = "true"
-		}
-		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return fmt.Errorf("invalidate outstanding restore lock write: %w", err)
-		}
-		if cluster.ResourceVersion == before.ResourceVersion {
-			return errRestoreObservationChanged
-		}
-		if _, ok := cluster.Labels[key]; !ok {
-			return nil
-		}
+	// Only a deleting request writes its UID. A matching receipt survives
+	// a lost response. A later cancellation can safely replace the receipt.
+	if request.UID == "" {
+		return errRestoreObservationChanged
 	}
-	return errRestoreObservationChanged
+	if cluster.Status.RestoreCancellationUID == request.UID {
+		return nil
+	}
+	if err := m.checkRequest(ctx, request); err != nil {
+		return err
+	}
+	next := cluster.DeepCopy()
+	next.Status.RestoreCancellationUID = request.UID
+	if err := statuspatch.PatchMerge(ctx, m.client, next, cluster, client.MergeFromWithOptimisticLock{}); err != nil {
+		return fmt.Errorf("invalidate outstanding restore lock write: %w", err)
+	}
+	if next.ResourceVersion == cluster.ResourceVersion || next.Status.RestoreCancellationUID != request.UID {
+		return fmt.Errorf("cluster did not persist status.restoreCancellationUID (check the installed OpenBaoCluster CRD)")
+	}
+	*cluster = *next
+	return nil
 }
 
 func (m *Manager) releaseRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {

@@ -53,7 +53,9 @@ func (f *restoreHandoff) delayAcquisition(t *testing.T) func() error {
 
 func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 	installRestoreExecutionPolicy(t)
-	for _, name := range []string{"unlocked", "forced takeover", "full annotations", "existing labels"} {
+	for _, name := range []string{
+		"unlocked", "forced takeover", "full annotations", "existing labels", "matching key", "matching key and value",
+	} {
 		t.Run(name, func(t *testing.T) {
 			var f *restoreHandoff
 			if name == "forced takeover" {
@@ -71,11 +73,18 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 			}
 			original := f.target(t)
 			switch name {
-			case "existing labels":
+			case "existing labels", "matching key", "matching key and value":
 				const label = "openbao.org/restore-cancellation"
 				original.Labels = map[string]string{
-					label:                              "true",
-					label + "-" + string(original.UID): "true",
+					label:                              testTrueString,
+					label + "-" + string(original.UID): testTrueString,
+				}
+				key := label + "-" + string(f.request.UID)
+				if name == "matching key" {
+					original.Labels[key] = "keep"
+				}
+				if name == "matching key and value" {
+					original.Labels[key] = testTrueString
 				}
 				require.NoError(t, k8sClient.Update(ctx, original))
 			case "full annotations":
@@ -95,7 +104,10 @@ func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
 			require.Equal(t, original.Generation, after.Generation)
 			require.Equal(t, original.Annotations, after.Annotations)
 			require.Equal(t, original.Labels, after.Labels)
-			require.Equal(t, original.Status.OperationLock, after.Status.OperationLock)
+			require.NotEqual(t, original.ResourceVersion, after.ResourceVersion)
+			want := original.Status
+			want.RestoreCancellationUID = f.request.UID
+			require.Equal(t, want, after.Status)
 			f.requireNoJob(t)
 		})
 	}
@@ -106,13 +118,13 @@ func TestRestoreLockWinsDuringCancellation(t *testing.T) {
 	f := newRestoreHandoff(t, 1)
 	pending := f.delayAcquisition(t)
 	racing := interceptor.NewClient(f.controller, interceptor.Funcs{
-		Patch: func(call context.Context, c client.WithWatch, obj client.Object,
-			patch client.Patch, opts ...client.PatchOption,
+		SubResourcePatch: func(call context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption,
 		) error {
-			if _, ok := obj.(*api.OpenBaoCluster); ok {
+			if target, ok := obj.(*api.OpenBaoCluster); ok && target.Status.RestoreCancellationUID == f.request.UID {
 				require.NoError(t, pending())
 			}
-			return c.Patch(call, obj, patch, opts...)
+			return c.SubResource(sub).Patch(call, obj, patch, opts...)
 		},
 	})
 	deleting := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
@@ -125,7 +137,7 @@ func TestRestoreLockWinsDuringCancellation(t *testing.T) {
 	require.NotNil(t, lock)
 	require.Contains(t, lock.Message, string(deleting.UID))
 	f.retire(t)
-	require.NotContains(t, f.target(t).Labels, constants.LabelOpenBaoRestoreCancellationPrefix+string(deleting.UID))
+	require.Empty(t, f.target(t).Status.RestoreCancellationUID)
 	f.requireNoJob(t)
 }
 

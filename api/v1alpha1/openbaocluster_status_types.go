@@ -487,6 +487,11 @@ type OpenBaoClusterStatus struct {
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	OperationLock *OperationLockStatus `json:"operationLock,omitempty"`
+	// RestoreCancellationUID identifies the last restore request that needed a
+	// separate status write to invalidate a pending lock acquisition. It does
+	// not indicate lock ownership or completion of cancellation.
+	// +optional
+	RestoreCancellationUID types.UID `json:"restoreCancellationUID,omitempty"`
 	// BreakGlass records when the operator has halted quorum-risk automation and requires
 	// explicit operator acknowledgment to continue.
 	// +optional

@@ -3,6 +3,7 @@ title: Operations
 description: The coordination model for backup, restore, upgrade, status persistence, and operation locks.
 weight: 3
 verifiedBy:
+  - api/v1alpha1/openbaocluster_status_types.go
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
@@ -66,12 +67,14 @@ For an existing target, the controller records the UID when it prepares the exec
 
 An empty lock does not prove that an earlier acquisition stopped. Before it finalizes cancellation
 of an unsubmitted restore, the controller invalidates any lock patch that can still succeed.
-Releasing the request's lock advances the cluster resource version. When the lock is free or the
-request can override its holder, the controller uses conditional patches to add and remove
-`openbao.org/restore-cancellation-<restore-uid>`. This temporary label works even when the cluster's
-annotations reach the Kubernetes size limit. After an interrupted patch, removing the label for
-that request advances the version. The controller leaves other requests' labels in place.
-The label does not establish lock ownership.
+Releasing the request's lock advances the cluster resource version. A different holder already
+blocks acquisition unless the request can override that holder.
+
+When the lock is free or the request can override its holder, the controller writes the request UID
+to `status.restoreCancellationUID` on the target cluster. The patch requires the observed cluster
+resource version. It leaves the lock, labels, and annotations unchanged. The controller checks that
+the response contains the UID and a new resource version. If the response is lost, the next pass
+can use the stored UID to confirm the write. A later cancellation can replace the UID.
 
 If acquisition wins the race, the cancellation patch conflicts. The finalizer stays on the request
 so the controller can retry cleanup. If cancellation advances the cluster resource version first,
@@ -177,6 +180,7 @@ Blue-green needs a second workload revision and approximately doubles storage us
 | `status.upgradeRequests` | Edge-trigger bookkeeping for retry, promote, and rollback requests |
 | `status.breakGlass` | Nonce and diagnostics for manual acknowledgement |
 | `status.operationLock` | Current disruptive operation and exact holder |
+| `status.restoreCancellationUID` | Last restore request that needed a separate write to invalidate a pending lock acquisition |
 
 Pre-upgrade snapshot flows and routine backup flows share backup port types and Job-building/runtime contracts, but the
 upgrade snapshot package owns pre-upgrade orchestration. This preserves the service dependency boundary while keeping
