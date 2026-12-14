@@ -2,11 +2,13 @@ package rolling
 
 import (
 	"context"
+	"errors"
 
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -61,7 +63,11 @@ func (m *Manager) recordUpgradeFailure(
 	details := resolveUpgradeFailure(cluster, defaultReason, defaultMessage)
 	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
 		logger.Error(err, patchErrorLog)
-		return
+		// A saved failure puts the next pass into the retry wait. This pass
+		// still needs to report it even if the subsequent read failed.
+		if !errors.Is(err, adminops.ErrStatusReadBack) {
+			return
+		}
 	}
 
 	if metrics != nil {

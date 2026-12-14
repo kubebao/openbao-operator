@@ -21,8 +21,8 @@ type OpenBaoClusterAdminOpsStatusMutator func(*openbaov1alpha1.OpenBaoCluster) e
 // repeats the fresh read and mutation before another apply attempt. Callers
 // should pass an uncached APIReader when immediate apiserver visibility matters.
 // The result is the object read after the apply, which can include concurrent
-// updates. Every read must match the observed cluster UID. A read-back failure
-// returns an error even though the apply succeeded.
+// updates. Every read must match the observed cluster UID. The boolean reports
+// whether the API server accepted the write, even if the subsequent read fails.
 func MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 	ctx context.Context,
 	reader client.Reader,
@@ -30,7 +30,7 @@ func MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 	observed *openbaov1alpha1.OpenBaoCluster,
 	mutate OpenBaoClusterAdminOpsStatusMutator,
 	opts OpenBaoClusterAdminOpsStatusApplyOptions,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
+) (*openbaov1alpha1.OpenBaoCluster, bool, error) {
 	return mutateAdminOpsStatus(ctx, reader, c, observed, mutate, func(current, desired *openbaov1alpha1.OpenBaoCluster) error {
 		// The mutation supplies status. The read supplies the write precondition.
 		current.Status = desired.Status
@@ -41,13 +41,14 @@ func MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 // MutateAndPatchRollingCheckpointWithReader writes a retry or retirement with
 // the same conflict and read-back checks as the AdminOps apply path. Omitting
 // a field from an apply cannot reliably clear a value owned by another writer.
+// The boolean reports whether the API server accepted the patch.
 func MutateAndPatchRollingCheckpointWithReader(
 	ctx context.Context,
 	reader client.Reader,
 	c client.Client,
 	observed *openbaov1alpha1.OpenBaoCluster,
 	mutate OpenBaoClusterAdminOpsStatusMutator,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
+) (*openbaov1alpha1.OpenBaoCluster, bool, error) {
 	return mutateAdminOpsStatus(ctx, reader, c, observed, mutate, func(current, desired *openbaov1alpha1.OpenBaoCluster) error {
 		next := current.DeepCopy()
 		next.Status.Upgrade = desired.Status.Upgrade
@@ -69,15 +70,15 @@ func mutateAdminOpsStatus(
 	observed *openbaov1alpha1.OpenBaoCluster,
 	mutate OpenBaoClusterAdminOpsStatusMutator,
 	write func(current, desired *openbaov1alpha1.OpenBaoCluster) error,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
+) (*openbaov1alpha1.OpenBaoCluster, bool, error) {
 	if c == nil {
-		return nil, fmt.Errorf("client is required")
+		return nil, false, fmt.Errorf("client is required")
 	}
 	if observed == nil || observed.Name == "" {
-		return nil, fmt.Errorf("cluster name is required")
+		return nil, false, fmt.Errorf("cluster name is required")
 	}
 	if mutate == nil {
-		return nil, fmt.Errorf("mutate function is required")
+		return nil, false, fmt.Errorf("mutate function is required")
 	}
 	if reader == nil {
 		reader = c
@@ -111,12 +112,12 @@ func mutateAdminOpsStatus(
 
 		return write(current, desired)
 	}); err != nil {
-		return nil, fmt.Errorf("failed to write adminops status for cluster %s/%s: %w", key.Namespace, key.Name, err)
+		return nil, false, fmt.Errorf("failed to write adminops status for cluster %s/%s: %w", key.Namespace, key.Name, err)
 	}
 
 	updated, err := read()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cluster %s/%s after adminops status write: %w", key.Namespace, key.Name, err)
+		return nil, true, fmt.Errorf("failed to get cluster %s/%s after adminops status write: %w", key.Namespace, key.Name, err)
 	}
-	return updated, nil
+	return updated, true, nil
 }

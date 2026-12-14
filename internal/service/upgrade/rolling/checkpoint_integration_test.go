@@ -4,12 +4,14 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -68,10 +70,12 @@ func TestRollingCheckpointWrites(t *testing.T) {
 					return c.SubResource(sub).Apply(ctx, obj, opts...)
 				},
 			})
-			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
+			recorder := events.NewFakeRecorder(4)
+			m := &Manager{client: c, reader: c, recorder: recorder, adminOpsMutator: testAdminOpsMutator(c)}
 			_, err := m.Reconcile(ctx, logr.Discard(), cluster)
 			require.ErrorContains(t, err, "held by another operation")
 			require.True(t, changed)
+			expectEventContains(t, recorder, upgrade.ReasonOperationLockBlocked)
 			got := &api.OpenBaoCluster{}
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), got))
 			switch change {
@@ -84,9 +88,44 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			case "receipt":
 				require.NotNil(t, got.Status.Upgrade.Failure)
 				require.Equal(t, "newer", got.Status.UpgradeRequests.LastHandledPromote)
+				expectEventContains(t, recorder, upgrade.ReasonUpgradeFailed)
 			}
+			require.Empty(t, recorder.Events)
 		})
 	}
+
+	t.Run("failure warning after lost read-back", func(t *testing.T) {
+		cluster := newCluster(t, "lost-readback")
+		cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "restore"}
+		cluster.Status.UpgradeRequests.LastHandledRetry = "retry-a"
+		require.NoError(t, live.Status().Update(ctx, cluster))
+		failedRead := false
+		c := interceptor.NewClient(live, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if err := c.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if current, ok := obj.(*api.OpenBaoCluster); ok && !failedRead && upgrade.UpgradeFailed(current.Status.Upgrade) {
+					failedRead = true
+					return errors.New("lost read-back")
+				}
+				return nil
+			},
+		})
+		recorder := events.NewFakeRecorder(4)
+		m := &Manager{client: c, reader: c, recorder: recorder, adminOpsMutator: testAdminOpsMutator(c)}
+		_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+		require.ErrorContains(t, err, "held by another operation")
+		require.True(t, failedRead)
+		got := &api.OpenBaoCluster{}
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), got))
+		require.NotNil(t, got.Status.Upgrade.Failure)
+		expectEventContains(t, recorder, upgrade.ReasonOperationLockBlocked)
+		expectEventContains(t, recorder, upgrade.ReasonUpgradeFailed)
+		_, err = m.Reconcile(ctx, logr.Discard(), got)
+		require.NoError(t, err)
+		require.Empty(t, recorder.Events)
+	})
 
 	t.Run("superseded retry receipt", func(t *testing.T) {
 		cluster := newCluster(t, "superseded")

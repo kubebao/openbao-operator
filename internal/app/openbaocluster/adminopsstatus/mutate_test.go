@@ -84,6 +84,7 @@ func TestMutateWithReader_OwnershipPolicy(t *testing.T) {
 			require.Equal(t, len(forces), mutations)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
+				require.NotErrorIs(t, err, adminops.ErrStatusReadBack)
 				require.Equal(t, before, cluster)
 				require.Equal(t, mutations, reads)
 			} else {
@@ -189,7 +190,8 @@ func TestNewMutator_SyncsCallerOnlyAfterSuccessfulReadBack(t *testing.T) {
 				Status:     openbaov1alpha1.OpenBaoClusterStatus{CurrentVersion: "2.5.0"},
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(stored).WithObjects(stored).Build()
-			readErr := errors.New("read-back unavailable")
+			// A conflict from the read after a successful write must not trigger another apply.
+			readErr := apierrors.NewConflict(schema.GroupResource{Resource: "openbaoclusters"}, stored.Name, errors.New("read-back unavailable"))
 			reads := 0
 			reader := interceptor.NewClient(c, interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -208,7 +210,8 @@ func TestNewMutator_SyncsCallerOnlyAfterSuccessfulReadBack(t *testing.T) {
 				func(obj *openbaov1alpha1.OpenBaoCluster) error {
 					obj.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: "persist-me"}
 					return nil
-				}, adminops.RespectOwnership)
+				}, adminops.ForceOwnershipOnConflict)
+			require.Equal(t, 2, reads)
 
 			persisted := &openbaov1alpha1.OpenBaoCluster{}
 			if getErr := c.Get(context.Background(), client.ObjectKeyFromObject(cluster), persisted); getErr != nil {
@@ -219,9 +222,8 @@ func TestNewMutator_SyncsCallerOnlyAfterSuccessfulReadBack(t *testing.T) {
 			}
 			want := before.DeepCopy()
 			if readFails {
-				if !errors.Is(err, readErr) {
-					t.Fatalf("error = %v, want read-back error", err)
-				}
+				require.ErrorIs(t, err, readErr)
+				require.ErrorIs(t, err, adminops.ErrStatusReadBack)
 			} else {
 				if err != nil {
 					t.Fatal(err)

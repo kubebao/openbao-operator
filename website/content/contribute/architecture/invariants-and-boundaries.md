@@ -21,6 +21,7 @@ verifiedBy:
   - internal/service/backup/manager_status.go
   - internal/service/upgrade/acknowledgements.go
   - internal/service/upgrade/rolling/checkpoint_integration_test.go
+  - internal/service/upgrade/rolling/failure.go
   - internal/service/upgrade/rolling/lifecycle.go
   - internal/service/upgrade/rolling/retry.go
   - test/integration/adminops_acknowledgements_test.go
@@ -122,6 +123,9 @@ If the cluster was replaced after a successful write, the caller gets an error a
 Before recording rolling upgrade progress, failure or completion, AdminOps compares the live `status.upgrade`
 checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or undo a partition change
 within the same execution. An ordinary progress write can accept an identical result that another pass saved.
+If the API server accepts a rolling failure but the next read fails, the controller still updates failure
+metrics and reports the first failure through a warning event and an audit record. A rejected checkpoint
+write produces no such report.
 
 Rolling retries and checkpoint retirement use an optimistic merge patch limited to `status.upgrade` and
 `status.upgradeRequests.lastHandledRetry`. Omitting fields from a server-side apply can leave values owned by

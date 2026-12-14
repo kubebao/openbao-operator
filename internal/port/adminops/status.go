@@ -4,6 +4,7 @@ package adminops
 
 import (
 	"context"
+	"errors"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
@@ -26,9 +27,13 @@ const (
 	PatchRollingCheckpoint
 )
 
+// ErrStatusReadBack means the API server accepted the status write, but the
+// caller could not refresh its observation. Reconcile again before acting.
+var ErrStatusReadBack = errors.New("adminops status written but read-back failed")
+
 // StatusMutator persists AdminOps status and syncs the full plane
 // and resource version on cluster from the read-back result. On error, cluster
-// is unchanged, even if the write succeeded and only the read-back failed.
+// is unchanged. Check for ErrStatusReadBack to identify an accepted write.
 // The callback can run more than once and must only mutate its supplied object.
 type StatusMutator func(
 	ctx context.Context,
