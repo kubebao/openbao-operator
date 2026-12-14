@@ -22,53 +22,92 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/restore"
 )
 
-func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
-	installRestoreExecutionPolicy(t)
-	t.Run("first empty read", func(t *testing.T) { checkDelayedRestoreLock(t, 1) })
-	t.Run("after five empty reads", func(t *testing.T) { checkDelayedRestoreLock(t, 5) })
-}
-
-func checkDelayedRestoreLock(t *testing.T, emptyReads int) {
+func (f *restoreHandoff) delayAcquisition(t *testing.T) func() error {
 	t.Helper()
-	f := newRestoreHandoff(t, 1)
-	old := f.request.DeepCopy()
+	// Keep the original optimistic patch after the acquiring manager exits.
 	var pending func() error
-	delivered := false
+	call, cancel := context.WithCancel(ctx)
+	defer cancel()
 	racing := interceptor.NewClient(f.controller, interceptor.Funcs{
-		SubResourcePatch: func(call context.Context, c client.Client, sub string, obj client.Object,
+		SubResourcePatch: func(cctx context.Context, c client.Client, sub string, obj client.Object,
 			patch client.Patch, opts ...client.SubResourcePatchOption,
 		) error {
 			if cluster, ok := obj.(*api.OpenBaoCluster); ok && cluster.Status.OperationLock != nil {
 				require.Nil(t, pending)
-				f.retire(t)
-				pending = func() error { return c.SubResource(sub).Patch(call, obj, patch, opts...) }
+				pending = func() error { return c.SubResource(sub).Patch(ctx, obj, patch, opts...) }
+				cancel()
 				return io.ErrUnexpectedEOF
 			}
-			return c.SubResource(sub).Patch(call, obj, patch, opts...)
-		},
-		Get: func(call context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
-			opts ...client.GetOption,
-		) error {
-			if err := c.Get(call, key, obj, opts...); err != nil {
-				return err
-			}
-			// The original patch lands just after an empty lock observation.
-			if cluster, ok := obj.(*api.OpenBaoCluster); ok && pending != nil && !delivered {
-				require.Nil(t, cluster.Status.OperationLock)
-				emptyReads--
-				if emptyReads == 0 {
-					require.NoError(t, pending())
-					delivered = true
-				}
-			}
-			return nil
+			return c.SubResource(sub).Patch(cctx, obj, patch, opts...)
 		},
 	})
-	_, err := restore.NewManager(racing, k8sScheme, nil, nil, "").WithReader(racing).
-		Reconcile(ctx, logr.Discard(), old)
-	require.NoError(t, err)
-	require.True(t, delivered)
-	require.Nil(t, f.target(t).Status.OperationLock)
+	request := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
+	_, err := restore.NewManager(racing, k8sScheme, nil, nil, "").WithReader(k8sClient).
+		Reconcile(call, logr.Discard(), request)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotNil(t, pending)
+	require.NoError(t, f.submitter.Delete(ctx, request))
+	return pending
+}
+
+func TestRestoreLockArrivesAfterCancellationCheck(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	for _, name := range []string{"unlocked", "forced takeover"} {
+		t.Run(name, func(t *testing.T) {
+			var f *restoreHandoff
+			if name == "forced takeover" {
+				ns := newTestNamespace(t)
+				waitForOpenBaoRestoreAdmissionPolicies(t, ns)
+				target := createRestoreModelCluster(t, ns)
+				request := createRestoreModelRequest(t, ns, target.Name, restoreLifecycleScenario{
+					Path: restoreLifecycleForceOverride, NameSuffix: "late",
+				})
+				f = &restoreHandoff{controller: newControllerClient(t), submitter: k8sClient, request: request}
+				f.advance(t, 1)
+				setRestoreModelCompetingLock(t, target, api.ClusterOperationBackup)
+			} else {
+				f = newRestoreHandoff(t, 1)
+			}
+			original := f.target(t)
+			pending := f.delayAcquisition(t)
+			f.advance(t, 1)
+			key := client.ObjectKeyFromObject(f.request)
+			require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &api.OpenBaoRestore{})))
+			require.True(t, apierrors.IsConflict(pending()), "a cancelled acquisition can still change the target")
+			after := f.target(t)
+			require.Equal(t, original.Generation, after.Generation)
+			require.Equal(t, original.Annotations, after.Annotations)
+			require.Equal(t, original.Status.OperationLock, after.Status.OperationLock)
+			f.requireNoJob(t)
+		})
+	}
+}
+
+func TestRestoreLockWinsDuringCancellation(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	f := newRestoreHandoff(t, 1)
+	pending := f.delayAcquisition(t)
+	racing := interceptor.NewClient(f.controller, interceptor.Funcs{
+		Patch: func(call context.Context, c client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption,
+		) error {
+			if _, ok := obj.(*api.OpenBaoCluster); ok {
+				require.NoError(t, pending())
+			}
+			return c.Patch(call, obj, patch, opts...)
+		},
+	})
+	deleting := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
+	_, err := restore.NewManager(racing, k8sScheme, nil, nil, "").WithReader(k8sClient).
+		Reconcile(ctx, logr.Discard(), deleting)
+	require.True(t, apierrors.IsConflict(err), "expected a conflict with the lock write, got %v", err)
+	f.request = getRestoreModelRequest(t, deleting.Namespace, deleting.Name)
+	require.Contains(t, f.request.Finalizers, api.OpenBaoRestoreFinalizer)
+	lock := f.target(t).Status.OperationLock
+	require.NotNil(t, lock)
+	require.Contains(t, lock.Message, string(deleting.UID))
+	f.retire(t)
+	require.NotContains(t, f.target(t).Annotations, constants.AnnotationRestoreCancellation)
 	f.requireNoJob(t)
 }
 

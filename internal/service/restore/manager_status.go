@@ -254,8 +254,11 @@ func (m *Manager) releaseClusterLock(ctx context.Context, logger logr.Logger, re
 		return fmt.Errorf("failed to get target cluster for lock release: %w", err)
 	}
 
-	if execution := restore.Status.Execution; execution != nil && execution.TargetUID != "" && execution.TargetUID != cluster.UID {
+	if !restoreLockTargetMatches(restore, cluster) {
 		return nil
+	}
+	if err := m.invalidateRestoreAcquisition(ctx, restore, cluster); err != nil {
+		return err
 	}
 	// A lost commitment response can leave a hold on an uncommitted request.
 	// No executor can claim that request, so cancellation can release this hold.

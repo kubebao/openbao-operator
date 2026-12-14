@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -17,10 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-var (
-	errRestoreObservationChanged = errors.New("restore observation changed during reconciliation")
-	errRestoreLockPending        = errors.New("restore lock write may still be in flight")
-)
+var errRestoreObservationChanged = errors.New("restore observation changed during reconciliation")
 
 func (m *Manager) readRequest(ctx context.Context, request *api.OpenBaoRestore) (*api.OpenBaoRestore, error) {
 	current := &api.OpenBaoRestore{}
@@ -46,41 +41,53 @@ func (m *Manager) checkRequest(ctx context.Context, request *api.OpenBaoRestore)
 	return nil
 }
 
+func canOverrideRestoreLock(request *api.OpenBaoRestore, current *api.OperationLockStatus) bool {
+	return request.Spec.OverrideOperationLock && request.Spec.Force &&
+		current != nil && current.Operation != api.ClusterOperationRestore
+}
+
+// A fresh target is bound before validation. An existing target is selected
+// by name until the execution records its UID.
+func restoreLockTargetMatches(request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) bool {
+	if execution := request.Status.Execution; execution != nil && execution.TargetUID != "" {
+		return execution.TargetUID == cluster.UID
+	}
+	if request.Spec.ClusterTemplate != nil {
+		return request.Status.Target != nil && request.Status.Target.UID == cluster.UID
+	}
+	return true
+}
+
 func (m *Manager) acquireRestoreLock(
 	ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster,
 	forceIf func(*api.OperationLockStatus) bool,
 ) (opslifecycle.AcquireResult, error) {
+	if !restoreLockTargetMatches(request, cluster) {
+		return opslifecycle.AcquireResult{}, errRestoreObservationChanged
+	}
 	lock := restoreOperationLock(request)
-	var acquisitionVersion string
+	var acquiring bool
 	result, err := opslifecycle.AcquireWithReaderResult(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
 		Message: restoreLockMessage(request),
 		ForceIf: forceIf,
 		Check: func(live *api.OpenBaoCluster) error {
-			acquisitionVersion = ""
+			acquiring = false
 			if err := m.checkRequest(ctx, request); err != nil {
 				return err
 			}
-			if !lock.IsHeldBy(live.Status.OperationLock) {
-				acquisitionVersion = live.ResourceVersion
-			}
+			acquiring = !lock.IsHeldBy(live.Status.OperationLock)
 			return nil
 		},
 	})
-	if acquisitionVersion == "" || opslifecycle.IsLockHeld(err) {
+	if !acquiring || opslifecycle.IsLockHeld(err) {
 		return result, err
 	}
-
-	// A lost response can hide an accepted patch. If the request disappeared,
-	// there may be no later pass. Retry only confirmation and cleanup.
-	var status apierrors.APIStatus
-	if err != nil && (!errors.As(err, &status) || status.Status().Code >= 500) {
-		if waitErr := m.waitForRestoreLockWrite(ctx, cluster, acquisitionVersion); waitErr != nil {
-			if errors.Is(waitErr, errRestoreObservationChanged) {
-				return result, waitErr
-			}
-			return result, errors.Join(err, errRestoreLockPending, waitErr)
-		}
+	if ctx.Err() != nil {
+		return result, errors.Join(err, ctx.Err())
 	}
+
+	// An older controller may have finalized a cancellation without changing
+	// the target version. Compensate for an observed late write in that case.
 	checkErr := retryRestoreLockCleanup(ctx, func() error {
 		return m.confirmRestoreLock(ctx, request, cluster)
 	})
@@ -90,26 +97,6 @@ func (m *Manager) acquireRestoreLock(
 	return result, err
 }
 
-// An unanswered patch can still land while the target version is unchanged.
-// Allow up to ten seconds for the write to settle, with two reads per second.
-// Keep the shorter conflict retries for cleanup once the write is settled.
-func (m *Manager) waitForRestoreLockWrite(ctx context.Context, cluster *api.OpenBaoCluster, version string) error {
-	return wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-		target := &api.OpenBaoCluster{}
-		err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), target)
-		if apierrors.IsNotFound(err) || (err == nil && target.UID != cluster.UID) {
-			return false, errRestoreObservationChanged
-		}
-		if err != nil {
-			if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
-				return false, nil
-			}
-			return false, fmt.Errorf("check pending restore lock write: %w", err)
-		}
-		return target.ResourceVersion != version, nil
-	})
-}
-
 func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
 	retryable := func(err error) bool {
 		return ctx.Err() == nil && (operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err))
@@ -117,8 +104,6 @@ func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
 	return retry.OnError(retry.DefaultRetry, retryable, cleanup)
 }
 
-// Cancellation can finish while the first lock patch is in flight. If there
-// was no lock to release, the target resource version need not have changed.
 func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
 	current, err := m.readRequest(ctx, request)
 	if err != nil {
@@ -143,6 +128,53 @@ func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRe
 	err = opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, restoreOperationLock(request), check)
 	if err != nil && !opslifecycle.IsLockHeld(err) {
 		return err
+	}
+	return errRestoreObservationChanged
+}
+
+// Every acquisition reads the cluster before it checks the request. Once
+// deletion starts, advancing the cluster version invalidates all outstanding
+// acquisitions. An empty lock alone does not exclude an unanswered write.
+func (m *Manager) invalidateRestoreAcquisition(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+	if request.DeletionTimestamp == nil || !restoreSubmissionExcluded(request) ||
+		request.Status.Phase == "" || request.Status.Phase == api.RestorePhasePending {
+		return nil
+	}
+
+	const key = constants.AnnotationRestoreCancellation
+	_, marked := cluster.Annotations[key]
+	held := cluster.Status.OperationLock
+	// Releasing our own lock changes the version. A different holder
+	// already excludes a pending acquisition unless takeover is possible.
+	if !marked && held != nil && !canOverrideRestoreLock(request, held) {
+		return nil
+	}
+
+	// A no-op patch need not advance the resource version. Add and remove
+	// one transient annotation. After an interrupted patch, removing an
+	// existing annotation also suffices. Never rely on its value as proof.
+	for range 2 {
+		if err := m.checkRequest(ctx, request); err != nil {
+			return err
+		}
+		before := cluster.DeepCopy()
+		if _, ok := cluster.Annotations[key]; ok {
+			delete(cluster.Annotations, key)
+		} else {
+			if cluster.Annotations == nil {
+				cluster.Annotations = make(map[string]string)
+			}
+			cluster.Annotations[key] = string(request.UID)
+		}
+		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			return fmt.Errorf("invalidate outstanding restore lock write: %w", err)
+		}
+		if cluster.ResourceVersion == before.ResourceVersion {
+			return errRestoreObservationChanged
+		}
+		if _, ok := cluster.Annotations[key]; !ok {
+			return nil
+		}
 	}
 	return errRestoreObservationChanged
 }

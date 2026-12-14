@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -202,7 +203,14 @@ func TestRestoreCancelledDuringAcquisition(t *testing.T) {
 						return c.SubResource(sub).Patch(call, obj, patch, opts...)
 					}
 					require.False(t, acquired)
-					f.retire(t)
+					// Model a previous controller finalizing an unlocked
+					// request without invalidating the outstanding patch.
+					require.NoError(t, f.submitter.Delete(call, old))
+					retired := getRestoreModelRequest(t, old.Namespace, old.Name)
+					before := retired.DeepCopy()
+					controllerutil.RemoveFinalizer(retired, api.OpenBaoRestoreFinalizer)
+					remove := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+					require.NoError(t, f.controller.Patch(call, retired, remove))
 					require.NoError(t, c.SubResource(sub).Patch(call, obj, patch, opts...))
 					acquired = true
 					switch point {

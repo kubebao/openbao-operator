@@ -60,15 +60,22 @@ or releases the lock during ordinary cleanup. It repeats the lock checks on a cl
 Finalizer patches also require the observed request resource version. A confirmed forced takeover
 produces an audit record and a Warning Event even if a later request edit stops reconciliation.
 
-The request and cluster are separate objects. Cancellation can finish while the first lock write
-is in flight. If the controller loses the response, it waits up to ten seconds for the cluster
-resource version to change. It does not resubmit the patch during confirmation. Once that version
-changes, the API server can no longer accept the original patch. After a successful write or a
-version change, the controller checks the request again. It releases only a matching lock whose
-message identifies the cancelled request UID.
+Lock acquisition reads the cluster before it checks the request. Each lock patch requires that
+cluster resource version. A fresh target must match the UID recorded during provisioning.
+For an existing target, the controller records the UID when it prepares the execution.
 
-If confirmation times out, the controller reports the original error and indicates that the write
-might still be in flight. A later write or a controller exit can leave a reservation behind.
+An empty lock does not prove that an earlier acquisition stopped. Before it finalizes cancellation
+of an unsubmitted restore, the controller invalidates any lock patch that can still succeed.
+Releasing the request's lock advances the cluster resource version. When the lock is free or the
+request can override its holder, the controller adds and removes the temporary
+`openbao.org/restore-cancellation` annotation with conditional patches. Removing an existing marker
+also advances the version. The controller does not use the marker's value as evidence of ownership.
+
+If acquisition wins the race, the cancellation patch conflicts. The finalizer stays on the request
+so the controller can retry cleanup. If cancellation wins, the API server rejects the earlier lock
+patch even if the acquiring controller has stopped. For compatibility with older controllers that
+can finalize without a cluster write, the acquiring controller also checks the request again.
+This additional cleanup only releases a lock whose message identifies the cancelled request UID.
 
 When the controller receives confirmation that the hold was cleared, it attempts to release the lock
 even if the acknowledgement changes. Each attempt checks that the request UID still matches and the

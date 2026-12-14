@@ -71,8 +71,7 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 	}
 
 	forceIf := func(current *openbaov1alpha1.OperationLockStatus) bool {
-		return restore.Spec.OverrideOperationLock && restore.Spec.Force &&
-			current != nil && current.Operation != openbaov1alpha1.ClusterOperationRestore
+		return canOverrideRestoreLock(restore, current)
 	}
 	acquireResult, err := m.acquireRestoreLock(ctx, restore, cluster, forceIf)
 	lockBefore := acquireResult.PreviousLock

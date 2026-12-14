@@ -224,6 +224,11 @@ proceed and admission rejects deletion until recovery permits it. A `Disposable`
 commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
 Inspect the current request after either response. A client-side timeout does not prove cancellation.
 
+During cancellation, the controller can temporarily set `openbao.org/restore-cancellation` on the
+target cluster to invalidate an outstanding lock write. The controller removes the annotation and
+retries interrupted cleanup while the request still has its finalizer. Leave the annotation to the
+controller. Its presence does not indicate that cancellation finished.
+
 If you reuse a request name, compare the new request's `metadata.uid` with the UID in the target
 cluster's `status.operationLock.message`. The lock holder uses the request name, so it can be the
 same for both requests. Older lock messages can omit the UID.

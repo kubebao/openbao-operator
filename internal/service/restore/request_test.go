@@ -4,8 +4,6 @@ import (
 	"context"
 	"io"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -83,6 +81,73 @@ func TestRestoreCancellationRechecksHoldOnLockConflict(t *testing.T) {
 	require.Zero(t, f.jobCreates)
 }
 
+func TestRestoreLockSkipsReplacedFreshTarget(t *testing.T) {
+	t.Parallel()
+	c, request := freshTargetFixture(t)
+	request.Status.Target = &api.RestoreTargetStatus{UID: "original"}
+	require.NoError(t, c.Status().Update(t.Context(), request))
+	replacement := newRestoreObservationCluster(request)
+	require.NoError(t, c.Create(t.Context(), replacement))
+	manager := NewManager(c, c.Scheme(), nil, nil, "")
+	_, err := manager.acquireRestoreLock(t.Context(), request, replacement, nil)
+	require.ErrorIs(t, err, errRestoreObservationChanged)
+
+	lock := restoreOperationLock(request)
+	replacement.Status.OperationLock = &api.OperationLockStatus{Operation: lock.Operation, Holder: lock.Holder}
+	require.NoError(t, c.Status().Update(t.Context(), replacement))
+	require.NoError(t, manager.releaseClusterLock(t.Context(), testLogger(), request))
+	current := &api.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(replacement), current))
+	require.Equal(t, replacement.ResourceVersion, current.ResourceVersion)
+	require.Equal(t, replacement.Status.OperationLock, current.Status.OperationLock)
+}
+
+func TestRestoreCancellationRetriesInterruptedTargetWrite(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{false, true} {
+		name := "unchanged response"
+		if lost {
+			name = "lost response"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRestoreRecoveryFixture(t)
+			cluster := f.cluster(t)
+			cluster.Status.OperationLock = nil
+			require.NoError(t, f.base.Status().Update(t.Context(), cluster))
+			request := f.restore(t)
+			require.NoError(t, f.base.Delete(t.Context(), request))
+			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+					patch client.Patch, opts ...client.PatchOption,
+				) error {
+					require.IsType(t, &api.OpenBaoCluster{}, obj)
+					if !lost {
+						return nil
+					}
+					require.NoError(t, c.Patch(ctx, obj, patch, opts...))
+					return io.ErrUnexpectedEOF
+				},
+			})
+			err := f.step(t)
+			if lost {
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.Equal(t, string(request.UID), f.cluster(t).Annotations[constants.AnnotationRestoreCancellation])
+			} else {
+				require.NoError(t, err)
+				require.NotContains(t, f.cluster(t).Annotations, constants.AnnotationRestoreCancellation)
+			}
+			require.Contains(t, f.restore(t).Finalizers, api.OpenBaoRestoreFinalizer)
+			f.client = f.base
+			require.NoError(t, f.step(t))
+			require.True(t, apierrors.IsNotFound(f.base.Get(t.Context(), f.key, &api.OpenBaoRestore{})))
+			require.NotContains(t, f.cluster(t).Annotations, constants.AnnotationRestoreCancellation)
+			require.Nil(t, f.cluster(t).Status.OperationLock)
+			require.Zero(t, f.jobCreates)
+		})
+	}
+}
+
 func TestRestoreLostAcquisitionResponseKeepsLiveReservation(t *testing.T) {
 	t.Parallel()
 	f := newRestoreRecoveryFixture(t)
@@ -107,64 +172,6 @@ func TestRestoreLostAcquisitionResponseKeepsLiveReservation(t *testing.T) {
 	require.NoError(t, f.step(t))
 	f.requireCreatedIdentity(t)
 	require.Equal(t, 1, f.jobCreates)
-}
-
-func TestRestoreCancelledLockConfirmationUsesTargetVersion(t *testing.T) {
-	t.Parallel()
-	f := newRestoreRecoveryFixture(t)
-	m := NewManager(f.base, f.scheme, nil, nil, "")
-	request, target := f.restore(t), f.cluster(t)
-	target.Status.OperationLock = nil
-	require.NoError(t, f.base.Status().Update(t.Context(), target))
-	version := target.ResourceVersion
-	require.NoError(t, f.base.Delete(t.Context(), request))
-
-	// Any intervening write invalidates the original optimistic lock patch.
-	target.Labels = map[string]string{"example.org/change": "unrelated"}
-	require.NoError(t, f.base.Update(t.Context(), target))
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		require.NoError(t, m.waitForRestoreLockWrite(t.Context(), target, version))
-		require.Zero(t, time.Since(start))
-	})
-	require.ErrorIs(t, m.confirmRestoreLock(t.Context(), request, target), errRestoreObservationChanged)
-	require.Nil(t, f.cluster(t).Status.OperationLock)
-	target.UID = "previous-target"
-	require.ErrorIs(t, m.waitForRestoreLockWrite(t.Context(), target, version), errRestoreObservationChanged)
-}
-
-func TestRestoreUnconfirmedLockReportsPendingWrite(t *testing.T) {
-	t.Parallel()
-	f := newRestoreRecoveryFixture(t)
-	request, target := f.restore(t), f.cluster(t)
-	target.Status.OperationLock = nil
-	require.NoError(t, f.base.Status().Update(t.Context(), target))
-	writes := 0
-	c := interceptor.NewClient(f.base, interceptor.Funcs{
-		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch,
-			...client.SubResourcePatchOption,
-		) error {
-			writes++
-			return io.ErrUnexpectedEOF
-		},
-	})
-	m := NewManager(c, f.scheme, nil, nil, "")
-	for _, timeout := range []time.Duration{time.Minute, 250 * time.Millisecond} {
-		t.Run(timeout.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				writes = 0
-				ctx, cancel := context.WithTimeout(t.Context(), timeout)
-				defer cancel()
-				start := time.Now()
-				_, err := m.acquireRestoreLock(ctx, request, target, nil)
-				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.ErrorIs(t, err, errRestoreLockPending)
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-				require.Equal(t, min(timeout, 10*time.Second), time.Since(start))
-				require.Equal(t, 1, writes)
-			})
-		})
-	}
 }
 
 func TestRestoreHoldReleaseRechecksOwnerOnConflict(t *testing.T) {
