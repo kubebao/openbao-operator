@@ -137,30 +137,30 @@ jobs:
             exit 1
           fi
 
+          # Keep Git's NUL-delimited paths intact, including names Git would quote for display.
+          changed_paths="$(mktemp)"
+          trap 'rm -f -- "${changed_paths}"' EXIT
           # A failed diff must not become an empty change list.
           git cat-file -e "${head_sha}^{commit}"
           if [[ "${EVENT_NAME}" == "push" && "${base_sha}" =~ ^0+$ ]]; then
-            changed="$(git ls-tree -r --name-only "${head_sha}")"
+            git ls-tree -r --name-only -z "${head_sha}" > "${changed_paths}"
           else
             if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "${base_sha}"
               git cat-file -e "${base_sha}^{commit}"
             fi
             # Include both paths of a rename in routing.
-            changed="$(git diff --no-renames --name-only "${base_sha}" "${head_sha}")"
+            git diff --no-renames --name-only -z "${base_sha}" "${head_sha}" > "${changed_paths}"
           fi
           changed_matches() {
             local result=0
-            grep -qE "$1" <<< "${changed}" || result=$?
+            LC_ALL=C grep -zE "$@" "${changed_paths}" > /dev/null || result=$?
             if (( result > 1 )); then exit "${result}"; fi
             return "${result}"
           }
 
           changed_matches_file() {
-            local result=0
-            grep -qE -f "$1" <<< "${changed}" || result=$?
-            if (( result > 1 )); then exit "${result}"; fi
-            return "${result}"
+            changed_matches -f "$1"
           }
 
           if changed_matches '^(charts/openbao-operator/|config/(crd|policy|rbac)/|hack/helm(chart|values)/|hack/tools/edge_chart/|hack/ci/(test-edge-chart|test-publish-edge-chart|publish-edge-chart|helm-e2e-smoke)\.sh$|hack/dev/tool-versions\.env$)'; then
@@ -255,7 +255,8 @@ jobs:
 
           if changed_matches '^(internal/service/upgrade/|cmd/bao-upgrade/|Makefile|mk/)' ||
             changed_matches '^internal/port/workload/(bluegreen|revision|strategy|topology|voter_rollout)\.go$' ||
-            changed_matches '^test/e2e/(e2e_suite_test\.go|framework/.*|helpers/.*|Upgrade_[^/]+_test\.go|upgrade_fixture\.go|upgrade_probe_observation_test\.go|upgradeversions/versions\.go)$' ||
+            changed_matches '^test/e2e/(framework/|helpers/)' ||
+            changed_matches '^test/e2e/(e2e_suite_test|e2e_versions|operator_helpers|pod_finalizer_test|Upgrade_[^/]*_test|upgrade_fixture|upgrade_probe_observation_test|upgradeversions/versions)\.go$' ||
             changed_matches_file 'hack/ci/e2e-lifecycle-paths.txt' ||
             changed_matches_file 'hack/ci/e2e-execution-paths.txt' ||
             changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then

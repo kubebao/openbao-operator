@@ -42,6 +42,7 @@ func runRouting(t *testing.T, base, head, failure, event string) (map[string]str
 	t.Helper()
 	dir := t.TempDir()
 	gitCommand(t, dir, "init", "--quiet")
+	gitCommand(t, dir, "config", "core.quotePath", "true")
 	writeFile(t, filepath.Join(dir, "README.md"), "base\n")
 	if base == "rename" {
 		writeFile(t, filepath.Join(dir, "internal/service/upgrade/old.go"), "package upgrade\n")
@@ -160,6 +161,9 @@ func TestChangeDetectionFailsClosed(t *testing.T) {
 	if _, err := runRouting(t, "missing", "", "", eventPullRequest); err == nil {
 		t.Fatal("unavailable base accepted")
 	}
+	if _, err := runRouting(t, "initial push", "", "ls-tree", eventPush); err == nil {
+		t.Fatal("failed initial tree listing accepted")
+	}
 }
 
 func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
@@ -182,6 +186,8 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 		{"argocd health docs 0.7.x", "", "website/snapshots/0.7.x/docs/configure/argocd-health.md", eventPullRequest,
 			[]string{"docs", "go_tests"}},
 		{"initial push", "initial push", "", eventPush, []string{"docs"}},
+		{"initial push with quoted path", "initial push", "hack/tools/e2e_plan/café.go", eventPush,
+			[]string{"workflow", "e2e", "e2e_upgrade"}},
 		{"existing base ignores failed fetch", "", "README.md", eventPullRequest, []string{"docs"}},
 	}
 	for _, test := range tests {
@@ -434,6 +440,12 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Strategy_Switch_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},
+		{"test/e2e/Upgrade_Café_test.go", upgradeLanes},
+		{"test/e2e/Upgrade__test.go", upgradeLanes},
+		{"test/e2e/Upgrade_nested/Other_test.go", defaultLanes},
+		{"test/e2e/e2e_versions.go", upgradeLanes},
+		{"test/e2e/operator_helpers.go", upgradeLanes},
+		{"test/e2e/pod_finalizer_test.go", upgradeLanes},
 		{"test/e2e/upgrade_fixture.go", upgradeLanes},
 		{"test/e2e/upgrade_probe_observation_test.go", upgradeLanes},
 		{"test/e2e/upgradeversions/versions.go", upgradeLanes},
@@ -449,6 +461,9 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if routing["e2e"] != routingTrue {
+				t.Fatal("expected the change to select E2E tests")
 			}
 			for _, head := range []string{"owner/repo", "fork/repo"} {
 				plan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "tested-sha",
