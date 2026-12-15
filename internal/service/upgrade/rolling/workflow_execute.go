@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 func (m *Manager) reconcileUpgradeExecution(
@@ -36,15 +34,13 @@ func (m *Manager) reconcileUpgradeExecution(
 		return m.requeueAfterProgressPatch(ctx, cluster, "failed to update upgrade progress")
 	}
 
-	return m.finalizeConvergedUpgrade(ctx, logger, cluster, metrics, strategy)
+	return m.finalizeConvergedUpgrade(ctx, logger, cluster)
 }
 
 func (m *Manager) finalizeConvergedUpgrade(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 ) (recon.Result, error) {
 	converged, err := m.waitForFinalizationConverged(ctx, logger, cluster)
 	if err != nil {
@@ -53,32 +49,44 @@ func (m *Manager) finalizeConvergedUpgrade(
 	if !converged {
 		return m.requeueAfterProgressPatch(ctx, cluster, "failed to persist upgrade progress while waiting for convergence")
 	}
-
-	// Capture completion details before clearing progress or reading status back.
-	fromVersion, toVersion := "", cluster.Spec.Version
-	var duration time.Duration
-	if cluster.Status.Upgrade != nil {
-		fromVersion = cluster.Status.Upgrade.FromVersion
-		if cluster.Status.Upgrade.StartedAt != nil {
-			duration = time.Since(cluster.Status.Upgrade.StartedAt.Time)
-		}
+	if err := m.recordUpgradeCompletion(ctx, cluster); err != nil {
+		return recon.Result{}, err
 	}
-	core.SetUpgradeComplete(&cluster.Status, toVersion)
+	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+func (m *Manager) finishPublishedUpgrade(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	metrics *upgrade.Metrics,
+	strategy string,
+) (recon.Result, error) {
+	progress := cluster.Status.Upgrade
+	if cluster.Status.CurrentVersion != progress.TargetVersion {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+
+	fromVersion, toVersion := progress.FromVersion, progress.TargetVersion
+	var duration float64
+	if progress.StartedAt != nil {
+		duration = progress.CompletedAt.Sub(progress.StartedAt.Time).Seconds()
+	}
 	if err := m.patchFinalizedUpgradeStatus(ctx, cluster); err != nil {
 		return recon.Result{}, fmt.Errorf("failed to update status after completing upgrade: %w", err)
 	}
 
 	if metrics != nil {
 		if duration > 0 {
-			metrics.RecordDuration(duration.Seconds(), fromVersion, toVersion)
+			metrics.RecordDuration(duration, fromVersion, toVersion)
 		}
 		upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusSuccess)
 		metrics.IncrementSuccess(strategy)
 	}
 	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, strategy, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeComplete, upgrade.MessageUpgradeComplete, fromVersion, toVersion)
-	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration.Seconds())
-	return recon.Result{}, nil
+	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration)
+	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
 func (m *Manager) handleUpgradeExecutionFailure(

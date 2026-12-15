@@ -232,6 +232,11 @@ stops cleanup and preserves the StatefulSet. For an unrevisioned Blue workload, 
 
 ## Verify the result
 
+After the final rolling checks pass, the operator records `status.upgrade.completedAt`. It keeps the target
+version in `status.upgrade` until the status controller publishes that version in `status.currentVersion`.
+This step can span a controller restart. If the checkpoint cannot be saved, verify that the
+[installed CRD matches the controller](../../reference/operator-upgrades/#upgrade-a-helm-installation).
+
 {{< command label="verify" title="Watch upgrade state" >}}
 kubectl -n <namespace> get openbaocluster <name> -w
 kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide

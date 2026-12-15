@@ -41,13 +41,6 @@ func SetStepDownPerformed(status *openbaov1alpha1.OpenBaoClusterStatus) {
 	status.Upgrade.LastStepDownTime = &now
 }
 
-// SetUpgradeComplete finalizes the upgrade status after successful completion.
-// This clears Status.Upgrade and updates the version.
-func SetUpgradeComplete(status *openbaov1alpha1.OpenBaoClusterStatus, version string) {
-	status.Upgrade = nil
-	status.CurrentVersion = version
-}
-
 // SetUpgradeFailed marks an upgrade as failed and sets degraded conditions.
 // The upgrade progress is preserved to allow resume or manual intervention.
 func SetUpgradeFailed(status *openbaov1alpha1.OpenBaoClusterStatus, reason, message string) {

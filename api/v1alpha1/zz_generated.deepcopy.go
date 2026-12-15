@@ -3327,6 +3327,10 @@ func (in *UpgradeProgress) DeepCopyInto(out *UpgradeProgress) {
 		in, out := &in.StartedAt, &out.StartedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.CompletedAt != nil {
+		in, out := &in.CompletedAt, &out.CompletedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.CompletedPods != nil {
 		in, out := &in.CompletedPods, &out.CompletedPods
 		*out = make([]int32, len(*in))
