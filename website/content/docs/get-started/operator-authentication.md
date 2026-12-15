@@ -164,6 +164,9 @@ Check these values together:
 5. OpenBao's reachability to the configured OIDC discovery or JWKS endpoint.
 6. The separate ServiceAccounts and JWT roles generated for lifecycle Jobs.
 
+If the mount uses static signing keys, update them when the issuer rotates keys. After self-init, you can
+[test dynamic JWKS verification and prepare a rollback](../../operate/operator-jwks-migration/).
+
 ## Troubleshoot authentication
 
 | Symptom | Likely cause | Check first |
