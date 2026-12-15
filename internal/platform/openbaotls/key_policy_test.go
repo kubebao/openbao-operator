@@ -44,10 +44,11 @@ func TestExternalServerMinimumKeySize(t *testing.T) {
 			der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, issuer)
 			require.NoError(t, err)
 			serverSecret := &corev1.Secret{Data: map[string][]byte{
+				"ca.crt":  caSecret.Data["ca.crt"],
 				"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 				"tls.key": pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
 			}}
-			err = ValidateExternalServerSecret(cluster, caSecret, serverSecret)
+			_, err = ValidateExternalServerSecret(cluster, caSecret, serverSecret)
 			if bits == 1024 {
 				require.ErrorContains(t, err, "at least 2048 bits")
 			} else {

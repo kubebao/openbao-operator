@@ -4,6 +4,8 @@ description: Choose Gateway API, Ingress, or a direct Service and keep certifica
 eyebrow: Configure · Service boundary
 weight: 6
 verifiedBy:
+  - internal/app/openbaocluster/statusops/tls_readiness.go
+  - test/integration/external_tls_chain_test.go
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -113,7 +115,7 @@ dedicated integration-readiness condition for a direct Service.
 
 ## Supply external certificates
 
-With `tls.mode: External`, create these same-namespace Secrets before expecting the cluster to become ready:
+With `spec.tls.mode: External`, create both Secrets in the cluster namespace.
 
 | Secret | Required keys |
 | --- | --- |
@@ -121,16 +123,20 @@ With `tls.mode: External`, create these same-namespace Secrets before expecting 
 | `<cluster>-tls-server` | `tls.crt`, `tls.key`, `ca.crt` |
 
 Put the leaf certificate first in `tls.crt`, followed by its intermediate certificates. `tls.key` must match the leaf
-certificate. Put the same CA bundle in both Secrets. The operator uses `<cluster>-tls-ca` for trust. Pods mount
-`<cluster>-tls-server` and use its `ca.crt` for health probes and Raft join. Trust anchors come from `ca.crt`.
+certificate. The operator uses `<cluster>-tls-ca` for trust. Pods mount `<cluster>-tls-server` and use its `ca.crt`
+for health probes and Raft join. The serving chain must verify against each bundle independently. During CA overlap,
+you can update the Secrets separately while both bundles still trust the current serving chain.
 
-The server certificate must chain to `ca.crt` and cover `openbao-cluster-<cluster>.local`. It must also cover each
+The server certificate must cover `openbao-cluster-<cluster>.local`. It must also cover each
 enabled Ingress or Gateway hostname and every entry in `spec.tls.extraSANs`. Values that parse as IP addresses must be
 IP SANs; all other values must be DNS SANs. The operator validates this contract but does not issue or rotate External
 certificates.
 
-For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and enable TLS 1.3. Check that clients, metrics scrapers,
-and any proxy that connects to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
+For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and allow TLS 1.3 on the listener. If
+`spec.configuration.listener.tlsMaxVersion` is unset, OpenBao allows TLS 1.3 by default. During an upgrade, wait for
+`status.currentVersion` to reach 2.7.0 or later before switching the serving certificate. The `TLSReady` condition
+reports incompatible versions and trust bundles. Check that clients, metrics scrapers, and any proxy that connects
+to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
 throughout the chain and retire any previous authentication anchors after migration. Configure hybrid key exchange
 separately to protect session confidentiality. [Require hybrid TLS key exchange](../server/#require-post-quantum-tls-key-exchange)
 
@@ -144,7 +150,7 @@ openssl pkey -in server-export.key -provparam ml-dsa.output_formats=seed-only -o
 If Kubernetes accepts the Secret with a key parsing warning, check the `TLSReady` condition and verify the
 certificate on a fresh handshake.
 
-To change the CA during a planned migration:
+To replace the CA, update trust before replacing the certificate.
 
 1. Put a trust bundle that includes both the current and replacement CAs in the `ca.crt` key of both Secrets.
    Update any separately configured client or proxy trust stores.

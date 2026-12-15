@@ -4,6 +4,8 @@ description: Supported operator upgrade paths, CRD sequencing, verification, and
 eyebrow: Reference
 weight: 3
 verifiedBy:
+  - internal/app/openbaocluster/statusops/tls_readiness.go
+  - internal/platform/openbaotls/validation.go
   - cmd/api-migration/README.md
   - docs/user-guide/operator/installation.md
   - charts/openbao-operator/README.md
@@ -31,6 +33,15 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 {{< callout type="warning" title="Back up before changing the operator" >}}
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
+
+## Check External TLS before upgrading from 0.7.0
+
+If `spec.tls.mode` is `External`, check the `ca.crt` key in **both** `<cluster>-tls-ca` and `<cluster>-tls-server`.
+The 0.7.0 guide omitted this key from the server Secret. The Pods use that bundle for probes and Raft join.
+Each bundle must independently trust the current serving chain. If an existing Secret lacks `ca.crt` or its
+bundle fails validation, the controller reports `TLSReady=False` with reason `TLSSecretInvalid` and waits for a
+correction. Update the external issuer configuration before upgrading. Follow
+[Supply external certificates](../../configure/expose/#supply-external-certificates) to stage a CA change.
 
 ## Preserve restore recovery requirements
 

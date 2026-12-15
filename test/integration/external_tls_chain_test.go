@@ -38,31 +38,32 @@ func TestExternalTLSChainReadinessRecovers(t *testing.T) {
 	serverSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-tls-server", Namespace: namespace},
 		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{"tls.crt": leaf, "tls.key": key},
+		Data:       map[string][]byte{"tls.crt": leaf, "tls.key": key, "ca.crt": root},
 	}
 	require.NoError(t, k8sClient.Create(ctx, caSecret))
 	require.NoError(t, k8sClient.Create(ctx, serverSecret))
 	manager := certs.NewManagerWithReloader(k8sClient, k8sScheme, nil)
 
-	checkReadiness := func(ready bool) {
+	checkReadiness := func(wantError string) {
 		t.Helper()
 		result := statusops.EvaluateTLSReadiness(ctx, k8sClient, cluster)
 		reconcileResult, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
-		if ready {
-			require.Equal(t, metav1.ConditionTrue, result.Status)
+		if wantError == "" {
+			require.Equal(t, metav1.ConditionTrue, result.Status, result.Message)
 			require.Zero(t, reconcileResult.RequeueAfter)
 		} else {
 			require.Equal(t, metav1.ConditionFalse, result.Status)
 			require.Equal(t, "TLSSecretInvalid", result.Reason)
+			require.Contains(t, result.Message, wantError)
 			require.Positive(t, reconcileResult.RequeueAfter)
 		}
 	}
-	checkReadiness(false)
+	checkReadiness("by CA TLS Secret ca.crt")
 
 	serverSecret.Data["tls.crt"] = append(append([]byte{}, leaf...), intermediate...)
 	require.NoError(t, k8sClient.Update(ctx, serverSecret))
-	checkReadiness(true)
+	checkReadiness("")
 	unchanged := &corev1.Secret{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(serverSecret), unchanged))
 	require.Equal(t, serverSecret.ResourceVersion, unchanged.ResourceVersion,
@@ -71,13 +72,37 @@ func TestExternalTLSChainReadinessRecovers(t *testing.T) {
 	// A root supplied in the serving chain must not override the configured trust bundle.
 	serverSecret.Data["tls.crt"] = append(serverSecret.Data["tls.crt"], root...)
 	require.NoError(t, k8sClient.Update(ctx, serverSecret))
-	otherRoot, _, _, _ := externalTLSChainPEM(t, portopenbao.ComputeTLSServerName(cluster))
+	otherRoot, otherIntermediate, otherLeaf, otherKey := externalTLSChainPEM(t, portopenbao.ComputeTLSServerName(cluster))
 	caSecret.Data["ca.crt"] = otherRoot
 	require.NoError(t, k8sClient.Update(ctx, caSecret))
-	checkReadiness(false)
-	caSecret.Data["ca.crt"] = root
+	checkReadiness("by CA TLS Secret ca.crt")
+	caSecret.Data["ca.crt"] = append(append([]byte{}, root...), otherRoot...)
 	require.NoError(t, k8sClient.Update(ctx, caSecret))
-	checkReadiness(true)
+	checkReadiness("")
+
+	// The larger controller bundle cannot stand in for the bundle mounted by pods.
+	serverSecret.Data["ca.crt"] = otherRoot
+	require.NoError(t, k8sClient.Update(ctx, serverSecret))
+	checkReadiness("by server TLS Secret ca.crt")
+	delete(serverSecret.Data, "ca.crt")
+	require.NoError(t, k8sClient.Update(ctx, serverSecret))
+	checkReadiness("server TLS Secret ca.crt is invalid: ca.crt is empty")
+
+	// Overlap both bundles before replacing the serving chain. Retire the
+	// previous CA one Secret at a time while the new chain remains valid.
+	serverSecret.Data["ca.crt"] = caSecret.Data["ca.crt"]
+	require.NoError(t, k8sClient.Update(ctx, serverSecret))
+	checkReadiness("")
+	serverSecret.Data["tls.crt"] = append(append([]byte{}, otherLeaf...), otherIntermediate...)
+	serverSecret.Data["tls.key"] = otherKey
+	require.NoError(t, k8sClient.Update(ctx, serverSecret))
+	checkReadiness("")
+	caSecret.Data["ca.crt"] = otherRoot
+	require.NoError(t, k8sClient.Update(ctx, caSecret))
+	checkReadiness("")
+	serverSecret.Data["ca.crt"] = otherRoot
+	require.NoError(t, k8sClient.Update(ctx, serverSecret))
+	checkReadiness("")
 }
 
 func externalTLSChainPEM(t *testing.T, serverName string) (root, intermediate, leaf, key []byte) {
