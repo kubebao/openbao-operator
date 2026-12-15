@@ -47,7 +47,7 @@ func TestManualTriggerToken(t *testing.T) {
 	})
 }
 
-func TestSkipManualTriggerForActiveJob(t *testing.T) {
+func TestClearManualTriggerPreservesOtherAnnotations(t *testing.T) {
 	cluster := newTestClusterWithBackup("manual-active", "backup-ns")
 	cluster.Annotations = map[string]string{
 		constants.AnnotationTriggerBackup: testManualTriggerValue,
@@ -60,8 +60,8 @@ func TestSkipManualTriggerForActiveJob(t *testing.T) {
 		Build()
 
 	manager := newBackupManager(k8sClient)
-	if err := manager.skipManualTriggerForActiveJob(context.Background(), logr.Discard(), cluster, testManualTriggerValue); err != nil {
-		t.Fatalf("skipManualTriggerForActiveJob() error = %v", err)
+	if err := manager.clearManualTriggerAnnotation(context.Background(), logr.Discard(), cluster, testManualTriggerValue); err != nil {
+		t.Fatalf("clearManualTriggerAnnotation() error = %v", err)
 	}
 	if _, ok := cluster.Annotations[constants.AnnotationTriggerBackup]; ok {
 		t.Fatal("manual trigger annotation still present on in-memory object")

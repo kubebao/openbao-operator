@@ -17,7 +17,11 @@ func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.O
 		return fmt.Errorf("adminops status mutator is required")
 	}
 
+	uid := cluster.UID
 	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != uid {
+			return fmt.Errorf("cluster identity changed while updating backup status")
+		}
 		// RestoreTest has a separate compare-and-set writer. Ordinary backup
 		// observations must preserve a reservation made by another reconcile.
 		currentBackup := obj.Status.Backup
@@ -30,25 +34,25 @@ func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.O
 	}, adminops.ForceOwnershipOnConflict)
 }
 
+// recordBackupAttempt reports whether this write advanced the attempt.
+// On conflict, decide again against the status that the retry updates.
 func (m *Manager) recordBackupAttempt(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	now time.Time,
-	scheduledTime time.Time,
-	nextScheduled time.Time,
-	manualToken string,
-) error {
+	attempt backupAttemptReceipt,
+) (bool, error) {
 	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
+		return false, fmt.Errorf("adminops status mutator is required")
 	}
 	uid := cluster.UID
-	jobName := backupJobName(cluster, scheduledTime)
+	jobName := backupJobName(cluster, attempt.ScheduledTime)
 	// metav1.Time persists whole seconds. Keep recovered receipts canonical so
 	// repeated observations do not rewrite an already recorded attempt.
-	nowMeta := metav1.NewTime(now.UTC().Truncate(time.Second))
-	scheduledMeta := metav1.NewTime(scheduledTime.UTC().Truncate(time.Second))
-	nextMeta := metav1.NewTime(nextScheduled.UTC().Truncate(time.Second))
-	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	nowMeta := metav1.NewTime(attempt.Time.UTC().Truncate(time.Second))
+	scheduledMeta := metav1.NewTime(attempt.ScheduledTime.UTC().Truncate(time.Second))
+	nextMeta := metav1.NewTime(attempt.NextScheduled.UTC().Truncate(time.Second))
+	advanced := false
+	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != uid {
 			return fmt.Errorf("cluster identity changed while recording backup attempt")
 		}
@@ -63,7 +67,8 @@ func (m *Manager) recordBackupAttempt(
 		older := status.LastAttemptTime != nil && nowMeta.Before(status.LastAttemptTime)
 		recorded := status.LastAttemptTime != nil && nowMeta.Equal(status.LastAttemptTime) &&
 			status.LastAttemptScheduledTime != nil && scheduledMeta.Equal(status.LastAttemptScheduledTime)
-		if !older && !recorded {
+		advanced = !older && !recorded
+		if advanced {
 			status.LastAttemptTime = &nowMeta
 			status.LastAttemptScheduledTime = &scheduledMeta
 			// Advance the due occurrence, but preserve a deadline already beyond
@@ -74,9 +79,10 @@ func (m *Manager) recordBackupAttempt(
 		}
 		// Scheduled attempts preserve the last manual acknowledgement. An older
 		// receipt can acknowledge only the request that is still pending.
-		if manualToken != "" && (!older || manualTriggerToken(obj) == manualToken) {
-			status.LastHandledManualTrigger = manualToken
+		if attempt.ManualTrigger != "" && (!older || manualTriggerToken(obj) == attempt.ManualTrigger) {
+			status.LastHandledManualTrigger = attempt.ManualTrigger
 		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
+	return advanced && err == nil, err
 }

@@ -54,23 +54,6 @@ func recordManualTriggerDetected(logger logr.Logger, cluster *openbaov1alpha1.Op
 	})
 }
 
-func (m *Manager) skipManualTriggerForActiveJob(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	token string,
-) error {
-	recordManualTriggerDetected(logger, cluster, token)
-	logger.Info("Manual backup triggered but job already in progress, skipping duplicate")
-	logging.LogAuditEvent(logger, logging.EventBackupManualTriggerSkipped, map[string]string{
-		"cluster_namespace": cluster.Namespace,
-		"cluster_name":      cluster.Name,
-		"reason":            "active_job_in_progress",
-	})
-	m.emitNormalEvent(cluster, ReasonBackupSkipped, "Skipping manual backup because a backup Job is already in progress")
-	return m.clearManualTriggerAnnotation(ctx, logger, cluster, token)
-}
-
 // clearManualTriggerAnnotation removes the manual backup trigger annotation from the cluster.
 func (m *Manager) clearManualTriggerAnnotation(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, expectedToken string) error {
 	const annotation = constants.AnnotationTriggerBackup

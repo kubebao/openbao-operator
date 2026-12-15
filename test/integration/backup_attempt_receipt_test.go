@@ -15,6 +15,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -273,8 +274,10 @@ func TestBackupRecoversCommittedJobAfterLostCreateResponse(t *testing.T) {
 		status.CurrentVersion = cluster.Spec.Version
 	})
 	fault := &lostBackupCreateResponseClient{Client: newControllerClient(t)}
-	_, err := newIntegrationBackupManagerWithClient(t, fault).Reconcile(ctx, logr.Discard(), cluster)
+	recorder := events.NewFakeRecorder(10)
+	_, err := newIntegrationBackupManagerWithClient(t, fault, recorder).Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorContains(t, err, "response lost")
+	require.Empty(t, recorder.Events)
 	key := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
 	require.NotNil(t, cluster.Status.OperationLock)
@@ -284,9 +287,20 @@ func TestBackupRecoversCommittedJobAfterLostCreateResponse(t *testing.T) {
 	require.Len(t, jobs.Items, 1)
 	jobUID := jobs.Items[0].UID
 
-	_, err = newIntegrationBackupManagerWithClient(t, fault).Reconcile(ctx, logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	// A fresh manager confirms the receipt. Another observation must not
+	// announce the same attempt again or report the request as skipped.
+	for pass := range 2 {
+		_, err = newIntegrationBackupManagerWithClient(t, fault, recorder).Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		if pass == 0 {
+			require.NotEmpty(t, recorder.Events)
+			require.Contains(t, <-recorder.Events, backup.ReasonBackupManualTriggerAccepted)
+			require.NotEmpty(t, recorder.Events)
+			require.Contains(t, <-recorder.Events, backup.ReasonBackupStarted)
+		}
+		require.Empty(t, recorder.Events)
+	}
 	require.Equal(t, "lost-response-request", cluster.Status.Backup.LastHandledManualTrigger)
 	require.Empty(t, cluster.Annotations[constants.AnnotationTriggerBackup])
 	require.NotNil(t, cluster.Status.OperationLock)
