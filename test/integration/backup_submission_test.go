@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -25,6 +26,8 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 		Operation: api.ClusterOperationBackup, Holder: constants.ControllerNameOpenBaoCluster + "/backup",
 		Message: "backup job newer-backup",
 	}
+	submitting := nextBackup.DeepCopy()
+	submitting.Message = "submitting backup job newer-backup"
 	hold := func(t *testing.T, c *api.OpenBaoCluster) {
 		t.Helper()
 		before := c.DeepCopy()
@@ -36,6 +39,7 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 		conflict bool
 		wantLock *api.OperationLockStatus
 		change   func(*testing.T, *api.OpenBaoCluster)
+		retry    func(*testing.T, func() backupSubmissionPass)
 	}{
 		{name: "healthy"},
 		{name: "deleting", change: func(t *testing.T, c *api.OpenBaoCluster) {
@@ -54,6 +58,22 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			change: func(t *testing.T, c *api.OpenBaoCluster) {
 				t.Helper()
 				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = nextBackup.DeepCopy() })
+			},
+			retry: checkUnusedBackupReservation,
+		},
+		{
+			name: "same holder starts a different submission on conflict", conflict: true, wantLock: submitting,
+			change: func(t *testing.T, c *api.OpenBaoCluster) {
+				t.Helper()
+				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = submitting.DeepCopy() })
+			},
+			retry: func(t *testing.T, reconcile func() backupSubmissionPass) {
+				t.Helper()
+				for range 3 {
+					pass := reconcile()
+					require.ErrorContains(t, pass.err, "submission is uncertain")
+					pass.requireBlocked(t, submitting)
+				}
 			},
 		},
 		{name: "restore takeover", wantLock: restoreLock, change: func(t *testing.T, c *api.OpenBaoCluster) {
@@ -130,43 +150,129 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 				tc.change(t, read())
 				return nil
 			}
-			controller := interceptor.NewClient(newControllerClient(t), interceptor.Funcs{SubResourcePatch: patchLock})
-			result, err := newIntegrationBackupManagerWithClient(t, controller).Reconcile(ctx, discardLogger(), read())
-			require.NoError(t, err)
-			live := read()
-			var jobs batchv1.JobList
-			require.NoError(t, k8sClient.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
-			var children api.OpenBaoRestoreList
-			require.NoError(t, k8sClient.List(ctx, &children, client.InNamespace(cluster.Namespace)))
-			require.NotNil(t, live.Status.Backup)
+			var creates backupSubmissionCreates
+			controller := interceptor.NewClient(newControllerClient(t), interceptor.Funcs{
+				SubResourcePatch: patchLock, Create: creates.record,
+			})
+			// Start each pass with a fresh manager and inspect persisted state.
+			reconcile := func() backupSubmissionPass {
+				t.Helper()
+				result, err := newIntegrationBackupManagerWithClient(t, controller).Reconcile(ctx, discardLogger(), read())
+				live := read()
+				require.NotNil(t, live.Status.Backup)
+				var jobs batchv1.JobList
+				require.NoError(t, k8sClient.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
+				var children api.OpenBaoRestoreList
+				require.NoError(t, k8sClient.List(ctx, &children, client.InNamespace(cluster.Namespace)))
+				return backupSubmissionPass{
+					cluster: live, jobs: jobs.Items, children: children.Items,
+					creates: creates, requeueAfter: result.RequeueAfter, err: err,
+				}
+			}
+			first := reconcile()
+			require.NoError(t, first.err)
 			if tc.change == nil {
-				require.Len(t, jobs.Items, 1)
-				require.Len(t, children.Items, 1)
-				require.Equal(t, "request", live.Status.Backup.LastHandledManualTrigger)
-				require.Empty(t, live.Annotations[constants.AnnotationTriggerBackup])
+				require.Len(t, first.jobs, 1)
+				require.Len(t, first.children, 1)
+				require.Equal(t, "request", first.cluster.Status.Backup.LastHandledManualTrigger)
+				require.NotContains(t, first.cluster.Annotations, constants.AnnotationTriggerBackup)
 				return
 			}
 			require.True(t, changed)
-			require.Empty(t, jobs.Items, "the blocked request must not submit a backup Job")
-			require.Empty(t, live.Status.Backup.LastHandledManualTrigger)
-			require.Equal(t, "request", live.Annotations[constants.AnnotationTriggerBackup])
-			require.Equal(t, tc.wantLock, live.Status.OperationLock)
-			require.Empty(t, children.Items)
-			require.Nil(t, live.Status.Backup.RestoreTest)
+			first.requireBlocked(t, tc.wantLock)
 			if tc.wantLock != nil {
-				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+				require.Equal(t, constants.RequeueShort, first.requeueAfter)
 			} else {
-				require.Equal(t, constants.RequeueStandard, result.RequeueAfter)
+				require.Equal(t, constants.RequeueStandard, first.requeueAfter)
 			}
-			if live.Spec.Paused {
-				live.Spec.Paused = false
-				require.NoError(t, k8sClient.Update(ctx, live))
-				_, err = newIntegrationBackupManager(t).Reconcile(ctx, discardLogger(), read())
-				require.NoError(t, err)
-				require.NoError(t, k8sClient.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
-				require.Len(t, jobs.Items, 1)
-				require.Equal(t, "request", read().Status.Backup.LastHandledManualTrigger)
+			if tc.retry != nil {
+				tc.retry(t, reconcile)
+			}
+			if first.cluster.Spec.Paused {
+				first.cluster.Spec.Paused = false
+				require.NoError(t, k8sClient.Update(ctx, first.cluster))
+				resumed := reconcile()
+				require.NoError(t, resumed.err)
+				require.Len(t, resumed.jobs, 1)
+				require.Equal(t, "request", resumed.cluster.Status.Backup.LastHandledManualTrigger)
 			}
 		})
+	}
+}
+
+// Count attempts, including rejected duplicates that would leave the lists unchanged.
+type backupSubmissionCreates struct {
+	jobs                     []string
+	restoreDryRuns, restores int
+}
+
+func (c *backupSubmissionCreates) record(
+	call context.Context, w client.WithWatch, obj client.Object, opts ...client.CreateOption,
+) error {
+	switch obj.(type) {
+	case *batchv1.Job:
+		c.jobs = append(c.jobs, obj.GetName())
+	case *api.OpenBaoRestore:
+		if len((&client.CreateOptions{}).ApplyOptions(opts).DryRun) > 0 {
+			c.restoreDryRuns++
+		} else {
+			c.restores++
+		}
+	}
+	return w.Create(call, obj, opts...)
+}
+
+type backupSubmissionPass struct {
+	cluster      *api.OpenBaoCluster
+	jobs         []batchv1.Job
+	children     []api.OpenBaoRestore
+	creates      backupSubmissionCreates
+	requeueAfter time.Duration
+	err          error
+}
+
+func (p backupSubmissionPass) requirePending(t *testing.T) {
+	t.Helper()
+	require.Empty(t, p.jobs)
+	require.Empty(t, p.cluster.Status.Backup.LastHandledManualTrigger)
+	require.Equal(t, "request", p.cluster.Annotations[constants.AnnotationTriggerBackup])
+}
+
+func (p backupSubmissionPass) requireBlocked(t *testing.T, lock *api.OperationLockStatus) {
+	t.Helper()
+	p.requirePending(t)
+	require.Equal(t, lock, p.cluster.Status.OperationLock)
+	require.Zero(t, p.creates)
+	require.Empty(t, p.children)
+	require.Nil(t, p.cluster.Status.Backup.RestoreTest)
+}
+
+func checkUnusedBackupReservation(t *testing.T, reconcile func() backupSubmissionPass) {
+	t.Helper()
+	// Releasing the unused reservation lets the due restore test start first.
+	released := reconcile()
+	require.NoError(t, released.err)
+	require.Nil(t, released.cluster.Status.OperationLock)
+	released.requirePending(t)
+	require.Equal(t, backupSubmissionCreates{restoreDryRuns: 1, restores: 1}, released.creates)
+	require.Len(t, released.children, 1)
+	childUID := released.children[0].UID
+
+	// The next pass handles the manual request. One more pass must only observe it.
+	for range 2 {
+		pass := reconcile()
+		require.NoError(t, pass.err)
+		require.Len(t, pass.children, 1)
+		require.Equal(t, childUID, pass.children[0].UID)
+		require.Len(t, pass.jobs, 1)
+		name := pass.jobs[0].Name
+		require.NotEqual(t, "newer-backup", name)
+		require.Equal(t, backupSubmissionCreates{jobs: []string{name}, restoreDryRuns: 1, restores: 1}, pass.creates)
+		require.NotNil(t, pass.cluster.Status.OperationLock)
+		require.Equal(t, api.ClusterOperationBackup, pass.cluster.Status.OperationLock.Operation)
+		require.Equal(t, constants.ControllerNameOpenBaoCluster+"/backup", pass.cluster.Status.OperationLock.Holder)
+		require.Equal(t, "backup job "+name, pass.cluster.Status.OperationLock.Message)
+		require.Equal(t, "request", pass.cluster.Status.Backup.LastHandledManualTrigger)
+		require.NotContains(t, pass.cluster.Annotations, constants.AnnotationTriggerBackup)
 	}
 }
