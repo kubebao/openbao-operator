@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/bluegreen"
 )
@@ -194,7 +195,7 @@ func TestAdminOpsRecordsRollbackFailureAfterInputRecovery(t *testing.T) {
 	expected := cluster.Status.BlueGreen.DeepCopy()
 	// An older controller left the Job running without a recorded Blue replica count.
 	blue := newScaleAdmissionStatefulSet(
-		cluster.Namespace, upgrade.StableVoterStatefulSetName(cluster), map[string]string{"app": cluster.Name},
+		cluster.Namespace, portworkload.StableVoterStatefulSetName(cluster), map[string]string{"app": cluster.Name},
 	)
 	require.NoError(t, k8sClient.Create(ctx, blue))
 	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {

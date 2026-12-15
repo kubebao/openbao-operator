@@ -22,7 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -59,7 +58,7 @@ func nextPodNeedingFSResizeRestart(
 	}
 
 	var wantRev string
-	if upgradesvc.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
+	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
 		wantRev = workloadsvc.BlueGreenActiveRevision(cluster)
 	}
 

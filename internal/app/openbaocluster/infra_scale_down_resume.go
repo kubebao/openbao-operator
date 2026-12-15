@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -156,7 +157,7 @@ func scaleDownResumeRetainedPods(
 			return nil, fmt.Errorf("read-replica resume requires the current read-replica workload")
 		}
 		voterSTS = &appsv1.StatefulSet{}
-		key := client.ObjectKey{Namespace: cluster.Namespace, Name: upgrade.StableVoterStatefulSetName(cluster)}
+		key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
 		if err := reader.Get(ctx, key, voterSTS); err != nil {
 			return nil, fmt.Errorf("read voter workload for scale-down resume: %w", err)
 		}
@@ -175,7 +176,7 @@ func scaleDownResumeRetainedPods(
 			retained.frozen = voterSTS
 			retained.podUIDs = make(map[string]types.UID)
 		}
-	} else if sts.Name != upgrade.StableVoterStatefulSetName(cluster) || next < 1 {
+	} else if sts.Name != portworkload.StableVoterStatefulSetName(cluster) || next < 1 {
 		return nil, fmt.Errorf("voter resume requires the active workload and at least one retained voter")
 	}
 	voters := *voterSTS.Spec.Replicas

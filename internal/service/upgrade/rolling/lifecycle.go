@@ -14,6 +14,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -144,7 +145,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	sts := &appsv1.StatefulSet{}
 	stsKey := types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      upgrade.StableVoterStatefulSetName(cluster),
+		Name:      portworkload.StableVoterStatefulSetName(cluster),
 	}
 	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
 		return false, fmt.Errorf("failed to get StatefulSet while checking upgrade convergence: %w", err)

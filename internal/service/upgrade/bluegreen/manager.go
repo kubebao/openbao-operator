@@ -124,7 +124,7 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 }
 
 func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
-	updateStrategy := string(upgrade.EffectiveStrategy(cluster))
+	updateStrategy := string(portworkload.EffectiveStrategy(cluster))
 	logger.Info("Manager reconciling",
 		"updateStrategy", updateStrategy,
 		"currentVersion", cluster.Status.CurrentVersion,

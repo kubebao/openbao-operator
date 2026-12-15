@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -43,7 +44,7 @@ func (m *StrategyTransitionManager) Reconcile(
 		return recon.Result{}, nil
 	}
 
-	desired := DesiredStrategy(cluster)
+	desired := portworkload.DesiredStrategy(cluster)
 	if cluster.Status.AcceptedUpgradeStrategy == "" {
 		inferred, err := m.inferCurrentStrategy(ctx, cluster)
 		if err != nil {
@@ -118,7 +119,7 @@ func (m *StrategyTransitionManager) inferCurrentStrategy(
 		return "", err
 	}
 	if len(statefulSets) == 0 {
-		return DesiredStrategy(cluster), nil
+		return portworkload.DesiredStrategy(cluster), nil
 	}
 
 	foundRolling := false
@@ -266,7 +267,7 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 	if err != nil {
 		return nil, err
 	}
-	activeName := StableVoterStatefulSetName(cluster)
+	activeName := portworkload.StableVoterStatefulSetName(cluster)
 	var active *appsv1.StatefulSet
 	for i := range statefulSets {
 		if statefulSets[i].Name == activeName {
