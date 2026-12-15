@@ -8,6 +8,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -51,8 +52,8 @@ func (r *infraReconciler) computeStatefulSetSpec(
 			return spec
 		}
 	} else {
-		spec.Revision = upgrade.StableVoterRevision(cluster)
-		spec.Name = upgrade.StableVoterStatefulSetName(cluster)
+		spec.Revision = portworkload.StableVoterRevision(cluster)
+		spec.Name = portworkload.StableVoterStatefulSetName(cluster)
 	}
 
 	return spec

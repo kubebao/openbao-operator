@@ -17,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -45,7 +46,7 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 	if status.BlueReplicas > 0 {
 		return nil
 	}
-	sts, err := m.readExecutionStatefulSet(ctx, cluster, upgrade.StableVoterStatefulSetName(cluster))
+	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
 	if err == nil {
 		status.BlueReplicas = *sts.Spec.Replicas
 		return nil

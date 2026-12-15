@@ -16,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -127,7 +128,7 @@ func (m *Manager) ensureBlueStatefulSetDeleted(
 		return phaseOutcome{}, true, fmt.Errorf("delete Blue StatefulSet: %w", err)
 	}
 	blueRevision := strings.TrimSpace(status.BlueRevision)
-	blueStatefulSetName := upgrade.StableVoterStatefulSetName(cluster)
+	blueStatefulSetName := portworkload.StableVoterStatefulSetName(cluster)
 	if blueStatefulSetName == resourceidentity.ReadReplicaStatefulSetName(cluster) {
 		return phaseOutcome{}, true, fmt.Errorf("cannot retire the read-replica workload during Blue cleanup")
 	}

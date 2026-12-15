@@ -21,6 +21,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/restore"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -262,7 +263,7 @@ func createActiveStepDown(
 	t.Helper()
 	runID := upgrade.RollingStepDownRunID(cluster, cluster.Name+"-2")
 	result, err := upgrade.EnsureExecutorJob(ctx, controller, k8sClient, k8sScheme, logr.Discard(), cluster,
-		upgrade.ExecutorActionRollingStepDownLeader, runID, upgrade.StableVoterRevision(cluster), "",
+		upgrade.ExecutorActionRollingStepDownLeader, runID, portworkload.StableVoterRevision(cluster), "",
 		portopenbao.ClientConfig{}, nil, "")
 	require.NoError(t, err)
 	job := &batchv1.Job{}

@@ -12,6 +12,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -41,7 +42,7 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
 		voter:         scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		strategy:      upgrade.EffectiveStrategy(cluster),
+		strategy:      portworkload.EffectiveStrategy(cluster),
 		readDrain:     applyOperationalReadReplicaStageDown(cluster, &reader),
 		restoreOrigin: cluster.Annotations[constants.AnnotationRestoreOrigin],
 	}

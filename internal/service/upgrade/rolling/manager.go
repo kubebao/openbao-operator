@@ -119,7 +119,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	)
 
 	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	strategy := string(upgrade.EffectiveStrategy(cluster))
+	strategy := string(portworkload.EffectiveStrategy(cluster))
 
 	if result, done := m.shouldSkipUpgradeReconcile(logger, cluster); done {
 		return result, nil

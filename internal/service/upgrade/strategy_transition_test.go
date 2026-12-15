@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWorkload(t *testing.T) {
@@ -85,7 +86,7 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			if cluster.Status.AcceptedUpgradeStrategy != tt.desired {
 				t.Fatalf("accepted strategy = %q, want %q", cluster.Status.AcceptedUpgradeStrategy, tt.desired)
 			}
-			if got := StableVoterStatefulSetName(cluster); got != tt.statefulSetName {
+			if got := portworkload.StableVoterStatefulSetName(cluster); got != tt.statefulSetName {
 				t.Fatalf("stable StatefulSet = %q, want %q", got, tt.statefulSetName)
 			}
 			if tt.desired == openbaov1alpha1.UpdateStrategyRollingUpdate && cluster.Status.BlueGreen.PreUpgradeSnapshotJobName != "preserved-history" {

@@ -12,8 +12,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	configurationservice "github.com/kubebao/openbao-operator/internal/service/configuration"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -25,7 +25,7 @@ func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, clust
 		return outcome, err
 	}
 
-	sts, err := m.readExecutionStatefulSet(ctx, cluster, upgrade.StableVoterStatefulSetName(cluster))
+	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
 	if err != nil {
 		return phaseOutcome{}, fmt.Errorf("capture Blue replica count: %w", err)
 	}

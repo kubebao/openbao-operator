@@ -18,7 +18,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
@@ -114,7 +113,7 @@ func (m *Manager) checkPodRevisionUpdated(
 	sts := &appsv1.StatefulSet{}
 	stsKey := types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      upgrade.StableVoterStatefulSetName(cluster),
+		Name:      portworkload.StableVoterStatefulSetName(cluster),
 	}
 	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
 		return false, fmt.Errorf("failed to get StatefulSet while checking pod revision: %w", err)

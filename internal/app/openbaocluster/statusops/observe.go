@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -302,7 +303,7 @@ func gatherPodState(
 	podSelector[labelsCfg.AppManagedByKey] = labelsCfg.AppManagedByValue
 	if state.ActiveRevision != "" {
 		podSelector[labelsCfg.OpenBaoRevisionKey] = state.ActiveRevision
-	} else if upgrade.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen != nil {
+	} else if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen != nil {
 		// A RollingUpdate-to-BlueGreen transition keeps the original StatefulSet
 		// as Blue. Isolate those pods from Green using their controller revision
 		// because the original workload has no OpenBao revision label.

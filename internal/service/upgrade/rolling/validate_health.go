@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
@@ -111,7 +112,7 @@ func (m *Manager) getUpgradeStatefulSet(ctx context.Context, cluster *openbaov1a
 	sts := &appsv1.StatefulSet{}
 	stsName := types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      upgrade.StableVoterStatefulSetName(cluster),
+		Name:      portworkload.StableVoterStatefulSetName(cluster),
 	}
 	if err := m.client.Get(ctx, stsName, sts); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -126,7 +127,7 @@ func currentResumeTargetPodName(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if cluster == nil || cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CurrentPartition <= 0 {
 		return ""
 	}
-	return upgrade.StableVoterPodName(cluster, cluster.Status.Upgrade.CurrentPartition-1)
+	return portworkload.StableVoterPodName(cluster, cluster.Status.Upgrade.CurrentPartition-1)
 }
 
 func requiredQuorum(replicas int32) int {
@@ -217,7 +218,7 @@ func (m *Manager) verifyNonTargetPodsReadyAndHealthy(
 	}
 
 	for ordinal := int32(0); ordinal < cluster.Spec.Replicas; ordinal++ {
-		podName := upgrade.StableVoterPodName(cluster, ordinal)
+		podName := portworkload.StableVoterPodName(cluster, ordinal)
 		if podName == targetPodName {
 			continue
 		}

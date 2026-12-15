@@ -35,6 +35,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/bluegreen"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
@@ -331,7 +332,7 @@ func newStaleRollingStepDownJob(cluster *openbaov1alpha1.OpenBaoCluster, podName
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, runID, upgrade.StableVoterRevision(cluster), ""),
+			Name:      upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, runID, portworkload.StableVoterRevision(cluster), ""),
 			Namespace: cluster.Namespace,
 			Annotations: map[string]string{
 				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
@@ -1437,7 +1438,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.UpgradeRequests.LastHandledRetry).To(Equal(retryToken))
 				sts := &appsv1.StatefulSet{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Name: upgrade.StableVoterStatefulSetName(updated), Namespace: tenantNamespace,
+					Name: portworkload.StableVoterStatefulSetName(updated), Namespace: tenantNamespace,
 				}, sts)).To(Succeed())
 				g.Expect(sts.Annotations[constants.AnnotationClusterGeneration]).To(Equal(strconv.FormatInt(updated.Generation, 10)))
 				g.Expect(sts.Annotations[constants.AnnotationResolvedMainImage]).To(Equal(targetImage))
@@ -1727,7 +1728,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			By("Recording the managed Blue workload and its retained data claims")
 			beforeUpgrade := &openbaov1alpha1.OpenBaoCluster{}
 			Expect(admin.Get(ctx, client.ObjectKeyFromObject(upgradeCluster), beforeUpgrade)).To(Succeed())
-			blueName := upgrade.StableVoterStatefulSetName(beforeUpgrade)
+			blueName := portworkload.StableVoterStatefulSetName(beforeUpgrade)
 			originalBlue := &appsv1.StatefulSet{}
 			Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: blueName}, originalBlue)).To(Succeed())
 			Expect(resourceownership.HasManagedControllerOwnerProof(originalBlue, beforeUpgrade,
@@ -1967,7 +1968,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(upgradeCluster), current)).To(Succeed())
 				promoted := &appsv1.StatefulSet{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Namespace: tenantNamespace, Name: upgrade.StableVoterStatefulSetName(current),
+					Namespace: tenantNamespace, Name: portworkload.StableVoterStatefulSetName(current),
 				}, promoted)).To(Succeed())
 				g.Expect(resourceownership.HasManagedControllerOwnerProof(promoted, current,
 					openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))).To(BeTrue())
