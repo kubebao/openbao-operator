@@ -67,6 +67,19 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 			want: lock,
 		},
 		{
+			name: "v prefix alone is not a pending version upgrade",
+			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+				c.Spec.Version = "v" + c.Status.CurrentVersion
+			},
+		},
+		{
+			name: "lock build metadata change",
+			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+				c.Spec.Version = c.Status.CurrentVersion + "+build.1"
+			},
+			want: lock,
+		},
+		{
 			name: "active upgrade retains AdminOps partition",
 			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 				c.Status.CurrentVersion = previousVersion

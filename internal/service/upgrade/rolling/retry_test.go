@@ -189,8 +189,8 @@ func TestClearUpgradeFailureForRetry_TableDriven(t *testing.T) {
 				if !cluster.Status.Upgrade.StartedAt.After(startedAt.Time) {
 					t.Fatalf("StartedAt=%v, want time after %v", cluster.Status.Upgrade.StartedAt, startedAt)
 				}
-				if cluster.Status.Upgrade.TargetVersion != "2.5.0" {
-					t.Fatalf("TargetVersion=%q, want %q", cluster.Status.Upgrade.TargetVersion, "2.5.0")
+				if cluster.Status.Upgrade.TargetVersion != testTargetVersion {
+					t.Fatalf("TargetVersion=%q, want %q", cluster.Status.Upgrade.TargetVersion, testTargetVersion)
 				}
 				if cluster.Status.Upgrade.CurrentPartition != 2 {
 					t.Fatalf("CurrentPartition=%d, want 2", cluster.Status.Upgrade.CurrentPartition)
@@ -708,8 +708,8 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 			if !cluster.Status.Upgrade.StartedAt.After(startedAt.Time) {
 				t.Fatalf("StartedAt=%v, want time after %v", cluster.Status.Upgrade.StartedAt, startedAt)
 			}
-			if cluster.Status.Upgrade.TargetVersion != "2.5.0" {
-				t.Fatalf("TargetVersion=%q, want %q", cluster.Status.Upgrade.TargetVersion, "2.5.0")
+			if cluster.Status.Upgrade.TargetVersion != testTargetVersion {
+				t.Fatalf("TargetVersion=%q, want %q", cluster.Status.Upgrade.TargetVersion, testTargetVersion)
 			}
 			if cluster.Status.Upgrade.CurrentPartition != 2 {
 				t.Fatalf("CurrentPartition=%d, want 2", cluster.Status.Upgrade.CurrentPartition)
