@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -80,15 +81,6 @@ func TestAPIContractWorkflowDependencies(t *testing.T) {
 }
 
 func TestAPIContractChangeRouting(t *testing.T) {
-	w := readWorkflow(t, "ci.yml")
-	script := findStep(t, w.Jobs["changes"], "Detect chart changes").Run
-	bin := t.TempDir()
-	// Diff input is local and deterministic; the workflow cannot fetch the network.
-	git := "#!/usr/bin/env bash\ncase \"$1\" in\n" +
-		"fetch|cat-file) exit 0 ;;\ndiff) printf '%s\\n' \"${CHANGED_PATHS}\" ;;\n*) exit 1 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	paths := []string{
 		"api/v1alpha1/openbaocluster_types.go",
 		"api/stability/v1alpha1.yaml",
@@ -110,26 +102,9 @@ func TestAPIContractChangeRouting(t *testing.T) {
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			outputPath := filepath.Join(t.TempDir(), "outputs")
-			env := []string{
-				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"EVENT_NAME=pull_request", "GITHUB_SHA=head", "PR_BASE_SHA=base", "PR_HEAD_SHA=head",
-				"GITHUB_OUTPUT=" + outputPath, "CHANGED_PATHS=" + path,
-			}
-			output, err := runCommand(t, repositoryRoot(t), env, "bash", "-ec", script)
-			if err != nil {
-				t.Fatalf("run change detector: %v\n%s", err, output)
-			}
-			data, err := os.ReadFile(outputPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "api_contract=true\n"
-			if strings.HasPrefix(path, "website/") {
-				want = "api_contract=false\n"
-			}
-			if !strings.Contains(string(data), want) {
-				t.Fatalf("routing for %s: want %s, got\n%s", path, want, data)
+			outputs := routingForPath(t, path)
+			if got, want := outputs["api_contract"], strconv.FormatBool(!strings.HasPrefix(path, "website/")); got != want {
+				t.Fatalf("api_contract = %q, want %s", got, want)
 			}
 		})
 	}

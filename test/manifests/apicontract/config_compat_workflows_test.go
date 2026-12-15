@@ -3,13 +3,12 @@ package apicontract
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestConfigCompatibilityChangeRouting(t *testing.T) {
-	script := findStep(t, readWorkflow(t, "ci.yml").Jobs["changes"], "Detect chart changes").Run
-	bin := configCompatibilityFakeGit(t)
 	paths := []string{
 		"hack/ci/openbao-config-compat.sh", "hack/ci/openbao-config-compat/manifest.json",
 		"hack/ci/openbao-config-compat/testdata/unknown_raft.hcl",
@@ -24,23 +23,9 @@ func TestConfigCompatibilityChangeRouting(t *testing.T) {
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			outputPath := filepath.Join(t.TempDir(), "outputs")
-			env := configCompatibilityRoutingEnv(bin, outputPath)
-			env = append(env, "CHANGED_PATHS="+path)
-			output, err := runCommand(t, repositoryRoot(t), env, "bash", "-ec", script)
-			if err != nil {
-				t.Fatalf("change detector failed: %v\n%s", err, output)
-			}
-			data, err := os.ReadFile(outputPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "config_compat=true\n"
-			if strings.HasPrefix(path, "website/") {
-				want = "config_compat=false\n"
-			}
-			if !strings.Contains(string(data), want) {
-				t.Fatalf("%s must route to %s; got\n%s", path, want, data)
+			outputs := routingForPath(t, path)
+			if got, want := outputs["config_compat"], strconv.FormatBool(!strings.HasPrefix(path, "website/")); got != want {
+				t.Fatalf("config_compat = %q, want %s", got, want)
 			}
 		})
 	}
@@ -51,7 +36,7 @@ func TestChangeRoutingFailsClosedWhenGitCannotResolveDiff(t *testing.T) {
 	for _, failure := range []string{"cat-file", "fetch", "diff"} {
 		t.Run(failure, func(t *testing.T) {
 			outputPath := filepath.Join(t.TempDir(), "outputs")
-			env := append(configCompatibilityRoutingEnv(configCompatibilityFakeGit(t), outputPath), "FAIL_GIT="+failure)
+			env := append(routingEnv(t, outputPath), "FAIL_GIT="+failure)
 			output, err := runCommand(t, repositoryRoot(t), env, "bash", "-ec", script)
 			if err == nil {
 				t.Fatalf("failed git %s must stop routing, got %s", failure, output)
@@ -87,29 +72,4 @@ func TestConfigCompatibilityVersionMatrixComesFromManifest(t *testing.T) {
 			t.Fatalf("%s does not run config compatibility", name)
 		}
 	}
-}
-
-func configCompatibilityFakeGit(t *testing.T) string {
-	t.Helper()
-	bin := t.TempDir()
-	script := `#!/usr/bin/env bash
-if [[ "${FAIL_GIT:-}" == "$1" ]]; then exit 23; fi
-case "$1" in
-  cat-file)
-    if [[ "${FAIL_GIT:-}" == fetch && "$3" == 'base^{commit}' ]]; then exit 1; fi
-    exit 0 ;;
-  fetch) exit 0 ;;
-  diff) printf '%s\n' "${CHANGED_PATHS:-}" ;;
-  *) exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return bin
-}
-
-func configCompatibilityRoutingEnv(bin, output string) []string {
-	return []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"EVENT_NAME=pull_request", "GITHUB_SHA=head", "PR_BASE_SHA=base", "PR_HEAD_SHA=head", "GITHUB_OUTPUT=" + output}
 }
