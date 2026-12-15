@@ -15,10 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/revision"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/bluegreen"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
@@ -38,8 +38,8 @@ func TestBlueGreenManager_CreatesJobsAndAdvancesPhases(t *testing.T) {
 	}
 	createTLSSecret(t, namespace, cluster.Name)
 
-	targetGreenRevision := revision.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
-	currentBlueRevision := revision.OpenBaoClusterRevision(
+	targetGreenRevision := portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	currentBlueRevision := portworkload.OpenBaoClusterRevision(
 		testPreviousOpenBaoVersion,
 		constants.GetOpenBaoImage(testPreviousOpenBaoVersion),
 		cluster.Spec.Replicas,
@@ -211,8 +211,8 @@ func TestBlueGreenManager_DemotingBlue_LeaderLabel_AdvancesAfterDemotion(t *test
 	}
 	createTLSSecret(t, namespace, cluster.Name)
 
-	targetGreenRevision := revision.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
-	currentBlueRevision := revision.OpenBaoClusterRevision(
+	targetGreenRevision := portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	currentBlueRevision := portworkload.OpenBaoClusterRevision(
 		testPreviousOpenBaoVersion,
 		constants.GetOpenBaoImage(testPreviousOpenBaoVersion),
 		cluster.Spec.Replicas,

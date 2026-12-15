@@ -14,6 +14,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -103,7 +104,7 @@ func stepDownOutcome(job *batchv1.Job) batchv1.JobConditionType {
 func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, action upgradeAction) error {
 	progress := cluster.Status.Upgrade
 	for _, ordinal := range attemptOrdinals(progress) {
-		pod := upgrade.StableVoterPodName(cluster, ordinal)
+		pod := portworkload.StableVoterPodName(cluster, ordinal)
 		job, err := m.readStepDownJob(ctx, cluster, pod)
 		if err != nil {
 			return err
@@ -141,7 +142,7 @@ func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, clu
 			return rollingAttemptChanged()
 		}
 		if legacyCleanupRetry(live) != legacyCleanupRetry(cluster) ||
-			upgrade.StableVoterRevision(live) != upgrade.StableVoterRevision(cluster) ||
+			portworkload.StableVoterRevision(live) != portworkload.StableVoterRevision(cluster) ||
 			!equality.Semantic.DeepEqual(live.Status.Upgrade, progress) ||
 			(progress.CompletedAt != nil && live.Status.CurrentVersion != progress.TargetVersion) {
 			return rollingAttemptChanged()

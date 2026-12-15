@@ -8,15 +8,16 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 func (m *Manager) shouldReconcileBlueGreen(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if upgrade.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
+	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
 		logger.V(1).Info("UpdateStrategy is not BlueGreen; skipping blue/green upgrade reconciliation",
-			"requestedStrategy", upgrade.DesiredStrategy(cluster),
+			"requestedStrategy", portworkload.DesiredStrategy(cluster),
 			"acceptedStrategy", cluster.Status.AcceptedUpgradeStrategy)
 		return false
 	}
@@ -73,7 +74,7 @@ func (m *Manager) prepareBlueGreenReconcile(
 		cluster.Status.BlueGreen.GreenVersion = ""
 		// Commit the acknowledgement before handling a different request.
 		// A recovered Pod label can omit the requested version's v prefix.
-		if cluster.Spec.Version != completed || upgrade.DesiredStrategy(cluster) != upgrade.EffectiveStrategy(cluster) {
+		if cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster) {
 			return requeueShort(), true, nil
 		}
 	}

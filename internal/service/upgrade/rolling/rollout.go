@@ -9,6 +9,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -136,7 +137,7 @@ func nextRolloutTargetPod(cluster *openbaov1alpha1.OpenBaoCluster) (rolloutTarge
 		CurrentPartition: currentPartition,
 		NextPartition:    currentPartition - 1,
 		Ordinal:          targetOrdinal,
-		Name:             upgrade.StableVoterPodName(cluster, targetOrdinal),
+		Name:             portworkload.StableVoterPodName(cluster, targetOrdinal),
 	}, false, nil
 }
 

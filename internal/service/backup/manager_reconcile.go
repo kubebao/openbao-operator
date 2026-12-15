@@ -107,10 +107,7 @@ func (m *Manager) ensureBackupStatus(ctx context.Context, cluster *openbaov1alph
 }
 
 func (m *Manager) releaseBackupLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, contextNote string) error {
-	message := ""
-	if backupOperationLock.IsHeldBy(cluster.Status.OperationLock) {
-		message = cluster.Status.OperationLock.Message
-	}
+	message := heldBackupLockMessage(cluster.Status.OperationLock)
 	if err := opslifecycle.ReleaseWithReader(ctx,
 		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: message},
 		m.client, cluster, backupOperationLock); err != nil && !opslifecycle.IsLockHeld(err) {

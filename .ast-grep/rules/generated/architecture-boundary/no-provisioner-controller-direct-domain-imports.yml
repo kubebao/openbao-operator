@@ -12,5 +12,5 @@ ignores:
 rule:
     all:
         - kind: import_spec
-        - regex: '"github\.com/kubebao/openbao-operator/(internal/adapter/revision(/[^"]*)?|internal/platform/logging(/[^"]*)?|internal/service/upgrade(/[^"]*)?)"'
+        - regex: '"github\.com/kubebao/openbao-operator/(internal/platform/logging(/[^"]*)?|internal/port/workload(/[^"]*)?|internal/service/upgrade(/[^"]*)?)"'
 note: Keep Provisioner controller focused on reconcile plumbing and route domain orchestration through internal/app/provisioner.

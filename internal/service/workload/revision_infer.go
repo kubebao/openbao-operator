@@ -124,7 +124,7 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 
 func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) (string, string) {
 	rev := set.Spec.Template.Labels[constants.LabelOpenBaoRevision]
-	if rev == "" || set.Name != statefulSetNameWithRevision(cluster, rev) ||
+	if rev == "" || set.Name != resourceidentity.VoterStatefulSetName(cluster, rev) ||
 		set.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) || set.DeletionTimestamp != nil ||
 		!resourceownership.HasManagedControllerOwnerProof(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 		return "", ""

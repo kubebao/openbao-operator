@@ -15,6 +15,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 var testScheme = func() *runtime.Scheme {
@@ -62,7 +63,7 @@ func buildStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, configContent str
 
 func buildStatefulSetWithRevision(cluster *openbaov1alpha1.OpenBaoCluster, configContent string, initialized bool, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, platform string) (*appsv1.StatefulSet, error) {
 	return buildStatefulSetForSpec(cluster, configContent, initialized, StatefulSetSpec{
-		Name:               statefulSetNameWithRevision(cluster, revision),
+		Name:               resourceidentity.VoterStatefulSetName(cluster, revision),
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
 		Revision:           revision,
 		Image:              verifiedImageDigest,

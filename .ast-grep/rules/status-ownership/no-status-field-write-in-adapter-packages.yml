@@ -12,7 +12,6 @@ files:
   - internal/adapter/openbao/**/*.go
   - internal/adapter/probe/**/*.go
   - internal/adapter/raft/**/*.go
-  - internal/adapter/revision/**/*.go
   - internal/adapter/security/**/*.go
   - internal/adapter/storage/**/*.go
   - internal/adapter/storageenv/**/*.go

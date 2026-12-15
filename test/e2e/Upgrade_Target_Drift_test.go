@@ -21,7 +21,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
 )
@@ -161,7 +161,7 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 		By("recording Blue ownership and data before the aborted upgrade")
 		beforeUpgrade := &openbaov1alpha1.OpenBaoCluster{}
 		Expect(admin.Get(ctx, clusterKey, beforeUpgrade)).To(Succeed())
-		blueName := upgrade.StableVoterStatefulSetName(beforeUpgrade)
+		blueName := portworkload.StableVoterStatefulSetName(beforeUpgrade)
 		originalBlue := &appsv1.StatefulSet{}
 		Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: blueName}, originalBlue)).To(Succeed())
 		Expect(resourceownership.HasManagedControllerOwnerProof(originalBlue, beforeUpgrade,

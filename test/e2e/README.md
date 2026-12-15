@@ -18,10 +18,17 @@ newer crossing, and the planner rejects such sequences before execution. The `up
 verifies that rejection separately. The sequence is independent of `E2E_UPGRADE_FROM_VERSION`,
 `E2E_UPGRADE_TO_VERSION`, and the blue-green overrides.
 
+Changes to voter strategy, topology, revision, BlueGreen coordination, or rollout code in `internal/port/workload`
+select the upgrade lanes without a PR label. The `upgrade-bluegreen-core` lane runs the idle strategy-switch case
+on upgrade PRs. It checks that changing strategy preserves the active StatefulSet and the promoted Pods.
+
 The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
-namespace and, where it takes snapshots, its own RustFS namespace. Operation-lock scenarios stay `Serial, Ordered`
-because they pause the shared controller. Gateway API scenarios use a separate serial suite because they install
-shared CRDs and GatewayClasses.
+namespace and, where it takes snapshots, its own RustFS namespace. Gateway API scenarios use a separate serial
+suite because they install shared CRDs and GatewayClasses.
+
+The `upgrade-operation-lock` lane runs the three `Serial, Ordered` cases on one worker in a separate Kind cluster.
+The cases pause that controller while rolling upgrades can run in parallel. For a manual nightly run, select
+`upgrade-operation-lock` to check backup and upgrade ordering. Selecting only `upgrade-rolling` omits those cases.
 
 ## Controller JWT
 

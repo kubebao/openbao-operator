@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -275,7 +276,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 			continue
 		} // Not released: normal advancement owns this replacement.
 		pod := &corev1.Pod{}
-		name := upgrade.StableVoterPodName(cluster, ordinal)
+		name := portworkload.StableVoterPodName(cluster, ordinal)
 		if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue

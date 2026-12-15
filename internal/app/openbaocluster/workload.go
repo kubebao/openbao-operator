@@ -17,8 +17,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const eventReasonAutopilotConfigJWTPrerequisitesMissing = "AutopilotConfigJWTPrerequisitesMissing"
@@ -287,10 +288,8 @@ func (r *autopilotConfigReconciler) autopilotTargetCluster(
 		return cluster, nil
 	}
 
-	statefulSetName := cluster.Name
-	if stableRevision := workloadsvc.BlueGreenStableRevision(cluster); stableRevision != "" {
-		statefulSetName = fmt.Sprintf("%s-%s", cluster.Name, stableRevision)
-	}
+	voters := portworkload.ResolveVoterTopology(cluster)
+	statefulSetName := resourceidentity.VoterStatefulSetName(cluster, voters.BlueRevision)
 
 	currentStatefulSet := &appsv1.StatefulSet{}
 	err := r.statefulSetReader.Get(

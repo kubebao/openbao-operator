@@ -13,6 +13,8 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 )
 
+const rollingLaneID = "upgrade-rolling"
+
 func repoCases(t *testing.T) []catalogCase {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "e2e", "catalog", "cases.json"))
@@ -34,10 +36,10 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
-	all := []string{"core", "controller-jwt", "security", "backup-restore", "restore-tests", "upgrade-rolling",
-		"upgrade-bluegreen-core", "upgrade-bluegreen-verification", "upgrade-bluegreen-recovery",
-		"upgrade-gateway", "hardened", "hsm", "networking"}
-	upgrades := all[5:10]
+	upgrades := []string{rollingLaneID, "upgrade-operation-lock", "upgrade-bluegreen-core",
+		"upgrade-bluegreen-verification", "upgrade-bluegreen-recovery", "upgrade-gateway"}
+	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
+		upgrades, []string{"hardened", "hsm", "networking"})
 	tests := []struct {
 		name, event, head string
 		labels, routes    []string
@@ -199,6 +201,9 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			for _, row := range planned.Include {
 				got = append(got, row.ID)
 			}
+			if slices.Contains(test.lanes, rollingLaneID) {
+				assertOperationLockCoverage(t, planned)
+			}
 			assertLegacyCoverage(t, matrix, planned, cases, test.full, test.pentest)
 			if !slices.Equal(got, test.lanes) {
 				t.Fatalf("planned lanes = %v, want %v", got, test.lanes)
@@ -238,7 +243,7 @@ func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []ca
 		}
 		var want []string
 		for _, tc := range cases {
-			if filter(tc.Labels) && (row.ID != "upgrade-rolling" || tc.ID != "idle-upgrade-strategy-switch") {
+			if filter(tc.Labels) && (row.ID != rollingLaneID || tc.ID != "idle-upgrade-strategy-switch") {
 				want = append(want, tc.ID)
 			}
 		}
@@ -282,6 +287,7 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				assertOperationLockCoverage(t, planned)
 				legacyContexts, plannedContexts := map[string]bool{}, map[string]bool{}
 				for _, row := range matrix.Include {
 					legacyFilter := strings.ReplaceAll(row.LabelFilter, " && !case:idle-upgrade-strategy-switch", "")
@@ -305,6 +311,41 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func assertOperationLockCoverage(t *testing.T, planned githubMatrix) {
+	t.Helper()
+	want := []string{
+		"backup-first-bluegreen-operation-order",
+		"backup-first-rolling-operation-order",
+		"upgrade-backup-lock-contention",
+	}
+	var rolling, locks []string
+	for _, row := range planned.Include {
+		switch row.ID {
+		case rollingLaneID:
+			// Network and version-sequence rows each select one unrelated case.
+			if row.NetworkProfile == "" && row.UpgradeSequence == "" {
+				rolling = append(rolling, row.Kubernetes)
+			}
+		case "upgrade-operation-lock":
+			locks = append(locks, row.Kubernetes)
+			if !slices.Equal(row.ExpectedCaseIDs, want) {
+				t.Fatalf("operation-lock cases on %s = %v, want %v", row.Kubernetes, row.ExpectedCaseIDs, want)
+			}
+			if row.ParallelNodes != 1 || row.PreloadRustFSImage != matrixBoolTrue ||
+				row.PreloadUpgradeImages != matrixBoolTrue ||
+				row.LoadBackupExecutorImage != matrixBoolTrue ||
+				row.LoadUpgradeExecutorImage != matrixBoolTrue {
+				t.Fatal("operation-lock cases require one worker, RustFS, upgrade images and both executors")
+			}
+		}
+	}
+	slices.Sort(rolling)
+	slices.Sort(locks)
+	if len(locks) == 0 || !slices.Equal(locks, rolling) {
+		t.Fatalf("operation-lock Kubernetes versions = %v, want rolling versions %v", locks, rolling)
 	}
 }
 
@@ -356,6 +397,35 @@ func TestNetworkQualificationContexts(t *testing.T) {
 	row.NetworkProfile = "ipv7"
 	if _, err := selectScenarios(githubMatrix{Include: []matrixRow{row}}, m, cases, nil); err == nil {
 		t.Fatal("unknown address families must fail planning")
+	}
+}
+
+func TestUpgradePRCoversVoterIdentity(t *testing.T) {
+	m := loadRepoManifest(t)
+	matrix, err := buildGithubMatrix(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &ciSelection{Scopes: map[string]bool{"upgrade": true}}
+	planned, err := selectScenarios(matrix, m, repoCases(t), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"idle-upgrade-strategy-switch":           "upgrade-bluegreen-core",
+		"bluegreen-target-drift-restart":         "upgrade-bluegreen-core",
+		"rolling-consecutive-execution-identity": rollingLaneID,
+		"upgrade-protocol-boundary":              rollingLaneID,
+	}
+	for _, row := range planned.Include {
+		for _, id := range row.ExpectedCaseIDs {
+			if owner, ok := want[id]; ok && owner == row.ID {
+				delete(want, id)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("upgrade PR plan missing cases from their expected lanes: %v", want)
 	}
 }
 
@@ -422,7 +492,7 @@ func TestScenarioOwnershipRejectsDrift(t *testing.T) {
 		},
 		{"overlapping selectors", func(m *manifest, _ *[]catalogCase) {
 			for i := range m.CILanes {
-				if m.CILanes[i].ID == "upgrade-rolling" {
+				if m.CILanes[i].ID == rollingLaneID {
 					m.CILanes[i].LabelFilter = strings.ReplaceAll(
 						m.CILanes[i].LabelFilter, " && !case:idle-upgrade-strategy-switch", "",
 					)
@@ -510,7 +580,7 @@ func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
 		{name: "modern", lane: "upgrade-bluegreen-core", sequence: "2.6.4,2.7.0,2.7.1"},
 		{name: "crossing boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
 		{name: "prerelease boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: true},
-		{name: "rolling crossing boundary", lane: "upgrade-rolling", sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
+		{name: "rolling crossing boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			matrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{Lane: tc.lane})

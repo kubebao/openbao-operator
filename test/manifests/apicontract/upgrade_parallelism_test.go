@@ -30,12 +30,12 @@ func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 		} `yaml:"suites"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &manifest))
-	for _, id := range []string{"upgrade-rolling", "upgrade-bluegreen-core"} {
+	for id, nodes := range map[string]int{"upgrade-rolling": 2, "upgrade-bluegreen-core": 2, "upgrade-operation-lock": 1} {
 		found := false
 		for _, lane := range manifest.Lanes {
 			if lane.ID == id {
 				found = true
-				require.Equal(t, 2, lane.Nodes, id)
+				require.Equal(t, nodes, lane.Nodes, id)
 			}
 		}
 		require.True(t, found, id)

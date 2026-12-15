@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
-
-const backupSubmissionPrefix = "submitting backup job "
 
 var errBackupSubmissionBlocked = errors.New("backup target is deleting, paused or held for restore")
 
@@ -36,19 +33,6 @@ func backupSubmissionUncertain(err error) bool {
 	return errors.As(err, &uncertain)
 }
 
-func backupLockNamesJob(lock *api.OperationLockStatus, name string) bool {
-	return backupOperationLock.IsHeldBy(lock) &&
-		(lock.Message == backupJobLockMessage(name) || lock.Message == backupSubmissionPrefix+name)
-}
-
-func pendingBackupSubmission(cluster *api.OpenBaoCluster) string {
-	if !backupOperationLock.IsHeldBy(cluster.Status.OperationLock) ||
-		!strings.HasPrefix(cluster.Status.OperationLock.Message, backupSubmissionPrefix) {
-		return ""
-	}
-	return strings.TrimPrefix(cluster.Status.OperationLock.Message, backupSubmissionPrefix)
-}
-
 // markBackupSubmission changes a reservation into submission intent. The
 // optimistic patch checks the target and reservation together on each retry.
 func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
@@ -56,19 +40,20 @@ func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBao
 		Reader: m.reader, uid: cluster.UID, lockMessage: backupJobLockMessage(name), submitting: true,
 	}
 	return opslifecycle.AcquireWithReader(ctx, reader, m.client, cluster, backupOperationLock,
-		opslifecycle.AcquireOptions{Message: backupSubmissionPrefix + name})
+		opslifecycle.AcquireOptions{Message: backupSubmissionMessage(name)})
 }
 
 // An owned, observed Job resolves submission uncertainty. The reader guards the
 // previous message so another backup operation cannot be rebound by this write.
 func (m *Manager) observeBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
-	if !backupLockNamesJob(cluster.Status.OperationLock, name) {
+	switch heldBackupReservation(cluster.Status.OperationLock).phaseFor(name) {
+	case backupReserved:
+		return nil
+	case backupSubmitting:
+		return opslifecycle.AcquireWithReader(ctx,
+			retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: backupSubmissionMessage(name)},
+			m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: backupJobLockMessage(name)})
+	default:
 		return fmt.Errorf("backup Job %s/%s does not match the held operation", cluster.Namespace, name)
 	}
-	if cluster.Status.OperationLock.Message == backupJobLockMessage(name) {
-		return nil
-	}
-	return opslifecycle.AcquireWithReader(ctx,
-		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: backupSubmissionPrefix + name},
-		m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: backupJobLockMessage(name)})
 }

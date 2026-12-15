@@ -274,9 +274,10 @@ func (m *Manager) applyFinalizeBackup(
 		// The controller can stop between acquiring the lock and creating its
 		// Job. An unrelated terminal Job must not prevent lock release.
 		job = observation.jobs.operationJob
-		if job == nil && pendingBackupSubmission(cluster) != "" {
+		reservation := heldBackupReservation(cluster.Status.OperationLock)
+		if job == nil && reservation.phase == backupSubmitting && reservation.jobName != "" {
 			return recon.Result{}, fmt.Errorf("backup Job %s/%s submission is uncertain and the Job is not observable; inspect its outcome before clearing the operation lock",
-				cluster.Namespace, pendingBackupSubmission(cluster))
+				cluster.Namespace, reservation.jobName)
 		}
 	}
 	if !observation.ownsLock && observation.jobs.pendingTerminal != nil {
@@ -351,11 +352,10 @@ func (m *Manager) acquireBackupLock(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string,
 ) (*recon.Result, error) {
+	message := backupJobLockMessage(jobName)
 	if err := opslifecycle.AcquireWithReader(ctx,
-		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: backupJobLockMessage(jobName)},
-		m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
-			Message: backupJobLockMessage(jobName),
-		}); err != nil {
+		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: message},
+		m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: message}); err != nil {
 		if opslifecycle.IsLockHeld(err) {
 			fields := map[string]string{
 				"cluster_namespace": cluster.Namespace,

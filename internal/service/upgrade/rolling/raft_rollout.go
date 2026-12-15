@@ -11,7 +11,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func (m *Manager) checkRaftVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, target string, replacing bool) error {
@@ -48,7 +47,7 @@ func (m *Manager) checkRaftVoterRolloutForStatefulSet(
 
 func (m *Manager) getVoterRolloutStatefulSet(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, int32, error) {
 	sts := &appsv1.StatefulSet{}
-	if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: upgrade.StableVoterStatefulSetName(cluster)}, sts); err != nil {
+	if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts); err != nil {
 		return nil, 0, fmt.Errorf("%w: observe voter rollout StatefulSet: %w", errPartitionRetry, err)
 	}
 	replicas, err := portworkload.VoterReplicaCount(sts)

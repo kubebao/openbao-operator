@@ -24,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -40,7 +41,7 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 			bg := cluster.Status.BlueGreen
 			bg.Phase = openbaov1alpha1.PhaseIdle
-			bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+			bg.BlueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 			target := cluster.Spec.Version
 			switch name {
 			case "unrevisioned Blue":
@@ -49,13 +50,13 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 				bg.BlueControllerRevision = "original-voters"
 			case "prefix removed":
 				cluster.Status.CurrentVersion = "v" + target
-				bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Status.CurrentVersion, cluster.Spec.Image, cluster.Spec.Replicas)
+				bg.BlueRevision = portworkload.OpenBaoClusterRevision(cluster.Status.CurrentVersion, cluster.Spec.Image, cluster.Spec.Replicas)
 			case "recovered label":
 				// Recovery can read a Pod version without the requested v prefix.
 				bg.GreenVersion = target
 				cluster.Status.CurrentVersion = target
 				cluster.Spec.Version = "v" + target
-				bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+				bg.BlueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 				target = cluster.Spec.Version
 			case "new version":
 				bg.GreenVersion = target
@@ -88,7 +89,7 @@ func TestBlueGreenReleaseFailurePreservesCompletionInputs(t *testing.T) {
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	core.CaptureBlueGreenTarget(cluster)
-	cluster.Status.BlueGreen.GreenRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	cluster.Status.BlueGreen.GreenRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder,
 	}
@@ -113,7 +114,7 @@ func TestCompletionRecognizesDefaultImageAfterReplicaEdit(t *testing.T) {
 	core.CaptureBlueGreenTarget(cluster)
 	bg := cluster.Status.BlueGreen
 	bg.Phase = openbaov1alpha1.PhaseCleanup
-	bg.GreenRevision = upgrade.OpenBaoClusterRevision(bg.GreenVersion, bg.GreenImage, bg.GreenReplicas)
+	bg.GreenRevision = portworkload.OpenBaoClusterRevision(bg.GreenVersion, bg.GreenImage, bg.GreenReplicas)
 	image := constants.GetOpenBaoImage(cluster.Spec.Version)
 	sts := executionTestStatefulSet(cluster, bg.GreenRevision, bg.GreenReplicas, image)
 	manager := &Manager{reader: fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(sts).Build()}

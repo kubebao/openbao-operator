@@ -3,12 +3,13 @@ package upgrade
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // BlueGreenCompletionVersion identifies the promoted version that Status must
 // publish before AdminOps can start another upgrade or change strategy.
 func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
+	if cluster == nil || portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
 		return ""
 	}
 	bg := cluster.Status.BlueGreen
@@ -30,7 +31,7 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active
 	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision != "" && bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	if bg.BlueRevision != "" && bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""

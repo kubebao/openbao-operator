@@ -7,6 +7,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -71,7 +72,7 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 	// A strategy change does not change the running build. Keep its exact
 	// version even when the registration label looks like a newer prerelease.
 	if (strings.Contains(cluster.Status.CurrentVersion, "+") ||
-		upgrade.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen) &&
+		portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen) &&
 		portopenbao.MatchesVersionLabel(observedVersion, cluster.Status.CurrentVersion) {
 		return
 	}

@@ -105,14 +105,10 @@ func validateRetentionReservationAuthority(
 		!equality.Semantic.DeepEqual(current.Status.Backup.RestoreTest, expectedBackup.RestoreTest) {
 		return fmt.Errorf("backup changed before retention reservation; reconcile again")
 	}
-	if requireLock && !holdsRetentionLock(current.Status.OperationLock, run) {
+	if requireLock && !backupJobReserved(current.Status.OperationLock, run.SourceJobName) {
 		return fmt.Errorf("backup operation changed before retention reservation; reconcile again")
 	}
 	return nil
-}
-
-func holdsRetentionLock(lock *api.OperationLockStatus, run *api.BackupRetentionRun) bool {
-	return backupOperationLock.IsHeldBy(lock) && lock.Message == backupJobLockMessage(run.SourceJobName)
 }
 
 var errBackupOperationChanged = errors.New("backup operation changed")

@@ -2,19 +2,10 @@ id: no-provisioner-controller-direct-domain-imports
 snapshots:
   ? |
     package p
-    import revision "github.com/dc-tec/openbao-operator/internal/adapter/revision"
-    var _ = revision.Reader
+    import portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+    var _ = portworkload.OpenBaoClusterRevision
   : labels:
-    - source: revision "github.com/dc-tec/openbao-operator/internal/adapter/revision"
+    - source: portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
       style: primary
       start: 17
-      end: 88
-  ? |
-    package p
-    import revision "github.com/kubebao/openbao-operator/internal/adapter/revision"
-    var _ = revision.Reader
-  : labels:
-    - source: revision "github.com/kubebao/openbao-operator/internal/adapter/revision"
-      style: primary
-      start: 17
-      end: 89
+      end: 90

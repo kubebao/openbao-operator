@@ -1,13 +1,12 @@
 package openbaocluster
 
 import (
-	"fmt"
-
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -19,7 +18,10 @@ func (r *infraReconciler) computeStatefulSetSpec(
 	verifiedImageDigest string,
 	verifiedInitContainerDigest string,
 ) workloadsvc.StatefulSetSpec {
+	voters := portworkload.ResolveVoterTopology(cluster)
 	spec := workloadsvc.StatefulSetSpec{
+		Name:               resourceidentity.VoterStatefulSetName(cluster, voters.BlueRevision),
+		Revision:           voters.BlueRevision,
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
 		Image:              verifiedImageDigest,
 		InitContainerImage: verifiedInitContainerDigest,
@@ -28,31 +30,18 @@ func (r *infraReconciler) computeStatefulSetSpec(
 		SkipReconciliation: false,
 	}
 
-	if workloadsvc.IsBlueGreenStrategy(cluster) {
-		spec.Revision = workloadsvc.BlueGreenStableRevision(cluster)
-		if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-			spec.Replicas = upgrade.BlueGreenSourceReplicas(cluster)
-			if cluster.Status.BlueGreen.BlueReplicas == 0 {
-				spec.SkipReconciliation = true
-			}
-		}
-		if spec.Revision == "" {
-			spec.Name = cluster.Name
-		} else {
-			spec.Name = fmt.Sprintf("%s-%s", cluster.Name, spec.Revision)
-		}
-		if cluster.Status.BlueGreen != nil &&
-			(cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseDemotingBlue ||
-				cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseCleanup) {
-			logger.Info("Skipping Blue StatefulSet reconciliation during cleanup phase",
-				"phase", cluster.Status.BlueGreen.Phase,
-				"blueRevision", cluster.Status.BlueGreen.BlueRevision)
-			spec.SkipReconciliation = true
-			return spec
-		}
-	} else {
-		spec.Revision = upgrade.StableVoterRevision(cluster)
-		spec.Name = upgrade.StableVoterStatefulSetName(cluster)
+	bg := cluster.Status.BlueGreen
+	if !voters.BlueGreen || bg == nil || bg.Phase == openbaov1alpha1.PhaseIdle {
+		return spec
+	}
+
+	spec.Replicas = upgrade.BlueGreenSourceReplicas(cluster)
+	spec.SkipReconciliation = bg.BlueReplicas == 0
+	if bg.Phase == openbaov1alpha1.PhaseDemotingBlue || bg.Phase == openbaov1alpha1.PhaseCleanup {
+		logger.Info("Skipping Blue StatefulSet reconciliation during cleanup phase",
+			"phase", bg.Phase,
+			"blueRevision", bg.BlueRevision)
+		spec.SkipReconciliation = true
 	}
 
 	return spec

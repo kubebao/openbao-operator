@@ -235,6 +235,45 @@ func TestLabelerConfigMatchesCIRoutingLabels(t *testing.T) {
 	}
 }
 
+func TestUpgradeLabels(t *testing.T) {
+	t.Parallel()
+	cfg, err := loadLabelConfig("../labeler.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer := &labelSyncer{labelConfig: cfg}
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"internal/port/workload/bluegreen.go", true},
+		{"internal/port/workload/revision.go", true},
+		{"internal/port/workload/strategy.go", true},
+		{"internal/port/workload/topology.go", true},
+		{"internal/port/workload/voter_rollout.go", true},
+		{"test/e2e/Upgrade_Gateway_test.go", true},
+		{"test/e2e/Upgrade_Rolling_Execution_test.go", true},
+		{"test/e2e/Upgrade_Strategy_Switch_test.go", true},
+		{"test/e2e/Upgrade_Version_Boundary_test.go", true},
+		{"test/e2e/Upgrade_Café_test.go", true},
+		{"test/e2e/Upgrade__test.go", true},
+		{"test/e2e/Upgrade_nested/Other_test.go", false},
+		{"test/e2e/e2e_versions.go", true},
+		{"test/e2e/operator_helpers.go", true},
+		{"test/e2e/pod_finalizer_test.go", true},
+		{"test/e2e/upgrade_fixture.go", true},
+		{"test/e2e/upgrade_probe_observation_test.go", true},
+		{"test/e2e/upgradeversions/versions.go", true},
+		{"internal/port/workload/probes.go", false},
+		{"test/e2e/upgrade_versions_contract_test.go", false},
+	} {
+		labels := syncer.matchingContentLabels([]pullRequestFile{{Filename: tc.path}})
+		if containsLabel(labels, "upgrades") != tc.want {
+			t.Errorf("labels for %s = %v, want upgrades=%v", tc.path, labels, tc.want)
+		}
+	}
+}
+
 func containsLabel(labels []string, want string) bool {
 	for _, label := range labels {
 		if label == want {

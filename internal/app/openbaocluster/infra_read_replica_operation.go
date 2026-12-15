@@ -2,7 +2,7 @@ package openbaocluster
 
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -41,7 +41,7 @@ func shouldStageSteadyReadReplicasDown(cluster *openbaov1alpha1.OpenBaoCluster) 
 
 	switch cluster.Status.OperationLock.Operation {
 	case openbaov1alpha1.ClusterOperationUpgrade:
-		return upgradesvc.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
+		return portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
 			(phase == "" || phase == openbaov1alpha1.PhaseIdle)
 	default:
 		return false

@@ -22,8 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func anyPVCFileSystemResizePending(pvcs []corev1.PersistentVolumeClaim) bool {
@@ -58,10 +56,7 @@ func nextPodNeedingFSResizeRestart(
 		}
 	}
 
-	var wantRev string
-	if upgradesvc.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
-		wantRev = workloadsvc.BlueGreenActiveRevision(cluster)
-	}
+	voters := portworkload.ResolveVoterTopology(cluster)
 
 	candidates := slices.Collect(maps.Keys(claimsByPod))
 
@@ -98,8 +93,8 @@ func nextPodNeedingFSResizeRestart(
 			return nil, fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err)
 		}
 
-		if wantRev != "" {
-			if gotRev := strings.TrimSpace(pod.Labels[labelOpenBaoRevision]); gotRev != wantRev {
+		if voters.BlueGreen && voters.ActiveRevision != "" {
+			if gotRev := strings.TrimSpace(pod.Labels[labelOpenBaoRevision]); gotRev != voters.ActiveRevision {
 				continue
 			}
 		}

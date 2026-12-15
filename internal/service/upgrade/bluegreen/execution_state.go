@@ -17,7 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
@@ -45,7 +45,7 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 	if status.BlueReplicas > 0 {
 		return nil
 	}
-	sts, err := m.readExecutionStatefulSet(ctx, cluster, upgrade.StableVoterStatefulSetName(cluster))
+	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
 	if err == nil {
 		status.BlueReplicas = *sts.Spec.Replicas
 		return nil
@@ -108,7 +108,7 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 		// If spec.image was omitted, recovery fills GreenImage from the
 		// StatefulSet, but the revision still hashes the empty image field.
 		for _, image := range []string{status.GreenImage, ""} {
-			if revision == upgrade.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
+			if revision == portworkload.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
 				return status.GreenVersion, nil
 			}
 		}

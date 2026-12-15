@@ -10,6 +10,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -21,7 +22,7 @@ func (m *Manager) shouldSkipUpgradeReconcile(logger logr.Logger, cluster *openba
 		return recon.Result{RequeueAfter: constants.RequeueStandard}, true
 	}
 
-	if upgrade.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
+	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
 		logger.V(1).Info("Skipping rolling upgrade reconciliation; BlueGreen strategy active")
 		return recon.Result{}, true
 	}
