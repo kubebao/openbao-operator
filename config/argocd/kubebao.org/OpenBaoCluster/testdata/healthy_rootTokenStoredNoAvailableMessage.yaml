@@ -1,0 +1,30 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 1
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+status:
+  observedGeneration: 1
+  phase: Running
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  conditions:
+  - type: Available
+    status: "True"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReplicasReady
+  - type: Degraded
+    status: "True"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T09:58:00Z"
+    reason: RootTokenStored
+    message: SelfInit is disabled. The operator is storing the root token in a Secret, which violates Zero Trust
+      principles. Anyone with Secret read access in this namespace can access the root token. Strongly consider
+      enabling SelfInit (spec.selfInit.enabled=true) for production deployments.

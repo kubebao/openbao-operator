@@ -26,7 +26,9 @@ Argo CD creates no Helm release storage, so omit `release` from the migration co
    Determine whether an Application contains both operator and OpenBao resources.
 4. Prepare an inactive destination Git diff: chart and image/helper pins, converted OpenBao API versions, and
    custom RBAC/client changes. Check AppProject resource allow-lists, `ignoreDifferences`, health customizations
-   such as `openbao.org_OpenBaoCluster`, and scripts. An AppProject restricted to `openbao.org` refuses the new group.
+   such as `openbao.org_OpenBaoCluster`, and scripts. The destination uses
+   [health checks for `kubebao.org`](../../../configure/argocd-health/).
+   An AppProject restricted to `openbao.org` refuses the new group.
    Do not let Argo CD apply that destination during migration.
 
 ## Set the wait timeout
