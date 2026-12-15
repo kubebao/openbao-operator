@@ -187,6 +187,28 @@ func TestRestoreTestDue(t *testing.T) {
 	}
 }
 
+func TestRestoreTestDeadlineUsesUTC(t *testing.T) {
+	due := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	// November 1, 2026 is a Sunday. Keep named months and weekdays in UTC.
+	config := &api.RestoreTest{Schedule: "0 0 * NOV SUN"}
+	for _, zone := range []*time.Location{time.FixedZone("west", -4*3600), time.FixedZone("east", 5*3600+45*60)} {
+		t.Run(zone.String(), func(t *testing.T) {
+			base := due.Add(-12 * time.Hour).In(zone)
+			for _, status := range []*api.RestoreTestStatus{{}, {LastScheduledAt: ptrToTime(base)}} {
+				created := base
+				if status.LastScheduledAt != nil {
+					created = base.AddDate(0, -1, 0)
+				}
+				for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+					got, err := restoreTestDue(config, status, 1, created, due.Add(offset))
+					require.NoError(t, err)
+					require.Equal(t, offset >= 0, got)
+				}
+			}
+		})
+	}
+}
+
 func TestSnapshotSummaryRequiresOwnedSuccessfulExecutor(t *testing.T) {
 	cluster := newTestClusterWithBackup("source", "test")
 	job := newBackupJobForCluster(cluster, "backup", time.Now())

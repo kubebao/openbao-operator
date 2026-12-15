@@ -26,6 +26,8 @@ func TestTerminalSiblingReceiptRecovery(t *testing.T) {
 		offset      time.Duration
 	}{
 		{"monthly", "0 0 1 * *", -time.Second},
+		{"monthly-due", "0 0 1 * *", 0},
+		{"monthly-overdue", "0 0 1 * *", time.Second},
 		{"frequent", "*/5 * * * *", -time.Second},
 		{"frequent-due", "*/5 * * * *", 0},
 		{"frequent-overdue", "*/5 * * * *", time.Second},

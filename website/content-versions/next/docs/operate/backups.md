@@ -72,8 +72,8 @@ spec:
       maxAge: 336h
 {{< /command >}}
 
-`schedule` is a five-field cron expression. The default provider is `s3`, but set it explicitly so intent remains
-clear.
+The operator evaluates the five-field cron expression in `schedule` in UTC, including after a restart.
+Set the provider explicitly. The default is `s3`.
 
 The operator persists the first scheduled run in `status.backup.nextScheduledBackup` before it waits for that run.
 The deadline survives reconciliation and controller restarts. Check `status.backup.lastBackupTime` and
