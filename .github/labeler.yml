@@ -368,4 +368,4 @@ probe:
 revision:
   - changed-files:
       - any-glob-to-any-file:
-          - 'internal/adapter/revision/**/*'
+          - 'internal/port/workload/revision*.go'

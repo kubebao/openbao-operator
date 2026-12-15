@@ -10,7 +10,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestObservedVersionFromPods_UsesLeaderWhenUnambiguous(t *testing.T) {
@@ -228,7 +228,7 @@ func TestReconcileCurrentVersion_RecognizesLegacyBlueGreenCompletion(t *testing.
 			CurrentVersion: "2.4.3",
 			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
 				Phase:        openbaov1alpha1.PhaseIdle,
-				BlueRevision: upgrade.OpenBaoClusterRevision("2.4.4", "openbao/openbao:2.4.4", 3),
+				BlueRevision: portworkload.OpenBaoClusterRevision("2.4.4", "openbao/openbao:2.4.4", 3),
 			},
 		},
 	}

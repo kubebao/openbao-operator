@@ -18,7 +18,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
@@ -109,7 +108,7 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 		// If spec.image was omitted, recovery fills GreenImage from the
 		// StatefulSet, but the revision still hashes the empty image field.
 		for _, image := range []string{status.GreenImage, ""} {
-			if revision == upgrade.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
+			if revision == portworkload.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
 				return status.GreenVersion, nil
 			}
 		}

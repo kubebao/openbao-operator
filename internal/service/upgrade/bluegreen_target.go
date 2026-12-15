@@ -31,7 +31,7 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active
 	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision != "" && bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	if bg.BlueRevision != "" && bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""

@@ -19,7 +19,7 @@ See [Architecture Documentation](../../website/content/contribute/architecture/_
 - `L5` Ports/contracts:
   `internal/port/{adminops,auth,backup,blobstore,imageverify,initmanager,openbao,restore,security,workload}`
 - `L6` Adapters/integrations:
-  `internal/adapter/{auth,cluster,config,kube,openbao,probe,raft,revision,security,storage,storageenv}`
+  `internal/adapter/{auth,cluster,config,kube,openbao,probe,raft,security,storage,storageenv}`
 - `L7` Platform/cross-cutting:
   `internal/platform/{admission,constants,cryptopolicy,entrypoint,errors,hardenedcontract,kubernetestls,logging,observability,openbaotls,predicates,reconcile,resourceapply,resourceidentity,resourceownership,semver,statusapply,statuspatch,testutil}`
 

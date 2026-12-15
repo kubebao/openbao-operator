@@ -12,5 +12,5 @@ ignores:
 rule:
     all:
         - kind: import_spec
-        - regex: '"github\.com/kubebao/openbao-operator/(internal/adapter/auth(/[^"]*)?|internal/adapter/cluster(/[^"]*)?|internal/adapter/config(/[^"]*)?|internal/adapter/kube(/[^"]*)?|internal/adapter/openbao(/[^"]*)?|internal/adapter/probe(/[^"]*)?|internal/adapter/raft(/[^"]*)?|internal/adapter/revision(/[^"]*)?|internal/adapter/security(/[^"]*)?|internal/adapter/storage(/[^"]*)?|internal/adapter/storageenv(/[^"]*)?)"'
+        - regex: '"github\.com/kubebao/openbao-operator/(internal/adapter/auth(/[^"]*)?|internal/adapter/cluster(/[^"]*)?|internal/adapter/config(/[^"]*)?|internal/adapter/kube(/[^"]*)?|internal/adapter/openbao(/[^"]*)?|internal/adapter/probe(/[^"]*)?|internal/adapter/raft(/[^"]*)?|internal/adapter/security(/[^"]*)?|internal/adapter/storage(/[^"]*)?|internal/adapter/storageenv(/[^"]*)?)"'
 note: Keep app orchestration layer independent from concrete adapters.

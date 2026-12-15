@@ -29,7 +29,6 @@ layerCoverage:
       - adapter/openbao
       - adapter/probe
       - adapter/raft
-      - adapter/revision
       - adapter/security
       - adapter/storage
       - adapter/storageenv
@@ -87,7 +86,6 @@ adapterImportRoots:
   - internal/adapter/openbao
   - internal/adapter/probe
   - internal/adapter/raft
-  - internal/adapter/revision
   - internal/adapter/security
   - internal/adapter/storage
   - internal/adapter/storageenv
@@ -101,7 +99,7 @@ controllerBoundaries:
       - "**/*_test.go"
     disallowImports:
       - internal/service/upgrade
-      - internal/adapter/revision
+      - internal/port/workload
       - internal/platform/logging
     appFacadeRoot: internal/app/openbaocluster
     allowServiceImports: []
@@ -114,7 +112,7 @@ controllerBoundaries:
       - "**/*_test.go"
     disallowImports:
       - internal/service/upgrade
-      - internal/adapter/revision
+      - internal/port/workload
       - internal/platform/logging
     appFacadeRoot: internal/app/openbaorestore
     allowServiceImports: []
@@ -127,7 +125,7 @@ controllerBoundaries:
       - "**/*_test.go"
     disallowImports:
       - internal/service/upgrade
-      - internal/adapter/revision
+      - internal/port/workload
       - internal/platform/logging
     appFacadeRoot: internal/app/provisioner
     allowServiceImports: []
@@ -191,8 +189,7 @@ serviceBoundaries:
     ignores:
       - "**/*_test.go"
     allowServiceImports: []
-    allowAdapterImports:
-      - internal/adapter/revision
+    allowAdapterImports: []
   - name: init
     displayName: Init
     packageRoot: internal/service/init
@@ -211,8 +208,7 @@ serviceBoundaries:
     ignores:
       - "**/*_test.go"
     allowServiceImports: []
-    allowAdapterImports:
-      - internal/adapter/revision
+    allowAdapterImports: []
   - name: opslifecycle
     displayName: OpsLifecycle
     packageRoot: internal/service/opslifecycle
@@ -269,7 +265,6 @@ serviceBoundaries:
     allowAdapterImports:
       - internal/adapter/auth
       - internal/adapter/kube
-      - internal/adapter/revision
       - internal/adapter/security
   - name: upgrade-core
     displayName: Upgrade Core
@@ -334,7 +329,6 @@ serviceBoundaries:
       - internal/service/upgrade/snapshot
     allowAdapterImports:
       - internal/adapter/kube
-      - internal/adapter/revision
       - internal/adapter/security
   - name: workload
     displayName: Workload
@@ -345,7 +339,6 @@ serviceBoundaries:
       - "**/*_test.go"
     allowServiceImports: []
     allowAdapterImports:
-      - internal/adapter/revision
       - internal/adapter/security
   - name: workloadidentity
     displayName: WorkloadIdentity
@@ -432,7 +425,6 @@ globalImportBoundaries:
       - internal/adapter/openbao/**/*.go
       - internal/adapter/probe/**/*.go
       - internal/adapter/raft/**/*.go
-      - internal/adapter/revision/**/*.go
       - internal/adapter/security/**/*.go
       - internal/adapter/storage/**/*.go
       - internal/adapter/storageenv/**/*.go
@@ -466,7 +458,6 @@ globalImportBoundaries:
       - internal/adapter/openbao
       - internal/adapter/probe
       - internal/adapter/raft
-      - internal/adapter/revision
       - internal/adapter/security
       - internal/adapter/storage
       - internal/adapter/storageenv
@@ -485,7 +476,6 @@ globalImportBoundaries:
       - internal/adapter/openbao
       - internal/adapter/probe
       - internal/adapter/raft
-      - internal/adapter/revision
       - internal/adapter/security
       - internal/adapter/storage
       - internal/adapter/storageenv
@@ -509,7 +499,6 @@ globalImportBoundaries:
       - internal/adapter/openbao/**/*.go
       - internal/adapter/probe/**/*.go
       - internal/adapter/raft/**/*.go
-      - internal/adapter/revision/**/*.go
       - internal/adapter/security/**/*.go
       - internal/adapter/storage/**/*.go
       - internal/adapter/storageenv/**/*.go
@@ -523,7 +512,6 @@ globalImportBoundaries:
       - internal/adapter/openbao
       - internal/adapter/probe
       - internal/adapter/raft
-      - internal/adapter/revision
       - internal/adapter/security
       - internal/adapter/storage
       - internal/adapter/storageenv

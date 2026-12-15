@@ -14,7 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -122,7 +122,7 @@ func TestHandlePhaseRestoringReadReplicas_FinalizesWhenHealthy(t *testing.T) {
 	cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 2}
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
 	core.CaptureBlueGreenTarget(cluster)
-	cluster.Status.BlueGreen.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	cluster.Status.BlueGreen.BlueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 	cluster.Status.ReadReplicas = &openbaov1alpha1.ReadReplicaStatus{
 		DesiredReplicas:    2,
 		ReadyReplicas:      2,

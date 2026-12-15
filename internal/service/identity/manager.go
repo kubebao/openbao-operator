@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/revision"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -176,7 +175,7 @@ func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
 
 		blueRevision := ""
 		if cluster.Status.BlueGreen == nil {
-			blueRevision = revision.OpenBaoClusterRevision(cluster.Spec.Version, resolvedImage, cluster.Spec.Replicas)
+			blueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, resolvedImage, cluster.Spec.Replicas)
 		} else {
 			blueRevision = cluster.Status.BlueGreen.BlueRevision
 		}

@@ -9,3 +9,7 @@ invalid:
     package p
     import logging "github.com/kubebao/openbao-operator/internal/platform/logging"
     var _ = logging.NewNopLogger
+  - |
+    package p
+    import portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+    var _ = portworkload.OpenBaoClusterRevision

@@ -12,7 +12,7 @@ func TestImportRegex(t *testing.T) {
 
 	regex, err := importRegex(
 		"github.com/kubebao/openbao-operator",
-		[]string{"internal/service/upgrade", "internal/adapter/revision", "internal/service/upgrade"},
+		[]string{"internal/service/upgrade", "internal/port/workload", "internal/service/upgrade"},
 		nil,
 		nil,
 	)
@@ -21,7 +21,7 @@ func TestImportRegex(t *testing.T) {
 	}
 
 	expected := strings.Join([]string{
-		`"github\.com/kubebao/openbao-operator/(internal/adapter/revision(/[^"]*)?|`,
+		`"github\.com/kubebao/openbao-operator/(internal/port/workload(/[^"]*)?|`,
 		`internal/service/upgrade(/[^"]*)?)"`,
 	}, "")
 	if regex != expected {

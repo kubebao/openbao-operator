@@ -18,3 +18,12 @@ snapshots:
       style: primary
       start: 17
       end: 88
+  ? |
+    package p
+    import portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+    var _ = portworkload.OpenBaoClusterRevision
+  : labels:
+    - source: portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+      style: primary
+      start: 17
+      end: 90
