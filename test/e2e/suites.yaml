@@ -119,11 +119,31 @@ ciLanes:
   - id: upgrade-rolling
     name: "Upgrade Rolling"
     # The idle strategy-switch scenario belongs to upgrade-bluegreen-core.
-    labelFilter: "((upgrade && (rolling || snapshot || recovery || operation-lock) && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
-    prLabelFilter: "((upgrade && e2e-anchor && (rolling || operation-lock) && !hardened) && !openshift)"
+    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
+    prLabelFilter: "((upgrade && e2e-anchor && rolling && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
     prScope: upgrade
     timeoutMinutes: 45
     parallelNodes: 2
+    e2eTimeout: 40m
+    excludePentestOnDefaultPR: false
+    hardenedSigned: false
+    hardenedInitImage: ""
+    hardenedUpgradeExecutorImage: ""
+    loadBackupExecutorImage: true
+    loadUpgradeExecutorImage: true
+    preloadUpgradeImages: true
+    preloadHardenedAssets: false
+    preloadStorageEmulators:
+      - rustfs
+
+  - id: upgrade-operation-lock
+    name: "Upgrade Operation Lock"
+    # These cases pause the shared controller. Give them a separate Kind cluster.
+    labelFilter: "((upgrade && operation-lock && !hardened) && !openshift)"
+    prLabelFilter: "((upgrade && e2e-anchor && operation-lock && !hardened) && !openshift)"
+    prScope: upgrade
+    timeoutMinutes: 45
+    parallelNodes: 1
     e2eTimeout: 40m
     excludePentestOnDefaultPR: false
     hardenedSigned: false
@@ -289,6 +309,7 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
+            - upgrade-operation-lock
             - upgrade-bluegreen-core
             - upgrade-bluegreen-verification
             - upgrade-bluegreen-recovery
@@ -324,6 +345,7 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
+            - upgrade-operation-lock
             - upgrade-bluegreen-core
             - upgrade-bluegreen-verification
             - upgrade-bluegreen-recovery
@@ -399,13 +421,13 @@ nightly:
             - hardened
             - networking
 
-        # Serial operation-lock tests follow the parallel recovery and
-        # consecutive-upgrade cases in the full release rolling lane.
+        # Keep the release timeouts for both groups of upgrade cases.
         - coverage: release-gate
           kubernetes:
             - "@releaseGate"
           lanes:
             - upgrade-rolling
+            - upgrade-operation-lock
           timeoutMinutes: 65
           e2eTimeout: 60m
 
@@ -942,7 +964,7 @@ suites:
       budget: 15m
     ci:
       lanes:
-        - upgrade-rolling
+        - upgrade-operation-lock
       pullRequest: changed-paths
     nightly:
       policy: primary-version-full

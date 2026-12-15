@@ -407,10 +407,11 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 				t.Fatal("shared selection paths must retain the default PR selector and pentest policy")
 			}
 			lanes := plannedLanes(plan)
-			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling,upgrade-bluegreen-core," +
-				"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,hardened,hsm,networking"
+			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
+				"upgrade-operation-lock,upgrade-bluegreen-core,upgrade-bluegreen-verification," +
+				"upgrade-bluegreen-recovery,upgrade-gateway,hardened,hsm,networking"
 			if strings.Join(lanes, ",") != want {
-				t.Fatalf("shared selection change planned %v, want all 13 automatic lanes", lanes)
+				t.Fatalf("shared selection change planned %v, want all automatic lanes", lanes)
 			}
 			forkPlan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "tested-sha",
 				prEvent("fork/repo"), routing)
@@ -428,7 +429,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const defaultLanes = "core,controller-jwt,security,networking"
-	const upgradeLanes = "core,controller-jwt,security,upgrade-rolling,upgrade-bluegreen-core," +
+	const upgradeLanes = "core,controller-jwt,security,upgrade-rolling,upgrade-operation-lock,upgrade-bluegreen-core," +
 		"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,networking"
 	plannedLanes := lanePlanner(t)
 	for _, test := range []struct {

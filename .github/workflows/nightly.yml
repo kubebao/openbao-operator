@@ -27,6 +27,7 @@ on:
           - backup-restore
           - restore-tests
           - upgrade-rolling
+          - upgrade-operation-lock
           - upgrade-bluegreen-core
           - upgrade-bluegreen-verification
           - upgrade-bluegreen-recovery
