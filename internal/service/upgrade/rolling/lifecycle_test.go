@@ -207,7 +207,7 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 	require.ErrorIs(t, mgr.recordUpgradeCompletion(t.Context(), replaced), operatorerrors.ErrTransientKubernetesAPI)
 	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster))
 	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
-	require.ErrorIs(t, mgr.patchFinalizedUpgradeStatus(t.Context(), cluster), operatorerrors.ErrTransientKubernetesAPI)
+	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""), operatorerrors.ErrTransientKubernetesAPI)
 
 	original := cluster.DeepCopy()
 	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
@@ -215,8 +215,8 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 
 	stale := cluster.DeepCopy()
 	stale.Status.Upgrade.ExecutionID = "stale"
-	require.ErrorIs(t, mgr.patchFinalizedUpgradeStatus(t.Context(), stale), operatorerrors.ErrTransientKubernetesAPI)
-	require.NoError(t, mgr.patchFinalizedUpgradeStatus(t.Context(), cluster))
+	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), stale, ""), operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""))
 	require.Nil(t, cluster.Status.Upgrade)
 	require.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }

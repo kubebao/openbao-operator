@@ -45,7 +45,7 @@ func TestDecideUpgrade(t *testing.T) {
 		{name: "failed with fresh retry", targetVersion: "2.5.0", failure: failure, retry: " retry-2 ", handledRetry: "retry-1", wantAction: upgradeRetry, wantRetry: "retry-2"},
 		{name: "retarget healthy upgrade", targetVersion: "2.4.1", wantAction: upgradeRetarget},
 		{name: "retarget failed upgrade", targetVersion: "2.4.1", failure: failure, wantAction: upgradeRetarget},
-		{name: "retarget takes precedence over retry", targetVersion: "2.4.1", failure: failure, retry: "retry-1", wantAction: upgradeRetarget, wantIgnoredRetry: "retry-1"},
+		{name: "retarget takes precedence over retry", targetVersion: "2.4.1", failure: failure, retry: "retry-1", wantAction: upgradeRetarget, wantRetry: "retry-1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -13,6 +13,9 @@ verifiedBy:
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
+  - internal/service/upgrade/rolling_job_identity.go
+  - internal/platform/semver/version.go
+  - test/integration/rolling_execution_retirement_test.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go
 ---
@@ -207,12 +210,25 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-The operator records each rolling attempt in `status.upgrade.executionID`. Controller restarts preserve this value.
-A new upgrade or accepted retry uses a new value, so retained leader step-down Jobs cannot satisfy a later attempt.
-Before accepting a retry or changing the target version, the operator waits for the previous step-down Job and its Pods
-to terminate. Progress created by an older operator can resume with its existing Jobs only when their ownership,
-action, and creation time identify the current attempt. If that evidence is missing, the operator holds the upgrade;
-inspect `status.upgrade.failure`, resolve the cause, and submit a new retry request.
+The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
+Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
+so a retained leader step-down Job cannot satisfy a later attempt.
+If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
+If the voter is already a follower and has no step-down Job, the operator skips this step.
+
+After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
+`status.upgrade.completedPods`. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
+Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
+a retry, changes the upgrade target, or clears a completed attempt. If a forced restore takes the lock during
+completion, the operator waits to reacquire it before deleting an unfinished Job.
+
+For an older attempt without an execution ID, the operator compares the Job's creation time with
+`status.upgrade.startedAt`. If either timestamp is missing or the Job predates the attempt, inspect the Job
+and `status.adminOps.lastError` before requesting a retry. A new retry request permits cleanup without
+the timestamp check. The cluster owner, step-down action, and run ID must still match.
+
+During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
+request when it clears the old checkpoint.
 
 Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
 [Recover a failed rollback](../recover-failed-rollback/) instead of retrying blindly.
@@ -243,5 +259,7 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`, `Available=True`, all declared
+Verify that `status.currentVersion` matches `spec.version`. For a rolling update, disregard a single leading `v`
+only after confirming that all voters use the requested image. Build metadata must match.
+Confirm that `status.phase=Running`, `Available=True`, all declared
 replicas are Ready, and Raft membership matches the intended topology.

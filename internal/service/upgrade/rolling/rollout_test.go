@@ -184,7 +184,8 @@ func TestStepDownLeader_FailsWhenSucceededJobStillLeavesTargetAsLeader(t *testin
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-(upgrade.DefaultStepDownTimeout + 30*time.Second))),
 		},
 		Status: batchv1.JobStatus{
-			Succeeded: 1,
+			Succeeded:  1,
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}, cluster)
 
@@ -268,7 +269,8 @@ func TestStepDownLeader_VerifiesTransferViaAPIWhenLabelsLag(t *testing.T) {
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-5 * time.Second)),
 		},
 		Status: batchv1.JobStatus{
-			Succeeded: 1,
+			Succeeded:  1,
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}, cluster)
 
@@ -726,7 +728,7 @@ func TestWaitForPodRevisionUpdated_DeletesStalePodWhenImageMismatchesTemplate(t 
 	}
 }
 
-func TestTargetPodAlreadyRolledOut_DoesNotDeletePodBeforePartitionAdvance(t *testing.T) {
+func TestTargetPodUpdatedAndReady_DoesNotDeletePodBeforePartitionAdvance(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = appsv1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
@@ -783,11 +785,11 @@ func TestTargetPodAlreadyRolledOut_DoesNotDeletePodBeforePartitionAdvance(t *tes
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	rolledOut, err := mgr.targetPodAlreadyRolledOut(
+	rolledOut, err := mgr.targetPodUpdatedAndReady(
 		context.Background(),
 		testr.New(t),
 		cluster,
-		rolloutTargetPod{CurrentPartition: 1, NextPartition: 0, Ordinal: 0, Name: podName},
+		podName,
 	)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)

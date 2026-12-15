@@ -24,8 +24,8 @@ type upgradeDecision struct {
 }
 
 // decideUpgrade selects work from the observed state without changing it.
-// A retry is acknowledged by the retry checkpoint; an ignored request is
-// acknowledged by the enclosing AdminOps reconciliation.
+// A retry that authorizes work is acknowledged with the checkpoint. AdminOps
+// acknowledges ignored requests even when reconciliation returns an error.
 func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	progress := cluster.Status.Upgrade
 	retryPending := upgrade.RetryRequestPending(cluster)
@@ -38,6 +38,7 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		}
 	case cluster.Spec.Version != progress.TargetVersion:
 		decision.action = upgradeRetarget
+		decision.retryRequest = legacyCleanupRetry(cluster)
 	case !upgrade.UpgradeFailed(progress):
 		decision.action = upgradeResume
 	case retryPending:
@@ -46,8 +47,16 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	default:
 		decision.action = upgradeWaitForRetry
 	}
-	if retryPending && decision.action != upgradeRetry {
+	if retryPending && decision.retryRequest == "" {
 		decision.acknowledgements.Retry = upgrade.RetryRequestValue(cluster)
 	}
 	return decision
+}
+
+// Only an unhandled request can authorize cleanup without a reliable start time.
+func legacyCleanupRetry(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if progress := cluster.Status.Upgrade; progress != nil && progress.ExecutionID == "" && upgrade.RetryRequestPending(cluster) {
+		return upgrade.RetryRequestValue(cluster)
+	}
+	return ""
 }

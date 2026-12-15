@@ -74,7 +74,7 @@ func TestUpgradeDecisionProperties(t *testing.T) {
 		}
 		wantRetry, wantIgnored := "", ""
 		if pending {
-			if matchingTarget && failed {
+			if (matchingTarget && failed) || (upgradeProgress != nil && !matchingTarget && upgradeProgress.ExecutionID == "") {
 				wantRetry = strings.TrimSpace(retryRequest)
 			} else {
 				wantIgnored = strings.TrimSpace(retryRequest)
@@ -96,6 +96,7 @@ func upgradeProgressGenerator(specVersion string) *rapid.Generator[*openbaov1alp
 			targetVersion = specVersion
 		}
 		progress := &openbaov1alpha1.UpgradeProgress{
+			ExecutionID:      rapid.SampledFrom([]string{"", "attempt"}).Draw(t, "execution_id"),
 			FromVersion:      versionGenerator().Draw(t, "from_version"),
 			TargetVersion:    targetVersion,
 			CurrentPartition: int32(rapid.IntRange(0, 5).Draw(t, "current_partition")),

@@ -45,26 +45,6 @@ func (m *Manager) recordUpgradeCompletion(ctx context.Context, cluster *openbaov
 	return nil
 }
 
-func (m *Manager) patchFinalizedUpgradeStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
-
-	expected := cluster.Status.Upgrade.DeepCopy()
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.UID != cluster.UID || obj.Generation != cluster.Generation ||
-			!equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) || obj.Status.CurrentVersion != expected.TargetVersion {
-			return rollingAttemptChanged()
-		}
-		obj.Status.Upgrade = nil
-		return nil
-	}, adminops.ForceOwnership); err != nil {
-		return fmt.Errorf("failed to patch finalized rolling upgrade status: %w", err)
-	}
-
-	return nil
-}
-
 // patchStatusSSA persists rolling progress while preserving the latest request
 // acknowledgements and sibling AdminOps fields through the shared mutation gateway.
 func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -86,14 +66,24 @@ func (m *Manager) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.O
 	return nil
 }
 
-func (m *Manager) clearRetargetedUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// A legacy cleanup request stays pending until the same write retires its
+// checkpoint. A changed target starts separately, and completion never restarts.
+func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retry string) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
 	expected := cluster.Status.Upgrade.DeepCopy()
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if !equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) {
+		if obj.UID != cluster.UID || obj.Generation != cluster.Generation ||
+			!equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) ||
+			(expected.CompletedAt != nil && obj.Status.CurrentVersion != expected.TargetVersion) {
 			return rollingAttemptChanged()
+		}
+		if retry != "" {
+			if legacyCleanupRetry(obj) != retry {
+				return rollingAttemptChanged()
+			}
+			upgrade.MarkRetryRequestHandled(&obj.Status, retry)
 		}
 		core.ClearUpgrade(&obj.Status)
 		return nil

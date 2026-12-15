@@ -32,11 +32,29 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 
 	podStartTime := time.Now()
 
-	alreadyRolledOut, err := m.targetPodAlreadyRolledOut(ctx, logger, cluster, target)
+	alreadyRolledOut, err := m.targetPodUpdatedAndReady(ctx, logger, cluster, target.Name)
 	if err != nil {
 		return false, err
 	}
 	if alreadyRolledOut {
+		single := false
+		if target.NextPartition == 0 {
+			_, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+			if err != nil {
+				return false, err
+			}
+			single = replicas == 1
+		}
+		if !single {
+			if _, settled, err := m.observeStepDown(ctx, cluster, target.Name, metrics); err != nil || !settled {
+				return false, err
+			}
+		}
+		if err := m.checkRaftVoterRollout(ctx, logger, cluster, target.Name, false); err != nil {
+			return false, err
+		}
+		logger.Info("Target pod is already updated, ready, and caught up; resuming rolling-upgrade progress",
+			"pod", target.Name, "partition", target.CurrentPartition, "nextPartition", target.NextPartition)
 		if err := m.setStatefulSetPartition(ctx, cluster, target.NextPartition); err != nil {
 			return false, fmt.Errorf("failed to advance partition while resuming rolled-out target: %w", err)
 		}
@@ -68,30 +86,18 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 	return target.NextPartition == 0, nil
 }
 
-func (m *Manager) targetPodAlreadyRolledOut(
+func (m *Manager) targetPodUpdatedAndReady(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	target rolloutTargetPod,
+	podName string,
 ) (bool, error) {
-	revisionUpdated, err := m.podRevisionAlreadyUpdated(ctx, logger, cluster, target.Name)
+	revisionUpdated, err := m.podRevisionAlreadyUpdated(ctx, logger, cluster, podName)
 	if err != nil || !revisionUpdated {
 		return false, err
 	}
 
-	podReady, err := m.waitForPodReady(ctx, logger, cluster, target.Name)
-	if err != nil || !podReady {
-		return false, err
-	}
-
-	if err := m.checkRaftVoterRollout(ctx, logger, cluster, target.Name, false); err != nil {
-		return false, err
-	}
-	logger.Info("Target pod is already updated, ready, and caught up; resuming rolling-upgrade progress",
-		"pod", target.Name,
-		"partition", target.CurrentPartition,
-		"nextPartition", target.NextPartition)
-	return true, nil
+	return m.waitForPodReady(ctx, logger, cluster, podName)
 }
 
 type rolloutTargetPod struct {
@@ -142,7 +148,8 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	}
 
 	if leaderPodName != "" && leaderPodName != target.Name {
-		return true, nil
+		_, settled, err := m.observeStepDown(ctx, cluster, target.Name, metrics)
+		return settled, err
 	}
 
 	logger.Info("Initiating leader step-down before updating pod", "pod", target.Name, "currentLeader", leaderPodName)

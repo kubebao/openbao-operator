@@ -18,16 +18,24 @@ func RollingStepDownRunID(cluster *openbaov1alpha1.OpenBaoCluster, podName strin
 	return podName
 }
 
+// ValidateRollingStepDownIdentity checks the action and run ID even when a
+// requested retry retires a legacy Job without a reliable start time.
+func ValidateRollingStepDownIdentity(job *batchv1.Job, runID string) error {
+	if job.Annotations["openbao.org/upgrade-action"] != string(ExecutorActionRollingStepDownLeader) ||
+		job.Annotations["openbao.org/upgrade-run-id"] != runID {
+		return fmt.Errorf("rolling step-down Job %s has unexpected action or attempt identity; verify the Job before setting %s", job.Name, RequestRetryFieldPath)
+	}
+	return nil
+}
+
 // ValidateRollingStepDownJob checks attempt provenance after managed ownership has been verified.
 // A legacy Job without current-operation evidence requires an explicit retry.
 func ValidateRollingStepDownJob(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job, runID string) error {
 	if cluster == nil || cluster.Status.Upgrade == nil {
 		return fmt.Errorf("rolling step-down Job requires upgrade progress")
 	}
-	if job.Annotations["openbao.org/upgrade-action"] != string(ExecutorActionRollingStepDownLeader) ||
-		job.Annotations["openbao.org/upgrade-run-id"] != runID {
-		return fmt.Errorf("rolling step-down Job %s has unexpected action or attempt identity; set %s to a new value to retry",
-			job.Name, RequestRetryFieldPath)
+	if err := ValidateRollingStepDownIdentity(job, runID); err != nil {
+		return err
 	}
 	progress := cluster.Status.Upgrade
 	if progress.ExecutionID != "" {

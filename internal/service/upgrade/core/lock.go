@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -43,23 +44,6 @@ func IsUpgradeOperationLockHeldByUs(lock *openbaov1alpha1.OperationLockStatus) b
 	return upgradeOperationLock.IsHeldBy(lock)
 }
 
-// AcquireUpgradeOperationLockWithReader acquires the low-level upgrade
-// operation lock using reader for fresh read-before-write visibility.
-func AcquireUpgradeOperationLockWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	message string,
-) error {
-	if cluster == nil {
-		return fmt.Errorf("cluster is required")
-	}
-	return opslifecycle.AcquireWithReader(ctx, reader, c, cluster, upgradeOperationLock, opslifecycle.AcquireOptions{
-		Message: message,
-	})
-}
-
 // ReleaseUpgradeOperationLockWithReader releases the low-level upgrade
 // operation lock using reader for fresh read-before-write visibility.
 func ReleaseUpgradeOperationLockWithReader(
@@ -71,7 +55,14 @@ func ReleaseUpgradeOperationLockWithReader(
 	if cluster == nil {
 		return fmt.Errorf("cluster is required")
 	}
-	return opslifecycle.ReleaseWithReader(ctx, reader, c, cluster, upgradeOperationLock)
+	// Rolling attempts share a lock holder. A retry can replace the execution
+	// after the previous attempt's Jobs were checked, even on a patch retry.
+	return opslifecycle.ReleaseWithReaderIf(ctx, reader, c, cluster, upgradeOperationLock, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+			return fmt.Errorf("rolling upgrade progress changed before lock release")
+		}
+		return nil
+	})
 }
 
 // AcquireUpgradeLockWithReader acquires the upgrade lock and emits the common
@@ -84,13 +75,28 @@ func AcquireUpgradeLockWithReader(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	message string,
 ) (LockAcquireResult, error) {
+	return AcquireUpgradeLockWithReaderIf(ctx, reader, c, logger, cluster, message, nil)
+}
+
+// AcquireUpgradeLockWithReaderIf rechecks the caller's checkpoint before
+// each optimistic acquisition and keeps the normal upgrade audit events.
+func AcquireUpgradeLockWithReaderIf(
+	ctx context.Context,
+	reader client.Reader,
+	c client.Client,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	message string,
+	check func(*openbaov1alpha1.OpenBaoCluster) error,
+) (LockAcquireResult, error) {
 	result := LockAcquireResult{}
 	lockHeldByUs := false
 	if cluster != nil {
 		lockHeldByUs = IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock)
 	}
 
-	if err := AcquireUpgradeOperationLockWithReader(ctx, reader, c, cluster, message); err != nil {
+	opts := opslifecycle.AcquireOptions{Message: message, Check: check}
+	if err := opslifecycle.AcquireWithReader(ctx, reader, c, cluster, upgradeOperationLock, opts); err != nil {
 		if !IsOperationLockHeld(err) {
 			return result, err
 		}

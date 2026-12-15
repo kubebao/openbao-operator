@@ -134,10 +134,10 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		logger.Info("Spec.Version changed during upgrade; clearing upgrade state and starting fresh",
 			"previousTarget", cluster.Status.Upgrade.TargetVersion,
 			"newTarget", cluster.Spec.Version)
-		if err := m.retireStepDownJob(ctx, logger, cluster); err != nil {
+		if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetarget); err != nil {
 			return err
 		}
-		return m.clearRetargetedUpgrade(ctx, cluster)
+		return m.clearRetiredUpgrade(ctx, cluster, decision.retryRequest)
 	case upgradeRetry:
 		return m.prepareFailedUpgradeRetry(ctx, logger, cluster, decision.retryRequest)
 	}
