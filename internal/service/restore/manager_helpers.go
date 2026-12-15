@@ -43,32 +43,32 @@ func restoreJobRunningStatusMessage(jobName string) string {
 	return fmt.Sprintf("Waiting for terminal conditions and executor termination for restore Job %s.", jobName)
 }
 
+func restoreApplicationMessage(restore *openbaov1alpha1.OpenBaoRestore, job *batchv1.Job) string {
+	message := "Snapshot application is uncertain."
+	switch restore.Status.Execution.TerminalResult {
+	case openbaov1alpha1.RestoreExecutionResultSucceeded:
+		message = "OpenBao accepted the snapshot request. Application is unconfirmed."
+	case openbaov1alpha1.RestoreExecutionResultFailed:
+		message = restoreJobFailedStatusMessage(job, message)
+	}
+	if restore.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable {
+		return message + " Check the disposable target's application and cleanup status."
+	}
+	return message + " Inspect the target and follow the runbook to acknowledge administrator recovery with Resume or Abandon."
+}
+
 func restoreJobFailedStatusMessage(job *batchv1.Job, failureHint string) string {
-	message := ""
-	if job == nil {
-		message = "Restore Job failed. Check the restore Job logs."
-	} else {
+	message := "Restore Job failed."
+	if job != nil {
+		detail := ""
 		for _, cond := range job.Status.Conditions {
 			if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue && cond.Message != "" {
-				message = fmt.Sprintf(
-					"Restore Job %s failed: %s. Check kubectl logs job/%s -n %s.",
-					job.Name,
-					cond.Message,
-					job.Name,
-					job.Namespace,
-				)
+				detail = ": " + cond.Message
 				break
 			}
 		}
-	}
-
-	if message == "" && job != nil {
-		message = fmt.Sprintf(
-			"Restore Job %s failed. Check kubectl logs job/%s -n %s.",
-			job.Name,
-			job.Name,
-			job.Namespace,
-		)
+		message = fmt.Sprintf("Restore Job %s failed%s. Check kubectl logs job/%s -n %s.",
+			job.Name, detail, job.Name, job.Namespace)
 	}
 
 	if failureHint == "" {

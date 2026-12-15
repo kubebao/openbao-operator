@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -985,25 +986,30 @@ func TestProcessBackupJobResult_JobSucceeded(t *testing.T) {
 
 func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 	report := `{"clusterID":"source-id","version":"2.7.0","size":4096,"digest":"sha256:` + strings.Repeat("a", 64) + `"}`
+	other := strings.Replace(report, strings.Repeat("a", 64), strings.Repeat("c", 64), 1)
 	for _, tt := range []struct {
 		name    string
-		message string
+		reports []string
 		size    int64
 	}{
-		{name: "validated report", message: report, size: 4096},
+		{name: "validated report", reports: []string{report}, size: 4096},
+		{name: "matching reports", reports: []string{report, report}, size: 4096},
+		{name: "conflicting reports", reports: []string{report, other}},
 		{name: "legacy Job without report"},
-		{name: "invalid report", message: "no snapshot report"},
+		{name: "invalid report", reports: []string{"no snapshot report"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := newTestClusterWithBackup("backup-report", "default")
+			cluster := newRestoreTestSource("backup-report")
+			cluster.Status.Backup = &openbaov1alpha1.BackupStatus{}
 			job := newBackupJobForCluster(cluster, testBackupJobName, time.Now())
 			job.Annotations["openbao.org/backup-key"] = "new.snap"
 			job.Status.Succeeded = 1
-			objects := []client.Object{cluster, job}
-			if tt.message != "" {
+			objects := make([]client.Object, 0, 2+len(tt.reports))
+			objects = append(objects, cluster, job)
+			for i, message := range tt.reports {
 				objects = append(objects, &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:            "executor",
+						Name:            fmt.Sprintf("executor-%d", i),
 						Namespace:       job.Namespace,
 						Labels:          backupExecutorPodLabels(job),
 						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
@@ -1011,7 +1017,7 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 						Name: ComponentBackup,
 						State: corev1.ContainerState{
-							Terminated: &corev1.ContainerStateTerminated{Message: tt.message},
+							Terminated: &corev1.ContainerStateTerminated{Message: message},
 						},
 					}}},
 				})
@@ -1042,6 +1048,21 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 			require.Equal(t, tt.size, stored.Status.Backup.LastBackupSize)
 			if tt.size == 0 {
 				require.Nil(t, stored.Status.Backup.LatestSnapshot)
+			}
+			// A successful Job can lack evidence for unattended verification.
+			require.NoError(t, newBackupManager(c).reconcileRestoreTest(t.Context(), logr.Discard(), &stored, time.Now()))
+			children := &openbaov1alpha1.OpenBaoRestoreList{}
+			require.NoError(t, c.List(t.Context(), children))
+			if tt.size == 0 {
+				require.Empty(t, children.Items)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+				require.NotNil(t, stored.Status.Backup.RestoreTest)
+				require.Len(t, stored.Status.Backup.RestoreTest.Conditions, 1)
+				require.Equal(t, "NoCompatibleSnapshot", stored.Status.Backup.RestoreTest.Conditions[0].Reason)
+			} else {
+				require.Len(t, children.Items, 1)
+				require.Equal(t, "new.snap", children.Items[0].Spec.Source.Key)
+				require.Equal(t, tt.size, children.Items[0].Spec.Source.ExpectedSize)
 			}
 		})
 	}

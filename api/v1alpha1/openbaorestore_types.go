@@ -271,13 +271,13 @@ type OpenBaoRestoreSpec struct {
 type RestoreSubmissionClaim struct {
 	// PodUID identifies the executor Pod that won the claim.
 	PodUID types.UID `json:"podUID"`
-	// TargetPodName is the OpenBao Pod that received the snapshot.
+	// TargetPodName is the OpenBao Pod selected for submission.
 	TargetPodName string `json:"targetPodName"`
-	// TargetPodUID identifies the OpenBao Pod that received the snapshot.
+	// TargetPodUID identifies the OpenBao Pod selected for submission.
 	TargetPodUID types.UID `json:"targetPodUID"`
-	// TargetPodIP is the address the executor connected to.
+	// TargetPodIP is the address selected for submission.
 	TargetPodIP string `json:"targetPodIP"`
-	// TargetContainerID identifies the OpenBao container that received the snapshot.
+	// TargetContainerID identifies the OpenBao container selected for submission.
 	TargetContainerID string `json:"targetContainerID"`
 	// Digest is sha256: followed by the lowercase digest of the staged snapshot bytes.
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
@@ -318,6 +318,7 @@ type OpenBaoRestoreStatus struct {
 	Target *RestoreTargetStatus `json:"target,omitempty"`
 
 	// SubmissionClaim reserves the only permitted snapshot submission.
+	// The executor can stop before sending the request.
 	// +optional
 	SubmissionClaim *RestoreSubmissionClaim `json:"submissionClaim,omitempty"`
 

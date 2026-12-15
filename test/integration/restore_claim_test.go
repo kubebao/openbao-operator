@@ -116,6 +116,33 @@ func TestRestoreClaimAdmissionAndConcurrency(t *testing.T) {
 	require.NoError(t, newControllerClient(t).Status().Patch(ctx, request, client.MergeFrom(before)))
 	require.NoError(t, k8sClient.Delete(ctx, request))
 
+	t.Run("failed receipt closes an in-flight claim", func(t *testing.T) {
+		failed := newClaimRequest(t, namespace, "receipt-first")
+		failed.Status.Execution.TargetUID = "original-target"
+		require.NoError(t, k8sClient.Status().Update(ctx, failed))
+		// Finish the Job after the executor reads Created but before it writes its claim.
+		delayed := interceptor.NewClient(helper, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				require.Equal(t, "status", sub)
+				before := failed.DeepCopy()
+				now := metav1.Now()
+				failed.Status.Execution.Stage = openbaov1alpha1.RestoreExecutionStageTerminalObserved
+				failed.Status.Execution.TerminalResult = openbaov1alpha1.RestoreExecutionResultFailed
+				failed.Status.Execution.TerminalObservedAt = &now
+				require.NoError(t, k8sClient.Status().Patch(ctx, failed, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		key := client.ObjectKeyFromObject(failed)
+		require.ErrorContains(t, restoremanager.ClaimRestore(ctx, delayed, key, failed.UID, claim), "submission claim not acknowledged")
+		require.ErrorContains(t, restoremanager.ClaimRestore(ctx, helper, key, failed.UID, claim), "cannot accept a submission claim")
+		require.NoError(t, k8sClient.Get(ctx, key, failed))
+		require.Equal(t, openbaov1alpha1.RestoreExecutionStageTerminalObserved, failed.Status.Execution.Stage)
+		require.Equal(t, openbaov1alpha1.RestoreExecutionResultFailed, failed.Status.Execution.TerminalResult)
+		require.Nil(t, failed.Status.SubmissionClaim)
+	})
+
 	lost := newClaimRequest(t, namespace, "lost-response")
 	lostResponse := errors.New("API response lost after applying claim")
 	uncertain := interceptor.NewClient(helper, interceptor.Funcs{

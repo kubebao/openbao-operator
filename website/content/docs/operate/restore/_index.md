@@ -271,16 +271,33 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<cluster>
 kubectl -n <namespace> get openbaocluster <cluster> -o yaml
 {{< /command >}}
 
-`status.phase` moves through `Pending`, `Validating`, and `Running`, then ends at one of:
+The request moves through `Pending`, `Validating`, and `Running`. A restore can stay `Running`
+after the executor exits. The operator waits for a terminal Job condition and checks the executor Pods.
+Save the Job logs before cleanup removes them.
+
+`RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
+can check. Use these status fields to distinguish the stages of a restore.
+
+| Evidence | Meaning |
+| --- | --- |
+| `status.execution` | Identifies the operation and its Job. After the operator commits to creating the Job, it never creates another one for this request. |
+| `status.submissionClaim` | One executor reserved the submission. It can stop before sending the request. |
+| `status.execution.terminalResult: Succeeded` | The executor reported that OpenBao accepted the request. OpenBao applies the snapshot asynchronously. |
+| `status.target.appliedAt` | The new target's initialized, unsealed, active voter reported the expected source cluster ID and version. Check application access separately. |
+| `status.administratorDisposition` | The operator recorded `Resume` or `Abandon`. Check the `RecoveryReleased` condition to confirm handoff. |
+| `status.target.cleanup` | Reports `Pending`, `Complete`, or `Failed` for a disposable target. |
+
+When the operator resumes a restore with a saved Job result, it checks the target and execution identity
+first. If the original target is missing or has been replaced, the operator records `Unknown`. Once the
+checks pass, the operator can rule out submission for a failed Job only if `status.execution.targetUID`
+is present and `status.submissionClaim` is absent. Otherwise it records `Unknown`. Older requests can lack
+both fields. The operator can use the saved result even if Kubernetes has removed the Job.
 
 | Phase | Meaning | Next step |
 | --- | --- | --- |
-| `Failed` | Validation or the executor failed before submitting the snapshot. The hold is released. | Fix the cause and create a new request. |
-| `Unknown` | The snapshot was submitted, or the outcome cannot be determined. The cluster stays held until recovery is released. | [Recover an uncertain restore](recover-uncertain/). |
-
-`RestoreConfigurationReady` reports the auth, storage, Secret, and egress prerequisites the operator can check.
-`status.execution` records the operation ID and Job identity, and `status.submissionClaim` records the executor that
-submitted. The operator retains the Job for inspection.
+| `Failed` | The restore failed before submission, or a disposable run ended without confirmed application. If disposable cleanup fails and you acknowledge `Abandon`, the run ends `Failed` even when `status.target.appliedAt` confirms application. | Check `status.message`. Releasing the hold and lock can require another reconciliation. For a disposable target, check `status.target.cleanup` and [resolve blocked cleanup](new-cluster/#resolve-blocked-cleanup) before retrying. |
+| `Unknown` | Application is unconfirmed, or a new target awaits handoff or cleanup. Existing targets stay `Unknown` after release. A retained target stays `Unknown` after `Abandon`, even with confirmed application. | Check `status.target.appliedAt` for a new target. For existing or retained targets, check `status.administratorDisposition` and `RecoveryReleased` before [continuing recovery](recover-uncertain/). For a disposable target, check `status.target.cleanup`. |
+| `Completed` | The operator confirmed application on a new target and finished the selected lifecycle, or honored a `FollowThroughComplete` receipt from an older controller. | Verify the restored data and application access before resuming traffic on a cluster you keep. |
 
 An existing-target or `Retain` request permits deletion after commitment only when it has failed before submission,
 completed, or been acknowledged. Disposable cleanup retains its finalizer until cleanup completes or an administrator

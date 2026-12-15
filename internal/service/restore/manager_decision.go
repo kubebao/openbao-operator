@@ -17,7 +17,7 @@ const (
 	restoreDecisionRecordSucceededJob
 	restoreDecisionRecordFailedJob
 	restoreDecisionPollJob
-	restoreDecisionContinueRecovery
+	restoreDecisionFinishTerminal
 	restoreDecisionFailRestore
 	restoreDecisionCompleteRestore
 )
@@ -76,10 +76,8 @@ func decideRestore(state restoreState) restoreDecision {
 		}
 	case openbaov1alpha1.RestoreExecutionStageTerminalObserved:
 		switch state.terminalResult {
-		case openbaov1alpha1.RestoreExecutionResultSucceeded:
-			return restoreDecision{kind: restoreDecisionContinueRecovery}
-		case openbaov1alpha1.RestoreExecutionResultFailed:
-			return restoreDecision{kind: restoreDecisionFailRestore}
+		case openbaov1alpha1.RestoreExecutionResultSucceeded, openbaov1alpha1.RestoreExecutionResultFailed:
+			return restoreDecision{kind: restoreDecisionFinishTerminal}
 		default:
 			return restoreDecision{
 				kind: restoreDecisionMarkUnknown,

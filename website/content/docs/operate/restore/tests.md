@@ -128,7 +128,9 @@ restoreTest:
 ```
 
 Targets get generated names and require `OperatorManaged` TLS. `cleanupAfterSeconds` keeps a target for inspection
-after application is confirmed, up to 24 hours. The default is immediate cleanup. Failed targets are always cleaned up.
+after application is confirmed, up to 24 hours. The default is immediate cleanup. The operator also attempts
+cleanup after a failure. If it cannot verify ownership of the remaining resources, a destination administrator
+must [resolve blocked cleanup](../new-cluster/#resolve-blocked-cleanup).
 
 Removing `restoreTest` stops new runs and removes the metrics. A running test still finishes cleanup, and the last
 result stays in status.
@@ -162,8 +164,9 @@ Alert on the age of the last-success timestamp. A past pass does not show that t
 | `RequestMissing` | The operator could not confirm that the test request was created, for example after an API timeout. It never retries, so no further test starts and source deletion waits. | Inspect the destination, make sure no older controller is still running, then acknowledge the exact run as described below. |
 | `RequestReplaced` | An object the operator did not create holds the test request's name. | Inspect the replacement and its owner, then acknowledge the exact run as described below. |
 
-If a test request is deleted or replaced after the operator recorded it, the operator records `Failed`, ends the run,
-and leaves the replacement alone.
+After the operator records the request UID, deletion or replacement ends the run. The operator keeps any result
+it already saved for that run, including a pass. If it has no result, it records `Failed`. It leaves a replacement
+request alone.
 
 ## Release an uncertain run
 

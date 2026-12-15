@@ -21,8 +21,8 @@ To provision the target yourself, use a [restore request for an existing cluster
 
 {{< callout type="note" title="Guarantees and limits" >}}
 - The operator never adopts an existing cluster or data PVC, and never retries an uncertain target creation.
-- Application is confirmed when the target reports the expected source cluster ID and version with healthy
-  leadership. The ID and version are your assertion; supply `expectedDigest` to pin the exact snapshot bytes.
+- Check `status.target.appliedAt` for confirmation that the operator observed the expected source cluster ID
+  and version on a healthy leader. Set `expectedDigest` to pin the exact snapshot bytes.
 - Deleting a disposable target removes Kubernetes objects. It does not fence processes on unreachable nodes.
 - The operator does not create network isolation. See [Prepare a recovery namespace](../prepare-namespace/).
 {{< /callout >}}
@@ -40,8 +40,10 @@ To provision the target yourself, use a [restore request for an existing cluster
   `unseal` uses the same provider
   configuration as `OpenBaoCluster`. Supply required KMS plugins, credentials, workload identity, and network access,
   and rehearse your provider before relying on it.
-- You know the source cluster's native ID, version, and ideally digest and size. The operator records them for each
-  successful backup in `status.backup.latestSnapshot` on the source cluster; copy them before an outage.
+- You know the source cluster's native ID and version. Record the digest and size as well when available.
+  Copy `status.backup.latestSnapshot` from the source cluster before an outage. A successful backup can lack
+  this metadata if no valid executor report is available or successful reports disagree. In that case, verify
+  the source details independently before creating the request.
 - You have `create` on `openbaoclusters`, `get` on the referenced unseal and image pull Secrets, and `use` on the
   StorageClass and any ServiceAccount in the destination namespace.
 
@@ -157,9 +159,22 @@ spec:
         tlsCACert: /etc/bao/seal-creds/ca.crt
 ```
 
-The operator creates the cluster and waits up to about 30 minutes for it to bootstrap. It then runs the normal
-restore executor. Within about 10 minutes of submission, the target must report the expected identity, which sets
-`status.target.appliedAt`.
+By default, the operator allows 30 minutes for the new cluster to bootstrap. The restore executor then
+reserves submission. The application deadline is 10 minutes after `status.submissionClaim.claimedAt`.
+Increasing the startup probe budget extends both deadlines.
+
+To confirm that OpenBao applied the snapshot, the operator checks that the target's single voter is
+initialized, unsealed, and active. That voter must report the expected source cluster ID and version.
+While these checks continue, the operator can record `status.target.appliedAt` even after the deadline.
+The deadline does not stop OpenBao or authorize a second submission.
+
+If the health check fails or the identity does not match at or after the deadline, the next step depends
+on the [target lifecycle](#choose-a-lifecycle).
+
+- For `Disposable`, the operator starts cleanup. Once it records `status.target.cleanup` as `Pending`, it stops
+  checking whether OpenBao applied the snapshot, even if the cluster still exists.
+- For `Retain`, the operator waits for administrator recovery. It can still confirm application on the
+  original target while the hold remains in place and the managed restart has not started.
 
 Before `Resume`, the target has no Kubernetes API token, service registration, or peer discovery. The operator installs
 no NetworkPolicies or published endpoints for it.
