@@ -34,6 +34,8 @@ func TestBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 
 	_, err = client.Health(t.Context())
 	require.ErrorContains(t, err, "unexpected redirect status 307")
+	_, err = client.BootstrapHealth(t.Context())
+	require.ErrorContains(t, err, "unexpected redirect status 307")
 	// Init extends the client timeout. The replacement client must retain the redirect policy.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -53,6 +55,13 @@ func TestBootstrapResponsesAreBounded(t *testing.T) {
 			name: "health", limit: maxHealthResponseBytes,
 			call: func(c *Client, ctx context.Context) error {
 				_, err := c.Health(ctx)
+				return err
+			},
+		},
+		{
+			name: "bootstrap health", limit: maxHealthResponseBytes,
+			call: func(c *Client, ctx context.Context) error {
+				_, err := c.BootstrapHealth(ctx)
 				return err
 			},
 		},
@@ -138,4 +147,53 @@ type bootstrapTestTransport struct {
 
 func (t bootstrapTestTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return t.response, nil
+}
+
+func TestBootstrapHealthRequiresConsistentState(t *testing.T) {
+	const (
+		initialized = `{"initialized":true,"sealed":false}`
+		pending     = `{"initialized":false,"sealed":true}`
+		sealed      = `{"initialized":true,"sealed":true}`
+	)
+	for _, tt := range []struct {
+		name string
+		code int
+		body string
+		want *portopenbao.HealthStatus
+	}{
+		{"active", http.StatusOK, initialized, &portopenbao.HealthStatus{Initialized: true}},
+		{"standby", http.StatusTooManyRequests, initialized, &portopenbao.HealthStatus{Initialized: true}},
+		{"performance standby", 473, initialized, &portopenbao.HealthStatus{Initialized: true}},
+		{"waiting for init", http.StatusNotImplemented, pending, &portopenbao.HealthStatus{Sealed: true}},
+		{"sealed", http.StatusServiceUnavailable, sealed, &portopenbao.HealthStatus{Initialized: true, Sealed: true}},
+		{"missing seal state", http.StatusOK, `{"initialized":true}`, nil},
+		{"null seal state", http.StatusOK, `{"initialized":true,"sealed":null}`, nil},
+		{"missing initialization state", http.StatusNotImplemented, `{"sealed":true}`, nil},
+		{"invalid seal state", http.StatusOK, `{"initialized":true,"sealed":"false"}`, nil},
+		{"missing body", http.StatusOK, "", nil},
+		{"conflicting success", http.StatusOK, pending, nil},
+		{"uninitialized and unsealed", http.StatusNotImplemented, `{"initialized":false,"sealed":false}`, nil},
+		{"conflicting pending", http.StatusNotImplemented, initialized, nil},
+		{"conflicting sealed", http.StatusServiceUnavailable, initialized, nil},
+		{"server error", http.StatusInternalServerError, initialized, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.code)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			manager := NewClientManager(portopenbao.ClientConfig{RequestTimeout: time.Second})
+			defer manager.Close()
+			client, err := manager.FactoryFor("cluster-uid", nil).NewWithoutRedirects(server.URL)
+			require.NoError(t, err)
+			got, err := client.BootstrapHealth(t.Context())
+			if tt.want == nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

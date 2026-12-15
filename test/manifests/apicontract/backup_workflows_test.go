@@ -20,10 +20,12 @@ func TestBackupDependencyChangeRouting(t *testing.T) {
 		{"internal/adapter/storageenv/credentials.go", true},
 		{"internal/service/backup/manager.go", true},
 		{"internal/service/restore/manager.go", true},
+		{"internal/service/init/manager_reconcile.go", true},
+		{"internal/adapter/config/builder.go", true},
 		{"cmd/bao-backup/main.go", true},
 		{"Dockerfile.backup", true},
 		{"hack/ci/release-please/package-lock.json", false},
-		{"internal/adapter/config/builder.go", false},
+		{"internal/adapter/config/render_seal.go", false},
 		{"website/content/contribute/testing.md", false},
 	}
 	for _, tc := range cases {

@@ -16,20 +16,6 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func isPodReady(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady {
-			return condition.Status == corev1.ConditionTrue
-		}
-	}
-
-	return false
-}
-
 // findBootstrapPod matches ordinal zero against the live voter StatefulSet.
 func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.Pod, error) {
 	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen == nil {
@@ -95,12 +81,7 @@ func logContainerNotReady(logger logr.Logger, pod *corev1.Pod) {
 	logger.V(1).Info("Container status not yet populated; waiting for Kubernetes to update pod status", "pod", pod.Name, "phase", pod.Status.Phase)
 }
 
-// isContainerRunning checks if the OpenBao container is running.
-// This is used instead of isPodReady because the readiness probe may fail
-// until OpenBao is initialized, creating a chicken-and-egg problem.
-// If the container has a startup probe, we wait for it to pass (status.Started == true)
-// to ensure the service is actually listening before attempting initialization.
-// Returns false if ContainerStatuses is nil or empty (pod status not yet populated by Kubernetes).
+// The startup probe can pass before initialization makes the Pod ready.
 func isContainerRunning(pod *corev1.Pod) bool {
 	if pod.Status.Phase != corev1.PodRunning {
 		return false

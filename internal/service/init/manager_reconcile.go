@@ -23,20 +23,8 @@ const (
 	selfInitConfigMapUpdateReason = "reconcile completed self-init ConfigMap"
 )
 
-// Reconcile checks if the OpenBao cluster is initialized and initializes it if needed.
-// During initial cluster creation, this ensures:
-// 1. Only 1 pod is running (enforced by infra manager)
-// 2. That pod is initialized using bao operator init (unless self-init is enabled)
-// 3. After initialization, the cluster status is updated to allow scaling to desired replicas
-//
-// When self-initialization is enabled (spec.selfInit.enabled = true):
-// - The Operator does NOT execute bao operator init
-// - The Operator only monitors for initialized=true via bao status
-// - No root token Secret is created (OpenBao auto-revokes it during self-init)
-// - Status.SelfInitialized is set to true after successful initialization
-//
-// This should only be called during initial cluster creation. Once initialized, subsequent
-// reconciles will skip this step.
+// Reconcile verifies the first voter before observing native self-init or running
+// legacy operator initialization. Workload persists completion before scale-out.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	if cluster.Status.Initialized {
 		logger.V(1).Info("OpenBao cluster is already initialized; skipping initialization")
@@ -99,86 +87,45 @@ func (m *Manager) reconcileSelfInit(
 ) (recon.Result, error) {
 	emitNormalEvent(m.recorder, cluster, ReasonInitStarted, "Self-initialization in progress for cluster %s", cluster.Name)
 
-	if handled, result, err := m.reconcileSelfInitFromServiceLabels(ctx, logger, cluster, pod); handled || err != nil {
-		return result, err
-	}
-
-	if handled, result, err := m.reconcileSelfInitFromPodReadiness(ctx, logger, cluster, pod); handled || err != nil {
-		return result, err
-	}
-
-	return m.reconcileSelfInitFromHealth(ctx, logger, cluster, pod)
-}
-
-func (m *Manager) reconcileSelfInitFromServiceLabels(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	pod *corev1.Pod,
-) (bool, recon.Result, error) {
-	initializedLabel, hasInitializedLabel, err := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelInitialized)
-	if err != nil {
-		logger.V(1).Info("Invalid OpenBao initialized label value", "pod", pod.Name, "error", err)
-	}
-
-	sealedLabel, hasSealedLabel, err := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelSealed)
-	if err != nil {
-		logger.V(1).Info("Invalid OpenBao sealed label value", "pod", pod.Name, "error", err)
-	}
-
-	if !hasInitializedLabel || !hasSealedLabel || !initializedLabel || sealedLabel {
-		return false, recon.Result{}, nil
-	}
-
-	logger.Info("OpenBao service registration labels indicate initialized and unsealed; marking cluster as initialized", "pod", pod.Name)
-	if err := m.markSelfInitComplete(ctx, logger, cluster); err != nil {
-		return true, recon.Result{}, err
-	}
-	return true, recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
-
-func (m *Manager) reconcileSelfInitFromPodReadiness(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	pod *corev1.Pod,
-) (bool, recon.Result, error) {
-	if isPodReady(pod) {
-		logger.Info("OpenBao pod is Ready; marking cluster as initialized", "pod", pod.Name)
-		if err := m.markSelfInitComplete(ctx, logger, cluster); err != nil {
-			return true, recon.Result{}, err
-		}
-		return true, recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-
-	return false, recon.Result{}, nil
-}
-
-func (m *Manager) reconcileSelfInitFromHealth(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	pod *corev1.Pod,
-) (recon.Result, error) {
-	_, health, err := m.observeBootstrapHealth(ctx, cluster, pod)
-	if err != nil {
-		logger.Info("Self-initialization health observation failed; will retry", "pod", pod.Name, "error", err)
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-	if health != nil && health.Initialized && !health.Sealed {
-		logger.Info("OpenBao health endpoint reports initialized and unsealed; marking cluster as initialized", "pod", pod.Name)
+	if m.selfInitConfirmed(ctx, logger, cluster, pod) {
 		if err := m.markSelfInitComplete(ctx, logger, cluster); err != nil {
 			return recon.Result{}, err
 		}
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-	if health != nil {
-		logger.Info("Self-initialization is enabled; waiting for OpenBao health to report initialized and unsealed", "pod", pod.Name, "initialized", health.Initialized, "sealed", health.Sealed)
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+// selfInitConfirmed uses one observation of the verified voter. Readiness can
+// refer to an earlier state and cannot fill gaps in service registration.
+func (m *Manager) selfInitConfirmed(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+) bool {
+	_, hasInit := pod.Labels[portopenbao.LabelInitialized]
+	_, hasSeal := pod.Labels[portopenbao.LabelSealed]
+	// Fresh restore targets omit service registration until handoff.
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" && (hasInit || hasSeal) {
+		initialized, initKnown, initErr := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelInitialized)
+		sealed, sealKnown, sealErr := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelSealed)
+		if initErr != nil || sealErr != nil || !initKnown || !sealKnown {
+			logger.Info("Waiting for valid OpenBao initialization and seal labels", "pod", pod.Name)
+			return false
+		}
+		return initialized && !sealed
 	}
 
-	logger.Info("Self-initialization is enabled; waiting for OpenBao health observation", "pod", pod.Name)
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	if !isUnrevisionedBootstrapPod(cluster, pod) {
+		logger.Info("Waiting for OpenBao service registration on the revisioned voter", "pod", pod.Name)
+		return false
+	}
+	_, health, err := m.observeBootstrapHealth(ctx, cluster, pod)
+	if err != nil {
+		logger.Info("Self-initialization health observation failed, will retry", "pod", pod.Name, "error", err)
+		return false
+	}
+	return health != nil && health.Initialized && !health.Sealed
 }
 
 func (m *Manager) markSelfInitComplete(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

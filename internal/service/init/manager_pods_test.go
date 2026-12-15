@@ -15,6 +15,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
@@ -26,6 +27,14 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 	}{
 		{name: "owned unrevisioned voter", wantComplete: true},
 		{name: "owned BlueGreen voter", baseRevision: "blue", wantComplete: true},
+		{
+			name:         "ready BlueGreen voter without registration",
+			baseRevision: "blue",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
+				delete(pod.Labels, portopenbao.LabelInitialized)
+				delete(pod.Labels, portopenbao.LabelSealed)
+			},
+		},
 		{
 			name: "owned Pod lacks creation provenance",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
@@ -112,18 +121,9 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: tt.baseRevision}
 				podName = "cluster-" + tt.baseRevision + "-0"
 			}
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: cluster.Namespace},
-				Status: corev1.PodStatus{
-					Phase:      corev1.PodRunning,
-					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-					ContainerStatuses: []corev1.ContainerStatus{{
-						Name:    constants.ContainerBao,
-						State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-						Started: ptrTo(true),
-					}},
-				},
-			}
+			pod := registeredBootstrapPod(cluster)
+			pod.Name = podName
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 			sts := bindBootstrapTestPod(cluster, pod)
 			config := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{

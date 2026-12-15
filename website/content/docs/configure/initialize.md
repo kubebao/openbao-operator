@@ -6,6 +6,8 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/config/builder.go
+  - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
   - internal/controller/openbaocluster/status_user_access_bootstrap.go
@@ -34,9 +36,15 @@ secret engines, audit devices, or upstream workflow definitions. Before acceptin
 checks that the current voter StatefulSet controls the first voter Pod and that the Pod was created from its
 trusted template. Both self-init and standard initialization use these checks.
 
-For a revisioned first voter, the operator records native self-init completion only when the verified Pod
-is Ready or its service registration labels report that it is initialized and unsealed. The HTTPS
-fallback and legacy operator-driven initialization are unavailable for a revisioned first voter.
+The operator records self-init completion when the verified voter reports that it is initialized and unsealed.
+Pod readiness alone cannot confirm completion. The operator checks both Kubernetes service registration labels,
+`openbao-initialized=true` and `openbao-sealed=false`. If a label is malformed, only one is present, or the voter
+reports that it is sealed or uninitialized, the operator waits for an updated observation.
+
+If both labels are absent on an unrevisioned voter, the operator checks the voter's health endpoint over HTTPS.
+A new restore target relies on this check because OpenBao omits service registration until handoff.
+A revisioned voter requires both labels. The HTTPS fallback and legacy operator-driven initialization are
+unavailable for a revisioned voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

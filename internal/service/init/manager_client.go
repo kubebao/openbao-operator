@@ -63,7 +63,7 @@ func (m *Manager) observeBootstrapHealth(
 
 	healthCtx, cancel := context.WithTimeout(ctx, bootstrapHealthTimeout)
 	defer cancel()
-	health, err := client.Health(healthCtx)
+	health, err := client.BootstrapHealth(healthCtx)
 	if err != nil {
 		return nil, nil, operatorerrors.WrapTransientConnection(err)
 	}

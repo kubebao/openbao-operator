@@ -168,9 +168,17 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
-OpenBao performs its own initialization. The initialization service observes readiness, health, and registration state,
-then sets `status.initialized` and `status.selfInitialized`. It does not create a root-token Secret. After success, it
-makes the self-init request ConfigMap inert so a later restart cannot replay the bootstrap request.
+OpenBao performs its own initialization. The initialization service verifies the first voter and checks its
+initialization and seal state. Both values must come from the same observation. Pod readiness can reflect an earlier
+state. It cannot confirm completion.
+
+The service uses the voter's registration labels. When neither label is present, it can query an unrevisioned voter
+directly over HTTPS. New restore targets use HTTPS until handoff because their configuration omits service
+registration. A revisioned voter must publish both labels.
+
+After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
+before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
+root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
 
 ### Legacy operator initialization
 

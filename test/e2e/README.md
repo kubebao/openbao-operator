@@ -5,6 +5,12 @@ The contributor guide explains how to run E2E tests and register scenarios:
 or debug a particular suite. Network qualification is described in [networking.md](networking.md), and cross-cluster
 restore in [restore-cross-cluster.md](restore-cross-cluster.md).
 
+## Bootstrap coverage
+
+Changes to the bootstrap paths in [the lifecycle path list](../../hack/ci/e2e-lifecycle-paths.txt) select both
+the upgrade and backup suites. BlueGreen starts with a revisioned voter that needs service registration.
+A new restore target starts without registration and relies on a direct health check.
+
 ## Upgrade version sequences
 
 The consecutive rolling and idle strategy-switch scenarios perform two upgrades. `E2E_UPGRADE_SEQUENCE` selects their
