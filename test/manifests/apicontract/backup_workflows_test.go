@@ -1,21 +1,11 @@
 package apicontract
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
+	"strconv"
 	"testing"
 )
 
 func TestBackupDependencyChangeRouting(t *testing.T) {
-	w := readWorkflow(t, "ci.yml")
-	script := findStep(t, w.Jobs["changes"], "Detect chart changes").Run
-	bin := t.TempDir()
-	git := "#!/usr/bin/env bash\ncase \"$1\" in\n" +
-		"fetch|cat-file) exit 0 ;;\ndiff) printf '%s\\n' \"${CHANGED_PATHS}\" ;;\n*) exit 1 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	cases := []struct {
 		path string
 		want bool
@@ -38,29 +28,12 @@ func TestBackupDependencyChangeRouting(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			outputPath := filepath.Join(t.TempDir(), "outputs")
-			env := []string{
-				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"EVENT_NAME=pull_request", "GITHUB_SHA=head", "PR_BASE_SHA=base", "PR_HEAD_SHA=head",
-				"GITHUB_OUTPUT=" + outputPath, "CHANGED_PATHS=" + tc.path,
+			outputs := routingForPath(t, tc.path)
+			if got, want := outputs["e2e_backup"], strconv.FormatBool(tc.want); got != want {
+				t.Fatalf("e2e_backup = %q, want %s", got, want)
 			}
-			output, err := runCommand(t, repositoryRoot(t), env, "bash", "-ec", script)
-			if err != nil {
-				t.Fatalf("run change detector: %v\n%s", err, output)
-			}
-			data, err := os.ReadFile(outputPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "e2e_backup=false\n"
-			if tc.want {
-				want = "e2e_backup=true\n"
-				if !strings.Contains(string(data), "e2e=true\n") {
-					t.Fatalf("backup changes must schedule the E2E matrix: %s", data)
-				}
-			}
-			if !strings.Contains(string(data), want) {
-				t.Fatalf("routing for %s: want %s, got\n%s", tc.path, want, data)
+			if tc.want && outputs["e2e"] != "true" {
+				t.Fatalf("backup changes must schedule the E2E matrix, got e2e=%q", outputs["e2e"])
 			}
 		})
 	}

@@ -139,7 +139,7 @@ ciLanes:
   - id: upgrade-bluegreen-core
     name: "Upgrade Blue/Green Core"
     labelFilter: "((upgrade && bluegreen && !verification && !failure && !rollback && !chaos && !gateway && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && bluegreen && !verification && !failure && !rollback && !chaos && !gateway && !hardened) && !openshift)"
+    # Run all core cases on upgrade PRs, including both idle strategy transitions.
     prScope: upgrade
     timeoutMinutes: 45
     parallelNodes: 2
