@@ -13,4 +13,4 @@ rule:
     all:
         - kind: import_spec
         - regex: '"github\.com/kubebao/openbao-operator/(internal/adapter/auth(/[^"]*)?|internal/adapter/cluster(/[^"]*)?|internal/adapter/config(/[^"]*)?|internal/adapter/openbao(/[^"]*)?|internal/adapter/probe(/[^"]*)?|internal/adapter/raft(/[^"]*)?|internal/adapter/storage(/[^"]*)?|internal/adapter/storageenv(/[^"]*)?)"'
-note: 'Approved adapter imports for this service: internal/adapter/kube, internal/adapter/revision, internal/adapter/security.'
+note: 'Approved adapter imports for this service: internal/adapter/kube, internal/adapter/security.'

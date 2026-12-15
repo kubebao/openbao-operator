@@ -7,5 +7,5 @@ valid:
 invalid:
   - |
     package p
-    import revision "github.com/kubebao/openbao-operator/internal/adapter/revision"
-    var _ = revision.Reader
+    import portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+    var _ = portworkload.OpenBaoClusterRevision

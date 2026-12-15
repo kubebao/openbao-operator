@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/revision"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -33,7 +32,7 @@ func BlueGreenStableRevision(cluster *openbaov1alpha1.OpenBaoCluster) string {
 		return ""
 	}
 
-	return revision.OpenBaoClusterRevision(
+	return portworkload.OpenBaoClusterRevision(
 		cluster.Spec.Version,
 		resolvedSpecImage(cluster),
 		cluster.Spec.Replicas,
@@ -71,7 +70,7 @@ func EnsureBlueGreenStatus(ctx context.Context, logger logr.Logger, c client.Rea
 	if cluster.Status.BlueGreen == nil {
 		blueRevision := inferredRevision
 		if blueRevision == "" {
-			blueRevision = revision.OpenBaoClusterRevision(
+			blueRevision = portworkload.OpenBaoClusterRevision(
 				cluster.Spec.Version,
 				resolvedSpecImage(cluster),
 				cluster.Spec.Replicas,

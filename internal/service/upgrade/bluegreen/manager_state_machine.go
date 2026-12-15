@@ -7,9 +7,9 @@ import (
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/revision"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -17,7 +17,7 @@ import (
 
 // calculateRevision computes a deterministic revision hash from relevant spec fields.
 func (m *Manager) calculateRevision(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return revision.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	return portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 }
 
 // executeStateMachine runs the blue/green upgrade state machine.

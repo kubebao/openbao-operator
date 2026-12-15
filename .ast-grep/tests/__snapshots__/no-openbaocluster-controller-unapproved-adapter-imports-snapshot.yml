@@ -2,15 +2,6 @@ id: no-openbaocluster-controller-unapproved-adapter-imports
 snapshots:
   ? |
     package p
-    import kube "github.com/dc-tec/openbao-operator/internal/adapter/kube"
-    var _ = kube.Client
-  : labels:
-    - source: kube "github.com/dc-tec/openbao-operator/internal/adapter/kube"
-      style: primary
-      start: 17
-      end: 80
-  ? |
-    package p
     import kube "github.com/kubebao/openbao-operator/internal/adapter/kube"
     var _ = kube.Client
   : labels:
@@ -18,12 +9,3 @@ snapshots:
       style: primary
       start: 17
       end: 81
-  ? |
-    package p
-    import revision "github.com/dc-tec/openbao-operator/internal/adapter/revision"
-    var _ = revision.Reader
-  : labels:
-    - source: revision "github.com/dc-tec/openbao-operator/internal/adapter/revision"
-      style: primary
-      start: 17
-      end: 80

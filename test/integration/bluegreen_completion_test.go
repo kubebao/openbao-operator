@@ -15,6 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/statusops"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -51,7 +52,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
 	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
 	target := cluster.Spec.Version
-	revision := upgrade.OpenBaoClusterRevision(target, cluster.Spec.Image, cluster.Spec.Replicas)
+	revision := portworkload.OpenBaoClusterRevision(target, cluster.Spec.Image, cluster.Spec.Replicas)
 	// Cleanup promoted Green. The read pool is no longer requested, so the
 	// next pass can finish restoring readers and release the upgrade lock.
 	mutate := adminopsstatus.NewMutator(operator, operator)

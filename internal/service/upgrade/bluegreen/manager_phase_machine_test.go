@@ -18,6 +18,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -752,7 +753,7 @@ func TestHandlePhaseCleanup_Branches(t *testing.T) {
 		cluster := newPhaseMachineCluster()
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 		cluster.Spec.Replicas = 1
-		cluster.Status.BlueGreen.GreenRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+		cluster.Status.BlueGreen.GreenRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 		expectedBlueRevision := cluster.Status.BlueGreen.GreenRevision
 		core.CaptureBlueGreenTarget(cluster)
 		promoted := cluster.Spec.Version
