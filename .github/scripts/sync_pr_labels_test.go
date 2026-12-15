@@ -235,6 +235,32 @@ func TestLabelerConfigMatchesCIRoutingLabels(t *testing.T) {
 	}
 }
 
+func TestWorkloadUpgradeLabels(t *testing.T) {
+	t.Parallel()
+	cfg, err := loadLabelConfig("../labeler.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer := &labelSyncer{labelConfig: cfg}
+	for _, tc := range []struct {
+		file string
+		want bool
+	}{
+		{"bluegreen.go", true},
+		{"revision.go", true},
+		{"strategy.go", true},
+		{"topology.go", true},
+		{"voter_rollout.go", true},
+		{"probes.go", false},
+	} {
+		path := "internal/port/workload/" + tc.file
+		labels := syncer.matchingContentLabels([]pullRequestFile{{Filename: path}})
+		if containsLabel(labels, "upgrades") != tc.want {
+			t.Errorf("labels for %s = %v, want upgrades=%v", path, labels, tc.want)
+		}
+	}
+}
+
 func containsLabel(labels []string, want string) bool {
 	for _, label := range labels {
 		if label == want {

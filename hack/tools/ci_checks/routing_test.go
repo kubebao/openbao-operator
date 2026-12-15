@@ -420,7 +420,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 	}
 }
 
-func TestFixtureChangesSelectOwningLaneFamily(t *testing.T) {
+func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const upgradeLanes = "core,controller-jwt,security,upgrade-rolling,upgrade-bluegreen-core," +
 		"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,networking"
 	plannedLanes := lanePlanner(t)
@@ -431,22 +431,30 @@ func TestFixtureChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/backup_observation.go", "core,controller-jwt,security,backup-restore,restore-tests,networking"},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
 		{"test/e2e/upgrade_fixture.go", upgradeLanes},
+		{"internal/port/workload/bluegreen.go", upgradeLanes},
+		{"internal/port/workload/revision.go", upgradeLanes},
+		{"internal/port/workload/strategy.go", upgradeLanes},
+		{"internal/port/workload/topology.go", upgradeLanes},
+		{"internal/port/workload/voter_rollout.go", upgradeLanes},
+		{"internal/port/workload/probes.go", "core,controller-jwt,security,networking"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "tested-sha",
-				prEvent("owner/repo"), routing)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if plan.E2E.Full || plan.E2E.IncludePentest {
-				t.Fatal("fixture changes must retain the default PR selector and pentest policy")
-			}
-			if lanes := plannedLanes(plan); strings.Join(lanes, ",") != test.lanes {
-				t.Fatalf("fixture change planned %v, want %s", lanes, test.lanes)
+			for _, head := range []string{"owner/repo", "fork/repo"} {
+				plan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "tested-sha",
+					prEvent(head), routing)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plan.E2E.Full || plan.E2E.IncludePentest {
+					t.Fatal("expected the default PR selector and pentest policy")
+				}
+				if lanes := plannedLanes(plan); strings.Join(lanes, ",") != test.lanes {
+					t.Fatalf("PR from %s planned %v, want %s", head, lanes, test.lanes)
+				}
 			}
 		})
 	}

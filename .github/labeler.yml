@@ -299,6 +299,10 @@ upgrades:
       - any-glob-to-any-file:
           - 'internal/port/backup/preupgrade.go'
           - 'internal/port/workload/bluegreen.go'
+          - 'internal/port/workload/revision.go'
+          - 'internal/port/workload/strategy.go'
+          - 'internal/port/workload/topology.go'
+          - 'internal/port/workload/voter_rollout.go'
           - 'internal/platform/constants/upgrade*'
           - 'internal/service/opslifecycle/**/*'
           - 'internal/service/upgrade/**/*'
