@@ -77,3 +77,30 @@ func newTestCluster() *openbaov1alpha1.OpenBaoCluster {
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 	}
 }
+
+func TestVoterStatefulSetName(t *testing.T) {
+	cluster := newTestCluster()
+	for revision, want := range map[string]string{"": "test", "blue": "test-blue", " blue ": "test- blue "} {
+		if got := VoterStatefulSetName(cluster, revision); got != want {
+			t.Errorf("revision %q: got %q, want %q", revision, got, want)
+		}
+	}
+}
+
+func TestOpenBaoSpecImage(t *testing.T) {
+	cluster := newTestCluster()
+	cluster.Spec.Version = " v2.5.0 "
+	cluster.Spec.Image = " "
+	t.Setenv(constants.EnvOpenBaoImageRepo, "")
+	if got := OpenBaoSpecImage(cluster); got != "openbao/openbao:v2.5.0" {
+		t.Fatalf("default image = %q", got)
+	}
+	t.Setenv(constants.EnvOpenBaoImageRepo, "example/bao")
+	if got := OpenBaoSpecImage(cluster); got != "example/bao:v2.5.0" {
+		t.Fatalf("repository override = %q", got)
+	}
+	cluster.Spec.Image = " registry.example/bao:custom "
+	if got := OpenBaoSpecImage(cluster); got != "registry.example/bao:custom" {
+		t.Fatalf("explicit image = %q", got)
+	}
+}

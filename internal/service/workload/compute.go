@@ -95,7 +95,7 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 // SSA will preserve fields not specified in the desired object.
 func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
 	spec := StatefulSetSpec{
-		Name:               statefulSetNameWithRevision(cluster, revision),
+		Name:               resourceidentity.VoterStatefulSetName(cluster, revision),
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
 		Revision:           revision,
 		Image:              verifiedImageDigest,

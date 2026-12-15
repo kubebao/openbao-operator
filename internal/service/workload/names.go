@@ -1,20 +1,11 @@
 package workload
 
 import (
-	"fmt"
-
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
-
-func statefulSetNameWithRevision(cluster *openbaov1alpha1.OpenBaoCluster, rev string) string {
-	if rev == "" {
-		return cluster.Name
-	}
-	return fmt.Sprintf("%s-%s", cluster.Name, rev)
-}
 
 func usesStaticSeal(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	if cluster.Spec.Unseal == nil {
@@ -33,7 +24,7 @@ func statefulSetNameForSpec(cluster *openbaov1alpha1.OpenBaoCluster, spec Statef
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
 		return resourceidentity.ReadReplicaStatefulSetName(cluster)
 	}
-	return statefulSetNameWithRevision(cluster, spec.Revision)
+	return resourceidentity.VoterStatefulSetName(cluster, spec.Revision)
 }
 
 func configMapNameForSpec(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) string {

@@ -3,7 +3,6 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -13,6 +12,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -215,22 +216,10 @@ func (r *infraReconciler) resolveVerifiedImages(
 	}, nil
 }
 
-func defaultOpenBaoImage(specVersion string) string {
-	repo := os.Getenv(infraOpenBaoImageRepoEnv)
-	if repo == "" {
-		repo = infraDefaultOpenBaoImage
-	}
-	return fmt.Sprintf("%s:%s", repo, strings.TrimSpace(specVersion))
-}
-
 // resolveTargetMainImage determines the image reference to use for infrastructure reconciliation.
 func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) string {
-	targetImage := strings.TrimSpace(cluster.Spec.Image)
-	if targetImage == "" {
-		targetImage = defaultOpenBaoImage(cluster.Spec.Version)
-	}
-
-	if !workloadsvc.IsBlueGreenStrategy(cluster) {
+	targetImage := resourceidentity.OpenBaoSpecImage(cluster)
+	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
 		return targetImage
 	}
 

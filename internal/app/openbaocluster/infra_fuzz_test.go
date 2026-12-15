@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 func FuzzInfraPolicyHelpers(f *testing.F) {
@@ -20,10 +22,11 @@ func FuzzInfraPolicyHelpers(f *testing.F) {
 	f.Fuzz(func(t *testing.T, profileSeed, imagePolicySeed, operatorPolicySeed, unsealSeed uint8, oidcEnabled bool, repo, version string) {
 		repo = sanitizeEnvValue(repo, "example.io/openbao")
 		version = sanitizeInfraText(version, "2.4.4")
-		t.Setenv(infraOpenBaoImageRepoEnv, repo)
+		t.Setenv(constants.EnvOpenBaoImageRepo, repo)
 
 		cluster := &openbaov1alpha1.OpenBaoCluster{
 			Spec: openbaov1alpha1.OpenBaoClusterSpec{
+				Version: version,
 				Profile: fuzzInfraProfile(profileSeed),
 				ImageVerification: &openbaov1alpha1.ImageVerificationConfig{
 					Enabled:       imagePolicySeed%2 == 0,
@@ -45,7 +48,7 @@ func FuzzInfraPolicyHelpers(f *testing.F) {
 			},
 		}
 
-		image := defaultOpenBaoImage(version)
+		image := resourceidentity.OpenBaoSpecImage(cluster)
 		if !strings.Contains(image, ":") {
 			t.Fatalf("expected default image %q to contain a tag separator", image)
 		}

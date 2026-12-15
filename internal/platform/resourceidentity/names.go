@@ -100,6 +100,23 @@ func HeadlessServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name
 }
 
+// VoterStatefulSetName appends the selected revision to the cluster name.
+// An empty revision identifies the original StatefulSet.
+func VoterStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster, revision string) string {
+	if revision == "" {
+		return cluster.Name
+	}
+	return cluster.Name + "-" + revision
+}
+
+// OpenBaoSpecImage returns the image used for initial voter identity and rendering.
+func OpenBaoSpecImage(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if image := strings.TrimSpace(cluster.Spec.Image); image != "" {
+		return image
+	}
+	return constants.GetOpenBaoImage(cluster.Spec.Version)
+}
+
 func ReadReplicaStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name + readReplicaNameSuffix
 }

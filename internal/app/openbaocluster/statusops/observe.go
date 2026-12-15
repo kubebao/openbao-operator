@@ -21,7 +21,6 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // PodObserver exposes pod-local health observation used for read-serving state.
@@ -79,7 +78,8 @@ func GatherState(
 		return nil, err
 	}
 
-	if err := gatherStatefulSetState(ctx, logger, reader, cluster, state); err != nil {
+	voters := portworkload.ResolveVoterTopology(cluster)
+	if err := gatherStatefulSetState(ctx, logger, reader, cluster, voters, state); err != nil {
 		return nil, err
 	}
 
@@ -87,7 +87,7 @@ func GatherState(
 		return nil, err
 	}
 
-	if err := gatherPodState(ctx, reader, cluster, state, labelCfg); err != nil {
+	if err := gatherPodState(ctx, reader, cluster, voters, state, labelCfg); err != nil {
 		return nil, err
 	}
 
@@ -212,20 +212,13 @@ func gatherStatefulSetState(
 	logger logr.Logger,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	voters portworkload.VoterTopology,
 	state *StatusState,
 ) error {
 	statefulSetName := types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      cluster.Name,
+		Name:      resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision),
 	}
-
-	// Preserve the active revision across strategy changes so status follows the
-	// existing workload rather than assuming the requested strategy renamed it.
-	state.ActiveRevision = workloadsvc.BlueGreenActiveRevision(cluster)
-	if state.ActiveRevision != "" {
-		statefulSetName.Name = fmt.Sprintf("%s-%s", cluster.Name, state.ActiveRevision)
-	}
-
 	statefulSet := &appsv1.StatefulSet{}
 	err := reader.Get(ctx, statefulSetName, statefulSet)
 	if err != nil {
@@ -295,21 +288,17 @@ func gatherPodState(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	voters portworkload.VoterTopology,
 	state *StatusState,
 	labelsCfg LabelConfig,
 ) error {
 	podSelector := resourceidentity.VoterPodSelectorLabels(cluster)
 	podSelector[labelsCfg.AppNameKey] = labelsCfg.AppNameValue
 	podSelector[labelsCfg.AppManagedByKey] = labelsCfg.AppManagedByValue
-	if state.ActiveRevision != "" {
-		podSelector[labelsCfg.OpenBaoRevisionKey] = state.ActiveRevision
-	} else if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen != nil {
-		// A RollingUpdate-to-BlueGreen transition keeps the original StatefulSet
-		// as Blue. Isolate those pods from Green using their controller revision
-		// because the original workload has no OpenBao revision label.
-		if controllerRevision := strings.TrimSpace(cluster.Status.BlueGreen.BlueControllerRevision); controllerRevision != "" {
-			podSelector[appsv1.ControllerRevisionHashLabelKey] = controllerRevision
-		}
+	if voters.ActiveRevision != "" {
+		podSelector[labelsCfg.OpenBaoRevisionKey] = voters.ActiveRevision
+	} else if voters.ControllerRevision != "" {
+		podSelector[appsv1.ControllerRevisionHashLabelKey] = voters.ControllerRevision
 	}
 
 	var pods corev1.PodList
@@ -322,10 +311,7 @@ func gatherPodState(
 
 	state.Pods = pods.Items
 
-	pod0Name := fmt.Sprintf("%s-0", cluster.Name)
-	if state.ActiveRevision != "" {
-		pod0Name = fmt.Sprintf("%s-%s-0", cluster.Name, state.ActiveRevision)
-	}
+	pod0Name := resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision) + "-0"
 
 	for i := range pods.Items {
 		pod := &pods.Items[i]

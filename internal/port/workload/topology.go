@@ -1,0 +1,50 @@
+package workload
+
+import (
+	"strings"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+)
+
+// VoterTopology identifies the voter workloads for a single cluster observation.
+type VoterTopology struct {
+	// BlueGreen reports whether BlueGreen currently owns the workload.
+	BlueGreen bool
+	// BlueRevision identifies the source StatefulSet. An empty revision selects the original name.
+	BlueRevision string
+	// ActiveRevision identifies the serving voters, including after a strategy change.
+	ActiveRevision string
+	// ControllerRevision distinguishes unrevisioned Blue Pods from Green Pods during BlueGreen.
+	ControllerRevision string
+}
+
+// ResolveVoterTopology derives an initial Blue revision only when BlueGreen
+// owns the workload and has no status yet. A recorded empty revision preserves
+// the original StatefulSet when switching from RollingUpdate.
+func ResolveVoterTopology(cluster *openbaov1alpha1.OpenBaoCluster) VoterTopology {
+	if cluster == nil {
+		return VoterTopology{}
+	}
+
+	bg := cluster.Status.BlueGreen
+	blueGreen := EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
+	blue := StableVoterRevision(cluster)
+	if bg == nil && blueGreen {
+		blue = OpenBaoClusterRevision(cluster.Spec.Version, resourceidentity.OpenBaoSpecImage(cluster), cluster.Spec.Replicas)
+	}
+
+	voters := VoterTopology{BlueGreen: blueGreen, BlueRevision: blue, ActiveRevision: blue}
+	if bg == nil {
+		return voters
+	}
+	if bg.Phase == openbaov1alpha1.PhaseCleanup {
+		if green := strings.TrimSpace(bg.GreenRevision); green != "" {
+			voters.ActiveRevision = green
+		}
+	}
+	if blueGreen && voters.ActiveRevision == "" {
+		voters.ControllerRevision = strings.TrimSpace(bg.BlueControllerRevision)
+	}
+	return voters
+}

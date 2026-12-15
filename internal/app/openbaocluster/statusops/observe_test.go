@@ -175,7 +175,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 	require.EqualValues(t, 1, state.ReadReplicaHealthyReplicas)
 }
 
-func TestGatherPodState_IsolatesUnrevisionedBlueByControllerRevision(t *testing.T) {
+func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
@@ -213,21 +213,43 @@ func TestGatherPodState_IsolatesUnrevisionedBlueByControllerRevision(t *testing.
 		Name: "example-green-revision-0", Namespace: cluster.Namespace,
 		Labels: labelsForPod("green-controller-revision", "green-revision"),
 	}}
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, bluePod, greenPod).Build()
-	state := &StatusState{}
+	blue := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: cluster.Namespace}}
+	green := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "example-green-revision", Namespace: cluster.Namespace}}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(blue, green, bluePod, greenPod).Build()
+	labels := LabelConfig{
+		AppInstanceKey:       constants.LabelAppInstance,
+		OpenBaoClusterKey:    constants.LabelOpenBaoCluster,
+		OpenBaoComponentKey:  constants.LabelOpenBaoComponent,
+		BackupComponentValue: "backup",
+		AppNameKey:           constants.LabelAppName,
+		AppNameValue:         constants.LabelValueAppNameOpenBao,
+		AppManagedByKey:      constants.LabelAppManagedBy,
+		AppManagedByValue:    constants.LabelValueAppManagedByOpenBaoOperator,
+		OpenBaoRevisionKey:   constants.LabelOpenBaoRevision,
+	}
+	checkVoters := func(t *testing.T, want *appsv1.StatefulSet, wantPod *corev1.Pod) {
+		t.Helper()
+		state, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, labels)
+		require.NoError(t, err)
+		require.NotNil(t, state.StatefulSet)
+		require.Equal(t, want.Name, state.StatefulSet.Name)
+		require.Len(t, state.Pods, 1)
+		require.Equal(t, wantPod.Name, state.Pods[0].Name)
+		require.NotNil(t, state.Pod0)
+		require.Equal(t, wantPod.Name, state.Pod0.Name)
+	}
 
-	err := gatherPodState(context.Background(), reader, cluster, state, LabelConfig{
-		AppNameKey:         constants.LabelAppName,
-		AppNameValue:       constants.LabelValueAppNameOpenBao,
-		AppManagedByKey:    constants.LabelAppManagedBy,
-		AppManagedByValue:  constants.LabelValueAppManagedByOpenBaoOperator,
-		OpenBaoRevisionKey: constants.LabelOpenBaoRevision,
-	})
-	require.NoError(t, err)
-	require.Len(t, state.Pods, 1)
-	require.Equal(t, bluePod.Name, state.Pods[0].Name)
-	require.NotNil(t, state.Pod0)
-	require.Equal(t, bluePod.Name, state.Pod0.Name)
+	// Until cleanup, only the controller revision distinguishes the original Blue Pods.
+	checkVoters(t, blue, bluePod)
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+	checkVoters(t, green, greenPod)
+
+	// A switch to RollingUpdate keeps the promoted StatefulSet and its Pods.
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "green-revision",
+	}
+	checkVoters(t, green, greenPod)
 }
 
 type fakePodObserver struct {

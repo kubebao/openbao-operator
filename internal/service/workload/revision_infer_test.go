@@ -21,7 +21,7 @@ import (
 )
 
 func newRevisionInferenceStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, rev, image string, replicas int32) *appsv1.StatefulSet {
-	name := statefulSetNameWithRevision(cluster, rev)
+	name := resourceidentity.VoterStatefulSetName(cluster, rev)
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            name,
