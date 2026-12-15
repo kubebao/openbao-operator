@@ -78,6 +78,7 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 	}
 
 	observation := backupJobObservation{}
+	reservation := heldBackupReservation(cluster.Status.OperationLock)
 	for i := range jobList.Items {
 		job := &jobList.Items[i]
 		if err := opslifecycle.RequireManagedJobOwner(
@@ -88,7 +89,7 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		); err != nil {
 			return backupJobObservation{}, err
 		}
-		if backupLockNamesJob(cluster.Status.OperationLock, job.Name) {
+		if reservation.phaseFor(job.Name) != backupUnbound {
 			observation.operationJob = job.DeepCopy()
 			observation.operationActive = !kube.JobSucceeded(job) && !kube.JobFailed(job)
 		}

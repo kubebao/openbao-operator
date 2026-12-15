@@ -18,6 +18,11 @@ verifiedBy:
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_execution_test.go
+  - internal/service/backup/job_reservation.go
+  - internal/service/backup/job_reservation_test.go
+  - internal/service/backup/job_submission.go
+  - internal/service/backup/attempt_receipt.go
+  - test/integration/backup_submission_test.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/retention_lifecycle.go
   - internal/service/backup/retention_job.go
@@ -129,6 +134,15 @@ The backup service runs from the AdminOps path:
 4. Create an executor Job. The Job authenticates to OpenBao, streams the Raft snapshot, and uploads it to object storage.
 5. Observe the terminal Job result and update backup timing, success, or failure status once.
 6. If the Job being finalized succeeded, evaluate retention for that Job and release the lock when cleanup ends.
+
+The backup controller writes `backup job <name>` to `status.operationLock.message` to reserve the Job.
+Before it requests Job creation, it changes the message to `submitting backup job <name>`.
+Both strings are part of the persisted format.
+
+If the create outcome is uncertain and the controller cannot find the Job, it keeps the submission lock.
+To recover, the controller verifies the Job's managed ownership and matches its name to the held lock.
+It changes a matching submission back to a reservation. Recording the attempt receipt and starting
+retention both require a matching reservation.
 
 The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,
 status, lock, and retention decisions remain in the control plane. After a restart, the controller can recover

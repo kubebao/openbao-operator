@@ -81,8 +81,7 @@ func (m *Manager) recordBackupAttempt(
 		if obj.UID != uid {
 			return fmt.Errorf("cluster identity changed while recording backup attempt")
 		}
-		if !backupOperationLock.IsHeldBy(obj.Status.OperationLock) ||
-			obj.Status.OperationLock.Message != backupJobLockMessage(jobName) {
+		if !backupJobReserved(obj.Status.OperationLock, jobName) {
 			return fmt.Errorf("backup operation changed while recording attempt for Job %s", jobName)
 		}
 		if obj.Status.Backup == nil {
