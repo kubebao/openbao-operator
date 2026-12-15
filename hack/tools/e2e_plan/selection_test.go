@@ -359,6 +359,35 @@ func TestNetworkQualificationContexts(t *testing.T) {
 	}
 }
 
+func TestUpgradePRCoversVoterIdentity(t *testing.T) {
+	m := loadRepoManifest(t)
+	matrix, err := buildGithubMatrix(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &ciSelection{Scopes: map[string]bool{"upgrade": true}}
+	planned, err := selectScenarios(matrix, m, repoCases(t), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"idle-upgrade-strategy-switch":           "upgrade-bluegreen-core",
+		"bluegreen-target-drift-restart":         "upgrade-bluegreen-core",
+		"rolling-consecutive-execution-identity": "upgrade-rolling",
+		"upgrade-protocol-boundary":              "upgrade-rolling",
+	}
+	for _, row := range planned.Include {
+		for _, id := range row.ExpectedCaseIDs {
+			if owner, ok := want[id]; ok && owner == row.ID {
+				delete(want, id)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("upgrade PR plan missing cases from their expected lanes: %v", want)
+	}
+}
+
 func TestWaitOverlapKeepsDedicatedJWTAndParallelRestoreWitnesses(t *testing.T) {
 	m, cases := loadRepoManifest(t), repoCases(t)
 	matrix, err := buildGithubMatrix(m)

@@ -235,7 +235,7 @@ func TestLabelerConfigMatchesCIRoutingLabels(t *testing.T) {
 	}
 }
 
-func TestWorkloadUpgradeLabels(t *testing.T) {
+func TestUpgradeLabels(t *testing.T) {
 	t.Parallel()
 	cfg, err := loadLabelConfig("../labeler.yml")
 	if err != nil {
@@ -243,20 +243,27 @@ func TestWorkloadUpgradeLabels(t *testing.T) {
 	}
 	syncer := &labelSyncer{labelConfig: cfg}
 	for _, tc := range []struct {
-		file string
+		path string
 		want bool
 	}{
-		{"bluegreen.go", true},
-		{"revision.go", true},
-		{"strategy.go", true},
-		{"topology.go", true},
-		{"voter_rollout.go", true},
-		{"probes.go", false},
+		{"internal/port/workload/bluegreen.go", true},
+		{"internal/port/workload/revision.go", true},
+		{"internal/port/workload/strategy.go", true},
+		{"internal/port/workload/topology.go", true},
+		{"internal/port/workload/voter_rollout.go", true},
+		{"test/e2e/Upgrade_Gateway_test.go", true},
+		{"test/e2e/Upgrade_Rolling_Execution_test.go", true},
+		{"test/e2e/Upgrade_Strategy_Switch_test.go", true},
+		{"test/e2e/Upgrade_Version_Boundary_test.go", true},
+		{"test/e2e/upgrade_fixture.go", true},
+		{"test/e2e/upgrade_probe_observation_test.go", true},
+		{"test/e2e/upgradeversions/versions.go", true},
+		{"internal/port/workload/probes.go", false},
+		{"test/e2e/upgrade_versions_contract_test.go", false},
 	} {
-		path := "internal/port/workload/" + tc.file
-		labels := syncer.matchingContentLabels([]pullRequestFile{{Filename: path}})
+		labels := syncer.matchingContentLabels([]pullRequestFile{{Filename: tc.path}})
 		if containsLabel(labels, "upgrades") != tc.want {
-			t.Errorf("labels for %s = %v, want upgrades=%v", path, labels, tc.want)
+			t.Errorf("labels for %s = %v, want upgrades=%v", tc.path, labels, tc.want)
 		}
 	}
 }

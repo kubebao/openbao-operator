@@ -312,9 +312,10 @@ upgrades:
           - 'test/e2e/e2e_suite_test.go'
           - 'test/e2e/framework/**/*'
           - 'test/e2e/helpers/**/*'
-          - 'test/e2e/Upgrade_Operation_Lock_test.go'
-          - 'test/e2e/Upgrade_Strategies_test.go'
-          - 'test/e2e/Upgrade_Target_Drift_test.go'
+          - 'test/e2e/Upgrade_*_test.go'
+          - 'test/e2e/upgrade_fixture.go'
+          - 'test/e2e/upgrade_probe_observation_test.go'
+          - 'test/e2e/upgradeversions/versions.go'
           - 'test/e2e/suites.yaml'
 
 # Config/init related

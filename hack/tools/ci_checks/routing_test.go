@@ -421,6 +421,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 }
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
+	const defaultLanes = "core,controller-jwt,security,networking"
 	const upgradeLanes = "core,controller-jwt,security,upgrade-rolling,upgrade-bluegreen-core," +
 		"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,networking"
 	plannedLanes := lanePlanner(t)
@@ -430,13 +431,19 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/restore_minimal_helpers.go", "core,controller-jwt,security,backup-restore,restore-tests,networking"},
 		{"test/e2e/backup_observation.go", "core,controller-jwt,security,backup-restore,restore-tests,networking"},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
+		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
+		{"test/e2e/Upgrade_Strategy_Switch_test.go", upgradeLanes},
+		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},
 		{"test/e2e/upgrade_fixture.go", upgradeLanes},
+		{"test/e2e/upgrade_probe_observation_test.go", upgradeLanes},
+		{"test/e2e/upgradeversions/versions.go", upgradeLanes},
 		{"internal/port/workload/bluegreen.go", upgradeLanes},
 		{"internal/port/workload/revision.go", upgradeLanes},
 		{"internal/port/workload/strategy.go", upgradeLanes},
 		{"internal/port/workload/topology.go", upgradeLanes},
 		{"internal/port/workload/voter_rollout.go", upgradeLanes},
-		{"internal/port/workload/probes.go", "core,controller-jwt,security,networking"},
+		{"internal/port/workload/probes.go", defaultLanes},
+		{"test/e2e/upgrade_versions_contract_test.go", defaultLanes},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
