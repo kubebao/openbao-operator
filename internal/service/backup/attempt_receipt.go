@@ -25,10 +25,6 @@ type backupAttemptReceipt struct {
 	ManualTrigger string    `json:"manualTrigger,omitempty"`
 }
 
-func backupJobLockMessage(jobName string) string {
-	return "backup job " + jobName
-}
-
 func (m *Manager) recoverBackupAttempt(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, observed *batchv1.Job,
 ) (*backupAttemptReceipt, error) {
@@ -69,8 +65,7 @@ func (m *Manager) recoverBackupAttempt(
 		job.Name != backupJobName(cluster, receipt.ScheduledTime) {
 		return nil, fmt.Errorf("invalid backup attempt receipt for Job %s/%s", job.Namespace, job.Name)
 	}
-	if !backupOperationLock.IsHeldBy(cluster.Status.OperationLock) ||
-		cluster.Status.OperationLock.Message != backupJobLockMessage(job.Name) {
+	if !backupJobReserved(cluster.Status.OperationLock, job.Name) {
 		return nil, fmt.Errorf("backup attempt Job %s/%s does not match the held operation", job.Namespace, job.Name)
 	}
 	advanced, err := m.recordBackupAttempt(ctx, cluster, receipt)

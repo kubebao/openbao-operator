@@ -110,7 +110,7 @@ func (m *Manager) reconcileRetention(ctx context.Context, logger logr.Logger, cl
 
 func retentionSubmissionCurrent(cluster *api.OpenBaoCluster, run *api.BackupRetentionRun, now time.Time) bool {
 	return cluster.DeletionTimestamp == nil && cluster.Generation == run.Generation && now.Before(run.DeadlineAt.Time) &&
-		cluster.Status.Backup.LastBackupName == run.Key && holdsRetentionLock(cluster.Status.OperationLock, run)
+		cluster.Status.Backup.LastBackupName == run.Key && backupJobReserved(cluster.Status.OperationLock, run.SourceJobName)
 }
 
 func (m *Manager) planRetentionSubmission(ctx context.Context, cluster *api.OpenBaoCluster,

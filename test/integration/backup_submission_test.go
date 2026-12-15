@@ -21,6 +21,10 @@ import (
 
 func TestBackupSubmissionRechecksTarget(t *testing.T) {
 	restoreLock := &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "openbaorestore/recovery"}
+	nextBackup := &api.OperationLockStatus{
+		Operation: api.ClusterOperationBackup, Holder: constants.ControllerNameOpenBaoCluster + "/backup",
+		Message: "backup job newer-backup",
+	}
 	hold := func(t *testing.T, c *api.OpenBaoCluster) {
 		t.Helper()
 		before := c.DeepCopy()
@@ -45,6 +49,13 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			require.NoError(t, k8sClient.Patch(ctx, c, client.MergeFrom(before)))
 		}},
 		{name: "restore hold on submission conflict", conflict: true, change: hold},
+		{
+			name: "another Job reserved by the same holder on conflict", conflict: true, wantLock: nextBackup,
+			change: func(t *testing.T, c *api.OpenBaoCluster) {
+				t.Helper()
+				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = nextBackup.DeepCopy() })
+			},
+		},
 		{name: "restore takeover", wantLock: restoreLock, change: func(t *testing.T, c *api.OpenBaoCluster) {
 			t.Helper()
 			updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = restoreLock.DeepCopy() })
