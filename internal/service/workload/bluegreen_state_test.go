@@ -16,41 +16,6 @@ import (
 
 const inferredBlueImage = "openbao/openbao:2.4.4"
 
-func TestBlueGreenActiveRevision_SwitchesInCleanup(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Image:    "openbao/openbao:2.5.0",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueRevision:  "blue-rev",
-				GreenRevision: "green-rev",
-				Phase:         openbaov1alpha1.PhaseCleanup,
-			},
-		},
-	}
-
-	if got := BlueGreenActiveRevision(cluster); got != "green-rev" {
-		t.Fatalf("expected green revision in cleanup phase, got %q", got)
-	}
-
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseDemotingBlue
-	if got := BlueGreenActiveRevision(cluster); got != "blue-rev" {
-		t.Fatalf("expected blue revision before cleanup phase, got %q", got)
-	}
-
-	cluster.Status.BlueGreen.BlueRevision = ""
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	if got := BlueGreenActiveRevision(cluster); got != "green-rev" {
-		t.Fatalf("expected green revision in cleanup after unrevisioned Blue, got %q", got)
-	}
-}
-
 func TestEnsureBlueGreenStatus_PrefersCurrentVersionImageDuringUpgrade(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)

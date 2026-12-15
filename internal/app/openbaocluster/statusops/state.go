@@ -52,7 +52,4 @@ type StatusState struct {
 	UpgradeInProgress        bool
 	RollingUpgradeInProgress bool
 	BlueGreenInProgress      bool
-
-	// Active revision for blue/green deployments.
-	ActiveRevision string
 }

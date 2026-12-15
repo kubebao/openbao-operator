@@ -7,6 +7,14 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_statefulset.go
+  - internal/app/openbaocluster/statusops/observe_test.go
+  - internal/port/workload/strategy.go
+  - internal/port/workload/topology.go
+  - internal/port/workload/topology_test.go
+  - internal/service/workload/bluegreen_state.go
+  - internal/service/networking/service_revision.go
+  - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
@@ -68,6 +76,20 @@ The application layer runs the workload reconcilers in this order:
 
 The infrastructure step runs its parts in sequence, which keeps configuration and resource identity aligned before the
 workload is applied.
+
+## Identify the source and serving voters
+
+`ResolveVoterTopology` in `internal/port/workload` uses the effective upgrade strategy and the recorded BlueGreen
+status. When Workload initializes BlueGreen status, it first looks for a revision in the verified StatefulSet
+templates that own the existing Pods. If it cannot recover a revision, it derives one from the requested version,
+resolved image and replica count. A recorded empty Blue revision preserves the original StatefulSet name.
+
+Infrastructure uses the Blue revision for the source StatefulSet. Status follows Blue until the `Cleanup` phase
+selects a nonempty Green revision. When the original Blue Pods have no OpenBao revision label, Status and Networking
+can use the recorded Kubernetes controller revision to distinguish them from Green Pods during BlueGreen.
+
+After a switch to RollingUpdate, Status still follows the retained StatefulSet and its Pods. Networking removes the
+revision selector from the external and ACME challenge Services.
 
 ## Keep service write surfaces narrow
 

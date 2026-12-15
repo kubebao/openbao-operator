@@ -305,7 +305,8 @@ func (v voterTemplate) hasReplacementHold() bool {
 }
 
 func (v voterTemplate) blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return IsBlueGreenStrategy(cluster) && v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+	return portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
+		v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
 }
 
 // workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps

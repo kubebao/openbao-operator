@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // DesiredStrategy returns the strategy requested by the cluster spec.
@@ -48,11 +49,7 @@ func StableVoterStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if cluster == nil {
 		return ""
 	}
-	revision := StableVoterRevision(cluster)
-	if revision == "" {
-		return cluster.Name
-	}
-	return fmt.Sprintf("%s-%s", cluster.Name, revision)
+	return resourceidentity.VoterStatefulSetName(cluster, StableVoterRevision(cluster))
 }
 
 // StableVoterPodName returns a Pod name in the stable voter StatefulSet.

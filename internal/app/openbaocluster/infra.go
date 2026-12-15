@@ -35,9 +35,6 @@ import (
 const (
 	defaultImageVerificationFailurePolicyBlock = "Block"
 
-	infraOpenBaoImageRepoEnv = "RELATED_IMAGE_OPENBAO"
-	infraDefaultOpenBaoImage = "openbao/openbao"
-
 	infraImageVerificationTimeout = 5 * time.Second
 	infraRequeueShort             = 5 * time.Second
 )
