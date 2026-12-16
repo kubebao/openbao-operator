@@ -382,6 +382,38 @@ func TestPatchAdminOpsOwnedFields_IgnoresManagerOwnedChanges(t *testing.T) {
 	}
 }
 
+func TestWorkloadRetryKeepsFirstInitialization(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name                string
+		published, proposed bool
+	}{
+		{name: "standard then self-init", proposed: true},
+		{name: "self-init then standard", published: true},
+		{name: "two self-init confirmations", published: true, proposed: true},
+		{name: "two standard confirmations"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			observed := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{UID: "same", ResourceVersion: "1"},
+			}
+			live := observed.DeepCopy()
+			live.ResourceVersion = "2"
+			live.Status.Initialized = true
+			live.Status.SelfInitialized = tt.published
+			live.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{PolicyRevision: "current"}
+			proposed := openbaov1alpha1.OpenBaoClusterStatus{
+				Initialized: true, SelfInitialized: tt.proposed,
+				Workload: &openbaov1alpha1.WorkloadControllerStatus{PolicyRevision: "stale"},
+			}
+			got, err := statusForRetry(observed, live, proposed, constants.FieldOwnerWorkloadStatus)
+			require.NoError(t, err)
+			require.Equal(t, live.Status, got)
+		})
+	}
+}
+
 func TestPatchWorkloadOwnedFields_IgnoresDeletedCluster(t *testing.T) {
 	t.Parallel()
 

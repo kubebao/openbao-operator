@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -135,112 +136,116 @@ func bindBootstrapTestPod(cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.P
 	return sts
 }
 
-func TestReconcileSelfInitUsesPodReadiness(t *testing.T) {
-	tests := []struct {
-		name               string
-		podReady           bool
-		wantInitialized    bool
-		wantSelfInit       bool
-		wantAutopilotCalls int
-	}{
-		{
-			name:            "pod not ready does not mark initialized",
-			podReady:        false,
-			wantInitialized: false,
-			wantSelfInit:    false,
+func registeredBootstrapPod(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cluster.Name + "-0", Namespace: cluster.Namespace,
+			Labels: map[string]string{
+				portopenbao.LabelInitialized: "true",
+				portopenbao.LabelSealed:      "false",
+			},
 		},
-		{
-			name:               "pod ready marks initialized",
-			podReady:           true,
-			wantInitialized:    true,
-			wantSelfInit:       true,
-			wantAutopilotCalls: 1,
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    constants.ContainerBao,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				Started: ptrTo(true),
+			}},
 		},
 	}
+}
 
-	for _, tt := range tests {
+func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		initialized, sealed string
+		ready               bool
+		revisioned          bool
+		restoreTarget       bool
+		wantHealthCheck     bool
+		wantComplete        bool
+	}{
+		{name: "ready alone", ready: true, wantHealthCheck: true},
+		{name: "not yet ready", wantHealthCheck: true},
+		{name: "new restore target", restoreTarget: true, wantHealthCheck: true},
+		{name: "restore target with supplied labels", restoreTarget: true, initialized: "true", sealed: "false", ready: true, wantHealthCheck: true},
+		{name: "negative labels override ready", initialized: "false", sealed: "true", ready: true},
+		{name: "sealed registration needs live confirmation", initialized: "true", sealed: "true", wantHealthCheck: true},
+		{name: "ready with a replayed seal label", initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
+		{name: "BlueGreen with a replayed seal label", revisioned: true, initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
+		{name: "BlueGreen without registration", revisioned: true, ready: true, wantHealthCheck: true},
+		{name: "BlueGreen with incomplete registration", revisioned: true, sealed: "true", ready: true},
+		{name: "not initialized", initialized: "false", sealed: "false", ready: true},
+		{name: "missing seal state", initialized: "true", ready: true},
+		{name: "missing initialization state", sealed: "false", ready: true},
+		{name: "malformed initialization state", initialized: "unknown", sealed: "false", ready: true},
+		{name: "sealed with invalid initialization state", initialized: "unknown", sealed: "true", ready: true},
+		{name: "malformed seal state", initialized: "true", sealed: "unknown"},
+		{name: "registered before ready", initialized: "true", sealed: "false", wantComplete: true},
+		{name: "registered and ready", initialized: "true", sealed: "false", ready: true, wantComplete: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "cluster",
-					Namespace: "default",
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-					},
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+				Spec:       openbaov1alpha1.OpenBaoClusterSpec{SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true}},
 			}
-
-			readyStatus := corev1.ConditionFalse
-			if tt.podReady {
-				readyStatus = corev1.ConditionTrue
+			// A direct health check reads the trust bundle first. Without a CA,
+			// the voter cannot supply an HTTP response to complete initialization.
+			cluster.Spec.TLS.Enabled = true
+			if tt.restoreTarget {
+				cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "restore-uid"}
 			}
-
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "cluster-0",
-					Namespace: "default",
-					Labels: map[string]string{
-						constants.LabelAppInstance:  "cluster",
-						constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-						constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-					},
-				},
-				Status: corev1.PodStatus{
-					Phase: corev1.PodRunning,
-					ContainerStatuses: []corev1.ContainerStatus{
-						{
-							Name: constants.ContainerBao,
-							State: corev1.ContainerState{
-								Running: &corev1.ContainerStateRunning{
-									StartedAt: metav1.Now(),
-								},
-							},
-							Started: ptrTo(true),
-						},
-					},
-					Conditions: []corev1.PodCondition{
-						{
-							Type:   corev1.PodReady,
-							Status: readyStatus,
-						},
-					},
-				},
+			pod := registeredBootstrapPod(cluster)
+			pod.Status.PodIP = "192.0.2.1"
+			if tt.revisioned {
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"}
+				pod.Name = "cluster-blue-0"
+			}
+			if tt.initialized == "" {
+				delete(pod.Labels, portopenbao.LabelInitialized)
+			} else {
+				pod.Labels[portopenbao.LabelInitialized] = tt.initialized
+			}
+			if tt.sealed == "" {
+				delete(pod.Labels, portopenbao.LabelSealed)
+			} else {
+				pod.Labels[portopenbao.LabelSealed] = tt.sealed
+			}
+			if tt.ready {
+				pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 			}
 
 			clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod))
-			clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
-			raftRuntime := &initRaftRuntimeStub{}
-			manager, err := NewManager(&rest.Config{}, clientset, clientMgr, raftRuntime)
-			if err != nil {
-				t.Fatalf("NewManager() error = %v", err)
+			raft := &initRaftRuntimeStub{}
+			manager, err := NewManager(&rest.Config{}, clientset, nil, raft)
+			require.NoError(t, err)
+			result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+			require.Equal(t, tt.wantComplete, cluster.Status.Initialized)
+			require.Equal(t, tt.wantComplete, cluster.Status.SelfInitialized)
+			readTrustBundle := false
+			for _, action := range clientset.Actions() {
+				if action.Matches("get", "secrets") && action.(clienttesting.GetAction).GetName() == cluster.Name+constants.SuffixTLSCA {
+					readTrustBundle = true
+				}
+				if !tt.wantComplete {
+					require.Equal(t, "get", action.GetVerb())
+				}
 			}
-
-			if _, err := manager.Reconcile(context.Background(), logr.Discard(), cluster); err != nil {
-				t.Fatalf("Reconcile() error = %v, want no error", err)
-			}
-
-			if cluster.Status.Initialized != tt.wantInitialized {
-				t.Fatalf("Status.Initialized = %t, want %t", cluster.Status.Initialized, tt.wantInitialized)
-			}
-
-			if cluster.Status.SelfInitialized != tt.wantSelfInit {
-				t.Fatalf("Status.SelfInitialized = %t, want %t", cluster.Status.SelfInitialized, tt.wantSelfInit)
-			}
-
-			if raftRuntime.reconcileAutopilotCalls != tt.wantAutopilotCalls {
-				t.Fatalf(
-					"ReconcileAutopilotConfig() calls = %d, want %d",
-					raftRuntime.reconcileAutopilotCalls,
-					tt.wantAutopilotCalls,
-				)
+			require.Equal(t, tt.wantHealthCheck, readTrustBundle)
+			if tt.wantComplete {
+				require.Equal(t, 1, raft.reconcileAutopilotCalls)
+			} else {
+				require.Zero(t, raft.reconcileAutopilotCalls)
 			}
 		})
 	}
 }
 
-func TestReconcileSelfInitReady_EmitsInitEvents(t *testing.T) {
+func TestReconcileSelfInitRegistered_EmitsInitEvents(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster",
@@ -253,35 +258,7 @@ func TestReconcileSelfInitReady_EmitsInitEvents(t *testing.T) {
 		},
 	}
 
-	started := true
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-0",
-			Namespace: "default",
-			Labels: map[string]string{
-				constants.LabelAppInstance:  "cluster",
-				constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: constants.ContainerBao,
-				State: corev1.ContainerState{
-					Running: &corev1.ContainerStateRunning{
-						StartedAt: metav1.Now(),
-					},
-				},
-				Started: &started,
-			}},
-			Conditions: []corev1.PodCondition{{
-				Type:   corev1.PodReady,
-				Status: corev1.ConditionTrue,
-			}},
-		},
-	}
-
+	pod := registeredBootstrapPod(cluster)
 	recorder := events.NewFakeRecorder(10)
 	clientset := kubernetesfake.NewClientset(pod, bindBootstrapTestPod(cluster, pod))
 	clientMgr := openbao.NewClientManager(portopenbao.ClientConfig{})
@@ -295,7 +272,7 @@ func TestReconcileSelfInitReady_EmitsInitEvents(t *testing.T) {
 	expectEventContains(t, recorder, "Normal", ReasonInitCompleted)
 }
 
-func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
+func TestReconcileSelfInitRegistered_InertizesConfigMapBeforeStatus(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster",
@@ -309,34 +286,7 @@ func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
 		},
 	}
 
-	started := true
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-0",
-			Namespace: "default",
-			Labels: map[string]string{
-				constants.LabelAppInstance:  "cluster",
-				constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: constants.ContainerBao,
-				State: corev1.ContainerState{
-					Running: &corev1.ContainerStateRunning{
-						StartedAt: metav1.Now(),
-					},
-				},
-				Started: &started,
-			}},
-			Conditions: []corev1.PodCondition{{
-				Type:   corev1.PodReady,
-				Status: corev1.ConditionTrue,
-			}},
-		},
-	}
+	pod := registeredBootstrapPod(cluster)
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        resourceidentity.ConfigInitMapName(cluster),
@@ -374,7 +324,7 @@ func TestReconcileSelfInitReady_InertizesConfigMapBeforeStatus(t *testing.T) {
 	}
 }
 
-func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *testing.T) {
+func TestReconcileSelfInitRegistered_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster",
@@ -388,34 +338,7 @@ func TestReconcileSelfInitReady_DoesNotMarkCompleteWhenConfigMapUpdateFails(t *t
 		},
 	}
 
-	started := true
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-0",
-			Namespace: "default",
-			Labels: map[string]string{
-				constants.LabelAppInstance:  "cluster",
-				constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: constants.ContainerBao,
-				State: corev1.ContainerState{
-					Running: &corev1.ContainerStateRunning{
-						StartedAt: metav1.Now(),
-					},
-				},
-				Started: &started,
-			}},
-			Conditions: []corev1.PodCondition{{
-				Type:   corev1.PodReady,
-				Status: corev1.ConditionTrue,
-			}},
-		},
-	}
+	pod := registeredBootstrapPod(cluster)
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        resourceidentity.ConfigInitMapName(cluster),
@@ -460,7 +383,7 @@ func TestReconcileCompletedSelfInitConfigMapPreservesForeignObject(t *testing.T)
 	clientset := kubernetesfake.NewClientset(configMap)
 	manager := &Manager{clientset: clientset}
 
-	err := manager.reconcileCompletedSelfInitConfigMap(t.Context(), logr.Discard(), cluster)
+	err := manager.retireSelfInitRequests(t.Context(), logr.Discard(), cluster, configMap)
 	if err == nil {
 		t.Fatal("completion succeeded for a foreign ConfigMap")
 	}
@@ -473,7 +396,7 @@ func TestReconcileCompletedSelfInitConfigMapPreservesForeignObject(t *testing.T)
 	}
 }
 
-func TestMarkSelfInitCompleteRecoversOwnedLegacyMarkerWithoutWriting(t *testing.T) {
+func TestReconcileRecoversOwnedLegacyMarkerWithoutWriting(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		mutate func(*corev1.ConfigMap)
@@ -510,12 +433,14 @@ func TestMarkSelfInitCompleteRecoversOwnedLegacyMarkerWithoutWriting(t *testing.
 			if tt.mutate != nil {
 				tt.mutate(configMap)
 			}
-			clientset := kubernetesfake.NewClientset(configMap)
-			manager := &Manager{clientset: clientset, raftRuntime: &initRaftRuntimeStub{}}
-			err := manager.markSelfInitComplete(t.Context(), logr.Discard(), cluster)
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{Enabled: true}
+			pod := registeredBootstrapPod(cluster)
+			clientset := kubernetesfake.NewClientset(configMap, pod, bindBootstrapTestPod(cluster, pod))
+			manager := newTestManager(t, &rest.Config{}, clientset, nil)
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			wantComplete := tt.mutate == nil
 			if (err == nil) != wantComplete {
-				t.Fatalf("markSelfInitComplete error = %v, want completion %t", err, wantComplete)
+				t.Fatalf("Reconcile error = %v, want completion %t", err, wantComplete)
 			}
 			if cluster.Status.Initialized != wantComplete || cluster.Status.SelfInitialized != wantComplete {
 				t.Fatalf("unexpected completion status: initialized=%t selfInitialized=%t",
@@ -526,6 +451,216 @@ func TestMarkSelfInitCompleteRecoversOwnedLegacyMarkerWithoutWriting(t *testing.
 					t.Fatal("completion tried to modify an unannotated ConfigMap")
 				}
 			}
+		})
+	}
+}
+
+const previousUID = "previous"
+
+func TestWithdrawnSelfInitNeedsCompletionEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		name                                               string
+		change                                             func(*corev1.ConfigMap, *corev1.Pod)
+		readFailure, replaceVoter, wantError, wantComplete bool
+	}{
+		{name: "owned marker", wantComplete: true},
+		{name: "legacy marker", change: func(cm *corev1.ConfigMap, _ *corev1.Pod) {
+			cm.Annotations = nil
+		}, wantComplete: true},
+		{name: "pending requests", change: func(cm *corev1.ConfigMap, _ *corev1.Pod) {
+			cm.Data[constants.OpenBaoConfigFileName] = "pending"
+		}},
+		{name: "mixed input", change: func(cm *corev1.ConfigMap, _ *corev1.Pod) {
+			cm.Data["extra.hcl"] = "pending"
+		}},
+		{name: "marker from previous cluster", change: func(cm *corev1.ConfigMap, _ *corev1.Pod) {
+			cm.OwnerReferences[0].UID = previousUID
+			cm.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+		}, wantError: true},
+		{name: "conflicting owner", change: func(cm *corev1.ConfigMap, _ *corev1.Pod) {
+			cm.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+		}, wantError: true},
+		{name: "unverified voter", change: func(_ *corev1.ConfigMap, pod *corev1.Pod) {
+			pod.OwnerReferences[0].UID = previousUID
+		}},
+		{name: "incomplete registration", change: func(_ *corev1.ConfigMap, pod *corev1.Pod) {
+			delete(pod.Labels, portopenbao.LabelSealed)
+		}},
+		{name: "marker read timed out", readFailure: true, wantError: true},
+		{name: "voter replaced during marker lookup", replaceVoter: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+				Spec:       openbaov1alpha1.OpenBaoClusterSpec{ControllerJWTMode: openbaov1alpha1.ControllerJWTModeShared},
+			}
+			pod := registeredBootstrapPod(cluster)
+			sts := bindBootstrapTestPod(cluster, pod)
+			cm := bootstrapCompletionMarker(cluster)
+			if tt.change != nil {
+				tt.change(cm, pod)
+			}
+			c := kubernetesfake.NewClientset(sts, pod, cm)
+			if tt.readFailure {
+				c.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewTimeoutError("temporary read failure", 1)
+				})
+			}
+			if tt.replaceVoter {
+				c.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+					replacement := pod.DeepCopy()
+					replacement.UID = "replacement"
+					replacement.Labels[portopenbao.LabelInitialized] = "false"
+					require.NoError(t, c.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), replacement, replacement.Namespace))
+					return false, nil, nil
+				})
+			}
+			manager := newTestManager(t, &rest.Config{}, c, nil)
+			result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			if tt.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+			}
+			require.Equal(t, tt.wantComplete, cluster.Status.Initialized)
+			require.Equal(t, tt.wantComplete, cluster.Status.SelfInitialized)
+			for _, action := range c.Actions() {
+				require.Equal(t, "get", action.GetVerb())
+				if action.Matches("get", "secrets") {
+					require.Equal(t, cluster.Name+constants.SuffixRootToken, action.(clienttesting.GetAction).GetName())
+				}
+			}
+		})
+	}
+}
+
+func bootstrapCompletionMarker(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            resourceidentity.ConfigInitMapName(cluster),
+			Namespace:       cluster.Namespace,
+			Labels:          resourceidentity.Labels(cluster),
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+		},
+		Data: map[string]string{constants.OpenBaoConfigFileName: constants.CompletedSelfInitConfig},
+	}
+}
+
+func TestSelfInitIgnoresUnrelatedStandardResults(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*corev1.Secret)
+	}{
+		{name: "unrelated Secret", change: func(s *corev1.Secret) {
+			s.Annotations, s.OwnerReferences, s.Labels, s.Data = nil, nil, nil, nil
+		}},
+		{name: "retained result", change: func(s *corev1.Secret) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+			s.OwnerReferences = nil
+		}},
+		{name: "controller reference without an owner UID", change: func(s *corev1.Secret) {
+			s.Annotations = nil
+		}},
+		{name: "controller reference with a different owner UID", change: func(s *corev1.Secret) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+				Spec:       openbaov1alpha1.OpenBaoClusterSpec{SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true}},
+			}
+			pod := registeredBootstrapPod(cluster)
+			sts := bindBootstrapTestPod(cluster, pod)
+			stored := buildRootTokenSecret(cluster, "stored")
+			tt.change(stored)
+			c := kubernetesfake.NewClientset(sts, pod, bootstrapCompletionMarker(cluster), stored)
+			manager := newTestManager(t, &rest.Config{}, c, nil)
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.True(t, cluster.Status.Initialized)
+			require.True(t, cluster.Status.SelfInitialized)
+			for _, action := range c.Actions() {
+				require.Equal(t, "get", action.GetVerb())
+			}
+		})
+	}
+}
+
+func TestSelfInitCompletionAfterStandardInit(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		enabled     bool
+		pending     bool
+		change      func(*corev1.Secret)
+		readFailure bool
+	}{
+		{name: "withdrawn"},
+		{name: "enabled", enabled: true},
+		{name: "enabled before retirement", enabled: true, pending: true},
+		{name: "standard result lookup timed out", readFailure: true},
+		{name: "previous controller", change: func(s *corev1.Secret) { s.OwnerReferences[0].UID = previousUID }},
+		{name: "missing controller", change: func(s *corev1.Secret) { s.OwnerReferences = nil }},
+		{name: "empty result", change: func(s *corev1.Secret) { s.Data[rootTokenSecretKey] = []byte(" ") }},
+		{name: "deleting result", change: func(s *corev1.Secret) {
+			now := metav1.Now()
+			s.DeletionTimestamp = &now
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{
+					TLS:               openbaov1alpha1.TLSConfig{Enabled: true},
+					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeShared,
+					SelfInit:          &openbaov1alpha1.SelfInitConfig{Enabled: tt.enabled},
+				},
+			}
+			pod := registeredBootstrapPod(cluster)
+			sts := bindBootstrapTestPod(cluster, pod)
+			cm := bootstrapCompletionMarker(cluster)
+			if tt.pending {
+				cm.Data[constants.OpenBaoConfigFileName] = "pending bootstrap"
+			}
+			stored := buildRootTokenSecret(cluster, "stored")
+			if tt.change != nil {
+				tt.change(stored)
+			}
+			c := kubernetesfake.NewClientset(sts, pod, cm, stored)
+			if tt.readFailure {
+				c.PrependReactor("get", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewTimeoutError("temporary read failure", 1)
+				})
+			}
+			manager := newTestManager(t, &rest.Config{}, c, nil)
+			result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			if tt.readFailure {
+				require.Error(t, err)
+				require.True(t, operatorerrors.IsTransient(err))
+			} else if tt.change != nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+			}
+			// Positive registration cannot override a standard result. No CA
+			// is available to confirm the voter, so neither flag can advance.
+			require.False(t, cluster.Status.Initialized)
+			require.False(t, cluster.Status.SelfInitialized)
+			var reads []string
+			for _, action := range c.Actions() {
+				require.Equal(t, "get", action.GetVerb())
+				if action.Matches("get", "secrets") {
+					reads = append(reads, action.(clienttesting.GetAction).GetName())
+				}
+			}
+			want := []string{stored.Name}
+			if !tt.readFailure && tt.change == nil {
+				want = append(want, cluster.Name+constants.SuffixTLSCA)
+			}
+			require.Equal(t, want, reads)
 		})
 	}
 }

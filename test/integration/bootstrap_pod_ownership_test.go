@@ -22,11 +22,30 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
 
 func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
+	for _, tt := range []struct {
+		name, initialized, sealed string
+		wantComplete              bool
+	}{
+		{name: "ready only"},
+		{name: "pending", initialized: "false", sealed: "true"},
+		{name: "sealed without live confirmation", initialized: "true", sealed: "true"},
+		{name: "malformed registration", initialized: "true", sealed: "unknown"},
+		{name: "initialized and unsealed", initialized: "true", sealed: "false", wantComplete: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkBootstrapVoter(t, tt.initialized, tt.sealed, tt.wantComplete)
+		})
+	}
+}
+
+func checkBootstrapVoter(t *testing.T, initialized, sealed string, wantComplete bool) {
+	t.Helper()
 	namespace := newTestNamespace(t)
 	cluster := createMinimalCluster(t, namespace, "bootstrap")
 	operator := newControllerClient(t)
@@ -50,17 +69,23 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	require.NoError(t, operator.Create(ctx, sts))
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: sts.Name + "-0", Namespace: namespace, Labels: labels, Annotations: proof,
+			Name: sts.Name + "-0", Namespace: namespace, Labels: resourceidentity.VoterPodSelectorLabels(cluster), Annotations: proof,
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")),
 			},
 		},
 		Spec: *spec.DeepCopy(),
 	}
+	if initialized != "" {
+		pod.Labels[portopenbao.LabelInitialized] = initialized
+		pod.Labels[portopenbao.LabelSealed] = sealed
+	}
 	stsController := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
 	require.NoError(t, stsController.Create(ctx, pod))
 	pod.Status = corev1.PodStatus{
 		Phase:      corev1.PodRunning,
+		PodIP:      "192.0.2.1",
+		PodIPs:     []corev1.PodIP{{IP: "192.0.2.1"}},
 		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		ContainerStatuses: []corev1.ContainerStatus{{
 			Name: constants.ContainerBao, Image: testOpenBaoImage244, Ready: true, Started: ptr.To(true),
@@ -88,12 +113,18 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	require.NoError(t, err)
 	manager, err := initmanager.NewManager(controllerConfig, clientset, nil, bootstrapPodRaftRuntime{})
 	require.NoError(t, err)
-	_, err = manager.Reconcile(ctx, logr.Discard(), cluster)
+	result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
-	require.True(t, cluster.Status.Initialized)
-	require.True(t, cluster.Status.SelfInitialized)
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))
-	require.Equal(t, constants.CompletedSelfInitConfig, cm.Data[constants.OpenBaoConfigFileName])
+	require.Positive(t, result.RequeueAfter)
+	require.Equal(t, wantComplete, cluster.Status.Initialized)
+	require.Equal(t, wantComplete, cluster.Status.SelfInitialized)
+	var observed corev1.ConfigMap
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), &observed))
+	if !wantComplete {
+		require.Equal(t, cm.ResourceVersion, observed.ResourceVersion)
+		return
+	}
+	require.Equal(t, constants.CompletedSelfInitConfig, observed.Data[constants.OpenBaoConfigFileName])
 
 	checkBootstrapAdoptionPermit(t, stsController, pod, sts)
 }
@@ -105,7 +136,14 @@ func checkBootstrapAdoptionPermit(t *testing.T, controller client.Client, pod *c
 	require.NoError(t, controller.Update(ctx, orphan))
 	adopt := orphan.DeepCopy()
 	adopt.OwnerReferences = pod.OwnerReferences
-	require.ErrorContains(t, controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll), "needs a migration permit")
+	// Policy installation can return before the API server enforces the
+	// binding. Retry only successful dry runs and check the first rejection.
+	var denial error
+	require.Eventually(t, func() bool {
+		denial = controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll)
+		return denial != nil
+	}, 5*time.Second, 50*time.Millisecond, "waiting for the voter adoption policy")
+	require.ErrorContains(t, denial, "needs a migration permit")
 
 	key := client.ObjectKey{Name: "openbao-operator-openbao-restrict-bootstrap-voter-adoption"}
 	setPermits := func(expression string) {

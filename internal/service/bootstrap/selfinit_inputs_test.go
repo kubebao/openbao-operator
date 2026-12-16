@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -65,6 +66,66 @@ func TestSelfInitCompletionSurvivesStatusInterruption(t *testing.T) {
 			require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(completed), got))
 			require.Equal(t, completedSelfInitConfig, got.Data[configFileName])
 			require.False(t, cluster.Status.Initialized, "preservation must not invent initialized status")
+		})
+	}
+}
+
+func TestSelfInitConfigWhenRequestsAreWithdrawn(t *testing.T) {
+	for _, tt := range []struct {
+		name                                                      string
+		pending, legacy, recorded, previousOwner, explicitDisable bool
+	}{
+		{name: "retire pending requests", pending: true},
+		{name: "explicit disable", explicitDisable: true},
+		{name: "missing spec"},
+		{name: "legacy marker before status", legacy: true},
+		{name: "legacy marker after status", legacy: true, recorded: true},
+		{name: "previous cluster marker", previousOwner: true},
+		{name: "previous cluster input", previousOwner: true, pending: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "default")
+			if tt.explicitDisable {
+				cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{Enabled: false}
+			}
+			cluster.Status.Initialized, cluster.Status.SelfInitialized = tt.recorded, tt.recorded
+			owner := cluster.DeepCopy()
+			if tt.previousOwner {
+				owner.UID = "previous"
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: resourceidentity.ConfigInitMapName(cluster), Namespace: cluster.Namespace, Labels: resourceidentity.Labels(cluster),
+				},
+				Data: map[string]string{configFileName: completedSelfInitConfig},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(owner, cm, testScheme))
+			if !tt.legacy {
+				require.NoError(t, resourceownership.SetOwnerUIDAnnotation(cm, owner))
+			}
+			if tt.pending {
+				cm.Data[configFileName] = "pending"
+			}
+			c := newTestClient(t)
+			require.NoError(t, c.Create(t.Context(), cm))
+			err := NewManager(c, testScheme, "operator").ensureSelfInitConfigMap(t.Context(), logr.Discard(), cluster)
+			if tt.previousOwner {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.recorded, cluster.Status.SelfInitialized)
+			require.Equal(t, tt.recorded, cluster.Status.Initialized)
+			var got corev1.ConfigMap
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(cm), &got)
+			if tt.pending && !tt.previousOwner {
+				require.True(t, apierrors.IsNotFound(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, cm.ResourceVersion, got.ResourceVersion)
+			require.Equal(t, cm.Data, got.Data)
+			require.Equal(t, cm.Annotations, got.Annotations)
 		})
 	}
 }

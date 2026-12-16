@@ -107,6 +107,14 @@ func statusForRetry(
 		// Initialization is a fact about this cluster. Carry only new
 		// confirmations and never clear flags confirmed by another pass.
 		initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &desired)
+		if initialized && live.Status.Initialized {
+			// Another pass recorded the initialization mode first. A later
+			// self-init edit can produce an inert marker even on a cluster
+			// initialized by the operator. Keep the published result and progress.
+			desired.SelfInitialized = live.Status.SelfInitialized
+			desired.Workload = live.Status.Workload
+			return desired, nil
+		}
 		desired.Initialized = live.Status.Initialized || initialized
 		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
 		if live.Generation != observed.Generation && (initialized || selfInitialized) {

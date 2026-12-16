@@ -428,15 +428,34 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 }
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
-	const defaultLanes = "core,controller-jwt,security,networking"
-	const upgradeLanes = "core,controller-jwt,security,upgrade-rolling,upgrade-operation-lock,upgrade-bluegreen-core," +
-		"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,networking"
+	const (
+		core    = "core,controller-jwt,security,"
+		backup  = "backup-restore,restore-tests,"
+		upgrade = "upgrade-rolling,upgrade-operation-lock,upgrade-bluegreen-core," +
+			"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,"
+		defaultLanes       = core + "networking"
+		upgradeLanes       = core + upgrade + "networking"
+		bootstrapLanes     = core + backup + upgrade + "networking"
+		bootstrapSealLanes = core + backup + upgrade + "hsm,networking"
+	)
 	plannedLanes := lanePlanner(t)
 	for _, test := range []struct {
 		path, lanes string
 	}{
-		{"test/e2e/restore_minimal_helpers.go", "core,controller-jwt,security,backup-restore,restore-tests,networking"},
-		{"test/e2e/backup_observation.go", "core,controller-jwt,security,backup-restore,restore-tests,networking"},
+		{"internal/service/init/manager_reconcile.go", bootstrapLanes},
+		{"internal/port/initmanager/initmanager.go", bootstrapLanes},
+		{"internal/adapter/openbao/client_health.go", bootstrapLanes},
+		{"internal/port/openbao/k8slabels.go", bootstrapLanes},
+		{"internal/platform/resourceownership/self_init.go", bootstrapLanes},
+		{"cmd/bao-config-init/render.go", bootstrapLanes},
+		{"internal/adapter/config/selfinit_render.go", bootstrapSealLanes},
+		{"internal/adapter/config/builder.go", bootstrapSealLanes},
+		{"internal/service/bootstrap/config.go", bootstrapSealLanes},
+		{"internal/service/bootstrap/unseal_validation.go", core + "hsm,networking"},
+		{"hack/ci/e2e-lifecycle-paths.txt", bootstrapLanes},
+		{"internal/adapter/openbao/client.go", defaultLanes},
+		{"test/e2e/restore_minimal_helpers.go", core + backup + "networking"},
+		{"test/e2e/backup_observation.go", core + backup + "networking"},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Strategy_Switch_test.go", upgradeLanes},

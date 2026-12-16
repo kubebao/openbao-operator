@@ -4,6 +4,8 @@ description: How the workload path prepares TLS and infrastructure, initializes 
 weight: 2
 verifiedBy:
   - internal/app/openbaocluster/applications.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
@@ -16,6 +18,7 @@ verifiedBy:
   - internal/service/networking/service_revision.go
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
+  - internal/adapter/raft/autopilot_runtime_test.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -29,21 +32,37 @@ verifiedBy:
   - internal/app/openbaocluster/storage_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
+  - internal/app/openbaocluster/patch.go
+  - test/integration/cluster_status_identity_test.go
+  - internal/platform/resourceapply/observed.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
   - internal/service/bootstrap/manager.go
+  - test/integration/selfinit_completion_test.go
+  - test/integration/selfinit_upgrade_test.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_status.go
   - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
+  - internal/service/workload/statefulset_builder_containers.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
+  - internal/service/workload/statefulset_builder_spec.go
   - internal/service/workload/voter_config.go
   - cmd/bao-config-init/render.go
+  - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - test/integration/voter_startup_config_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
   - internal/service/certs/reload_test.go
+  - internal/adapter/openbao/client_health.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
@@ -168,9 +187,74 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
-OpenBao performs its own initialization. The initialization service observes readiness, health, and registration state,
-then sets `status.initialized` and `status.selfInitialized`. It does not create a root-token Secret. After success, it
-makes the self-init request ConfigMap inert so a later restart cannot replay the bootstrap request.
+Bootstrap publishes active requests in `<cluster-name>-config-init`. The digest for the voter configuration
+covers the base template. It excludes this separate input. Changing just the request payload can update the
+ConfigMap without changing the Pod template.
+
+On a voter that receives `--self-init`, `bao-config-init` appends the mounted requests only for ordinal zero.
+It writes the result to an `emptyDir` shared with the OpenBao container. Updating the mounted input leaves
+that file unchanged. A replacement Pod renders the input mounted when its init container runs. The Pod UID
+identifies the replacement, but carries no record of the input it read. With an `OnDelete` StatefulSet,
+a new template revision alone also leaves existing Pods in place.
+
+OpenBao performs its own initialization. The initialization service verifies the first voter and checks its
+initialization and seal state. Both values must come from the same observation. Pod readiness can reflect an earlier
+state. It cannot confirm completion.
+
+The service checks the voter's registration labels. If both are absent or report an initialized but sealed voter,
+the service checks the voter over HTTPS. This handles a delayed seal update after unseal on both original and
+revisioned voters. Incomplete or malformed registration keeps self-init pending. New restore targets use HTTPS
+until handoff because their configuration omits service registration.
+
+For self-init health checks, the client resolves the Pod's DNS name and connects only to addresses in the
+verified Pod's status. It can use either IP family. It verifies the cluster's TLS identity and refuses redirects.
+After a positive response, the service checks the StatefulSet and Pod ownership again. It accepts the result only
+if the Pod UID and resource version still match.
+
+After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
+before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
+root-token Secret. A later render that reads the completion marker omits the requests. The marker cannot
+withdraw requests from an earlier render.
+
+If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
+when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
+a marker from a previous cluster with the same name cannot establish completion.
+
+A user can enable self-init while standard initialization is running or after it stores its result.
+Until status identifies the initialization method, Init checks the marker and looks for a standard result
+before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
+UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
+the controller reference but leaves the previous cluster's UID on the Secret. Other read errors stop the pass.
+
+If the annotation matches, Init requires the exact controller reference, a nonempty result and no deletion
+timestamp. If any check fails, recovery stops for that pass. To recover standard initialization, Init confirms
+over HTTPS that the unrevisioned first voter is initialized and unsealed. It records only `status.initialized`
+and never repeats the init request.
+
+When self-init is enabled and no standard result is available, Init checks the current voter before setting
+both status fields. An owned marker also permits this check after self-init is disabled. A later marker
+cannot change a method that Workload already recorded.
+
+Workload runs Infrastructure before Init. Bootstrap checks the ownership of any existing self-init ConfigMap
+before rendering requests. If the check fails, Bootstrap leaves the ConfigMap unchanged and returns an
+ownership error. For example, a completion marker with a conflicting owner UID stops the pass before
+request validation.
+
+With self-init enabled, Bootstrap can recreate a missing marker from published initialization status.
+An owned marker lets Bootstrap skip rendering while status is pending.
+
+If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
+is enabled and both completion records are missing. A validation error ends the pass before Init can
+recover a stored standard result or observe the voter. A healthy voter cannot identify which requests ran.
+A legacy StatefulSet without a creation ID also lacks the evidence that Init requires to verify the voter.
+Follow the
+[bootstrap upgrade checks for the next release](/next/docs/configure/initialize/#finish-existing-bootstrap-before-upgrading)
+before changing operators.
+
+Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
+If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
+Legacy markers with the exact controller reference and managed labels but no owner UID annotation are
+read-only evidence.
 
 ### Legacy operator initialization
 
@@ -179,13 +263,20 @@ the initialization service waits for the first pod and required TLS material, ch
 initialized, and calls the init API only when needed. It stores the returned root token in the cluster root-token Secret
 without logging the init response, then marks the cluster initialized.
 
-Detecting an already initialized cluster is a recovery path for an operator-managed cluster. It does not turn the CRD
-into an import API for unmanaged clusters.
+The initialization API returns the result once. If Kubernetes stored the Secret before an interruption,
+a later pass can observe the initialized voter and finish publishing status. If the result was lost before
+storage, the operator waits for the missing Secret. Another health check cannot reconstruct the result.
+This recovery path applies only to operator-managed clusters.
 
 ### Autopilot and scale-out
 
 Initialization makes an initial attempt to configure Raft Autopilot. A separate Day 2 reconciler retries and applies
 later Autopilot changes after initialization. It yields while an upgrade owns the relevant lifecycle state.
+
+When Raft needs a stored standard initialization result, it checks the controller reference and owner UID
+annotation on each read. If the Secret is absent, belongs to another cluster, is being deleted or lacks a usable
+result, Autopilot skips configuration. Raft operations that require the result return an error. Other API read
+errors stop both paths.
 
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the

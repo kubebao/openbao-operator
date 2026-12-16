@@ -10,7 +10,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	configurationservice "github.com/kubebao/openbao-operator/internal/service/configuration"
 )
@@ -123,8 +122,4 @@ func (m *Manager) reconcilePreStatefulSet(ctx context.Context, logger logr.Logge
 		return err
 	}
 	return nil
-}
-
-func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
 }
