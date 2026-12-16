@@ -37,9 +37,12 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
 	testSingleVoterScaleUp(t, live)
+	t.Run("retarget-during-scale-down", func(t *testing.T) { testRetargetDuringScaleDown(t, live) })
 	t.Run("single-voter-handoff", func(t *testing.T) {
 		for _, tc := range []singleVoterHandoffCase{
 			{name: "withdrawn", current: requestedVoterVersion, requested: requestedVoterVersion},
+			{name: "digest-only", current: requestedVoterVersion, requested: requestedVoterVersion, changeImage: true},
+			{name: "digest-before-conversion", current: requestedVoterVersion, requested: requestedVoterVersion, changeImage: true, onDelete: true},
 			{name: "add-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion},
 			{name: "drop-prefix", current: "v" + requestedVoterVersion, requested: requestedVoterVersion},
 			{name: "changed-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true},
@@ -189,7 +192,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	cluster.Spec.TLS.Enabled = false
 	cluster.Spec.Version = tc.current
 	cluster.Spec.Image = "openbao/openbao:" + tc.current
-	if tc.current != tc.requested {
+	if tc.current != tc.requested || tc.changeImage {
 		cluster.Spec.Image = "openbao/openbao@sha256:" + strings.Repeat("a", 64)
 	}
 	cluster.Spec.Replicas = 1
@@ -245,7 +248,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 			require.EqualValues(t, 1, voterPartition(sts), "a strategy transition must retain the only voter")
 		}
 	}
-	if tc.current == tc.requested {
+	if tc.current == tc.requested && !tc.changeImage {
 		// A later edit cannot take ownership of an existing handoff partition.
 		original := cluster.Spec.Image
 		cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
@@ -280,7 +283,9 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	partition := int32(1)
 	if tc.changeImage {
 		spec.Image = next
-		partition = 3
+		if tc.current != tc.requested {
+			partition = 3
+		}
 	}
 	if !tc.rolling || tc.published {
 		// Verify the original voter before changing either the strategy or the replica count.
@@ -300,7 +305,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	}
 	// Interrupt the write after the lock. A new manager must recover from the published count of one.
 	previous := sts.DeepCopy()
-	blocked := blockScaleUpPublication(live)
+	blocked := blockVoterPublication(live)
 	err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
 	require.True(t, apierrors.IsServiceUnavailable(err), "publication failed: %v", err)
 	require.NoError(t, live.Get(ctx, key, sts))
@@ -354,9 +359,89 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, partition, voterPartition(sts))
 	}
-	if spec.Image != "" {
+	if spec.Image != "" && tc.current != tc.requested {
 		testWithdrawExpandedImage(t, live, cluster, spec, sts, pod)
 	}
+}
+
+func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	cluster := newMinimalCluster("retarget", "voter-rollout")
+	cluster.Spec.TLS.Enabled = false
+	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+	cluster.Spec.Replicas, cluster.Generation = 5, 1
+	cluster.Spec.Version, cluster.Spec.Image = requestedVoterVersion, "openbao/openbao:"+requestedVoterVersion
+	cluster.Status.CurrentVersion, cluster.Status.Initialized = cluster.Spec.Version, true
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
+	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 5}
+	key := client.ObjectKeyFromObject(cluster)
+	sts := &appsv1.StatefulSet{}
+	publish := func(revision string) {
+		t.Helper()
+		require.NoError(t, NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, spec.Replicas, *sts.Spec.Replicas)
+		require.Equal(t, cluster.Spec.Image, sts.Spec.Template.Spec.Containers[0].Image)
+		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: spec.Replicas,
+			ReadyReplicas: spec.Replicas, CurrentReplicas: spec.Replicas, CurrentRevision: "old", UpdateRevision: revision}
+		require.NoError(t, live.Status().Update(ctx, sts))
+	}
+	publish("old")
+	for i := range spec.Replicas {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", sts.Name, i), Namespace: sts.Namespace,
+			Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: "old"},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: cluster.Spec.Image}}}}
+		require.NoError(t, live.Create(ctx, pod))
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+		require.NoError(t, live.Status().Update(ctx, pod))
+	}
+	cluster.Generation++
+	cluster.Spec.Version, cluster.Spec.Image = "v"+requestedVoterVersion, "openbao/openbao:v"+requestedVoterVersion
+	publish("superseded")
+	require.EqualValues(t, 5, voterPartition(sts))
+	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+
+	// No upgrade checkpoint exists while the snapshot is pending. Interrupt
+	// each staged write after Workload reconciles the partition.
+	cluster.Generation++
+	cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.3", "openbao/openbao:2.7.3", 3
+	for _, next := range []int32{4, 3} {
+		spec.Replicas = next
+		before := sts.DeepCopy()
+		err := NewManager(blockVoterPublication(live), testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
+		require.True(t, apierrors.IsServiceUnavailable(err), "staged publication failed: %v", err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, *before.Spec.Replicas, voterPartition(sts))
+		require.Equal(t, before.Spec.Replicas, sts.Spec.Replicas)
+		require.Equal(t, before.Spec.Template, sts.Spec.Template)
+		if next == 4 {
+			require.Equal(t, before.Generation, sts.Generation)
+		} else {
+			// A lock on the four remaining voters advances the generation.
+			require.Greater(t, sts.Generation, before.Generation)
+			err = NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
+			require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, live.Status().Update(ctx, sts))
+		}
+		publish("retargeted")
+		require.Equal(t, *before.Spec.Replicas, voterPartition(sts))
+	}
+	publish("retargeted")
+	require.EqualValues(t, 3, voterPartition(sts))
+
+	// Withdrawing the target must not turn a rolling configuration change
+	// into a retained handoff merely because the cluster once used BlueGreen.
+	cluster.Generation++
+	cluster.Spec.Version, cluster.Spec.Image = requestedVoterVersion, "openbao/openbao:"+requestedVoterVersion
+	cluster.Spec.PodMetadata = &openbaov1alpha1.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "restored"}}
+	publish("restored")
+	require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+	require.EqualValues(t, 3, voterPartition(sts))
 }
 
 // Model the expanded StatefulSet before AdminOps has completed the snapshot.
@@ -382,7 +467,7 @@ func testWithdrawExpandedImage(t *testing.T, live client.WithWatch, cluster *ope
 	spec.Image = ""
 	cluster.Generation++
 	// A failed publication must not let the ordinary rollout install the withdrawn image.
-	err := NewManager(blockScaleUpPublication(live), testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
+	err := NewManager(blockVoterPublication(live), testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
 	observe := func(want int32) {
 		t.Helper()
 		for _, contact := range []string{"1ms", freshVoterContact} {
@@ -416,10 +501,10 @@ func testWithdrawExpandedImage(t *testing.T, live client.WithWatch, cluster *ope
 	}
 }
 
-func blockScaleUpPublication(live client.WithWatch) client.WithWatch {
+func blockVoterPublication(live client.WithWatch) client.WithWatch {
 	return interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
-			return apierrors.NewServiceUnavailable("interrupted scale-up")
+			return apierrors.NewServiceUnavailable("interrupted voter publication")
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
@@ -491,7 +576,7 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			}
 
 			// Interrupt publication after locking the original voter.
-			blocked := blockScaleUpPublication(live)
+			blocked := blockVoterPublication(live)
 			original := cluster.Spec.Image
 			running := sts.Spec.Template.Spec.Containers[0].Image
 			if tt.prefix {

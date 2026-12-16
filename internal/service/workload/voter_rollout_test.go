@@ -339,10 +339,16 @@ func TestVersionPrefixGuardsTemplateWhenAddingVoters(t *testing.T) {
 }
 
 func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
+	const (
+		imageOnly            = "image only"
+		interruptedExpansion = "interrupted expansion"
+		rollingHold          = "rolling prefix hold"
+	)
 	for _, name := range []string{
 		"same image", "changed template", "changed template and owner", "different voter image", "another owner",
 		"missing voter", "terminating voter", "missing image", "missing target", "retry hold", "repair",
 		"published image", "unexpected revision", staleImageAnnotation,
+		imageOnly, interruptedExpansion, rollingHold,
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, cluster, sts, _ := voterTemplateFixture(t)
@@ -355,6 +361,14 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 			ctx := t.Context()
 			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
 			switch name {
+			case imageOnly, interruptedExpansion, rollingHold:
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				if name == interruptedExpansion {
+					sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(cluster.Spec.Replicas)
+				}
+				if name == rollingHold {
+					sts.Annotations[constants.AnnotationVoterPrefixHold] = string(sts.UID)
+				}
 			case "published image", "unexpected revision", staleImageAnnotation:
 				sts.Spec.Template.Spec.Containers[0].Image = "next"
 				sts.Annotations[constants.AnnotationResolvedMainImage] = "next"
@@ -388,16 +402,16 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 			desired := sts.DeepCopy()
 			desired.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 			switch name {
-			case "changed template", "changed template and owner":
+			case "changed template", "changed template and owner", imageOnly, interruptedExpansion, rollingHold:
 				desired.Spec.Template.Spec.Containers[0].Image = "different"
 			case "missing target":
 				desired.Spec.Template.Spec.Containers[0].Image = ""
 			}
 			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
+			partition := voterPartition(sts)
 			err := m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired)
-			partition := int32(1)
 			switch name {
-			case "same image":
+			case "same image", imageOnly:
 				require.NoError(t, err)
 				require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 			case "changed template", "published image":

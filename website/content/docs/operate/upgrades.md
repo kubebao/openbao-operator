@@ -118,6 +118,11 @@ already use the image in the published template. If you omit `spec.image`, the o
 the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
 An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
 
+If you change the target version and reduce the voter count before the upgrade starts, the partition
+protects every voter still in the StatefulSet. For example, when you scale from five voters to three,
+the operator keeps partition 5 until the StatefulSet accepts four replicas. If the write fails, the
+partition stays in place to prevent a rollout of the superseded image.
+
 If the version prefix still differs and a previous operator locked a single voter before it recorded the
 upgrade, the rolling manager resumes the upgrade even when the images match. Wait for the operator to
 release the partition.
@@ -143,6 +148,11 @@ count, even if the StatefulSet still uses `OnDelete` when you submit the request
 - If the images match, partition 1 keeps the original voter in place while the new voters join.
 - If the images differ, the operator sets the partition to the requested voter count. It waits for the
   voters to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
+
+If you leave the version string unchanged and change only the image digest during this expansion,
+partition 1 keeps the original voter in place. The new voters use the requested image. This also applies
+if the StatefulSet still uses `OnDelete`. If an earlier prefix edit already locked the expansion, restore
+the original image or request an upgrade before continuing.
 
 If the StatefulSet template already specifies a different image from the original Pod, the operator
 checks the template against its recorded image and the Pod against `status.currentRevision` on the

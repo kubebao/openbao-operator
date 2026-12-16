@@ -34,6 +34,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
 		return nil
 	}
+	heldScaleUp := scaleUpWithHeldVoter(cluster, existing)
 	if *existing.Spec.Replicas == 1 {
 		// Keep publishing replica and generation changes during an upgrade.
 		if cluster.Status.Upgrade != nil {
@@ -45,10 +46,10 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 			}
 			return nil
 		}
-		// If only the prefix edit was withdrawn after locking the original
-		// voter, the scale-up still needs a fingerprint to advance the partition.
+		// An interrupted expansion needs a fingerprint. A retained OnDelete
+		// voter also needs a partition before the larger count is published.
 		if !portworkload.VersionPrefixDiffers(cluster) &&
-			(cluster.Status.CurrentVersion != cluster.Spec.Version || voterPartition(existing) == 0) {
+			(cluster.Status.CurrentVersion != cluster.Spec.Version || (!heldScaleUp && voterPartition(existing) == 0)) {
 			return nil
 		}
 	}
@@ -57,7 +58,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		return err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
-	if scaleUpWithHeldVoter(cluster, existing) {
+	if heldScaleUp {
 		_, requested, err := m.heldVoterImages(ctx, existing, desired)
 		if err != nil {
 			return err
@@ -129,18 +130,21 @@ func (m *Manager) heldVoterImages(ctx context.Context, existing, desired *appsv1
 	return published, requested, nil
 }
 
-// An image change requires a version request that AdminOps can act on.
-// Restoring only the version spelling cannot release a different image.
 func (m *Manager) prepareHeldVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string, requested portworkload.PrefixRollout) error {
 	retained := retainedBlueVoter(cluster, existing)
-	if requested == portworkload.PrefixUpgrade && cluster.Status.CurrentVersion == cluster.Spec.Version {
+	// A handoff protects ordinal zero. An image-only edit can still apply to
+	// new voters unless an interrupted expansion already locked them.
+	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version
+	keepOriginal := retained && *existing.Spec.Replicas == 1 &&
+		(requested == portworkload.PrefixUnchanged || (sameVersion && voterPartition(existing) <= 1))
+	if requested == portworkload.PrefixUpgrade && sameVersion && !keepOriginal {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	if retained || requested == portworkload.PrefixUpgrade {
 		fingerprint = deferredVoterTemplate + fingerprint
 	}
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-	if retained && *existing.Spec.Replicas == 1 && requested == portworkload.PrefixUnchanged {
+	if keepOriginal {
 		// Only ordinal zero stays on the promoted revision. Install the
 		// partition before publishing the larger count, even after a retry.
 		return m.lockVoterPartition(ctx, cluster, existing, 1)
@@ -172,7 +176,7 @@ func hasVoterPrefixHold(sts *appsv1.StatefulSet) bool {
 }
 
 func (m *Manager) lockVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
-	return m.lockVoterPartition(ctx, cluster, existing, max(cluster.Spec.Replicas, *existing.Spec.Replicas))
+	return m.lockVoterPartition(ctx, cluster, existing, fullVoterPartition(cluster, existing))
 }
 
 func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, partition int32) error {
@@ -262,7 +266,7 @@ func (m *Manager) deferPromotedVoterTemplate(ctx context.Context, cluster *openb
 		return err
 	}
 	locked := existing.DeepCopy()
-	partition := max(cluster.Spec.Replicas, *existing.Spec.Replicas)
+	partition := fullVoterPartition(cluster, existing)
 	locked.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	if locked.Annotations == nil {
