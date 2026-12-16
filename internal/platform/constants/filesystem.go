@@ -17,10 +17,13 @@ const (
 
 // Common volume names used by OpenBao pods.
 const (
-	VolumeTLS     = "tls"
-	VolumeConfig  = "config"
-	VolumeData    = "data"
-	VolumePlugins = "plugins"
+	VolumeTLS             = "tls"
+	VolumeConfig          = "config"
+	VolumeConfigInit      = "config-init"
+	VolumeUnseal          = "unseal"
+	VolumeSealCredentials = "seal-creds"
+	VolumeData            = "data"
+	VolumePlugins         = "plugins"
 )
 
 const VolumeAuditFileStorage = "audit-file-storage"

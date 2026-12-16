@@ -38,6 +38,7 @@ verifiedBy:
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
+  - internal/service/bootstrap/voter_inputs.go
   - internal/service/bootstrap/manager.go
   - test/integration/selfinit_completion_test.go
   - test/integration/selfinit_upgrade_test.go
@@ -54,6 +55,7 @@ verifiedBy:
   - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - test/integration/voter_startup_config_test.go
+  - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
@@ -142,6 +144,11 @@ If the API rejects a repair while both revisions are live, the service removes o
 It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
+
+When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
+Before Workload releases a voter, Bootstrap checks the self-init ConfigMap and unseal references in the published
+Pod template. It can restore a completed self-init marker and verify it on the next pass. It checks only metadata
+for static unseal Secrets. These checks cannot guarantee that an input remains available until the Pod starts.
 
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
 existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap

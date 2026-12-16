@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	sealCredsVolumeName      = "seal-creds"
+	sealCredsVolumeName      = constants.VolumeSealCredentials
 	sealCredsVolumeMountPath = "/etc/bao/seal-creds" // #nosec G101 -- False positive: path, not a secret
 
 	// The ServiceAccount token Entra ID exchanges for the Azure Key Vault seal's

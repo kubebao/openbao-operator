@@ -185,7 +185,17 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
+	checkBootstrap := func() (bool, error) {
+		current, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
+		if err != nil {
+			return false, err
+		}
+		return r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec)
+	}
+	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkBootstrap)
+	if errors.Is(err, errScaleDownChanged) {
+		return true, err
+	}
 	// A rollout hold precedes audit storage validation and may require
 	// maintenance for recreation. An ownership pass may only record the UID.
 	if result == workloadsvc.VoterScaleDownWaitForRollout &&

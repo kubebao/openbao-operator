@@ -91,12 +91,20 @@ type voterScaleDownFixture struct {
 
 func newVoterScaleDownFixture(t *testing.T, replicas int32) *voterScaleDownFixture {
 	t.Helper()
+	return newVoterScaleDownFixtureWithSetup(t, replicas, nil)
+}
+
+func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(*api.OpenBaoCluster)) *voterScaleDownFixture {
+	t.Helper()
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)
 	cluster := newMinimalClusterObj(ns, "voters")
 	cluster.Spec.Replicas = replicas
 	cluster.Spec.Version = scaleDownInitialVersion
 	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+	if setup != nil {
+		setup(cluster)
+	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
@@ -302,16 +310,22 @@ func TestScaleDownContinuesPublishedRepair(t *testing.T) {
 
 	cluster.Spec.Replicas = 1
 	require.NoError(t, k8sClient.Update(ctx, cluster))
-	for pass := range 3 {
+	for pass := range 4 {
 		if pass == 2 {
+			// Even with fresh Raft evidence, a missing startup input must
+			// delay OnDelete repair until the next pass verifies the marker.
 			f.raft.index++
+			marker := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster),
+			}}
+			require.NoError(t, f.operator.Delete(ctx, marker))
 		}
 		got := f.reconcile(t)
 		require.Empty(t, f.raft.steps)
 		require.Equal(t, repair.Spec, got.Spec)
 		current := &corev1.Pod{}
 		err := k8sClient.Get(ctx, key, current)
-		if pass == 2 {
+		if pass == 3 {
 			require.True(t, apierrors.IsNotFound(err) || current.DeletionTimestamp != nil,
 				"fresh Raft evidence must allow the repair")
 		} else {

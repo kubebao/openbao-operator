@@ -11,6 +11,7 @@ verifiedBy:
   - internal/controller/openbaocluster/status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/service/bootstrap/config.go
+  - internal/service/bootstrap/voter_inputs.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
@@ -27,6 +28,7 @@ verifiedBy:
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
   - test/integration/scale_down_restore_test.go
+  - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -70,6 +72,14 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. When
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
+
+If you reduce the voter count during a configuration rollout, the operator first finishes the published
+rollout. If `status.workload.lastError` reports a missing unseal Secret or key, restore the input named in
+the current StatefulSet template. A later change to `spec.unseal` can name a different Secret. For a static
+seal, restore the original key material. The operator does not generate a replacement key during this wait.
+
+If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
+copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.
 
 A restore blocks new peer removals as soon as it acquires the operation lock. If the StatefulSet still
 specifies the old count when the operator checks the [restore target](../restore/#before-you-begin), the

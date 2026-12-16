@@ -92,7 +92,7 @@ const (
 // all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
-	render func() (string, error),
+	render func() (string, error), checkBootstrap func() (bool, error),
 ) (VoterScaleDownResult, error) {
 	action := planVoterScaleDown(cluster, spec, sts)
 	switch action {
@@ -124,6 +124,13 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
 	if err != nil || !available {
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
+		return VoterScaleDownWaitForRollout, err
+	}
+	// This path returns before normal bootstrap preparation. Check the same
+	// published template before a partition change or an OnDelete repair.
+	ready, err := checkBootstrap()
+	if err != nil || !ready {
+		logger.Info("Waiting for voter startup inputs before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
 	}
 	_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
