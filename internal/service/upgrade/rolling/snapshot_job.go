@@ -77,7 +77,7 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 	var cleanupErr error
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
-		if job.DeletionTimestamp != nil || job.Spec.TTLSecondsAfterFinished != nil ||
+		if job.DeletionTimestamp != nil ||
 			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 			continue
 		}

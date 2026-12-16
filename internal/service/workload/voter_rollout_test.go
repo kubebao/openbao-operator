@@ -708,7 +708,6 @@ func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
 		before := pinned.DeepCopy()
 		require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, hardened, spec, sts.DeepCopy(), pinned), portworkload.ErrVoterTemplateRolloutPending)
 		require.Equal(t, before, pinned)
-		// An enforcement label alone cannot establish that the image is pinned.
 		accepted := sts.DeepCopy()
 		accepted.Labels = pinned.Labels
 		_, err := preparePrefixCorrection(hardened, accepted, pinned)
@@ -717,7 +716,34 @@ func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
 		image := fmt.Sprintf("example.test/bao@sha256:%064x", 2)
 		accepted.Annotations[constants.AnnotationResolvedMainImage] = image
 		accepted.Spec.Template.Spec.Containers[0].Image = image
-		held, err := preparePrefixCorrection(hardened, accepted, pinned)
+		// The old digest might have passed a different signing policy.
+		for _, tc := range []struct {
+			name    string
+			profile openbaov1alpha1.Profile
+			config  *openbaov1alpha1.ImageVerificationConfig
+		}{
+			{"default Hardened verification", openbaov1alpha1.ProfileHardened, nil},
+			{"changed signing policy", openbaov1alpha1.ProfileHardened, &openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: "Block", Subject: "current-signer"}},
+			{"blocking Development verification", openbaov1alpha1.ProfileDevelopment, &openbaov1alpha1.ImageVerificationConfig{Enabled: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := cluster.DeepCopy()
+				c.Spec.Profile, c.Spec.ImageVerification = tc.profile, tc.config
+				next := pinned.DeepCopy()
+				_, err := preparePrefixCorrection(c, accepted, next)
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+				require.Equal(t, before, next)
+				// Re-requesting the image verified for this repair needs no substitution.
+				same := accepted.DeepCopy()
+				changed, err := preparePrefixCorrection(c, accepted, same)
+				require.NoError(t, err)
+				require.False(t, changed)
+				require.Equal(t, accepted, same)
+			})
+		}
+		warn := cluster.DeepCopy()
+		warn.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: "Warn"}
+		held, err := preparePrefixCorrection(warn, accepted, pinned)
 		require.NoError(t, err)
 		require.True(t, held)
 		require.Equal(t, image, pinned.Spec.Template.Spec.Containers[0].Image)

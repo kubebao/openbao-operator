@@ -47,20 +47,19 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 		return held
 	}
-	// A disabled pool can finish draining before its StatefulSet is
-	// deleted. No reader can report an image at zero replicas. Let the
-	// voter publication finish so the next pass can run normal cleanup.
+	// At zero replicas no Pod can report an image. If the user has
+	// re-enabled the drained pool, restore its template before scaling up.
 	if reads.Spec.Replicas != nil && *reads.Spec.Replicas == 0 {
 		if !readPoolDrained(cluster, reads) {
 			return held
 		}
-		return nil
-	}
-
-	// The voters can have a second target while the readers still have
-	// the first one. Require a matching server registration on every
-	// reader before restoring an image other than the held voter target.
-	if published == requested || published != template.image {
+		if published == requested || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+			return nil
+		}
+	} else if published == requested || published != template.image {
+		// The voters can have a second target while the readers still have
+		// the first one. Require a matching server registration on every
+		// reader before restoring an image other than the held voter target.
 		confirmed, err := m.readersOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
 		if err != nil {
 			return err
@@ -81,9 +80,6 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 // readPoolDrained requires the observed removal of every reader. Retained
 // storage alone cannot run an OpenBao process.
 func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.StatefulSet) bool {
-	if cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0 {
-		return false
-	}
 	if status := cluster.Status.ReadReplicas; status != nil &&
 		(status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.HealthyReplicas > 0) {
 		return false

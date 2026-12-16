@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 
 	"github.com/go-logr/logr"
@@ -184,9 +183,6 @@ func (m *Manager) restoreReaderImage(
 	return nil
 }
 
-// Match the managed workload admission policy for an image reused in a repair.
-var pinnedVoterImage = regexp.MustCompile(`^.+@sha256:[a-f0-9]{64}$`)
-
 // A voter can need several corrections before it becomes Ready. During
 // OnDelete repair, keep the accepted image and version spelling until
 // status can identify the pending prefix change on the settled voters.
@@ -203,12 +199,12 @@ func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, 
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
 		return false, portworkload.ErrVoterTemplateRolloutPending
 	}
-	// A Development image was not necessarily verified under Hardened
-	// policy. Never replace the verified image with that earlier reference.
-	if security.ManagedWorkloadDigestEnforcementRequired(cluster) &&
-		(existing.Labels[constants.LabelOpenBaoDigestEnforcement] != constants.LabelValueDigestEnforcementRequired ||
-			!pinnedVoterImage.MatchString(image)) {
-		return false, fmt.Errorf("%w: finish the voter repair before switching to Hardened", portworkload.ErrVoterTemplateRolloutPending)
+	// Verification covered the requested image. Neither the old digest nor
+	// its admission label proves that the current signing policy accepts it.
+	policy := cluster.Spec.ImageVerification
+	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened ||
+		(policy != nil && policy.Enabled && policy.FailurePolicy != "Warn") {
+		return false, fmt.Errorf("%w: request the original voter image to finish the repair under the current verification policy", portworkload.ErrVoterTemplateRolloutPending)
 	}
 	bao := workloadContainer(desired.Spec.Template.Spec.Containers, constants.ContainerBao)
 	if bao == nil {

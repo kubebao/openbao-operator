@@ -134,6 +134,9 @@ version spelling recorded on that StatefulSet to distinguish the two tags.
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
 again. Finish the repair with the original profile before switching from Development to Hardened.
+If image verification blocks unverified images, request the original version and image for the repair.
+The original image must pass the current signing policy. Wait for the voters to become ready before
+requesting the new image again.
 
 When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
 
@@ -157,6 +160,7 @@ If the pre-upgrade snapshot for a prefix change fails, inspect the failed
 it exists for the current generation. Correct the cause in the cluster spec. A spec change starts a new
 generation. The operator starts a new snapshot if required and schedules the old Job for cleanup.
 If the superseded Job is still pending or running, the operator sets its active deadline to one second.
+It preserves any existing cleanup delay, which starts when the Job finishes.
 Regular backups wait until Kubernetes reports that the Job has finished and its Pods have stopped.
 If cleanup fails, the operator retries it separately. The new snapshot must still succeed before a voter
 can be replaced.
@@ -186,8 +190,10 @@ changed the target again, the readers might still use the first target image. Th
 reader to be ready on that image and report the original server version before restoring it.
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
-server image. It holds both replica counts until the reader Pods are ready on the original image. If a
-reader has already moved to a newer server version, use the recovery procedure for that upgrade.
+server image. It holds both replica counts until the reader Pods are ready on the original image.
+If you re-enable a pool that has already drained to zero, the operator restores the original image in
+the reader template before scaling up. If a reader has already moved to a newer server version, use
+the recovery procedure for that upgrade.
 
 ### Add voters after a BlueGreen handoff
 

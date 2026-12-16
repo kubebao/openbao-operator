@@ -1091,6 +1091,7 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	finished.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	foreign, other, configured := job("4"), job("02"), job("5")
 	foreign.OwnerReferences[0].UID = "previous-cluster"
+	// A legacy Job can wait for scheduling with a TTL but no deadline.
 	configured.Spec.TTLSecondsAfterFinished = ptr.To(int32(12))
 	current, newer := job("6"), job("7")
 	m := newPreUpgradeSnapshotManager(cluster, running, failed, finished, foreign, other, configured, current, newer)
@@ -1106,8 +1107,8 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 			want = ptr.To(int32(3600))
 		}
 		require.Equal(t, want, live.Spec.TTLSecondsAfterFinished, j.Name)
-		if j == running {
-			require.Equal(t, ptr.To(int64(1)), live.Spec.ActiveDeadlineSeconds)
+		if j == running || j == configured {
+			require.Equal(t, ptr.To(int64(1)), live.Spec.ActiveDeadlineSeconds, j.Name)
 		} else {
 			require.Nil(t, live.Spec.ActiveDeadlineSeconds, j.Name)
 		}

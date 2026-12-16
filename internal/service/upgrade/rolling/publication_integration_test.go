@@ -311,6 +311,8 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 		Name:      snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10),
 		Namespace: cluster.Namespace, Labels: snapshotLabels(cluster),
 	}}, cluster)
+	// Earlier controllers set the TTL on creation. It only starts after termination.
+	prior.Spec.TTLSecondsAfterFinished = ptr.To(int32(600))
 	prior.Spec.Template.Spec = corev1.PodSpec{
 		RestartPolicy: corev1.RestartPolicyNever,
 		Containers:    []corev1.Container{{Name: "snapshot", Image: "test-image:latest"}},
@@ -385,7 +387,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Status().Update(ctx, job))
 	reconcile(live)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(prior), prior))
-	require.NotNil(t, prior.Spec.TTLSecondsAfterFinished)
+	require.Equal(t, ptr.To(int32(600)), prior.Spec.TTLSecondsAfterFinished)
 	require.Equal(t, ptr.To(int64(1)), prior.Spec.ActiveDeadlineSeconds)
 	require.Equal(t, "concurrent edit", prior.Annotations["test"])
 	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))

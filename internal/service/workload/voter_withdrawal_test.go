@@ -20,6 +20,11 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+const (
+	reenableReaders      = "drained re-enabled"
+	restoreBeforeScaleUp = "drained re-enabled on target"
+)
+
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const restoreHardened = "restore Hardened"
 	const earlierTarget = "earlier target"
@@ -30,7 +35,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const drained = "drained"
 	for _, change := range []string{
 		"restore", "remove readers", revertProfile, keepHardened, restoreHardened,
-		drained, "drained older image", "drained stale generation", "drained still registered", "drained terminating", "drained still requested", "drained other owner",
+		drained, "drained older image", "drained stale generation", "drained still registered", "drained terminating", reenableReaders, restoreBeforeScaleUp, "drained other owner",
 		"stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter",
 		earlierTarget, buildMetadata, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
 		"earlier target with mixed images", "earlier target with old revision", "earlier target with another owner",
@@ -59,9 +64,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			}
 			cluster.Generation = 2
 			cluster.Spec.Replicas = 1
-			if change != "remove readers" && !strings.HasPrefix(change, drained) {
-				cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
-			}
+			cluster.Spec.ReadReplicas = readerRequestDuringWithdrawal(change)
 			require.NoError(t, m.client.Update(ctx, cluster))
 			voters.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
 			voters.Annotations[constants.AnnotationVoterTemplateVersion] = "v" + cluster.Status.CurrentVersion
@@ -145,10 +148,19 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			prepare := func() error {
 				return m.prepareVoterTemplateRollout(ctx, cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: count}, voters, desired)
 			}
+			if change == restoreBeforeScaleUp {
+				// Restore the reader template before publishing the voters. Keep the pool at zero.
+				require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
+				require.NoError(t, m.client.Get(ctx, key, reads))
+				require.EqualValues(t, 0, *reads.Spec.Replicas)
+				require.Equal(t, cluster.Spec.Image, portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec))
+				reads.Status.ObservedGeneration = reads.Generation
+				require.NoError(t, m.client.Status().Update(ctx, reads))
+			}
 			if empty {
 				desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 				require.NoError(t, prepare())
-				// Once the voter publication lands, normal disabled-pool cleanup can run.
+				// The next pass can reconcile the requested reader count.
 				_, refresh := VoterPublicationReplicas(cluster, desired, cluster.Spec.Replicas)
 				require.False(t, refresh)
 				return
@@ -230,6 +242,13 @@ func seedEarlierReaders(t *testing.T, c client.Client, reads *appsv1.StatefulSet
 	}
 }
 
+func readerRequestDuringWithdrawal(change string) *api.ReadReplicaConfig {
+	if change == "remove readers" || (strings.HasPrefix(change, "drained") && change != reenableReaders && change != restoreBeforeScaleUp) {
+		return nil
+	}
+	return &api.ReadReplicaConfig{Replicas: 1}
+}
+
 // configureReaderDrain returns whether the withdrawal can finish without
 // waiting for a reader image change.
 func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet, change string) bool {
@@ -251,8 +270,12 @@ func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet
 		cluster.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: 1}
 	case "drained terminating":
 		reads.Status.Replicas = 1
-	case "drained still requested":
-		cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	case reenableReaders:
+		reads.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+		reads.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+		return true
+	case restoreBeforeScaleUp:
+		return true
 	case "drained other owner":
 		reads.OwnerReferences[0].UID = otherVoterOwner
 	}

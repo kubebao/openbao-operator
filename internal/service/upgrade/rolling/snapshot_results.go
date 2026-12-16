@@ -58,20 +58,21 @@ const (
 )
 
 func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, action snapshotCleanup) error {
-	enable := action != keepSnapshot
-	cleanupEnabled := job.Spec.TTLSecondsAfterFinished != nil
-	if enable == cleanupEnabled {
+	// A TTL counts from completion. An older Job can already have a
+	// TTL and still need a deadline to stop waiting for a worker.
+	stop := action == stopSupersededSnapshot && ptr.Deref(job.Spec.ActiveDeadlineSeconds, 0) != 1
+	expire := action != keepSnapshot
+	if !stop && expire == (job.Spec.TTLSecondsAfterFinished != nil) {
 		return nil
 	}
 	before := job.DeepCopy()
-	job.Spec.TTLSecondsAfterFinished = nil
-	if enable {
+	if !expire {
+		job.Spec.TTLSecondsAfterFinished = nil
+	} else if job.Spec.TTLSecondsAfterFinished == nil {
 		job.Spec.TTLSecondsAfterFinished = ptr.To(int32(portbackup.JobTTLSeconds))
-		if action == stopSupersededSnapshot {
-			// A TTL counts from completion. Bound pending and running Jobs
-			// too, so a withdrawn request cannot hold scheduled backups.
-			job.Spec.ActiveDeadlineSeconds = ptr.To(int64(1))
-		}
+	}
+	if stop {
+		job.Spec.ActiveDeadlineSeconds = ptr.To(int64(1))
 	}
 	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("configure cleanup of pre-upgrade snapshot Job %s: %w", job.Name, err)
