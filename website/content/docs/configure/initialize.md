@@ -16,6 +16,7 @@ verifiedBy:
   - internal/service/init/manager_client.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/port/auth/operator_jwt.go
 ---
 
@@ -57,8 +58,13 @@ Legacy operator-driven initialization still requires an unrevisioned voter.
 
 If the operator restarts after it marks the self-init ConfigMap complete but before it saves cluster status,
 leave the ConfigMap in place. The operator preserves the marker even if you disabled self-init on an existing
-Shared cluster. It checks the first voter again before setting `status.initialized` and `status.selfInitialized`.
+Shared cluster. The operator checks the first voter again before recording completion.
 The voter count stays at one until the operator saves `status.initialized`.
+
+If you enabled self-init after standard initialization stored its result, keep the cluster's root-token Secret
+in place. The operator checks the unrevisioned first voter over HTTPS. Once the voter is initialized and
+unsealed, the operator sets only `status.initialized`. It does not submit another initialization request.
+If the operator cannot verify the stored result, it leaves recovery pending.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

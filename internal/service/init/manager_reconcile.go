@@ -37,32 +37,71 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		"name", cluster.Name,
 		"selfInitEnabled", selfInitEnabled)
 
-	pod, result, err := m.loadInitializationPod(ctx, logger, cluster)
-	if err != nil || result != nil {
-		if err != nil {
-			return recon.Result{}, err
-		}
-		return *result, nil
-	}
-
-	if selfInitEnabled || cluster.Status.SelfInitialized {
-		return m.reconcileSelfInit(ctx, logger, cluster, pod)
-	}
-
-	// Self-init can finish before the user withdraws the requests and before
-	// Workload saves status. Only a trusted marker identifies that handoff.
+	// Load both records before the voter. A replacement during either
+	// lookup must not inherit the previous Pod's positive registration.
 	cm, completed, err := m.observeSelfInitConfig(ctx, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	if cm == nil {
+	checkSelfInit := selfInitEnabled || cluster.Status.SelfInitialized || completed
+	if !checkSelfInit && cm != nil {
+		// Leave withdrawn requests to Bootstrap until it removes the input.
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+
+	// Self-init can be enabled after standard initialization saves its result
+	// but before Workload publishes status. A marker only retires the requests.
+	var recoverStandard bool
+	if checkSelfInit && !cluster.Status.SelfInitialized {
+		recoverStandard, err = m.hasStandardInitResult(ctx, cluster)
+		if err != nil {
+			return recon.Result{}, err
+		}
+	}
+
+	pod, result, err := m.loadInitializationPod(ctx, logger, cluster)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if result != nil {
+		return *result, nil
+	}
+	if !checkSelfInit {
 		return m.reconcileOperatorInit(ctx, logger, cluster, pod, selfInitEnabled)
 	}
-	// Leave pending input to Bootstrap. Recovery never rewrites the marker.
-	if completed && m.selfInitConfirmed(ctx, logger, cluster, pod) {
+
+	if !m.confirmInitialization(ctx, logger, cluster, pod, recoverStandard) {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if cm != nil && !completed {
+		if err := m.retireSelfInitRequests(ctx, logger, cluster, cm); err != nil {
+			return recon.Result{}, err
+		}
+	}
+	if recoverStandard {
+		m.recordOperatorInitCompletion(logger, cluster, selfInitEnabled)
+	} else {
 		m.recordSelfInitCompletion(ctx, logger, cluster)
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+func (m *Manager) confirmInitialization(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+	recoverStandard bool,
+) bool {
+	if recoverStandard {
+		// Confirm the stored result over HTTPS. Never submit another init
+		// request or overwrite the one-time result during recovery.
+		return isUnrevisionedBootstrapPod(cluster, pod) && m.bootstrapHealthConfirmed(ctx, logger, cluster, pod)
+	}
+	if cluster.Status.SelfInitialized || (cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled) {
+		emitNormalEvent(m.recorder, cluster, ReasonInitStarted, "Self-initialization in progress for cluster %s", cluster.Name)
+	}
+	return m.selfInitConfirmed(ctx, logger, cluster, pod)
 }
 
 func (m *Manager) loadInitializationPod(
@@ -90,22 +129,6 @@ func (m *Manager) loadInitializationPod(
 	}
 
 	return pod, nil, nil
-}
-
-func (m *Manager) reconcileSelfInit(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	pod *corev1.Pod,
-) (recon.Result, error) {
-	emitNormalEvent(m.recorder, cluster, ReasonInitStarted, "Self-initialization in progress for cluster %s", cluster.Name)
-
-	if m.selfInitConfirmed(ctx, logger, cluster, pod) {
-		if err := m.markSelfInitComplete(ctx, logger, cluster); err != nil {
-			return recon.Result{}, err
-		}
-	}
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
 // selfInitConfirmed uses one observation of the verified voter. Readiness can
@@ -136,6 +159,15 @@ func (m *Manager) selfInitConfirmed(
 		// Require both states from live health before overriding that label.
 	}
 
+	return m.bootstrapHealthConfirmed(ctx, logger, cluster, pod)
+}
+
+func (m *Manager) bootstrapHealthConfirmed(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+) bool {
 	client, err := m.newOpenBaoClient(ctx, cluster, pod)
 	if err != nil {
 		logger.Info("Waiting for the bootstrap health client", "pod", pod.Name, "error", err)
@@ -143,19 +175,10 @@ func (m *Manager) selfInitConfirmed(
 	}
 	confirmed, err := m.confirmSelfInitHealth(ctx, cluster, pod, client.SelfInitHealth)
 	if err != nil {
-		logger.Info("Self-initialization health observation failed, will retry", "pod", pod.Name, "error", err)
+		logger.Info("Bootstrap health observation failed, will retry", "pod", pod.Name, "error", err)
 		return false
 	}
 	return confirmed
-}
-
-func (m *Manager) markSelfInitComplete(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := m.reconcileCompletedSelfInitConfigMap(ctx, logger, cluster); err != nil {
-		return err
-	}
-
-	m.recordSelfInitCompletion(ctx, logger, cluster)
-	return nil
 }
 
 func (m *Manager) recordSelfInitCompletion(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
@@ -190,11 +213,12 @@ func (m *Manager) observeSelfInitConfig(ctx context.Context, cluster *openbaov1a
 	return cm, completed, err
 }
 
-func (m *Manager) reconcileCompletedSelfInitConfigMap(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	configMap, completed, err := m.observeSelfInitConfig(ctx, cluster)
-	if err != nil || completed || configMap == nil {
-		return err
-	}
+func (m *Manager) retireSelfInitRequests(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	configMap *corev1.ConfigMap,
+) error {
 	if err := resourceownership.RequireManagedControllerOwnerProof(
 		selfInitConfigMapUpdateReason, configMap, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
 	); err != nil {
@@ -259,6 +283,11 @@ func (m *Manager) reconcileOperatorInit(
 		return recon.Result{}, fmt.Errorf("failed to initialize OpenBao cluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
+	m.recordOperatorInitCompletion(logger, cluster, selfInitEnabled)
+	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+func (m *Manager) recordOperatorInitCompletion(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, selfInitEnabled bool) {
 	cluster.Status.Initialized = true
 	logger.Info("OpenBao cluster initialized successfully via HTTP API")
 
@@ -268,8 +297,6 @@ func (m *Manager) reconcileOperatorInit(
 		"self_init_enabled": fmt.Sprintf("%t", selfInitEnabled),
 	})
 	emitNormalEvent(m.recorder, cluster, ReasonInitCompleted, "Initialization completed for cluster %s", cluster.Name)
-
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
 func (m *Manager) ensureTLSServerSecretReady(

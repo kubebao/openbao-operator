@@ -53,6 +53,7 @@ verifiedBy:
   - internal/service/init/manager_client.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
@@ -196,10 +197,18 @@ before setting `status.initialized` and `status.selfInitialized` for Workload to
 root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
 
 If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
-when an existing Shared cluster disables self-init. The marker retires the requests. Init still verifies that
-the first voter is initialized and unsealed before it restores both status fields. A pending request or a
-marker from a previous cluster with the same name cannot establish completion. If another pass has already
-recorded standard initialization, the marker cannot change that result.
+when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
+a marker from a previous cluster with the same name cannot establish completion.
+
+A user can enable self-init after standard initialization stores its result but before Workload saves status.
+Until status identifies the initialization method, Init checks the marker and the cluster's root-token Secret
+before it loads the first voter. A stored token with the current controller reference and owner UID annotation
+selects standard recovery. Init requires an initialized and unsealed response over HTTPS from the unrevisioned
+first voter. It records only `status.initialized` and never repeats the init request. If the Secret is unreadable,
+incomplete, deleting or has conflicting ownership, recovery stops for that pass.
+
+Without a stored standard result, Init checks the current voter for self-init completion before restoring
+both status fields. A later marker cannot change a method that Workload already recorded.
 
 Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
 If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
