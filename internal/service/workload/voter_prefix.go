@@ -23,7 +23,7 @@ func (v voterTemplate) expandingHeldVoter(cluster *openbaov1alpha1.OpenBaoCluste
 	// expansion can also leave a full partition above the original voter.
 	return *sts.Spec.Replicas == 1 && cluster.Spec.Replicas > 1 && !v.hasReplacementHold() &&
 		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || voterPartition(sts) > 0) &&
-		(retainedBlueVoter(cluster, sts) || portworkload.VersionPrefixDiffers(cluster) || hasVoterPrefixHold(sts))
+		(portworkload.RetainedBlueVoter(cluster, sts) || portworkload.VersionPrefixDiffers(cluster) || portworkload.HasVoterPrefixHold(sts))
 }
 
 // Compare the request with the voters under the partition. The published
@@ -49,7 +49,7 @@ func (m *Manager) prepareHeldVoterTemplate(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
 	fingerprint string, requested portworkload.PrefixRollout,
 ) error {
-	retained := retainedBlueVoter(cluster, existing)
+	retained := portworkload.RetainedBlueVoter(cluster, existing)
 	// A handoff protects ordinal zero. An image-only edit can still apply to
 	// new voters unless an interrupted expansion already locked them.
 	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version
@@ -68,16 +68,6 @@ func (m *Manager) prepareHeldVoterTemplate(
 		return m.lockVoterPartition(ctx, cluster, existing, 1)
 	}
 	return m.lockVoterPartition(ctx, cluster, existing, frozenVoterPartition(cluster, existing))
-}
-
-// BlueGreen status survives a strategy switch. A later prefix edit can
-// acquire its own partition after the handoff has finished.
-func retainedBlueVoter(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision && !hasVoterPrefixHold(sts)
-}
-
-func hasVoterPrefixHold(sts *appsv1.StatefulSet) bool {
-	return sts.UID != "" && sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID)
 }
 
 func voterPartition(sts *appsv1.StatefulSet) int32 {
@@ -109,7 +99,7 @@ func (m *Manager) reconcileSingleVoterPartition(
 	}
 	// A switch from BlueGreen retains the running voter even when only
 	// configuration differs. Matching images cannot release that partition.
-	if retainedBlueVoter(cluster, sts) {
+	if portworkload.RetainedBlueVoter(cluster, sts) {
 		return recon.Result{}, nil
 	}
 	pod, err := m.voterPod(ctx, sts, sts.Name+"-0")

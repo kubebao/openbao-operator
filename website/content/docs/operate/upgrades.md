@@ -7,6 +7,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/kube/rolling_prefix.go
+  - internal/app/openbaocluster/statusops/versioning.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/voter_prefix.go
@@ -124,7 +125,9 @@ keep its tag aligned with `spec.version`. For digest-pinned images, `spec.versio
 
 Compare `spec.version` with `status.currentVersion`. An earlier edit can leave a leading `v` on only one
 of these values. If you omit `spec.image`, the operator uses the literal version as the image tag.
-Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
+Changing `2.7.2` to `v2.7.2` or removing the prefix can therefore request a different image. Verify that the tag
+exists. OpenBao can report `2.7.2` for both tags. When the voter StatefulSet has converged, the operator uses the
+version spelling recorded on that StatefulSet to distinguish the two tags.
 
 When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
 
@@ -132,7 +135,14 @@ When the versions differ only by a leading `v`, the operator checks the publishe
 - If the image changes, the operator follows the rolling upgrade procedure. It takes the configured pre-upgrade
   snapshot before it replaces a voter. Regular backups wait while the upgrade is pending or in progress.
 - If a previous operator locked the only voter before it recorded the upgrade, the rolling manager resumes
-  the upgrade even if the images match. Wait for the operator to release the partition.
+  the upgrade even if the images match. A voter retained by a BlueGreen handoff stays on its current revision
+  when only the configuration differs.
+
+If the pre-upgrade snapshot for a prefix change fails, the operator keeps the failed Job and stops creating
+snapshots for that cluster generation. Inspect the Job and correct the cause. A spec change starts a new
+generation. To retry the same request after correcting an external dependency, delete only the failed
+`pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator creates a replacement if the upgrade still
+requires a snapshot.
 
 If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
 StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the

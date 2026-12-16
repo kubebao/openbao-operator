@@ -5,10 +5,15 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
@@ -17,10 +22,15 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-	jobState snapshothelpers.JobState,
+	job *batchv1.Job,
 ) (bool, error) {
-	return snapshothelpers.ReconcileExistingJob(logger, jobName, jobState, snapshothelpers.ExistingJobHandlers{
+	state := snapshothelpers.JobStateFromBatchJob(job)
+	if portworkload.VersionPrefixDiffers(cluster) {
+		if err := m.reconcilePrefixSnapshotCleanup(ctx, job, state); err != nil {
+			return false, err
+		}
+	}
+	return snapshothelpers.ReconcileExistingJob(logger, job.Name, state, snapshothelpers.ExistingJobHandlers{
 		OnFound: func(jobName string) {
 			logger.Info("Found existing pre-upgrade backup job, checking status", "job", jobName)
 		},
@@ -37,12 +47,36 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 	})
 }
 
+// An older controller can leave a TTL on a running or failed Job. Update only
+// the owned Job revision whose outcome we observed.
+func (m *Manager) reconcilePrefixSnapshotCleanup(ctx context.Context, job *batchv1.Job, state snapshothelpers.JobState) error {
+	success := state == snapshothelpers.JobStateSucceeded
+	cleanupEnabled := job.Spec.TTLSecondsAfterFinished != nil
+	if success == cleanupEnabled {
+		return nil
+	}
+	before := job.DeepCopy()
+	job.Spec.TTLSecondsAfterFinished = nil
+	if success {
+		job.Spec.TTLSecondsAfterFinished = ptr.To(int32(portbackup.JobTTLSeconds))
+	}
+	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("configure cleanup of pre-upgrade snapshot Job %s: %w", job.Name, err)
+	}
+	return nil
+}
+
 func (m *Manager) handleFailedPreUpgradeBackupJob(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string,
 ) (bool, error) {
+	if portworkload.VersionPrefixDiffers(cluster) {
+		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", jobName)
+		return false, operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed,
+			fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying", jobName, cluster.Generation))
+	}
 	expectedJobName := m.backupJobName(cluster)
 	failedCount, err := m.countFailedPreUpgradeBackupJobs(ctx, cluster, expectedJobName)
 	if err != nil {

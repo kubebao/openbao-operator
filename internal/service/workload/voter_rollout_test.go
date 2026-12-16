@@ -554,3 +554,32 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.CurrentVersion = requestedVoterVersion
+	cluster.Spec.Version = requestedVoterVersion
+	cluster.Spec.Replicas = 1
+	sts.Spec.Replicas = ptr.To(int32(1))
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.ReadyReplicas, sts.Status.Replicas = 1, 1
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	declared := "v" + requestedVoterVersion
+	old := constants.GetOpenBaoImage(declared)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = declared
+	sts.Annotations[constants.AnnotationResolvedMainImage] = old
+	sts.Spec.Template.Spec.Containers[0].Image = old
+	settled := sts.Status
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	sts.Status = settled
+	require.NoError(t, m.client.Status().Update(t.Context(), sts))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
+	cluster.Status.CurrentVersion = declared
+	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, voterPartition(sts))
+	require.Equal(t, old, sts.Spec.Template.Spec.Containers[0].Image)
+}

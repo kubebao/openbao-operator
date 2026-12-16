@@ -76,6 +76,9 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/adapter/kube/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
+  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/service/upgrade/rolling/snapshot_create.go
+  - internal/service/upgrade/rolling/snapshot_results.go
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
@@ -321,11 +324,19 @@ StatefulSets are applied.
 
 ### Change the version prefix during a rolling update
 
-A leading `v` has no effect on semantic version comparison, but it can change the default image tag. When
-`spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
+A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Status uses
+the published version spelling when the owned voter StatefulSet has converged and the resolved image matches
+the template. This preserves a leading `v` that Pod registration can omit. Workload waits before publishing a
+changed image if Status still needs to record that spelling. Regular backups also wait for this correction.
+
+When `spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
 publish the current generation. They compare the image in the StatefulSet template with the image in each
-owned voter Pod. If the images match, an ordinary configuration rollout can continue. A locked single voter
-resumes through AdminOps even if its image matches.
+owned voter Pod. If the images match, an ordinary configuration rollout can continue. AdminOps resumes a locked
+single voter even when its image matches, except when BlueGreen still retains a different revision.
+
+For a prefix change, the pre-upgrade snapshot Job has no automatic cleanup deadline until AdminOps observes
+success. A failed Job blocks another attempt for that generation while the Job exists. The controller checks
+ownership and the resource version before changing the cleanup deadline.
 
 Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
 template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
@@ -333,7 +344,8 @@ upgrade to the published fingerprint and checks Raft health before each replacem
 before the first replacement, Workload checks the retained voters before it replaces the deferred template.
 A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
 
-When a prefix edit raises a rolling partition from zero, Workload records the StatefulSet UID in
+When a prefix edit raises a rolling partition from zero, including during conversion of a converged
+`OnDelete` StatefulSet, Workload records the StatefulSet UID in
 `openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition that a BlueGreen handoff
 still owns. After withdrawal, Workload checks the current generation and the original Pod image before
 releasing a single voter. A partition retained by the handoff stays in place.

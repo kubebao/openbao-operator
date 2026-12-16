@@ -97,7 +97,7 @@ func restoreRecoveryReleased(request *openbaov1alpha1.OpenBaoRestore) bool {
 // versionChangePending uses the same published voter evidence as AdminOps
 // before allowing regular backups across a rolling version prefix change.
 func (m *Manager) versionChangePending(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Status.Upgrade == nil && portworkload.VersionPrefixDiffers(cluster) &&
+	if cluster.Status.Upgrade == nil && (cluster.Status.CurrentVersion == cluster.Spec.Version || portworkload.VersionPrefixDiffers(cluster)) &&
 		portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
 		state, err := kube.ObservePrefixRollout(ctx, m.reader, cluster)
 		return state != portworkload.PrefixUnchanged, err

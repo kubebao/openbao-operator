@@ -23,12 +23,12 @@ func (m *Manager) handlePreUpgradeSnapshot(ctx context.Context, logger logr.Logg
 		return false, err
 	}
 
-	existingJobName, existingJobStatus, err := m.findExistingPreUpgradeBackupJob(ctx, cluster)
+	job, err := m.findExistingPreUpgradeBackupJob(ctx, cluster)
 	if err != nil {
 		return false, fmt.Errorf("failed to check for existing pre-upgrade backup job: %w", err)
 	}
-	if existingJobName != "" {
-		return m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, existingJobName, existingJobStatus)
+	if job != nil {
+		return m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
 	}
 
 	return m.createPreUpgradeBackupJob(ctx, logger, cluster)

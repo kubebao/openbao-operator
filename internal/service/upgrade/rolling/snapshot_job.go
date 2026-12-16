@@ -16,12 +16,11 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
-	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 // findExistingPreUpgradeBackupJob finds an existing pre-upgrade backup job for this cluster.
-// It returns the job name and classified state when present, or an empty name when no current-attempt Job exists.
-func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, snapshothelpers.JobState, error) {
+// It returns nil when the current generation has no Job.
+func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, error) {
 	expectedJobName := m.backupJobName(cluster)
 	job, err := opslifecycle.ReadManagedJob(ctx, m.jobReader(), types.NamespacedName{
 		Name:      expectedJobName,
@@ -29,12 +28,12 @@ func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *
 	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "observe pre-upgrade backup")
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", snapshothelpers.JobStateNone, nil
+			return nil, nil
 		}
-		return "", snapshothelpers.JobStateNone, fmt.Errorf("failed to get backup job %s: %w", expectedJobName, err)
+		return nil, fmt.Errorf("failed to get backup job %s: %w", expectedJobName, err)
 	}
 
-	return job.Name, snapshothelpers.JobStateFromBatchJob(job), nil
+	return job, nil
 }
 
 // backupJobName generates a deterministic name for a pre-upgrade backup job.

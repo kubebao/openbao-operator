@@ -14,6 +14,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -106,6 +107,12 @@ func (m *Manager) buildPreUpgradeBackupJob(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build backup job: %w", err)
+	}
+
+	// Keep the generation's only failure evidence across controller outages.
+	// Enable the usual TTL only after the controller observes success.
+	if portworkload.VersionPrefixDiffers(cluster) {
+		job.Spec.TTLSecondsAfterFinished = nil
 	}
 
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {

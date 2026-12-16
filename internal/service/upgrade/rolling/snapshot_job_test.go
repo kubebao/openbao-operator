@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1071,5 +1072,69 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 				Port:     &port,
 			},
 		},
+	}
+}
+
+func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
+	const succeeded = "succeeded"
+	for _, outcome := range []string{"created", "failed", "legacy", succeeded} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			m := newPreUpgradeSnapshotManager(cluster)
+			complete, err := m.handlePreUpgradeSnapshot(ctx, testLogger(), cluster)
+			require.NoError(t, err)
+			require.False(t, complete)
+			key := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
+			job := &batchv1.Job{}
+			require.NoError(t, m.client.Get(ctx, key, job))
+			if outcome == "created" {
+				require.Nil(t, job.Spec.TTLSecondsAfterFinished, "only an observed success can start automatic cleanup")
+				return
+			}
+
+			// Start a fresh controller with only the Job and cluster from the API.
+			job.UID = "first-job"
+			job.ResourceVersion = ""
+			job.Spec.TTLSecondsAfterFinished = nil
+			old := metav1.NewTime(time.Now().Add(-2 * time.Hour))
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: old}}
+			job.Status.Failed = 1
+			if outcome == "legacy" {
+				job.Spec.TTLSecondsAfterFinished = ptr.To(int32(3600))
+			}
+			if outcome == succeeded {
+				job.Status = batchv1.JobStatus{Succeeded: 1, CompletionTime: &old}
+			}
+			m = newPreUpgradeSnapshotManager(cluster, job)
+			for range 3 {
+				complete, err = m.handlePreUpgradeSnapshot(ctx, testLogger(), cluster)
+				if outcome == succeeded {
+					require.NoError(t, err)
+					require.True(t, complete)
+				} else {
+					require.ErrorContains(t, err, key.Name)
+					require.False(t, complete)
+				}
+				current := &batchv1.Job{}
+				require.NoError(t, m.client.Get(ctx, key, current))
+				require.Equal(t, job.UID, current.UID)
+				if outcome == succeeded {
+					require.Equal(t, ptr.To(int32(3600)), current.Spec.TTLSecondsAfterFinished)
+				} else {
+					require.Nil(t, current.Spec.TTLSecondsAfterFinished)
+				}
+			}
+			if outcome == succeeded {
+				return
+			}
+			cluster.Generation++
+			complete, err = m.handlePreUpgradeSnapshot(ctx, testLogger(), cluster)
+			require.NoError(t, err)
+			require.False(t, complete)
+			key.Name = m.backupJobName(cluster)
+			require.NoError(t, m.client.Get(ctx, key, &batchv1.Job{}))
+		})
 	}
 }

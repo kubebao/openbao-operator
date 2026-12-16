@@ -19,6 +19,40 @@ func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
 	return current != "" && current != requested && semver.SameVersion(current, requested)
 }
 
+// SettledVoterVersion restores the spelling of an equivalent server version
+// from the running voter publication. A desired template under a partition
+// cannot establish the version of the voters it will replace.
+func SettledVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, version string) string {
+	if sts == nil || version == "" || sts.DeletionTimestamp != nil || sts.UID == "" ||
+		sts.Name != StableVoterStatefulSetName(cluster) || sts.Namespace != cluster.Namespace ||
+		!resourceownership.HasControllerOwnerReference(sts, cluster) {
+		return version
+	}
+	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	if declared == "" || declared == version || !semver.SameVersion(declared, version) {
+		return version
+	}
+	status := &sts.Status
+	if status.ObservedGeneration < sts.Generation || status.CurrentRevision == "" || status.CurrentRevision != status.UpdateRevision ||
+		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || *sts.Spec.Replicas != status.Replicas || status.ReadyReplicas != status.Replicas {
+		return version
+	}
+	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
+	if image == "" || image != sts.Annotations[constants.AnnotationResolvedMainImage] {
+		return version
+	}
+	return declared
+}
+
+// PrefixCorrectionPending covers an older controller that copied the bare
+// registration label into status before the user removed a leading v.
+func PrefixCorrectionPending(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	current := cluster.Status.CurrentVersion
+	requested := cluster.Spec.Version
+	return cluster.Status.Upgrade == nil && (current == "" || current == requested) &&
+		SettledVoterVersion(cluster, sts, requested) != requested
+}
+
 // OpenBaoContainerImage returns the image of the named OpenBao container.
 // An absent container leaves the image unknown, even when a sidecar is present.
 func OpenBaoContainerImage(spec *corev1.PodSpec) string {
@@ -51,9 +85,22 @@ const (
 	PrefixUpgrade
 )
 
+// RetainedBlueVoter identifies a revision held across a BlueGreen handoff.
+// A later prefix edit can lock its own partition after the handoff finishes.
+func RetainedBlueVoter(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision && !HasVoterPrefixHold(sts)
+}
+
+// HasVoterPrefixHold checks that the current StatefulSet acquired the prefix lock.
+func HasVoterPrefixHold(sts *appsv1.StatefulSet) bool {
+	return sts.UID != "" && sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID)
+}
+
 // ComparePrefixRollout checks the image of each published voter against the
 // resolved template. A missing voter or a stale owner leaves the result unknown.
-func ComparePrefixRollout(sts *appsv1.StatefulSet, lookup func(string) (*corev1.Pod, error)) (PrefixRollout, error) {
+func ComparePrefixRollout(
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, lookup func(string) (*corev1.Pod, error),
+) (PrefixRollout, error) {
 	voters, err := VoterReplicaCount(sts)
 	if err != nil {
 		return PrefixWaiting, err
@@ -61,7 +108,9 @@ func ComparePrefixRollout(sts *appsv1.StatefulSet, lookup func(string) (*corev1.
 	// A previous controller could lock a single voter before recording progress.
 	// The ordinary rollout controller only advances multi-voter partitions.
 	rolling := sts.Spec.UpdateStrategy.RollingUpdate
-	if voters == 1 && rolling != nil && rolling.Partition != nil && *rolling.Partition >= voters {
+	// A BlueGreen handoff also leaves partition one. Compare the retained
+	// voter's image before assigning this partition to the rolling manager.
+	if voters == 1 && rolling != nil && rolling.Partition != nil && *rolling.Partition >= voters && !RetainedBlueVoter(cluster, sts) {
 		return PrefixUpgrade, nil
 	}
 	if OpenBaoContainerImage(&sts.Spec.Template.Spec) == "" {

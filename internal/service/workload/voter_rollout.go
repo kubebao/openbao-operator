@@ -37,6 +37,12 @@ func (m *Manager) prepareVoterTemplateRollout(
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
 		return nil
 	}
+	// Keep the last accepted spelling available to Status until it can
+	// distinguish an image-changing prefix edit from a configuration edit.
+	if portworkload.PrefixCorrectionPending(cluster, existing) &&
+		portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
 	template := readVoterTemplate(existing)
 	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, template, desired); err != nil {
 		return err
@@ -207,10 +213,11 @@ func (m *Manager) lockVoterPartition(
 		locked.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{}
 	}
 	locked.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
-	// Record the purpose in the same patch as the first lock. A retry or
-	// a prefix edit over an existing handoff must not claim its partition.
+	// Converting a settled OnDelete set acquires a new lock. A divergent
+	// OnDelete set already protects a retained BlueGreen revision.
+	settled := live.Status.CurrentRevision != "" && live.Status.CurrentRevision == live.Status.UpdateRevision
 	if portworkload.VersionPrefixDiffers(cluster) && voterPartition(live) == 0 &&
-		live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType {
+		(live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType || settled) {
 		if locked.Annotations == nil {
 			locked.Annotations = map[string]string{}
 		}
@@ -414,7 +421,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	// A previously published configuration can still finish while a
 	// prefix edit waits for publication. Check images once it is current.
 	if portworkload.VersionPrefixDiffers(cluster) && template.currentGeneration(cluster) {
-		state, err := portworkload.ComparePrefixRollout(sts, func(name string) (*corev1.Pod, error) {
+		state, err := portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
 			return m.voterPod(ctx, sts, name)
 		})
 		if err != nil || state != portworkload.PrefixUnchanged {

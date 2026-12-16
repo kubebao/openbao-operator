@@ -31,6 +31,8 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 		{name: "unlocked single voter on the same image", voters: 1},
 		{name: "single voter locked before controller replacement", voters: 1, partition: 1, wantSnapshots: 1},
 		{name: "single voter with changed default tag", voters: 1, partition: 1, changed: true, wantSnapshots: 1},
+		{name: "retained single voter on the same image", voters: 1, partition: 1, retained: true},
+		{name: "retained single voter on a different image", voters: 1, partition: 1, retained: true, changed: true, wantSnapshots: 1},
 		{name: "configuration rollout on the same image", voters: 3, partition: 3},
 		{name: "changed tag on the last voter", voters: 3, partition: 3, changed: true, wantSnapshots: 1},
 		{name: "same image after handoff", voters: 3, partition: 1, retained: true},

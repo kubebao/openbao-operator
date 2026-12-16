@@ -9,6 +9,9 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+// JobTTLSeconds sets the cleanup deadline one hour after the backup Job finishes.
+const JobTTLSeconds = 3600
+
 // JobBuildOptions configures pre-upgrade snapshot backup job creation.
 type JobBuildOptions struct {
 	JobName                string

@@ -19,7 +19,14 @@ import (
 func ObservePrefixRollout(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (portworkload.PrefixRollout, error) {
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
-	if err := reader.Get(ctx, key, sts); err != nil {
+	err := reader.Get(ctx, key, sts)
+	if !portworkload.VersionPrefixDiffers(cluster) {
+		if portworkload.PrefixCorrectionPending(cluster, sts) {
+			return portworkload.PrefixWaiting, nil
+		}
+		return portworkload.PrefixUnchanged, client.IgnoreNotFound(err)
+	}
+	if err != nil {
 		return portworkload.PrefixWaiting, client.IgnoreNotFound(err)
 	}
 	if sts.DeletionTimestamp != nil || sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10) {
@@ -28,7 +35,7 @@ func ObservePrefixRollout(ctx context.Context, reader client.Reader, cluster *ap
 	if err := resourceownership.RequireOwnerProof("observe rolling image", sts, cluster); err != nil {
 		return portworkload.PrefixWaiting, err
 	}
-	return portworkload.ComparePrefixRollout(sts, func(name string) (*corev1.Pod, error) {
+	return portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
 		pod := &corev1.Pod{}
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
 			return nil, client.IgnoreNotFound(err)

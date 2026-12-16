@@ -151,6 +151,32 @@ func TestCheckPreconditions(t *testing.T) {
 			expectNil: true,
 		},
 		{
+			name: "passes for a retained BlueGreen voter on the same image",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				objects := prefixBackupVoters(cluster, 1, true)
+				sts := objects[0].(*appsv1.StatefulSet)
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained-blue", "configuration"
+				return objects
+			},
+			expectNil: true,
+		},
+		{
+			name: "waits for a prefix removal before status corrects the registration spelling",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				objects := prefixBackupVoters(cluster, 0, true)
+				sts := objects[0].(*appsv1.StatefulSet)
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+				sts.Status = appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1, CurrentRevision: "old", UpdateRevision: "old"}
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				cluster.Generation++
+				return objects
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
 			name: "waits for a prefix edit that changes the default tag",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
 				return prefixBackupVoters(cluster, 0, false)
