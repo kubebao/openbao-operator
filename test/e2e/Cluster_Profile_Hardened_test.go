@@ -1636,10 +1636,29 @@ func issueMLDSARolloverChain(serverName string) (root, leaf, key []byte) {
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
+// Pod status can still describe the previous container when a new one
+// starts serving. Read the PID and kernel start time (field 22) of the
+// wrapper's live bao child on both sides of the Secret update.
+func rolloverServerIdentity(ctx context.Context, key client.ObjectKey) string {
+	GinkgoHelper()
+	const identity = `for pid in $(pidof bao); do
+		awk '$2 == "(bao)" && $3 != "Z" && $4 == 1 {print $1, $22}' "/proc/$pid/stat"
+	done`
+	cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "kubectl", "-n", key.Namespace, "exec", key.Name, "-c", constants.ContainerBao,
+		"--", "sh", "-ec", identity).Output() // #nosec G204 -- owned E2E namespace and fixed command
+	Expect(err).NotTo(HaveOccurred(), "read the OpenBao process on %s", key)
+	id := strings.TrimSpace(string(out))
+	Expect(id).To(MatchRegexp(`^[0-9]+ [0-9]+$`), "expected one running OpenBao server on %s", key)
+	return id
+}
+
 type rolloverProcess struct {
-	PodUID       types.UID
-	ContainerID  string
-	RestartCount int32
+	PodUID         types.UID
+	ContainerID    string
+	RestartCount   int32
+	ServerIdentity string
 }
 
 func rolloverVoterProcesses(ctx context.Context, f *framework.Framework, name string, count int32) map[string]rolloverProcess {
@@ -1655,7 +1674,10 @@ func rolloverVoterProcesses(ctx context.Context, f *framework.Framework, name st
 			if status.Name == constants.ContainerBao {
 				Expect(status.State.Running).NotTo(BeNil(), "OpenBao is not running on %s", key)
 				Expect(status.ContainerID).NotTo(BeEmpty(), "OpenBao container ID for %s", key)
-				processes[key.Name] = rolloverProcess{PodUID: pod.UID, ContainerID: status.ContainerID, RestartCount: status.RestartCount}
+				processes[key.Name] = rolloverProcess{
+					PodUID: pod.UID, ContainerID: status.ContainerID, RestartCount: status.RestartCount,
+					ServerIdentity: rolloverServerIdentity(ctx, key),
+				}
 				break
 			}
 		}
