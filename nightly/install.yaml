@@ -9444,8 +9444,9 @@ spec:
                 format: date-time
                 type: string
               submissionClaim:
-                description: SubmissionClaim reserves the only permitted snapshot
-                  submission.
+                description: |-
+                  SubmissionClaim reserves the only permitted snapshot submission.
+                  The executor can stop before sending the request.
                 properties:
                   claimedAt:
                     description: ClaimedAt records when submission was reserved.
@@ -9466,19 +9467,17 @@ spec:
                     type: integer
                   targetContainerID:
                     description: TargetContainerID identifies the OpenBao container
-                      that received the snapshot.
+                      selected for submission.
                     type: string
                   targetPodIP:
-                    description: TargetPodIP is the address the executor connected
-                      to.
+                    description: TargetPodIP is the address selected for submission.
                     type: string
                   targetPodName:
-                    description: TargetPodName is the OpenBao Pod that received the
-                      snapshot.
+                    description: TargetPodName is the OpenBao Pod selected for submission.
                     type: string
                   targetPodUID:
-                    description: TargetPodUID identifies the OpenBao Pod that received
-                      the snapshot.
+                    description: TargetPodUID identifies the OpenBao Pod selected
+                      for submission.
                     type: string
                 required:
                 - claimedAt
@@ -10558,10 +10557,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261214-5f13c4db5b19
+          value: nightly-20261216-aa9c856ed0ca
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:5c0e7de8598d1af9c978093797a5f09b8836e4e15b677f81e3dd9af93511b02a
+        image: ghcr.io/kubebao/openbao-operator@sha256:bba0a122c97a4dc6956553bb5189a80ad30d2cfe31637feef8ed9ae56fe079fd
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10684,8 +10683,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261214-5f13c4db5b19
-        image: ghcr.io/kubebao/openbao-operator@sha256:5c0e7de8598d1af9c978093797a5f09b8836e4e15b677f81e3dd9af93511b02a
+          value: nightly-20261216-aa9c856ed0ca
+        image: ghcr.io/kubebao/openbao-operator@sha256:bba0a122c97a4dc6956553bb5189a80ad30d2cfe31637feef8ed9ae56fe079fd
         livenessProbe:
           httpGet:
             path: /healthz
@@ -11761,7 +11760,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:32757599498b99d53ca868f87cfe2b359ee7324b148cd3906a2f90379cc3c8e7
+    openbao.org/admission-policy-fingerprint: sha256:7180e85e192c036615227d8de45e6e29cd4708730b55ddade8ca6a7d3da5063e
   name: openbao-operator-openbao-protect-restore-execution
 spec:
   failurePolicy: Fail
@@ -11868,6 +11867,9 @@ spec:
       == 'DELETE' && variables.old_hold == '')
     message: Only the controller can change a restore hold; acknowledge the restore
       before deleting its target.
+  - expression: variables.is_restore || request.operation != 'UPDATE' || variables.old_hold
+      == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile
+    message: Wait until the restore hold is released before changing the target profile.
   - expression: '!variables.is_restore || request.operation != ''UPDATE'' || !has(oldObject.status)
       || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage
       == ''Prepared'' || variables.submission_excluded || dyn(oldObject.status).phase

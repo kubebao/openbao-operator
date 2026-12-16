@@ -9444,8 +9444,9 @@ spec:
                 format: date-time
                 type: string
               submissionClaim:
-                description: SubmissionClaim reserves the only permitted snapshot
-                  submission.
+                description: |-
+                  SubmissionClaim reserves the only permitted snapshot submission.
+                  The executor can stop before sending the request.
                 properties:
                   claimedAt:
                     description: ClaimedAt records when submission was reserved.
@@ -9466,19 +9467,17 @@ spec:
                     type: integer
                   targetContainerID:
                     description: TargetContainerID identifies the OpenBao container
-                      that received the snapshot.
+                      selected for submission.
                     type: string
                   targetPodIP:
-                    description: TargetPodIP is the address the executor connected
-                      to.
+                    description: TargetPodIP is the address selected for submission.
                     type: string
                   targetPodName:
-                    description: TargetPodName is the OpenBao Pod that received the
-                      snapshot.
+                    description: TargetPodName is the OpenBao Pod selected for submission.
                     type: string
                   targetPodUID:
-                    description: TargetPodUID identifies the OpenBao Pod that received
-                      the snapshot.
+                    description: TargetPodUID identifies the OpenBao Pod selected
+                      for submission.
                     type: string
                 required:
                 - claimedAt
