@@ -8,6 +8,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/kube/rolling_prefix.go
+  - internal/platform/constants/annotations.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/strategy.go
@@ -127,9 +128,13 @@ the voter uses the published image before it releases the partition. If you stil
 the operator keeps the original voter in place while the new voters join.
 
 After a switch from `BlueGreen` to `RollingUpdate`, the single voter can still use an older configuration
-than the StatefulSet template. If `status.currentRevision` and `status.updateRevision` on the StatefulSet
-differ, the operator keeps the partition in place even when the images match. The next managed upgrade
-can replace that voter.
+than the StatefulSet template. If the switch leaves `status.currentRevision` and `status.updateRevision`
+different, partition 1 protects the original voter. New voters can join without replacing it. The next
+managed upgrade can replace that voter.
+
+If a later prefix edit locks an unlocked rolling voter, the operator records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This lets the operator release that partition after you withdraw the edit,
+even when the cluster has BlueGreen history. An edit cannot take over a partition retained by the switch.
 
 ## Wait for Raft catch-up between voter replacements
 

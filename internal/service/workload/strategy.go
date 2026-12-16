@@ -115,6 +115,7 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// API-defaulted rollingUpdate payload while switching to OnDelete.
 	patched := existing.DeepCopy()
 	patched.Spec.UpdateStrategy = decision.strategy
+	delete(patched.Annotations, constants.AnnotationVoterPrefixHold)
 	// Re-observe ownership and strategy after a replacement or concurrent write.
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)

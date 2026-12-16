@@ -66,6 +66,28 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 	}
 }
 
+func TestSingleVoterPrefixHoldSurvivesUpgradePreparation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "ns", Generation: 2}}
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "voter-set", Generation: 7,
+			Annotations: map[string]string{constants.AnnotationClusterGeneration: "2", constants.AnnotationVoterPrefixHold: "voter-set"}},
+		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+			Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(1))}}},
+		Status: appsv1.StatefulSetStatus{ObservedGeneration: 7},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
+	m := &Manager{client: c, reader: c}
+	// Recording upgrade progress can fail after the manager locks the voter.
+	require.NoError(t, m.setStatefulSetPartition(t.Context(), cluster, 1))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, string(sts.UID), sts.Annotations[constants.AnnotationVoterPrefixHold])
+	require.NoError(t, m.setStatefulSetPartition(t.Context(), cluster, 0))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPrefixHold)
+}
+
 func TestSetStatefulSetPartitionWaitsForDesiredTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		name, generation string

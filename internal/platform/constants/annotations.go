@@ -12,6 +12,8 @@ const (
 	AnnotationResolvedMainImage = "openbao.org/resolved-main-image"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
+	// AnnotationVoterPrefixHold identifies a single-voter partition acquired for a version prefix edit.
+	AnnotationVoterPrefixHold = "openbao.org/voter-prefix-hold"
 	// AnnotationVoterRolloutObservation binds a Raft catch-up observation to the current Pods.
 	AnnotationVoterRolloutObservation = "openbao.org/voter-rollout-observation"
 	// AnnotationVoterTemplateRepair holds an ordinary template correction under OnDelete.

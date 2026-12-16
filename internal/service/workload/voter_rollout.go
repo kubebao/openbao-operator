@@ -57,6 +57,12 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		return err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
+	if scaleUpRetainsBlueVoter(cluster, existing) {
+		// New ordinals can join on the published template. Retain the
+		// promoted voter at ordinal zero across subsequent reconciles.
+		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+		return nil
+	}
 	if accepted, err := m.prepareMatchingVoterTemplate(ctx, cluster, existing, desired, fingerprint); err != nil || accepted {
 		return err
 	}
@@ -93,6 +99,12 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	return nil
 }
 
+func scaleUpRetainsBlueVoter(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return *sts.Spec.Replicas == 1 && cluster.Spec.Replicas > 1 && voterPartition(sts) == 1 &&
+		retainedBlueVoter(cluster, sts) && cluster.Spec.Version == cluster.Status.CurrentVersion &&
+		sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && sts.Annotations[constants.AnnotationVoterRetryHold] == ""
+}
+
 func voterTemplateNeedsCorrection(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
 		return true
@@ -103,7 +115,14 @@ func voterTemplateNeedsCorrection(cluster *openbaov1alpha1.OpenBaoCluster, sts *
 	// A tag can reach the template before a scale-up. Extending an existing
 	// partition above ordinal zero cannot change which revision starts that
 	// voter. A retained BlueGreen revision still belongs to the handoff.
-	return *sts.Spec.Replicas != 1 || voterPartition(sts) == 0 || cluster.Status.BlueGreen != nil
+	return *sts.Spec.Replicas != 1 || voterPartition(sts) == 0 || retainedBlueVoter(cluster, sts)
+}
+
+// BlueGreen status survives a strategy switch. A later prefix edit can
+// acquire its own partition after the handoff has finished.
+func retainedBlueVoter(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision &&
+		(sts.UID == "" || sts.Annotations[constants.AnnotationVoterPrefixHold] != string(sts.UID))
 }
 
 func (m *Manager) lockVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
@@ -124,6 +143,15 @@ func (m *Manager) lockVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		locked.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{}
 	}
 	locked.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
+	// Record the purpose in the same patch as the first lock. A retry or
+	// a prefix edit over an existing handoff must not claim its partition.
+	if *live.Spec.Replicas == 1 && portworkload.VersionPrefixDiffers(cluster) && voterPartition(live) == 0 &&
+		live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType {
+		if locked.Annotations == nil {
+			locked.Annotations = map[string]string{}
+		}
+		locked.Annotations[constants.AnnotationVoterPrefixHold] = string(live.UID)
+	}
 	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
 	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) || live.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
 		if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
@@ -220,6 +248,7 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		held.Annotations = map[string]string{}
 	}
 	held.Annotations[annotation] = value
+	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
 	if annotation == constants.AnnotationVoterTemplateRepair && held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
 		// Activate the published template while a requested version or replica
 		// count waits. OnDelete avoids recreating promoted Pods at currentRevision.
@@ -341,7 +370,7 @@ func (m *Manager) reconcileSingleVoterPartition(
 	}
 	// A switch from BlueGreen retains the running voter even when only
 	// configuration differs. Matching images cannot release that partition.
-	if cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision {
+	if retainedBlueVoter(cluster, sts) {
 		return recon.Result{}, nil
 	}
 	pod := &corev1.Pod{}
@@ -356,6 +385,9 @@ func (m *Manager) reconcileSingleVoterPartition(
 
 func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, partition int32) (recon.Result, error) {
 	updated := sts.DeepCopy()
+	if partition == 0 {
+		delete(updated.Annotations, constants.AnnotationVoterPrefixHold)
+	}
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
