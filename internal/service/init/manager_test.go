@@ -161,6 +161,7 @@ func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
 		name                string
 		initialized, sealed string
 		ready               bool
+		revisioned          bool
 		restoreTarget       bool
 		wantHealthCheck     bool
 		wantComplete        bool
@@ -172,6 +173,9 @@ func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
 		{name: "negative labels override ready", initialized: "false", sealed: "true", ready: true},
 		{name: "sealed registration needs live confirmation", initialized: "true", sealed: "true", wantHealthCheck: true},
 		{name: "ready with a replayed seal label", initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
+		{name: "BlueGreen with a replayed seal label", revisioned: true, initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
+		{name: "BlueGreen without registration", revisioned: true, ready: true, wantHealthCheck: true},
+		{name: "BlueGreen with incomplete registration", revisioned: true, sealed: "true", ready: true},
 		{name: "not initialized", initialized: "false", sealed: "false", ready: true},
 		{name: "missing seal state", initialized: "true", ready: true},
 		{name: "missing initialization state", sealed: "false", ready: true},
@@ -193,6 +197,12 @@ func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
 				cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "restore-uid"}
 			}
 			pod := registeredBootstrapPod(cluster)
+			pod.Status.PodIP = "192.0.2.1"
+			if tt.revisioned {
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"}
+				pod.Name = "cluster-blue-0"
+			}
 			if tt.initialized == "" {
 				delete(pod.Labels, portopenbao.LabelInitialized)
 			} else {

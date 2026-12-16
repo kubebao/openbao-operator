@@ -37,17 +37,19 @@ checks that the current voter StatefulSet controls the first voter Pod and that 
 trusted template. Both self-init and standard initialization use these checks.
 
 The operator records self-init completion when the verified voter reports that it is initialized and unsealed.
-Pod readiness alone cannot confirm completion. The operator checks both Kubernetes service registration labels,
-`openbao-initialized=true` and `openbao-sealed=false`. If only one label is present, a value is invalid, or
-`openbao-initialized=false`, the operator waits for updated registration.
+Pod readiness alone cannot confirm completion. The operator checks the Kubernetes service registration labels
+on the first voter, including a revisioned BlueGreen voter.
 
-On an unrevisioned voter, the operator checks the health endpoint over HTTPS when both labels are absent or
-both are `true`. A delayed registration update can report a sealed voter after it has unsealed.
-One health response must confirm that the voter is initialized and unsealed.
+- If `openbao-initialized=true` and `openbao-sealed=false`, the operator records completion.
+- If both labels are absent or both are `true`, the operator checks the voter's health over HTTPS. A delayed
+  registration update can report that a voter is sealed after it has unsealed.
+- If only one label is present, a value is invalid, or `openbao-initialized=false`, the operator waits for
+  updated registration.
 
 New restore targets use HTTPS until handoff because their configuration omits service registration.
-A revisioned voter requires both registration labels to confirm completion. The HTTPS fallback and legacy
-operator-driven initialization are unavailable for a revisioned voter.
+For each HTTPS check, the voter's DNS name must resolve to an IP address in the Pod's status. One health
+response must confirm both states. If the Pod changes during the check, the operator retries.
+Legacy operator-driven initialization still requires an unrevisioned voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

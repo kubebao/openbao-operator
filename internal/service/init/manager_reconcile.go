@@ -123,16 +123,17 @@ func (m *Manager) selfInitConfirmed(
 		// Require both states from live health before overriding that label.
 	}
 
-	if !isUnrevisionedBootstrapPod(cluster, pod) {
-		logger.Info("Waiting for OpenBao service registration on the revisioned voter", "pod", pod.Name)
+	client, err := m.newOpenBaoClient(ctx, cluster, pod)
+	if err != nil {
+		logger.Info("Waiting for the bootstrap health client", "pod", pod.Name, "error", err)
 		return false
 	}
-	_, health, err := m.observeBootstrapHealth(ctx, cluster, pod)
+	confirmed, err := m.confirmSelfInitHealth(ctx, cluster, pod, client.SelfInitHealth)
 	if err != nil {
 		logger.Info("Self-initialization health observation failed, will retry", "pod", pod.Name, "error", err)
 		return false
 	}
-	return health != nil && health.Initialized && !health.Sealed
+	return confirmed
 }
 
 func (m *Manager) markSelfInitComplete(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

@@ -2,9 +2,11 @@ package openbao
 
 import (
 	"context"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -36,6 +38,9 @@ func TestBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 	require.ErrorContains(t, err, "unexpected redirect status 307")
 	_, err = client.BootstrapHealth(t.Context())
 	require.ErrorContains(t, err, "unexpected redirect status 307")
+	addr := netip.MustParseAddrPort(server.Listener.Addr().String()).Addr()
+	_, err = client.SelfInitHealth(t.Context(), []netip.Addr{addr})
+	require.ErrorContains(t, err, "unexpected redirect status 307")
 	// Init extends the client timeout. The replacement client must retain the redirect policy.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -43,6 +48,39 @@ func TestBootstrapClientDoesNotFollowRedirects(t *testing.T) {
 	require.ErrorContains(t, err, "307")
 
 	require.Zero(t, redirected.Load())
+}
+
+func TestSelfInitHealthPinsTheConnectionToTheVoter(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.TLS.ServerName != "example.com" || r.Method != http.MethodGet || r.URL.Path != apiPathSysHealth {
+			t.Errorf("unexpected health request for %s %s with TLS name %q", r.Method, r.URL.Path, r.TLS.ServerName)
+		}
+		_, _ = io.WriteString(w, `{"initialized":true,"sealed":false}`)
+	}))
+	defer server.Close()
+	manager := NewClientManager(portopenbao.ClientConfig{RequestTimeout: time.Second})
+	defer manager.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	client, err := manager.FactoryFor("cluster-uid", ca, "example.com").New(server.URL)
+	require.NoError(t, err)
+
+	// Even a cached connection with a trusted certificate cannot satisfy
+	// the address check for a different voter.
+	_, err = client.BootstrapHealth(t.Context())
+	require.NoError(t, err)
+	other := netip.MustParseAddr("2001:db8::1")
+	_, err = client.SelfInitHealth(t.Context(), []netip.Addr{other})
+	require.ErrorContains(t, err, "does not match the bootstrap voter")
+	require.EqualValues(t, 1, calls.Load())
+
+	addr := netip.MustParseAddrPort(server.Listener.Addr().String()).Addr()
+	health, err := client.SelfInitHealth(t.Context(), []netip.Addr{other, addr})
+	require.NoError(t, err)
+	require.True(t, health.Initialized)
+	require.False(t, health.Sealed)
+	require.EqualValues(t, 2, calls.Load())
 }
 
 func TestBootstrapResponsesAreBounded(t *testing.T) {

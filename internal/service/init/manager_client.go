@@ -3,6 +3,7 @@ package init
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,13 +14,14 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func isUnrevisionedBootstrapPod(cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.Pod) bool {
 	return pod.Name == cluster.Name+"-0"
 }
 
-// newOpenBaoClient keeps bootstrap HTTPS on the existing unrevisioned Pod DNS target.
+// newOpenBaoClient uses the verified first voter's DNS name and the cluster's TLS identity.
 func (m *Manager) newOpenBaoClient(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
@@ -28,8 +30,8 @@ func (m *Manager) newOpenBaoClient(
 	if strings.TrimSpace(cluster.Name) == "" || strings.TrimSpace(cluster.Namespace) == "" {
 		return nil, fmt.Errorf("cluster name and namespace are required to build OpenBao client")
 	}
-	if !isUnrevisionedBootstrapPod(cluster, pod) {
-		return nil, operatorerrors.WrapTransientConnection(fmt.Errorf("bootstrap HTTPS requires an unrevisioned voter"))
+	if pod.Name != portworkload.StableVoterPodName(cluster, 0) || pod.Namespace != cluster.Namespace {
+		return nil, fmt.Errorf("bootstrap HTTPS requires the first voter")
 	}
 
 	trust, err := openbaotls.ReadClientTrustBundle(ctx, m.clientset, cluster)
@@ -51,11 +53,63 @@ func (m *Manager) newOpenBaoClient(
 	return client, nil
 }
 
-func (m *Manager) observeBootstrapHealth(
+func bootstrapPodIPs(status corev1.PodStatus) ([]netip.Addr, error) {
+	ips := status.PodIPs
+	if len(ips) == 0 {
+		ips = []corev1.PodIP{{IP: status.PodIP}}
+	}
+	if len(ips) > 2 || ips[0].IP != status.PodIP {
+		return nil, fmt.Errorf("inconsistent bootstrap voter addresses")
+	}
+	addresses := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		addr, err := netip.ParseAddr(ip.IP)
+		if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() {
+			return nil, fmt.Errorf("missing or invalid bootstrap voter address")
+		}
+		addr = addr.Unmap()
+		if len(addresses) != 0 && addr.Is4() == addresses[0].Is4() {
+			return nil, fmt.Errorf("duplicate bootstrap voter address family")
+		}
+		addresses = append(addresses, addr)
+	}
+	return addresses, nil
+}
+
+func (m *Manager) confirmSelfInitHealth(
+	ctx context.Context,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	pod *corev1.Pod,
+	observe func(context.Context, []netip.Addr) (*portopenbao.HealthStatus, error),
+) (bool, error) {
+	addresses, err := bootstrapPodIPs(pod.Status)
+	if err != nil {
+		return false, err
+	}
+	healthCtx, cancel := context.WithTimeout(ctx, bootstrapHealthTimeout)
+	defer cancel()
+	health, err := observe(healthCtx, addresses)
+	if err != nil || health == nil || !health.Initialized || health.Sealed {
+		return false, err
+	}
+
+	// A replacement can reuse both the DNS name and IP. Recheck ownership
+	// and discard the response if the Pod changed during the request.
+	current, err := m.findBootstrapPod(healthCtx, cluster)
+	if err != nil {
+		return false, err
+	}
+	return current != nil && current.UID == pod.UID && current.ResourceVersion == pod.ResourceVersion, nil
+}
+
+func (m *Manager) prepareOperatorInit(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	pod *corev1.Pod,
 ) (*openbao.Client, *portopenbao.HealthStatus, error) {
+	if !isUnrevisionedBootstrapPod(cluster, pod) {
+		return nil, nil, operatorerrors.WrapTransientConnection(fmt.Errorf("operator initialization requires an unrevisioned voter"))
+	}
 	client, err := m.newOpenBaoClient(ctx, cluster, pod)
 	if err != nil {
 		return nil, nil, err

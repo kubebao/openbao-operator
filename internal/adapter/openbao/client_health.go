@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
+	"slices"
+	"syscall"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -36,6 +40,37 @@ func (c *Client) Health(ctx context.Context) (*portopenbao.HealthStatus, error) 
 	}
 
 	return &health, nil
+}
+
+// SelfInitHealth restricts the health check to the verified voter's addresses.
+// Keep DNS discovery and TLS verification. Check each resolved address just
+// before connecting so the dialer can still try the other IP family.
+func (c *Client) SelfInitHealth(ctx context.Context, podIPs []netip.Addr) (*portopenbao.HealthStatus, error) {
+	base, ok := c.httpClient.Transport.(*http.Transport)
+	if !ok || base.TLSClientConfig == nil {
+		return nil, fmt.Errorf("self-init health requires a TLS transport")
+	}
+	dialer := &net.Dialer{
+		Timeout: base.TLSHandshakeTimeout,
+		ControlContext: func(_ context.Context, _ string, address string, _ syscall.RawConn) error {
+			peer, err := netip.ParseAddrPort(address)
+			if err != nil || !slices.Contains(podIPs, peer.Addr().Unmap()) {
+				return fmt.Errorf("self-init health address does not match the bootstrap voter")
+			}
+			return nil
+		},
+	}
+
+	// A connection previously opened by the shared transport has not passed
+	// this Pod's address check.
+	local := c.withoutRedirects()
+	local.httpClient.Transport = &http.Transport{
+		DialContext:         dialer.DialContext,
+		TLSClientConfig:     base.TLSClientConfig.Clone(),
+		TLSHandshakeTimeout: base.TLSHandshakeTimeout,
+		DisableKeepAlives:   true,
+	}
+	return local.BootstrapHealth(ctx)
 }
 
 // BootstrapHealth reads the two fields needed before initialization and scale-out.

@@ -84,6 +84,8 @@ func checkBootstrapVoter(t *testing.T, initialized, sealed string, wantComplete 
 	require.NoError(t, stsController.Create(ctx, pod))
 	pod.Status = corev1.PodStatus{
 		Phase:      corev1.PodRunning,
+		PodIP:      "192.0.2.1",
+		PodIPs:     []corev1.PodIP{{IP: "192.0.2.1"}},
 		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		ContainerStatuses: []corev1.ContainerStatus{{
 			Name: constants.ContainerBao, Image: testOpenBaoImage244, Ready: true, Started: ptr.To(true),

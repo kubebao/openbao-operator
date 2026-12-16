@@ -173,10 +173,14 @@ initialization and seal state. Both values must come from the same observation. 
 state. It cannot confirm completion.
 
 The service checks the voter's registration labels. If both are absent or report an initialized but sealed voter,
-the service checks the unrevisioned voter directly over HTTPS. This handles a delayed seal update after unseal.
-Incomplete or malformed registration keeps self-init pending. A revisioned voter must publish both labels and
-report that it is initialized and unsealed. New restore targets use HTTPS until handoff because their configuration
-omits service registration.
+the service checks the voter over HTTPS. This handles a delayed seal update after unseal on both original and
+revisioned voters. Incomplete or malformed registration keeps self-init pending. New restore targets use HTTPS
+until handoff because their configuration omits service registration.
+
+For self-init health checks, the client resolves the Pod's DNS name and connects only to addresses in the
+verified Pod's status. It can use either IP family. It verifies the cluster's TLS identity and refuses redirects.
+After a positive response, the service checks the StatefulSet and Pod ownership again. It accepts the result only
+if the Pod UID and resource version still match.
 
 After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
 before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
