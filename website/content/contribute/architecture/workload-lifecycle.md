@@ -220,12 +220,18 @@ When self-init is enabled and no standard result is available, Init checks the c
 both status fields. An owned marker also permits this check after self-init is disabled. A later marker
 cannot change a method that Workload already recorded.
 
-Workload runs Infrastructure before Init. With self-init enabled, Bootstrap can recreate a missing marker
-from published initialization status. An owned marker lets Bootstrap skip rendering while status is pending.
-Neither path changes a copy already rendered in a Pod.
+Workload runs Infrastructure before Init. Bootstrap checks the ownership of any existing self-init ConfigMap
+before rendering requests. If the check fails, Bootstrap leaves the ConfigMap unchanged and returns an
+ownership error. For example, a completion marker with a conflicting owner UID stops the pass before
+request validation.
 
-If both records are missing, Bootstrap must render the requests. A validation error ends the pass before
-Init can observe the voter. A healthy voter cannot identify which requests ran. A legacy StatefulSet without
+With self-init enabled, Bootstrap can recreate a missing marker from published initialization status.
+An owned marker lets Bootstrap skip rendering while status is pending. Neither path changes a copy already
+rendered in a Pod.
+
+If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
+is enabled and both completion records are missing. A validation error ends the pass before Init can
+observe the voter. A healthy voter cannot identify which requests ran. A legacy StatefulSet without
 a creation ID also lacks the evidence that Init requires to verify the voter. Follow the
 [bootstrap upgrade checks for the next release](/next/docs/configure/initialize/#finish-existing-bootstrap-before-upgrading)
 before changing operators.

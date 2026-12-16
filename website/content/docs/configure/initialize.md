@@ -91,8 +91,9 @@ procedure or cluster recreation.
 ## Finish existing bootstrap before upgrading
 
 Finish bootstrap on the current operator. Confirm that the first voter is initialized and unsealed and that
-the operator sets `status.initialized: true`. For self-init, also check `status.selfInitialized: true` and
-[review the requests](#check-self-init-before-an-operator-upgrade).
+the operator has set `status.initialized: true`. If OpenBao used self-init, also check
+`status.selfInitialized: true` and [review the requests](#check-self-init-before-an-operator-upgrade).
+If you enabled self-init after standard initialization, do not wait for `status.selfInitialized`.
 
 The new operator adds a creation ID when it creates a bootstrap StatefulSet. It cannot verify the origin of
 an existing Pod that lacks this ID, even if the self-init ConfigMap has a completion marker.
@@ -189,6 +190,9 @@ part of the access contract must fail the bootstrap when it cannot be applied.
 
 ### Check self-init before an operator upgrade
 
+If the cluster used standard initialization and `status.initialized` is `true`, skip this section even if
+`spec.selfInit.enabled` is now `true`.
+
 Review bootstrap requests for the following inputs before upgrading:
 
 - Empty paths, including a lone slash, or paths with more than one leading slash.
@@ -201,10 +205,15 @@ Review bootstrap requests for the following inputs before upgrading:
 The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished
 self-init, leave the requests in place and wait for the current operator to record completion before upgrading.
 
-If neither completion status nor an owned completion marker exists, the new operator renders the requests
-before it checks the first voter. A rejected request stops that check even when the voter is already initialized
-and unsealed. Restarting the operator cannot resolve the rendering error. Follow the
-[bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading) if you already upgraded.
+If self-init is enabled and neither completion status nor an owned marker exists, the new operator can stop
+before it checks the first voter, even if the voter is initialized and unsealed.
+
+- **Ownership error.** The operator checks any existing `<cluster-name>-config-init` ConfigMap before rendering
+  requests. If the check fails, the operator leaves the ConfigMap unchanged. Check which cluster owns the
+  ConfigMap. Editing requests cannot resolve an ownership error.
+- **Rendering error.** If the ConfigMap is absent or passes the ownership check, the operator renders the
+  requests. Restarting the operator cannot resolve a request validation error. If you already upgraded,
+  follow the [bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading).
 
 If OpenBao has not finished self-init, follow these steps on the current operator:
 
@@ -374,12 +383,15 @@ custodian can decrypt their share, record custody evidence, and remove the tempo
 
 ## Verify bootstrap and access
 
-1. Wait for the operator to observe self-initialization.
+1. Check the initialization status. Replace `<namespace>` and `<name>` with the cluster's namespace and name.
 
-   {{< command label="verify" title="Check self-init status" >}}
+   {{< command label="verify" title="Check initialization status" >}}
    kubectl -n <namespace> get openbaocluster <name> \
-     -o jsonpath='{.status.selfInitialized}{"\n"}'
+     -o jsonpath='{"initialized="}{.status.initialized}{"\nselfInitialized="}{.status.selfInitialized}{"\n"}'
    {{< /command >}}
+
+   Wait for `initialized=true`. Only clusters that used self-init also require `selfInitialized=true`.
+   After standard initialization, `selfInitialized` can be empty.
 
 2. Inspect `UserAccessBootstrap`, `ProductionReady`, and the other status conditions.
 
