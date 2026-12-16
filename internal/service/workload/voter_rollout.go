@@ -36,9 +36,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	if *existing.Spec.Replicas == 1 {
 		// Keep publishing replica and generation changes during an upgrade.
-		// Only an idle prefix change needs a guard here. Other version
-		// changes use the normal strategy lock.
-		if cluster.Status.Upgrade != nil || !portworkload.VersionPrefixDiffers(cluster) {
+		if cluster.Status.Upgrade != nil {
 			return nil
 		}
 		if desiredStatefulSetReplicas(cluster, true, spec) == 1 {
@@ -47,7 +45,12 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 			}
 			return nil
 		}
-		// When adding voters, guard the original voter even for a pinned image.
+		// If only the prefix edit was withdrawn after locking the original
+		// voter, the scale-up still needs a fingerprint to advance the partition.
+		if !portworkload.VersionPrefixDiffers(cluster) &&
+			(cluster.Status.CurrentVersion != cluster.Spec.Version || voterPartition(existing) == 0) {
+			return nil
+		}
 	}
 	data, err := json.Marshal(desired.Spec.Template)
 	if err != nil {
@@ -80,8 +83,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	if cluster.Status.Upgrade != nil || (previous != "" && existing.Status.ObservedGeneration < existing.Generation) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	if existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
-		(existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" && existing.Status.CurrentRevision != existing.Status.UpdateRevision) {
+	if voterTemplateNeedsCorrection(cluster, existing) {
 		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
 	}
 	if err := m.lockVoterTemplate(ctx, cluster, existing); err != nil {
@@ -89,6 +91,19 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
+}
+
+func voterTemplateNeedsCorrection(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
+		return true
+	}
+	if sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" || sts.Status.CurrentRevision == sts.Status.UpdateRevision {
+		return false
+	}
+	// A tag can reach the template before a scale-up. Extending an existing
+	// partition above ordinal zero cannot change which revision starts that
+	// voter. A retained BlueGreen revision still belongs to the handoff.
+	return *sts.Spec.Replicas != 1 || voterPartition(sts) == 0 || cluster.Status.BlueGreen != nil
 }
 
 func (m *Manager) lockVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
@@ -262,10 +277,7 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 		}
 		return m.reconcileVoterTemplateRepair(ctx, logger, cluster, sts)
 	}
-	partition := int32(0)
-	if sts.Spec.UpdateStrategy.RollingUpdate != nil && sts.Spec.UpdateStrategy.RollingUpdate.Partition != nil {
-		partition = *sts.Spec.UpdateStrategy.RollingUpdate.Partition
-	}
+	partition := voterPartition(sts)
 	if partition == 0 {
 		return recon.Result{}, nil // No further voter can be released by this rollout.
 	}
@@ -300,14 +312,20 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 	return m.advanceVoterPartition(ctx, logger, sts, partition)
 }
 
+func voterPartition(sts *appsv1.StatefulSet) int32 {
+	if rolling := sts.Spec.UpdateStrategy.RollingUpdate; rolling != nil && rolling.Partition != nil {
+		return *rolling.Partition
+	}
+	return 0
+}
+
 // An interrupted scale-up or image change can leave the only voter locked
 // before publication. After withdrawal, wait for the requested generation
 // and matching images. A pending prefix edit still belongs to AdminOps.
 func (m *Manager) reconcileSingleVoterPartition(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
-	if rolling == nil || rolling.Partition == nil || *rolling.Partition <= 0 ||
+	if voterPartition(sts) <= 0 ||
 		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
 		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
 		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" ||
@@ -320,6 +338,11 @@ func (m *Manager) reconcileSingleVoterPartition(
 	wait := recon.Result{RequeueAfter: constants.RequeueShort}
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		return wait, nil
+	}
+	// A switch from BlueGreen retains the running voter even when only
+	// configuration differs. Matching images cannot release that partition.
+	if cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision {
+		return recon.Result{}, nil
 	}
 	pod := &corev1.Pod{}
 	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod); err != nil {

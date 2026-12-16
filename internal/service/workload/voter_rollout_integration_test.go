@@ -36,6 +36,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
 	testSingleVoterScaleUp(t, live)
+	t.Run("single-voter-handoff", func(t *testing.T) { testSingleVoterHandoff(t, live) })
 	cluster := newMinimalCluster("bao", "voter-rollout")
 	cluster.Spec.TLS.Enabled = false
 	cluster.Generation = 1
@@ -156,11 +157,74 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 }
 
+func testSingleVoterHandoff(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	cluster := newMinimalCluster("handoff", "voter-rollout")
+	cluster.Spec.TLS.Enabled = false
+	cluster.Spec.Replicas = 1
+	cluster.Generation = 1
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
+	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1}
+	key := client.ObjectKeyFromObject(cluster)
+	sts := &appsv1.StatefulSet{}
+	publish := func(revision string) {
+		t.Helper()
+		require.NoError(t, NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1,
+			CurrentReplicas: 1, CurrentRevision: "old", UpdateRevision: revision}
+		if revision == sts.Status.CurrentRevision {
+			sts.Status.UpdatedReplicas = 1
+		}
+		require.NoError(t, live.Status().Update(ctx, sts))
+	}
+	publish("old")
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: cluster.Namespace,
+		Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: "old"},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: sts.Spec.Template.Spec.Containers[0].Image}}}}
+	require.NoError(t, live.Create(ctx, pod))
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+	require.NoError(t, live.Status().Update(ctx, pod))
+	cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
+	cluster.Generation++
+	publish(rolloutNewRevision)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Generation++
+	for range 2 {
+		publish(rolloutNewRevision)
+		require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		_, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "a strategy transition must retain the only voter")
+	}
+}
+
 func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
-	for _, name := range []string{"active-upgrade", "active-prefix", "withdrawn-scale", "withdrawn-prefix", "withdrawn-prefix-tag", "withdrawn-tag"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		name                           string
+		prefix, tag, active, published bool
+		requested, afterWithdrawal     int32
+	}{
+		{name: "active-upgrade", active: true},
+		{name: "active-prefix", active: true, prefix: true},
+		{name: "withdrawn-scale", requested: 3, afterWithdrawal: 1},
+		{name: "withdrawn-prefix", prefix: true, requested: 3, afterWithdrawal: 1},
+		{name: "withdrawn-prefix-tag", prefix: true, tag: true, requested: 3, afterWithdrawal: 1},
+		{name: "withdrawn-tag", prefix: true, tag: true, requested: 1, afterWithdrawal: 1},
+		{name: "retained-scale", prefix: true, tag: true, requested: 3, afterWithdrawal: 3},
+		{name: "published-tag", prefix: true, tag: true, published: true, requested: 1, afterWithdrawal: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			name := tt.name
 			cluster := newMinimalCluster(name, "voter-rollout")
 			cluster.Spec.TLS.Enabled = false
 			cluster.Spec.Replicas = 1
@@ -176,10 +240,10 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			require.NoError(t, publish(live))
 			require.NoError(t, live.Get(ctx, key, sts))
 			require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-			if name == "active-upgrade" || name == "active-prefix" {
+			if tt.active {
 				cluster.Spec.Version = "2.5.0"
 				cluster.Spec.Image = "openbao/openbao:2.5.0"
-				if name == "active-prefix" {
+				if tt.prefix {
 					cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 					cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
 				}
@@ -198,7 +262,7 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 				return
 			}
 
-			// Stop after strategy preparation but before the new count reaches the API.
+			// Interrupt publication after locking the original voter.
 			blocked := interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
 					return apierrors.NewServiceUnavailable("interrupted scale-up")
@@ -207,31 +271,44 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			}})
 			original := cluster.Spec.Image
 			running := sts.Spec.Template.Spec.Containers[0].Image
-			if name != "withdrawn-scale" {
+			if tt.prefix {
 				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-				if name == "withdrawn-prefix-tag" || name == "withdrawn-tag" {
+				if tt.tag {
 					cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
 				}
 			}
 			cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
-			if name != "withdrawn-tag" {
-				cluster.Spec.Replicas = 3
-			}
+			cluster.Spec.Replicas = tt.requested
 			cluster.Generation++
-			require.True(t, apierrors.IsServiceUnavailable(publish(blocked)))
+			if tt.published {
+				require.NoError(t, publish(live))
+			} else {
+				require.True(t, apierrors.IsServiceUnavailable(publish(blocked)))
+			}
 			require.NoError(t, live.Get(ctx, key, sts))
-			if name != "withdrawn-scale" {
+			if tt.prefix {
 				require.Equal(t, cluster.Spec.Replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			}
+			if tt.published {
+				sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1,
+					CurrentRevision: "old", CurrentReplicas: 1, UpdateRevision: rolloutNewRevision}
+				require.NoError(t, live.Status().Update(ctx, sts))
 			}
 			cluster.Spec.Version = cluster.Status.CurrentVersion
 			cluster.Spec.Image = original
-			cluster.Spec.Replicas = 1
+			cluster.Spec.Replicas = tt.afterWithdrawal
 			cluster.Generation++
 			require.NoError(t, publish(live))
 			require.NoError(t, live.Get(ctx, key, sts))
-			require.EqualValues(t, 1, *sts.Spec.Replicas)
+			require.Equal(t, cluster.Spec.Replicas, *sts.Spec.Replicas)
 			require.EqualValues(t, 62, sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold)
-			if name != "withdrawn-scale" {
+			if tt.afterWithdrawal > 1 {
+				require.Equal(t, running, sts.Spec.Template.Spec.Containers[0].Image)
+				require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+				return
+			}
+			if tt.prefix {
 				sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, CurrentRevision: "old", UpdateRevision: rolloutNewRevision}
 				require.NoError(t, live.Status().Update(ctx, sts))
 				reconcile := func() int32 {

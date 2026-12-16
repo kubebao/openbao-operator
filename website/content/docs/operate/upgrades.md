@@ -10,6 +10,7 @@ verifiedBy:
   - internal/adapter/kube/rolling_prefix.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/workload/voter_rollout.go
+  - internal/service/workload/strategy.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -122,7 +123,13 @@ release the partition.
 
 If you withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
 For a single voter, the operator waits for the StatefulSet to reflect the current request and checks that
-the voter uses the published image before it releases the partition.
+the voter uses the published image before it releases the partition. If you still request more voters,
+the operator keeps the original voter in place while the new voters join.
+
+After a switch from `BlueGreen` to `RollingUpdate`, the single voter can still use an older configuration
+than the StatefulSet template. If `status.currentRevision` and `status.updateRevision` on the StatefulSet
+differ, the operator keeps the partition in place even when the images match. The next managed upgrade
+can replace that voter.
 
 ## Wait for Raft catch-up between voter replacements
 
