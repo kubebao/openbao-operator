@@ -237,6 +237,102 @@ func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 	}
 }
 
+func TestScaleDownFinalizesRepairAfterSecretRotation(t *testing.T) {
+	const input = "published-transit"
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) {
+		c.Spec.Unseal = &api.UnsealConfig{Type: "transit", CredentialsSecretRef: &corev1.LocalObjectReference{Name: input},
+			Transit: &api.TransitSealConfig{Address: "https://unused.invalid", KeyName: "envtest", MountPath: "transit/"}}
+		require.NoError(t, k8sClient.Create(ctx, rolloutTransitSecret(c.Namespace, input)))
+	})
+	c := f.cluster
+	failed := f.startVoterRepair(t)
+	repair := f.reconcile(t)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, repair.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterTemplateRepair])
+	repair.Status.ObservedGeneration = repair.Generation
+	repair.Status.UpdateRevision = "corrected"
+	repair.Status.UpdatedReplicas = 0
+	require.NoError(t, k8sClient.Status().Update(ctx, repair))
+
+	syncAccess := setupVoterSecretAccess(t, f, client.ObjectKey{Namespace: c.Namespace, Name: input})
+	syncAccess(true)
+	c.Spec.Replicas = 2
+	c.Spec.Unseal.CredentialsSecretRef.Name = "pending-transit"
+	require.NoError(t, k8sClient.Create(ctx, rolloutTransitSecret(c.Namespace, "pending-transit")))
+	require.NoError(t, k8sClient.Update(ctx, c))
+	syncAccess(false)
+
+	step := func() *appsv1.StatefulSet {
+		t.Helper()
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+		result, err := app.RunWorkloadReconcilers(ctx, f.operator, f.operator, logr.Discard(), c.DeepCopy(), c,
+			[]app.SubReconciler{app.NewInfraReconciler(f.deps)}, nil, nil, app.DefaultWorkloadResultPolicy())
+		require.NoError(t, err)
+		require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+		sts := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(repair), sts))
+		require.Equal(t, repair.UID, sts.UID)
+		require.Equal(t, repair.Spec.Template, sts.Spec.Template)
+		require.EqualValues(t, 3, *sts.Spec.Replicas)
+		require.Empty(t, f.raft.steps)
+		return sts
+	}
+
+	// A replacement still needs the old reference. Denial must prevent deletion.
+	require.Equal(t, repair.Spec, step().Spec)
+	require.NotNil(t, c.Status.Workload)
+	require.NotNil(t, c.Status.Workload.LastError)
+	require.Equal(t, constants.ReasonVoterStartupInputsMissing, c.Status.Workload.LastError.Reason)
+	got := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(failed), got))
+	require.Equal(t, failed.UID, got.UID)
+	require.Nil(t, got.DeletionTimestamp)
+
+	// Simulate completed replacements between passes. OnDelete can leave
+	// currentRevision behind even when every voter runs updateRevision.
+	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	for _, name := range []string{"voters-0", "voters-1", "voters-2"} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: c.Namespace, Name: name}}
+		require.NoError(t, creator.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	}
+	reportVoterRolloutRevision(t, f.original, repair, 0, c.Status.CurrentVersion, repair.Status.UpdateRevision)
+	// A Pod on the corrected revision can still be waiting for its inputs.
+	// The StatefulSet's Ready count can lag the Pod status.
+	last := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(failed), last))
+	last.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, k8sClient.Status().Update(ctx, last))
+	require.Equal(t, repair.Spec, step().Spec)
+	require.NotNil(t, c.Status.Workload)
+	require.NotNil(t, c.Status.Workload.LastError)
+	require.Equal(t, constants.ReasonVoterStartupInputsMissing, c.Status.Workload.LastError.Reason)
+	last.Status.Conditions[0].Status = corev1.ConditionTrue
+	require.NoError(t, k8sClient.Status().Update(ctx, last))
+	first := step()
+	require.NotEmpty(t, first.Annotations[constants.AnnotationVoterRolloutObservation])
+	require.Equal(t, repair.Spec, first.Spec)
+	if c.Status.Workload != nil {
+		require.Nil(t, c.Status.Workload.LastError)
+	}
+	require.Equal(t, repair.Spec, step().Spec, "a repeated Raft sample cannot finish the repair")
+	f.raft.index++
+	finished := step()
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, finished.Spec.UpdateStrategy.Type)
+	require.Zero(t, *finished.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Empty(t, finished.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Empty(t, finished.Annotations[constants.AnnotationVoterRolloutObservation])
+
+	// Report StatefulSet convergence. Only the next pass can remove a peer.
+	finished.Status.ObservedGeneration = finished.Generation
+	finished.Status.CurrentReplicas = *finished.Spec.Replicas
+	finished.Status.CurrentRevision = finished.Status.UpdateRevision
+	require.NoError(t, k8sClient.Status().Update(ctx, finished))
+	reduced := f.reconcile(t)
+	require.Equal(t, [][2]int32{{3, 2}}, f.raft.steps)
+	require.EqualValues(t, 2, *reduced.Spec.Replicas)
+}
+
 // Use the provisioner's actual name-scoped grant for the published Secret.
 // The rest of the fixture uses the normal integration controller client.
 func setupVoterSecretAccess(t *testing.T, f *voterScaleDownFixture, key client.ObjectKey) func(bool) {

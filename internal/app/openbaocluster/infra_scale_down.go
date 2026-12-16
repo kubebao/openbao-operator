@@ -197,10 +197,14 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	checkBootstrap := func(content string) (bool, error) {
+	checkRollout := func(content string, finishingRepair bool) (bool, error) {
 		current, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 		if err != nil {
 			return false, err
+		}
+		if finishingRepair {
+			clearVoterStartupInputError(cluster)
+			return true, nil
 		}
 		ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
 		if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
@@ -211,7 +215,7 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 		}
 		return ready, err
 	}
-	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkBootstrap)
+	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkRollout)
 	if errors.Is(err, errScaleDownChanged) {
 		return true, err
 	}

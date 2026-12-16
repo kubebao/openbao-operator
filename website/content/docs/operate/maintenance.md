@@ -92,8 +92,10 @@ against the current StatefulSet template and its mounted configuration.
 - For a static seal, restore the original key material. The operator checks only the Secret metadata
   and does not generate a replacement key during this wait.
 
-The operator checks the published inputs again before it resumes the rollout. After the rollout and the
-reduction finish, reapply the reference change.
+The operator checks the published inputs again before it replaces another voter. If every voter in an
+`OnDelete` repair is already Ready on the corrected template, the operator can finish the repair without
+reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you restored
+the previous reference, reapply the change after the rollout and reduction finish.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
 copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.

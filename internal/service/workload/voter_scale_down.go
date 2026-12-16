@@ -92,7 +92,7 @@ const (
 // all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
-	render func() (string, error), checkBootstrap func(content string) (bool, error),
+	render func() (string, error), checkRollout func(content string, finishingRepair bool) (bool, error),
 ) (VoterScaleDownResult, error) {
 	action := planVoterScaleDown(cluster, spec, sts)
 	switch action {
@@ -126,14 +126,25 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
 	}
-	// This path returns before normal bootstrap preparation. Check the same
-	// published template before a partition change or an OnDelete repair.
-	ready, err := checkBootstrap(content)
+	// OnDelete can leave currentRevision behind after every voter has
+	// restarted. Check the live Pods before retiring the startup check.
+	finishingRepair := false
+	if readVoterTemplate(sts).repair != "" && sts.Status.UpdatedReplicas == *sts.Spec.Replicas {
+		finishingRepair, err = m.onDeleteVotersUseTemplate(ctx, sts)
+		if err != nil {
+			return VoterScaleDownWaitForRollout, err
+		}
+	}
+	ready, err := checkRollout(content, finishingRepair)
 	if err != nil || !ready {
-		logger.Info("Waiting for voter startup inputs before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
 	}
-	_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
+	if finishingRepair {
+		// Never select a replacement after skipping its startup checks.
+		_, err = m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
+	} else {
+		_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
+	}
 	return VoterScaleDownWaitForRollout, err
 }
 

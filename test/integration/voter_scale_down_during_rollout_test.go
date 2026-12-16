@@ -423,10 +423,15 @@ func simulateVoterRollout(
 
 func reportVoterRollout(t *testing.T, old, sts *appsv1.StatefulSet, partition int32, version string) {
 	t.Helper()
+	reportVoterRolloutRevision(t, old, sts, partition, version, "new")
+}
+
+func reportVoterRolloutRevision(t *testing.T, old, sts *appsv1.StatefulSet, partition int32, version, updateRevision string) {
+	t.Helper()
 	replicas := *sts.Spec.Replicas
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: partition,
-		UpdatedReplicas: replicas - partition, CurrentRevision: "old", UpdateRevision: "new",
+		UpdatedReplicas: replicas - partition, CurrentRevision: "old", UpdateRevision: updateRevision,
 	}
 	require.NoError(t, k8sClient.Status().Update(ctx, sts))
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
@@ -434,7 +439,7 @@ func reportVoterRollout(t *testing.T, old, sts *appsv1.StatefulSet, partition in
 	for ordinal := range replicas {
 		template, revision, registered := old.Spec.Template.DeepCopy(), "old", scaleDownInitialVersion
 		if ordinal >= partition {
-			template, revision, registered = sts.Spec.Template.DeepCopy(), "new", version
+			template, revision, registered = sts.Spec.Template.DeepCopy(), updateRevision, version
 		}
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
 		template.Labels[appsv1.StatefulSetRevisionLabel] = revision

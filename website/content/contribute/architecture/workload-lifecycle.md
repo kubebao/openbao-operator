@@ -73,6 +73,8 @@ verifiedBy:
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
@@ -156,11 +158,12 @@ For a declared KMS plugin, Bootstrap checks string attributes in the matching se
 files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
 self-init marker and verify it on the next pass.
 
-Workload clears `VoterStartupInputsMissing` after the check succeeds or the requested voter count reaches
-or exceeds the published count. A temporary hold on the replica change does not cancel the reduction.
+Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
+template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
+hold on the replica change does not cancel the reduction.
 
 Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
-published template, Workload holds the rollout and retries. Restoring the previous unseal reference lets
+published template, Workload holds replacements and retries. Restoring the previous unseal reference lets
 the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
 does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
 
@@ -321,9 +324,13 @@ image. If the previous image differs, a ready voter on the update revision must 
 through service registration. While scale-down waits for the rollout, the controller keeps maintenance
 annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
-During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
-published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
-failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
+During an `OnDelete` repair, the service replaces voters only when the repair marker matches the published
+template. When the StatefulSet reports all voters updated, Workload verifies that each Pod belongs to the
+StatefulSet, is Ready, runs the corrected revision and mounts its configuration. It can then finish the repair
+without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
+replica count and StatefulSet identity before it restores `RollingUpdate`. This step cannot delete a Pod.
+
+During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
