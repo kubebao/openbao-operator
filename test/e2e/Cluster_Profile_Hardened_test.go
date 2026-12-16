@@ -1632,11 +1632,17 @@ func issueMLDSARolloverChain(serverName string) (root, leaf, key []byte) {
 // wrapper's live bao child on both sides of the Secret update.
 func rolloverServerIdentity(ctx context.Context, key client.ObjectKey) string {
 	GinkgoHelper()
-	// Image overrides may provide a shell without pidof or awk. A process
-	// can exit between expanding the glob and opening its stat file.
-	const identity = `for file in /proc/[0-9]*/stat; do
-		IFS= read -r stat < "$file" || continue
-		printf '%s\n' "$stat"
+	// A launcher can exec a renamed binary such as bao.real. Check the
+	// wrapper's server arguments instead of the process name. Strip the
+	// parenthesized name first so spaces in it cannot shift the fields.
+	const identity = `for dir in /proc/[0-9]*; do
+		IFS= read -r stat < "$dir/stat" || continue
+		set -- ${stat##*) }
+		[ "$2" = 1 ] || continue
+		case "$1" in Z|X|x) continue ;; esac
+		printf '%s %s\000' "${dir##*/}" "${20}"
+		cat "$dir/cmdline" || :
+		printf '\n'
 	done`
 	cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -1645,9 +1651,11 @@ func rolloverServerIdentity(ctx context.Context, key client.ObjectKey) string {
 	Expect(err).NotTo(HaveOccurred(), "read the OpenBao process on %s", key)
 	var servers []string
 	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 22 && fields[1] == "(bao)" && fields[2] != "Z" && fields[2] != "X" && fields[3] == "1" {
-			servers = append(servers, fields[0]+" "+fields[21])
+		// The first field is the PID and start time. Linux separates
+		// the following command arguments with NUL bytes.
+		fields := strings.SplitN(line, "\x00", 5)
+		if len(fields) == 5 && fields[2] == "server" && strings.HasPrefix(fields[3], "-config=") {
+			servers = append(servers, fields[0])
 		}
 	}
 	id := strings.Join(servers, "\n")
