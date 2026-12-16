@@ -43,6 +43,9 @@ verifiedBy:
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
   - internal/service/certs/reload_test.go
+  - internal/adapter/openbao/client_health.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go

@@ -10,7 +10,9 @@ verifiedBy:
   - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
-  - internal/controller/openbaocluster/status_user_access_bootstrap.go
+  - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/port/auth/operator_jwt.go
 ---
