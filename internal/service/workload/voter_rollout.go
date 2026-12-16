@@ -34,15 +34,20 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
 		return nil
 	}
-	// Adding voters also requires the ordinary rollout checks before the
-	// original voter can be replaced, even if its image stays the same.
-	if *existing.Spec.Replicas == 1 && desiredStatefulSetReplicas(cluster, true, spec) == 1 {
-		// Single voters do not use the ordinary rollout controller. Lock before
-		// publishing a new tag so Kubernetes waits for the upgrade snapshot.
-		if cluster.Status.Upgrade == nil && portworkload.PrefixChangesImage(cluster, existing, desired) {
-			return m.lockVoterTemplate(ctx, cluster, existing)
+	if *existing.Spec.Replicas == 1 {
+		// Keep publishing replica and generation changes during an upgrade.
+		// Only an idle prefix change needs a guard here. Other version
+		// changes use the normal strategy lock.
+		if cluster.Status.Upgrade != nil || !portworkload.VersionPrefixDiffers(cluster) {
+			return nil
 		}
-		return nil
+		if desiredStatefulSetReplicas(cluster, true, spec) == 1 {
+			if portworkload.PrefixChangesImage(cluster, existing, desired) {
+				return m.lockVoterTemplate(ctx, cluster, existing)
+			}
+			return nil
+		}
+		// When adding voters, guard the original voter even for a pinned image.
 	}
 	data, err := json.Marshal(desired.Spec.Template)
 	if err != nil {

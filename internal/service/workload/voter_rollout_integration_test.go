@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +35,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
+	testSingleVoterScaleUp(t, live)
 	cluster := newMinimalCluster("bao", "voter-rollout")
 	cluster.Spec.TLS.Enabled = false
 	cluster.Generation = 1
@@ -152,4 +154,64 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type, "SSA must not release a held retry")
 	require.Equal(t, checkpoint, sts.Annotations[constants.AnnotationVoterRetryReset])
 	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+}
+
+func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	for _, name := range []string{"active-upgrade", "withdrawn-scale"} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newMinimalCluster(name, "voter-rollout")
+			cluster.Spec.TLS.Enabled = false
+			cluster.Spec.Replicas = 1
+			cluster.Generation = 1
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			key := client.ObjectKeyFromObject(cluster)
+			sts := &appsv1.StatefulSet{}
+			publish := func(c client.WithWatch) error {
+				spec := StatefulSetSpec{Name: name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
+				return NewManager(c, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
+			}
+			require.NoError(t, publish(live))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+			if name == "active-upgrade" {
+				cluster.Spec.Version = "2.5.0"
+				cluster.Spec.Image = "openbao/openbao:2.5.0"
+				cluster.Generation++
+				require.NoError(t, publish(live))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{CurrentPartition: 1, TargetVersion: cluster.Spec.Version}
+				cluster.Spec.Replicas = 3
+				cluster.Generation++
+				require.NoError(t, publish(live))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.EqualValues(t, 3, *sts.Spec.Replicas)
+				require.Equal(t, "3", sts.Annotations[constants.AnnotationClusterGeneration])
+				require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				return
+			}
+
+			// Stop after strategy preparation but before the new count reaches the API.
+			blocked := interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+					return apierrors.NewServiceUnavailable("interrupted scale-up")
+				}
+				return c.Apply(ctx, obj, opts...)
+			}})
+			cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
+			cluster.Spec.Replicas = 3
+			cluster.Generation++
+			require.True(t, apierrors.IsServiceUnavailable(publish(blocked)))
+			cluster.Spec.Replicas = 1
+			cluster.Generation++
+			require.NoError(t, publish(live))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.EqualValues(t, 1, *sts.Spec.Replicas)
+			require.EqualValues(t, 62, sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold)
+			require.EqualValues(t, 0, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
+	}
 }
