@@ -3,6 +3,8 @@ title: Expose OpenBao
 description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
 weight: 9
 verifiedBy:
+  - internal/app/openbaocluster/statusops/tls_readiness.go
+  - test/integration/external_tls_chain_test.go
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -112,7 +114,7 @@ dedicated integration-readiness condition for a direct Service.
 
 ## Supply external certificates
 
-With `tls.mode: External`, create these same-namespace Secrets before expecting the cluster to become ready:
+With `spec.tls.mode: External`, create both Secrets in the cluster namespace.
 
 | Secret | Required keys |
 | --- | --- |
@@ -152,7 +154,7 @@ openssl pkey -in server-export.key -provparam ml-dsa.output_formats=seed-only -o
 If Kubernetes accepts the Secret with a key parsing warning, check the `TLSReady` condition and verify the
 certificate on a fresh handshake.
 
-To change the CA during a planned migration:
+To replace the CA, update trust before replacing the certificate.
 
 1. Put a trust bundle that includes both the current and replacement CAs in the `ca.crt` key of both Secrets.
    Update any separately configured client or proxy trust stores.
