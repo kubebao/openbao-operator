@@ -7,6 +7,7 @@ aliases:
 verifiedBy:
   - cmd/api-migration/README.md
   - website/content/docs/get-started/install.md
+  - website/content/docs/configure/initialize.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - internal/service/workload/voter_config.go
@@ -35,7 +36,8 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
 
-Before upgrading to a release with stricter bootstrap request validation, follow the
+[Finish any in-progress bootstrap](../../configure/initialize/#finish-existing-bootstrap-before-upgrading)
+on the current operator. Before upgrading to a release with stricter request validation, also follow the
 [self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade).
 
 Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies

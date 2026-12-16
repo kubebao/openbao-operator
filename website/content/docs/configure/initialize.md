@@ -12,15 +12,20 @@ verifiedBy:
   - internal/adapter/config/selfinit_gohcl.go
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/app/openbaocluster/deletionops/retention.go
+  - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/app/openbaocluster/workload.go
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
   - internal/service/init/manager_client.go
+  - internal/service/init/manager_initialize.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_root_token.go
   - internal/port/auth/operator_jwt.go
+  - test/integration/selfinit_upgrade_test.go
 ---
 
 Use self-init to apply one-time bootstrap requests and revoke the bootstrap root token. Before enabling it, define a
@@ -61,7 +66,7 @@ Legacy operator-driven initialization still requires an unrevisioned voter.
 
 If the operator restarts after it marks the self-init ConfigMap complete but before it saves cluster status,
 leave the ConfigMap in place. The operator preserves the marker even if you disabled self-init on an existing
-Shared cluster. The operator checks the first voter again before recording completion.
+Shared cluster. The operator must still verify the first voter and confirm its state before recording completion.
 The voter count stays at one until the operator saves `status.initialized`.
 
 If you enabled self-init after standard initialization stored its result, keep the cluster's root-token Secret
@@ -70,11 +75,33 @@ unsealed, the operator sets only `status.initialized`. It does not submit anothe
 If the operator cannot verify a result marked with the current cluster's UID, it leaves recovery pending.
 During self-init, the operator ignores a root-token Secret retained from an earlier cluster with the same name.
 
+If standard initialization stops after OpenBao initializes, check whether the operator saved the
+`<cluster-name>-root-token` Secret. Resolve any Kubernetes API errors before concluding that it is missing.
+With standard initialization still selected, the operator waits for that Secret when the voter reports it is
+already initialized. If the operator lost the result before saving it, retrying cannot recover it.
+Preserve the cluster data and use your established access recovery procedure. Do not switch initialization
+methods to clear the wait.
+
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
 or network path works. If the requests do not create usable access, recovery requires an established generate-root
 procedure or cluster recreation.
 {{< /callout >}}
+
+## Finish existing bootstrap before upgrading
+
+Finish bootstrap on the current operator. Confirm that the first voter is initialized and unsealed and that
+the operator sets `status.initialized: true`. For self-init, also check `status.selfInitialized: true` and
+[review the requests](#check-self-init-before-an-operator-upgrade).
+
+The new operator adds a creation ID when it creates a bootstrap StatefulSet. It cannot verify the origin of
+an existing Pod that lacks this ID, even if the self-init ConfigMap has a completion marker.
+
+If you already upgraded and bootstrap is blocked, preserve the cluster data and the self-init ConfigMap.
+Follow the [operator upgrade recovery procedure](../../operate/upgrade-operator/#recover-from-a-failed-operator-upgrade).
+If no forward fix is available, finish bootstrap with the earlier operator only after you verify its
+compatibility with the installed CRDs in staging. Do not copy a creation ID, create a marker or edit status
+to force completion.
 
 ## Define access before self-init
 
@@ -160,15 +187,6 @@ equivalent Secret-backed self-init input.
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.
 
-### Finish existing bootstrap before upgrading
-
-Before upgrading to an operator that requires a bootstrap creation ID, finish any in-progress bootstrap on the
-current operator. Confirm that it records initialization, whether the cluster uses self-init or standard
-initialization. The new operator adds the ID when it creates a bootstrap StatefulSet. It does not add the ID to an existing StatefulSet or treat adoption as
-proof that the Pod was created from its template. If you have already upgraded an unfinished cluster with a
-legacy bootstrap Pod, keep its data and initialization state intact. Use the supported operator rollback procedure
-for your release before completing initialization there. Do not copy the creation ID onto existing resources.
-
 ### Check self-init before an operator upgrade
 
 Review bootstrap requests for the following inputs before upgrading:
@@ -180,9 +198,13 @@ Review bootstrap requests for the following inputs before upgrading:
 - File audit paths outside the configured audit mount or with surrounding whitespace. The destinations `stdout` and
   `discard` do not need a path under the mount.
 
-The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished self-init
-on an affected cluster, wait for the current operator to set `status.selfInitialized: true` before upgrading.
-OpenBao readiness alone does not confirm that the operator recorded completion.
+The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished
+self-init, leave the requests in place and wait for the current operator to record completion before upgrading.
+
+If neither completion status nor an owned completion marker exists, the new operator renders the requests
+before it checks the first voter. A rejected request stops that check even when the voter is already initialized
+and unsealed. Restarting the operator cannot resolve the rendering error. Follow the
+[bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading) if you already upgraded.
 
 If OpenBao has not finished self-init, follow these steps on the current operator:
 
