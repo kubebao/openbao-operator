@@ -55,6 +55,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("prefix change releases the first voter after the snapshot", func(t *testing.T) {
 		testPrefixUpgradeAfterSnapshot(t, live)
 	})
+	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
+		testRollingSnapshotGeneration(t, live)
+	})
 	t.Run("restore a frozen publication before starting", func(t *testing.T) {
 		cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-upgrade-growth", 1)
 		key := client.ObjectKeyFromObject(sts)
@@ -301,6 +304,81 @@ func createRollingVoter(t *testing.T, live client.Client, cluster *api.OpenBaoCl
 	require.NoError(t, live.Status().Update(ctx, pod))
 }
 
+func completeRollingSnapshot(t *testing.T, live client.Client, job *batchv1.Job) {
+	t.Helper()
+	now := metav1.Now()
+	start := ptr.Deref(job.Status.StartTime, now)
+	job.Status = batchv1.JobStatus{Succeeded: 1, StartTime: &start, CompletionTime: &now, Conditions: []batchv1.JobCondition{
+		{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
+		{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
+	}}
+	require.NoError(t, live.Status().Update(t.Context(), job))
+}
+
+func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx := t.Context()
+	_, _, _, observer := rollingRaftFixture(t, 3)
+	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+	cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-snapshot-generation", 3)
+	for i := range 3 {
+		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
+	}
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+	cluster.Spec.Backup.Schedule = "0 0 * * *"
+	key := client.ObjectKeyFromObject(cluster)
+	reconcile := func() {
+		t.Helper()
+		runtime := backup.NewUpgradeStrategyRuntime(live, live.Scheme())
+		manager := newManagerWithClientFactory(live, live.Scheme(), runtime, rollingTestClientFactory(), nil).
+			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.False(t, result.SnapshotCleanupPending)
+		require.NoError(t, live.Get(ctx, key, cluster))
+		require.NoError(t, live.Get(ctx, key, sts))
+	}
+	updateAndWaitForSnapshot := func() *batchv1.Job {
+		t.Helper()
+		require.NoError(t, live.Update(ctx, cluster))
+		require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+		reconcile()
+		require.Nil(t, cluster.Status.Upgrade)
+		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		job := &batchv1.Job{}
+		name := snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, job))
+		require.Nil(t, job.Spec.ActiveDeadlineSeconds)
+		return job
+	}
+
+	first := updateAndWaitForSnapshot()
+	now := metav1.Now()
+	first.Status = batchv1.JobStatus{Active: 1, StartTime: &now}
+	require.NoError(t, live.Status().Update(ctx, first))
+
+	// A label changes the resource version but leaves the snapshot request intact.
+	cluster.Labels = map[string]string{"team": "platform"}
+	same := updateAndWaitForSnapshot()
+	require.Equal(t, first.UID, same.UID)
+
+	cluster.Spec.Backup.Schedule = "0 1 * * *"
+	current := updateAndWaitForSnapshot()
+	require.NotEqual(t, first.Name, current.Name)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(first), first))
+	require.Equal(t, ptr.To(int64(1)), first.Spec.ActiveDeadlineSeconds)
+
+	// The old worker can report success before Kubernetes enforces the deadline.
+	completeRollingSnapshot(t, live, first)
+	reconcile()
+	require.Nil(t, cluster.Status.Upgrade)
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	completeRollingSnapshot(t, live, current)
+	reconcile()
+	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
+}
+
 func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
@@ -379,12 +457,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 
-	now := metav1.Now()
-	job.Status = batchv1.JobStatus{Succeeded: 1, StartTime: &now, CompletionTime: &now, Conditions: []batchv1.JobCondition{
-		{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
-		{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
-	}}
-	require.NoError(t, live.Status().Update(ctx, job))
+	completeRollingSnapshot(t, live, job)
 	reconcile(live)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(prior), prior))
 	require.Equal(t, ptr.To(int32(600)), prior.Spec.TTLSecondsAfterFinished)

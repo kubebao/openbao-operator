@@ -347,10 +347,14 @@ For a prefix change, AdminOps records the successful snapshot Job name in
 that field must save the observed success against the same checkpoint before it can advance. A retry of
 the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
 
-The rolling manager reconciles the current request before it schedules Job cleanup. It restores the
-cleanup deadline after the checkpoint records success or a later spec generation supersedes the Job.
-A failed Job blocks another attempt for that generation while the Job exists. The controller checks
-ownership and the resource version before changing the deadline.
+For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
+later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
+
+For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
+cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
+The manager checks ownership and uses a resource version precondition to set the older Job's active
+deadline to one second. It preserves any existing cleanup delay after completion. A late success from
+the older Job cannot satisfy the new generation's snapshot requirement.
 If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
 after one minute or at the next earlier reconciliation.
 

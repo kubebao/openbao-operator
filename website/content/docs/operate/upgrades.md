@@ -7,6 +7,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - internal/adapter/kube/job.go
   - internal/adapter/kube/rolling_prefix.go
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/infra.go
@@ -15,6 +16,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/platform/constants/annotations.go
   - internal/port/workload/rolling_prefix.go
+  - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
@@ -83,6 +85,23 @@ spec:
 
 This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
 perform conflicting long-running work.
+
+### Avoid spec edits during a rolling snapshot
+
+For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
+The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
+a new generation and can interrupt the snapshot even if the target version stays the same.
+Changing only a cluster label leaves the generation unchanged.
+
+After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
+Jobs it owns from earlier generations.
+Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
+which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
+
+If the upgrade still requires a snapshot, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job
+for the new `metadata.generation`. The operator waits for that Job to succeed before it starts replacing
+voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
+have no new recovery point.
 
 ## Change strategies on an existing cluster
 
@@ -159,15 +178,10 @@ after the first voter is released does not create a pre-upgrade recovery point f
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 
-If the pre-upgrade snapshot for a prefix change fails, inspect the failed
-`pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator keeps that Job and stops retrying while
-it exists for the current generation. Correct the cause in the cluster spec. A spec change starts a new
-generation. The operator starts a new snapshot if required and schedules the old Job for cleanup.
-If the superseded Job is still pending or running, the operator sets its active deadline to one second.
-It preserves any existing cleanup delay, which starts when the Job finishes.
-Regular backups wait until Kubernetes reports that the Job has finished and its Pods have stopped.
-If cleanup fails, the operator retries it separately. The new snapshot must still succeed before a voter
-can be replaced.
+If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
+while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
+[start a new generation](#avoid-spec-edits-during-a-rolling-snapshot). The operator schedules the failed
+Job for cleanup and retries cleanup separately if necessary.
 
 If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
 deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
