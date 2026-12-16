@@ -129,10 +129,15 @@ enabled Ingress or Gateway hostname and every entry in `spec.tls.extraSANs`. Val
 IP SANs; all other values must be DNS SANs. The operator validates this contract but does not issue or rotate External
 certificates.
 
-For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and allow TLS 1.3 on the listener. If
-`spec.configuration.listener.tlsMaxVersion` is unset, OpenBao allows TLS 1.3 by default. During an upgrade, wait for
-`status.currentVersion` to reach 2.7.0 or later before switching the serving certificate. The `TLSReady` condition
-reports incompatible versions and trust bundles. Check that clients, metrics scrapers, and any proxy that connects
+An ML-DSA leaf certificate requires OpenBao 2.7.0 or later and TLS 1.3. If
+`spec.configuration.listener.tlsMaxVersion` is unset, OpenBao allows TLS 1.3 by default.
+
+During an upgrade, keep the current serving certificate and key until every affected Pod reports OpenBao 2.7.0
+or later and completes a fresh TLS 1.3 handshake with the current certificate chain. Connect to each Pod directly
+and verify the server name and chain. A load balancer can route repeated checks to the same Pod.
+`status.currentVersion` and the `TLSReady` condition cannot confirm that every listener has applied the new settings.
+
+Check that clients, metrics scrapers, and any proxy that connects
 to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
 throughout the chain and retire any previous authentication anchors after migration. Configure hybrid key exchange
 separately to protect session confidentiality. [Require hybrid TLS key exchange](../server/#require-post-quantum-tls-key-exchange)
