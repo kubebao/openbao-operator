@@ -34,7 +34,9 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
 		return nil
 	}
-	if *existing.Spec.Replicas == 1 {
+	// Adding voters also requires the ordinary rollout checks before the
+	// original voter can be replaced, even if its image stays the same.
+	if *existing.Spec.Replicas == 1 && desiredStatefulSetReplicas(cluster, true, spec) == 1 {
 		// Single voters do not use the ordinary rollout controller. Lock before
 		// publishing a new tag so Kubernetes waits for the upgrade snapshot.
 		if cluster.Status.Upgrade == nil && portworkload.PrefixChangesImage(cluster, existing, desired) {

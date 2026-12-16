@@ -300,3 +300,27 @@ func TestVersionPrefixDoesNotReleaseImageRollout(t *testing.T) {
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 }
+
+func TestVersionPrefixGuardsTemplateWhenAddingVoters(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	cluster.Spec.Replicas = 3
+	cluster.Spec.Image = sts.Spec.Template.Spec.Containers[0].Image
+	sts.Spec.Replicas = ptr.To(int32(1))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	require.NoError(t, m.client.Status().Update(t.Context(), sts))
+
+	desired := sts.DeepCopy()
+	desired.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
+	desired.Spec.Template.Annotations = map[string]string{"example.org/change": "new"}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
+	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+	require.NoError(t, m.reconcileStatefulSetUpdateStrategy(t.Context(), logr.Discard(), cluster, spec.Pool, sts))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.EqualValues(t, 1, *sts.Spec.Replicas)
+	require.NotContains(t, sts.Spec.Template.Annotations, "example.org/change")
+	require.NotEqual(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], desired.Annotations[constants.AnnotationVoterRolloutTemplate])
+}
