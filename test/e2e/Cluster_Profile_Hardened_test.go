@@ -1567,11 +1567,16 @@ func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, trans
 	setTrust(overlap)
 	waitForBundle(3, overlap)
 
+	By("checking TLS 1.3 with the current ECDSA chain on every original voter")
+	original := rolloverVoterProcesses(ctx, f, cluster.Name, 3)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 3, serverName, oldRoot, serverSecret.Data["tls.crt"], nil)
+
 	By("hot-reloading ML-DSA-87 certificate and key from the serving Secret")
 	before := serverSecret.DeepCopy()
 	serverSecret.Data["tls.crt"], serverSecret.Data["tls.key"] = newLeaf, newKey
 	Expect(f.Client.Patch(ctx, serverSecret, client.MergeFrom(before))).To(Succeed())
-	assertMLDSAServingChain(ctx, f.Namespace, name, 3, serverName, newRoot, newLeaf, nil)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 3, serverName, newRoot, newLeaf, nil)
+	Expect(rolloverVoterProcesses(ctx, f, cluster.Name, 3)).To(Equal(original), "all three OpenBao processes must reload the leaf without restarting")
 
 	By("joining a fresh fourth voter while both roots are trusted")
 	resize(4)
@@ -1580,7 +1585,7 @@ func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, trans
 	By("retiring the ECDSA root and checking every API listener against both trust decisions")
 	setTrust(newRoot)
 	waitForBundle(4, newRoot)
-	assertMLDSAServingChain(ctx, f.Namespace, name, 4, serverName, newRoot, newLeaf, oldRoot)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 4, serverName, newRoot, newLeaf, oldRoot)
 
 	By("waiting for scale-down to remove the fourth voter and its PVC")
 	victim := client.ObjectKey{Namespace: f.Namespace, Name: name + "-3"}
@@ -1601,7 +1606,7 @@ func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, trans
 	Expect(f.Client.Get(ctx, claimKey, claim)).To(Succeed())
 	Expect(claim.UID).NotTo(Equal(oldClaim.UID))
 	waitForBundle(4, newRoot)
-	assertMLDSAServingChain(ctx, f.Namespace, name, 4, serverName, newRoot, newLeaf, oldRoot)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 4, serverName, newRoot, newLeaf, oldRoot)
 }
 
 func issueMLDSARolloverChain(serverName string) (root, leaf, key []byte) {
@@ -1631,7 +1636,35 @@ func issueMLDSARolloverChain(serverName string) (root, leaf, key []byte) {
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
-func assertMLDSAServingChain(ctx context.Context, namespace, name string, count int32, serverName string, root, leaf, retiredRoot []byte) {
+type rolloverProcess struct {
+	PodUID       types.UID
+	ContainerID  string
+	RestartCount int32
+}
+
+func rolloverVoterProcesses(ctx context.Context, f *framework.Framework, name string, count int32) map[string]rolloverProcess {
+	GinkgoHelper()
+	processes := make(map[string]rolloverProcess, count)
+	for ordinal := int32(0); ordinal < count; ordinal++ {
+		key := client.ObjectKey{Namespace: f.Namespace, Name: fmt.Sprintf("%s-%d", name, ordinal)}
+		pod := &corev1.Pod{}
+		Expect(f.Client.Get(ctx, key, pod)).To(Succeed())
+		Expect(pod.UID).NotTo(BeEmpty(), "Pod UID for %s", key)
+		Expect(pod.DeletionTimestamp).To(BeNil(), "terminating voter %s", key)
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == constants.ContainerBao {
+				Expect(status.State.Running).NotTo(BeNil(), "OpenBao is not running on %s", key)
+				Expect(status.ContainerID).NotTo(BeEmpty(), "OpenBao container ID for %s", key)
+				processes[key.Name] = rolloverProcess{PodUID: pod.UID, ContainerID: status.ContainerID, RestartCount: status.RestartCount}
+				break
+			}
+		}
+		Expect(processes).To(HaveKey(key.Name), "missing OpenBao container status for %s", key)
+	}
+	return processes
+}
+
+func assertRolloverServingChain(ctx context.Context, namespace, name string, count int32, serverName string, root, leaf, retiredRoot []byte) {
 	expected, _ := pem.Decode(leaf)
 	Expect(expected).NotTo(BeNil())
 	dial := func(address string, ca []byte) (tls.ConnectionState, error) {
@@ -1648,11 +1681,11 @@ func assertMLDSAServingChain(ctx context.Context, namespace, name string, count 
 		defer func() { _ = conn.Close() }()
 		return conn.(*tls.Conn).ConnectionState(), nil
 	}
-	for ordinal := int32(0); ordinal < count; ordinal++ {
-		pod := fmt.Sprintf("%s-%d", name, ordinal)
+	checkPod := func(pod string) {
+		GinkgoHelper()
 		address, stop, err := startTLSPodPortForward(namespace, pod)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(stop)
+		defer stop()
 		Eventually(func(g Gomega) {
 			state, err := dial(address, root)
 			g.Expect(err).NotTo(HaveOccurred(), "handshake to %s", pod)
@@ -1665,5 +1698,8 @@ func assertMLDSAServingChain(ctx context.Context, namespace, name string, count 
 				g.Expect(errors.As(err, &unknownCA)).To(BeTrue(), "retired root for %s: %v", pod, err)
 			}
 		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	}
+	for ordinal := int32(0); ordinal < count; ordinal++ {
+		checkPod(fmt.Sprintf("%s-%d", name, ordinal))
 	}
 }
