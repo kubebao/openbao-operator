@@ -324,3 +324,46 @@ func TestVersionPrefixGuardsTemplateWhenAddingVoters(t *testing.T) {
 	require.NotContains(t, sts.Spec.Template.Annotations, "example.org/change")
 	require.NotEqual(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], desired.Annotations[constants.AnnotationVoterRolloutTemplate])
 }
+
+func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
+	for _, name := range []string{"withdrawn", "prefix pending", "active upgrade", "operation lock", "old generation", "image change", "another owner", "retry hold", "pending scale"} {
+		t.Run(name, func(t *testing.T) {
+			m, c, sts, _ := voterTemplateFixture(t)
+			c.Spec.Replicas = 1
+			sts.Spec.Replicas = ptr.To(int32(1))
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+			sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(c.Generation, 10)
+			delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
+			switch name {
+			case "prefix pending":
+				c.Spec.Version = "v" + c.Status.CurrentVersion
+			case "active upgrade":
+				c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{CurrentPartition: 1}
+			case "operation lock":
+				c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade}
+			case "old generation":
+				c.Generation++
+			case "image change":
+				sts.Spec.Template.Spec.Containers[0].Image = "new"
+			case "another owner":
+				pod := &corev1.Pod{}
+				require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
+				pod.OwnerReferences[0].UID = "other"
+				require.NoError(t, m.client.Update(t.Context(), pod))
+			case "retry hold":
+				sts.Annotations[constants.AnnotationVoterRetryHold] = "true"
+			case "pending scale":
+				c.Spec.Replicas = 3
+			}
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), c)
+			require.NoError(t, err)
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			want := int32(1)
+			if name == "withdrawn" {
+				want = 0
+			}
+			require.Equal(t, want, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
+	}
+}

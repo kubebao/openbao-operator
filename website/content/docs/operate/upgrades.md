@@ -116,8 +116,13 @@ already use the image in the published template. If you omit `spec.image`, the o
 the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
 An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
 
-If a previous operator locked a single voter before it recorded the upgrade, the rolling manager resumes the upgrade
-even when the images match. Wait for the operator to release the partition.
+If the version prefix still differs and a previous operator locked a single voter before it recorded the
+upgrade, the rolling manager resumes the upgrade even when the images match. Wait for the operator to
+release the partition.
+
+If you withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
+For a single voter, the operator waits for the StatefulSet to reflect the current request and checks that
+the voter uses the published image before it releases the partition.
 
 ## Wait for Raft catch-up between voter replacements
 

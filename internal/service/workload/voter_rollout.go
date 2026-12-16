@@ -233,6 +233,9 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 		}
 		return recon.Result{}, err
 	}
+	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 1 {
+		return m.reconcileSingleVoterPartition(ctx, logger, cluster, sts)
+	}
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil
@@ -246,7 +249,7 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 	if sts.Spec.Replicas == nil || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-	if *sts.Spec.Replicas <= 1 {
+	if *sts.Spec.Replicas < 1 {
 		return recon.Result{}, nil
 	}
 	// A pending template can include a scale request. Continue the published
@@ -294,6 +297,41 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 	} else {
 		partition = 0
 	}
+	return m.advanceVoterPartition(ctx, logger, sts, partition)
+}
+
+// An interrupted scale-up or image change can leave the only voter locked
+// before publication. After withdrawal, wait for the requested generation
+// and matching images. A pending prefix edit still belongs to AdminOps.
+func (m *Manager) reconcileSingleVoterPartition(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (recon.Result, error) {
+	rolling := sts.Spec.UpdateStrategy.RollingUpdate
+	if rolling == nil || rolling.Partition == nil || *rolling.Partition <= 0 ||
+		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
+		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
+		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" ||
+		sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10) {
+		return recon.Result{}, nil
+	}
+	if err := resourceownership.RequireOwnerProof("resume single voter rollout", sts, cluster); err != nil {
+		return recon.Result{}, err
+	}
+	wait := recon.Result{RequeueAfter: constants.RequeueShort}
+	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
+		return wait, nil
+	}
+	pod := &corev1.Pod{}
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod); err != nil {
+		return wait, client.IgnoreNotFound(err)
+	}
+	if portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
+		return wait, nil
+	}
+	return m.advanceVoterPartition(ctx, logger, sts, 0)
+}
+
+func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, partition int32) (recon.Result, error) {
 	updated := sts.DeepCopy()
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}

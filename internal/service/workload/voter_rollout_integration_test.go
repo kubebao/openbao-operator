@@ -159,7 +159,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
-	for _, name := range []string{"active-upgrade", "withdrawn-scale"} {
+	for _, name := range []string{"active-upgrade", "active-prefix", "withdrawn-scale", "withdrawn-prefix", "withdrawn-prefix-tag", "withdrawn-tag"} {
 		t.Run(name, func(t *testing.T) {
 			cluster := newMinimalCluster(name, "voter-rollout")
 			cluster.Spec.TLS.Enabled = false
@@ -176,9 +176,13 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			require.NoError(t, publish(live))
 			require.NoError(t, live.Get(ctx, key, sts))
 			require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-			if name == "active-upgrade" {
+			if name == "active-upgrade" || name == "active-prefix" {
 				cluster.Spec.Version = "2.5.0"
 				cluster.Spec.Image = "openbao/openbao:2.5.0"
+				if name == "active-prefix" {
+					cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+					cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+				}
 				cluster.Generation++
 				require.NoError(t, publish(live))
 				require.NoError(t, live.Get(ctx, key, sts))
@@ -201,16 +205,49 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 				}
 				return c.Apply(ctx, obj, opts...)
 			}})
+			original := cluster.Spec.Image
+			running := sts.Spec.Template.Spec.Containers[0].Image
+			if name != "withdrawn-scale" {
+				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+				if name == "withdrawn-prefix-tag" || name == "withdrawn-tag" {
+					cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+				}
+			}
 			cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
-			cluster.Spec.Replicas = 3
+			if name != "withdrawn-tag" {
+				cluster.Spec.Replicas = 3
+			}
 			cluster.Generation++
 			require.True(t, apierrors.IsServiceUnavailable(publish(blocked)))
+			require.NoError(t, live.Get(ctx, key, sts))
+			if name != "withdrawn-scale" {
+				require.Equal(t, cluster.Spec.Replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			}
+			cluster.Spec.Version = cluster.Status.CurrentVersion
+			cluster.Spec.Image = original
 			cluster.Spec.Replicas = 1
 			cluster.Generation++
 			require.NoError(t, publish(live))
 			require.NoError(t, live.Get(ctx, key, sts))
 			require.EqualValues(t, 1, *sts.Spec.Replicas)
 			require.EqualValues(t, 62, sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold)
+			if name != "withdrawn-scale" {
+				sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, CurrentRevision: "old", UpdateRevision: rolloutNewRevision}
+				require.NoError(t, live.Status().Update(ctx, sts))
+				reconcile := func() int32 {
+					t.Helper()
+					_, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
+					require.NoError(t, err)
+					require.NoError(t, live.Get(ctx, key, sts))
+					return *sts.Spec.UpdateStrategy.RollingUpdate.Partition
+				}
+				require.Positive(t, reconcile(), "the running image is unknown")
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: cluster.Namespace,
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: running}}}}
+				require.NoError(t, live.Create(ctx, pod))
+				require.Zero(t, reconcile())
+			}
 			require.EqualValues(t, 0, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		})
 	}

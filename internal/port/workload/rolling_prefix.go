@@ -61,25 +61,33 @@ func ComparePrefixRollout(sts *appsv1.StatefulSet, lookup func(string) (*corev1.
 	if voters == 1 && rolling != nil && rolling.Partition != nil && *rolling.Partition >= voters {
 		return PrefixUpgrade, nil
 	}
-	image := voterImage(&sts.Spec.Template.Spec)
-	if image == "" {
+	if voterImage(&sts.Spec.Template.Spec) == "" {
 		return PrefixWaiting, nil
 	}
 	for ordinal := int32(0); ordinal < voters; ordinal++ {
 		pod, err := lookup(fmt.Sprintf("%s-%d", sts.Name, ordinal))
-		if err != nil || pod == nil {
+		if err != nil {
 			return PrefixWaiting, err
 		}
-		if pod.DeletionTimestamp != nil || !resourceownership.HasControllerOwnerReference(pod, sts) {
-			return PrefixWaiting, nil
-		}
-		running := voterImage(&pod.Spec)
-		if running == "" {
-			return PrefixWaiting, nil
-		}
-		if running != image {
-			return PrefixUpgrade, nil
+		if state := CompareVoterImage(sts, pod); state != PrefixUnchanged {
+			return state, nil
 		}
 	}
 	return PrefixUnchanged, nil
+}
+
+// CompareVoterImage compares a live voter with the resolved template without
+// inferring an upgrade from the partition left by an interrupted request.
+func CompareVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
+	if pod == nil || pod.DeletionTimestamp != nil || !resourceownership.HasControllerOwnerReference(pod, sts) {
+		return PrefixWaiting
+	}
+	published, running := voterImage(&sts.Spec.Template.Spec), voterImage(&pod.Spec)
+	if published == "" || running == "" {
+		return PrefixWaiting
+	}
+	if running != published {
+		return PrefixUpgrade
+	}
+	return PrefixUnchanged
 }
