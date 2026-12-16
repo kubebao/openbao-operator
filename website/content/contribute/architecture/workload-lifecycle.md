@@ -72,6 +72,17 @@ verifiedBy:
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/service/upgrade/rolling/manager.go
+  - internal/service/upgrade/rolling/rollout_wait.go
+  - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_template_repair.go
   - internal/service/workload/voter_rollout_health.go
@@ -307,6 +318,25 @@ errors stop both paths.
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
+
+### Change the version prefix during a rolling update
+
+A leading `v` has no effect on semantic version comparison, but it can change the default image tag. When
+`spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
+publish the current generation. They compare the image in the StatefulSet template with the image in each
+owned voter Pod. If the images match, an ordinary configuration rollout can continue. A locked single voter
+resumes through AdminOps even if its image matches.
+
+Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
+template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
+upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
+before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
+
+When a prefix edit raises a rolling partition from zero, Workload records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition that a BlueGreen handoff
+still owns. After withdrawal, Workload checks the current generation and the original Pod image before
+releasing a single voter. A partition retained by the handoff stays in place.
 
 ### Scale down during a voter rollout
 

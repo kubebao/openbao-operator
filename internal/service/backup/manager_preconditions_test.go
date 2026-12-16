@@ -9,11 +9,13 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -142,12 +144,27 @@ func TestCheckPreconditions(t *testing.T) {
 			exactErr: true,
 		},
 		{
-			name: "passes when rolling spec version differs only by a leading v",
+			name: "passes when rolling versions differ only by a leading v and the images match",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
-				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-				return nil
+				return prefixBackupVoters(cluster, 0, true)
 			},
 			expectNil: true,
+		},
+		{
+			name: "waits for a prefix edit that changes the default tag",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				return prefixBackupVoters(cluster, 0, false)
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "waits for a previous single voter lock even if the images match",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				return prefixBackupVoters(cluster, 1, true)
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
 		},
 		{
 			name: "fails when rolling spec version differs in build metadata",
@@ -614,4 +631,37 @@ func TestRestoreReleaseForBackup(t *testing.T) {
 			require.Equal(t, tc.wantBlocked, blocked)
 		})
 	}
+}
+
+func prefixBackupVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32, sameImage bool) []client.Object {
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	cluster.Spec.Replicas = 1
+	cluster.Generation = 2
+	target := constants.GetOpenBaoImage(cluster.Spec.Version)
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cluster.Name, Namespace: cluster.Namespace, UID: "set",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			Annotations:     map[string]string{constants.AnnotationClusterGeneration: "2", constants.AnnotationResolvedMainImage: target},
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: ptr.To(int32(1)),
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
+			},
+		},
+	}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: target}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cluster.Name + "-0", Namespace: cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+		},
+		Spec: *sts.Spec.Template.Spec.DeepCopy(),
+	}
+	if !sameImage {
+		pod.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
+	}
+	return []client.Object{sts, pod}
 }

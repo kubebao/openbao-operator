@@ -6,6 +6,13 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_template_repair.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -110,9 +117,49 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 }'
 {{< /command >}}
 
-The version must be semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set
-`spec.image`, keep a semantic tag aligned with `spec.version`; digest-pinned images still use `spec.version` as the
-upgrade intent.
+Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set `spec.image`,
+keep its tag aligned with `spec.version`. For digest-pinned images, `spec.version` still declares the upgrade target.
+
+### Change a version prefix during a rolling update
+
+Compare `spec.version` with `status.currentVersion`. An earlier edit can leave a leading `v` on only one
+of these values. If you omit `spec.image`, the operator uses the literal version as the image tag.
+Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
+
+When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
+
+- If all voters use the published image, an ordinary configuration rollout can continue.
+- If the image changes, the operator follows the rolling upgrade procedure. It takes the configured pre-upgrade
+  snapshot before it replaces a voter. Regular backups wait while the upgrade is pending or in progress.
+- If a previous operator locked the only voter before it recorded the upgrade, the rolling manager resumes
+  the upgrade even if the images match. Wait for the operator to release the partition.
+
+If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
+StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the
+StatefulSet accepts four replicas. A failed write leaves the partition in place.
+
+### Withdraw an interrupted prefix edit
+
+Before the upgrade starts, restore both the original version and the original image. Changing only the version
+can leave a different image in the request. If the operator has already published the new image under a full
+partition, it checks the retained voters before publishing the original template. It also checks the read pool
+when withdrawing a deferred upgrade. A voter retained by a BlueGreen handoff stays on its original revision.
+
+### Add voters after a BlueGreen handoff
+
+After a switch from `BlueGreen` to `RollingUpdate`, a single voter can still use an older revision of the
+StatefulSet template. If the requested and reported versions differ only by a leading `v`, the operator
+compares the requested image with the original Pod before it increases the replica count. This check also
+applies while the StatefulSet still uses `OnDelete`.
+
+- If the images match, partition 1 keeps the original voter in place while the new voters join.
+- If the images differ, the operator sets the partition to the requested voter count. It waits for the voters
+  to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
+
+If `spec.version` exactly matches `status.currentVersion`, including any leading `v`, an image digest change
+during this expansion keeps partition 1. The original voter keeps its image and new voters use the requested
+image. If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
+request an upgrade before continuing.
 
 ## Wait for Raft catch-up between voter replacements
 
@@ -286,5 +333,5 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` equals `spec.version`, `status.phase=Running`, `Available=True`, all declared
-replicas are Ready, and Raft membership matches the intended topology.
+Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`,
+`Available=True`, all declared replicas are Ready, and Raft membership matches the intended topology.

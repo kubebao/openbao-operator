@@ -3,6 +3,7 @@ package rolling
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -10,6 +11,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
@@ -136,6 +139,18 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 
 	decision := decideUpgrade(cluster)
 	acknowledgements.Merge(decision.acknowledgements)
+	if cluster.Status.Upgrade == nil && portworkload.VersionPrefixDiffers(cluster) {
+		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
+		if err != nil {
+			return recon.Result{}, fmt.Errorf("observe voters before rolling upgrade: %w", err)
+		}
+		switch state {
+		case portworkload.PrefixWaiting:
+			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		case portworkload.PrefixUpgrade:
+			decision.action = upgradeStart
+		}
+	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
 			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),

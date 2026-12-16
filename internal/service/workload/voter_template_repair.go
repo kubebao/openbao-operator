@@ -63,7 +63,7 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 
 func readPoolOnOriginalImage(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.StatefulSet, image string) bool {
 	return image != "" && reads.Annotations[constants.AnnotationResolvedMainImage] == image &&
-		openBaoContainerImage(reads.Spec.Template.Spec.Containers) == image &&
+		portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) == image &&
 		resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) &&
 		reads.DeletionTimestamp == nil && reads.Spec.Replicas != nil && reads.Status.ObservedGeneration >= reads.Generation &&
 		reads.Status.CurrentRevision != "" && reads.Status.CurrentRevision == reads.Status.UpdateRevision &&

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -49,14 +48,28 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 }
 
 func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
-	return pendingVersionUpgrade(cluster) && v.generation == strconv.FormatInt(cluster.Generation, 10)
+	if v.deferred {
+		return cluster.Status.Upgrade == nil && v.heldPrefixImage(cluster) && v.version == cluster.Spec.Version && v.currentGeneration(cluster)
+	}
+	return pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
+}
+
+// A held prefix edit has the same semantic version as the running voters.
+// Use the stored version so a later request cannot change who owns the hold.
+func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
+	current := cluster.Status.CurrentVersion
+	return v.deferred && current != "" && v.version != current && semver.SameVersion(v.version, current)
+}
+
+func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
+	return v.generation == strconv.FormatInt(cluster.Generation, 10)
 }
 
 // A later edit can invalidate the generation without changing the owner of
 // the published version rollout. Only AdminOps can release those voters.
 func (v voterTemplate) changesVersion(cluster *api.OpenBaoCluster) bool {
 	current := cluster.Status.CurrentVersion
-	return v.version != "" && current != "" && !semver.SameVersion(v.version, current)
+	return v.version != "" && current != "" && (v.heldPrefixImage(cluster) || !semver.SameVersion(v.version, current))
 }
 
 func (v voterTemplate) hasDistinctRevisions() bool {
@@ -106,10 +119,19 @@ func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.Sta
 }
 
 func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.repair != "" || v.version != cluster.Spec.Version || len(v.marker) != sha256.Size*2 {
+	if v.version != cluster.Spec.Version {
 		return portworkload.VoterPublication{}, false
 	}
-	if _, err := hex.DecodeString(v.marker); err != nil {
+	return v.versionPublication(cluster)
+}
+
+// Bind the upgrade to the published fingerprint. Only a held prefix image can
+// supply a deferred fingerprint. Ordinary rollouts still reject all holds.
+func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
+	if v.repair != "" || (v.deferred && !v.heldPrefixImage(cluster)) || len(v.fingerprint) != sha256.Size*2 {
+		return portworkload.VoterPublication{}, false
+	}
+	if _, err := hex.DecodeString(v.fingerprint); err != nil {
 		return portworkload.VoterPublication{}, false
 	}
 	return v.publication(cluster)
@@ -138,7 +160,7 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
 		return portworkload.VoterPublication{}, false
 	}
-	if v.marker == "" || v.deferred || v.retry != "" {
+	if v.fingerprint == "" || v.retry != "" {
 		return portworkload.VoterPublication{}, false
 	}
 	if v.awaitingRepairTemplate() ||
@@ -147,20 +169,11 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 	}
 	source, err := strconv.ParseInt(v.generation, 10, 64)
 	if err != nil || source < 1 || source > cluster.Generation ||
-		v.image == "" || openBaoContainerImage(sts.Spec.Template.Spec.Containers) != v.image {
+		v.image == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != v.image {
 		return portworkload.VoterPublication{}, false
 	}
 	return portworkload.VoterPublication{
 		ClusterUID: cluster.UID, StatefulSetUID: sts.UID, Generation: source, Replicas: *sts.Spec.Replicas,
-		Revision: sts.Status.UpdateRevision, Fingerprint: v.marker, Image: v.image, Version: v.version,
+		Revision: sts.Status.UpdateRevision, Fingerprint: v.fingerprint, Image: v.image, Version: v.version,
 	}, true
-}
-
-func openBaoContainerImage(containers []corev1.Container) string {
-	for _, container := range containers {
-		if container.Name == constants.ContainerBao {
-			return container.Image
-		}
-	}
-	return ""
 }
