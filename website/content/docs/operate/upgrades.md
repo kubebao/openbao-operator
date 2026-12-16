@@ -127,11 +127,18 @@ For a single voter, the operator waits for the StatefulSet to reflect the curren
 the voter uses the published image before it releases the partition. If you still request more voters,
 the operator keeps the original voter in place while the new voters join.
 
-After a switch from `BlueGreen` to `RollingUpdate`, the single voter can still use an older configuration
-than the StatefulSet template. If the switch leaves `status.currentRevision` and `status.updateRevision`
-different, partition 1 protects the original voter. New voters can join without replacing it. If you also
-add or remove the leading `v`, the operator checks that the requested image matches both the StatefulSet
-template and the original voter Pod. If the image changes, complete the upgrade before adding voters.
+After a switch from `BlueGreen` to `RollingUpdate`, the only voter can still run an older revision of the
+StatefulSet template. If you add voters and change the leading `v`, the operator verifies the original Pod
+and compares its image with the requested image. It sets the partition before publishing the new replica
+count, even if the StatefulSet still uses `OnDelete` when you submit the request.
+
+- If the images match, partition 1 keeps the original voter in place while the new voters join.
+- If the images differ, the operator sets the partition to the requested voter count. It waits for the
+  voters to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
+
+If the StatefulSet template already specifies a different image from the original Pod, the operator
+checks the template against its recorded image and the Pod against `status.currentRevision` on the
+StatefulSet. The scale-up waits if the operator cannot verify either value.
 
 If a later prefix edit locks an unlocked rolling voter, the operator records the StatefulSet UID in
 `openbao.org/voter-prefix-hold`. This lets the operator release that partition after you withdraw the edit,

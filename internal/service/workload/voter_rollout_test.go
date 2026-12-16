@@ -328,8 +328,9 @@ func TestVersionPrefixGuardsTemplateWhenAddingVoters(t *testing.T) {
 
 func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 	for _, name := range []string{
-		"same image", "changed template", "different voter image", "another owner",
-		"missing voter", "terminating voter", "missing image", "retry hold", "repair",
+		"same image", "changed template", "changed template and owner", "different voter image", "another owner",
+		"missing voter", "terminating voter", "missing image", "missing target", "retry hold", "repair",
+		"published image", "unexpected revision", "stale image annotation",
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, cluster, sts, _ := voterTemplateFixture(t)
@@ -342,10 +343,20 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 			ctx := t.Context()
 			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
 			switch name {
+			case "published image", "unexpected revision", "stale image annotation":
+				sts.Spec.Template.Spec.Containers[0].Image = "next"
+				sts.Annotations[constants.AnnotationResolvedMainImage] = "next"
+				if name == "unexpected revision" {
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = "unrelated"
+					require.NoError(t, m.client.Update(ctx, pod))
+				}
+				if name == "stale image annotation" {
+					sts.Annotations[constants.AnnotationResolvedMainImage] = "old"
+				}
 			case "different voter image":
 				pod.Spec.Containers[0].Image = "different"
 				require.NoError(t, m.client.Update(ctx, pod))
-			case "another owner":
+			case "another owner", "changed template and owner":
 				pod.OwnerReferences[0].UID = "other"
 				require.NoError(t, m.client.Update(ctx, pod))
 			case "missing voter":
@@ -364,20 +375,30 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 			require.NoError(t, m.client.Update(ctx, sts))
 			desired := sts.DeepCopy()
 			desired.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
-			if name == "changed template" {
+			switch name {
+			case "changed template", "changed template and owner":
 				desired.Spec.Template.Spec.Containers[0].Image = "different"
+			case "missing target":
+				desired.Spec.Template.Spec.Containers[0].Image = ""
 			}
 			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
 			err := m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired)
-			if name == "same image" {
+			partition := int32(1)
+			switch name {
+			case "same image":
 				require.NoError(t, err)
 				require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-			} else {
+			case "changed template", "published image":
+				require.NoError(t, err)
+				partition = cluster.Spec.Replicas
+				require.NotEmpty(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate])
+				require.NotContains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+			default:
 				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
 				require.Equal(t, sts.Annotations, desired.Annotations)
 			}
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-			require.EqualValues(t, 1, voterPartition(sts))
+			require.Equal(t, partition, voterPartition(sts))
 			require.EqualValues(t, 1, *sts.Spec.Replicas)
 		})
 	}

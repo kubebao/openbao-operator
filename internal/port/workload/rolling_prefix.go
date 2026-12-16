@@ -91,3 +91,28 @@ func CompareVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
 	}
 	return PrefixUnchanged
 }
+
+// CompareRetainedVoterImage checks the requested image before expanding a
+// single-voter StatefulSet after a BlueGreen handoff. The published image may
+// already have changed while the partition kept the voter on currentRevision.
+func CompareRetainedVoterImage(sts, desired *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
+	switch CompareVoterImage(sts, pod) {
+	case PrefixWaiting:
+		return PrefixWaiting
+	case PrefixUpgrade:
+		// Only trust a mismatch backed by the operator's image annotation
+		// and a voter still running the retained revision.
+		if sts.Annotations[constants.AnnotationResolvedMainImage] != voterImage(&sts.Spec.Template.Spec) ||
+			sts.Status.CurrentRevision == "" || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
+			return PrefixWaiting
+		}
+	}
+	requested := voterImage(&desired.Spec.Template.Spec)
+	if requested == "" {
+		return PrefixWaiting
+	}
+	if requested != voterImage(&pod.Spec) {
+		return PrefixUpgrade
+	}
+	return PrefixUnchanged
+}
