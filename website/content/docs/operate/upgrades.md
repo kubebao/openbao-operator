@@ -9,6 +9,8 @@ verifiedBy:
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/adapter/kube/rolling_prefix.go
   - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
@@ -27,7 +29,6 @@ verifiedBy:
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/bluegreen/version_compatibility_test.go
   - internal/service/upgrade/raftops/pod_client.go
-  - internal/app/openbaocluster/statusops/versioning.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -191,9 +192,20 @@ reader to be ready on that image and report the original server version before r
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
 server image. It holds both replica counts until the reader Pods are ready on the original image.
-If you re-enable a pool that has already drained to zero, the operator restores the original image in
-the reader template before scaling up. If a reader has already moved to a newer server version, use
-the recovery procedure for that upgrade.
+If a reader has already moved to a newer server version, use the recovery procedure for that upgrade.
+
+After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
+image in that template before scaling up. If the read StatefulSet is absent, requesting readers
+during withdrawal blocks both withdrawal and creation of the new pool.
+
+Use separate updates when you add readers for the first time or re-enable a pool after cleanup.
+
+1. Leave `spec.readReplicas` unset when you restore the original version and image. If you already
+   combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
+   are absent before removing the newly added `spec.readReplicas` field.
+2. Verify that the voter StatefulSet template uses the original image and that every voter Pod is
+   Ready on that image.
+3. Add `spec.readReplicas` to [configure the read pool](../../configure/read-replicas/).
 
 ### Add voters after a BlueGreen handoff
 
