@@ -17,10 +17,10 @@ verifiedBy:
   - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
-Use these optional checks to make Argo CD wait for an available `OpenBaoCluster` at the requested version and
-report failed or uncertain `OpenBaoRestore` operations. The operator does not install these checks. They use the
-`kubebao.org` API group. The scripts and their fixtures are under `config/argocd/kubebao.org/` in the operator
-source tree. The 0.7.0 tag does not include them.
+Use these optional checks to make Argo CD wait for an available `OpenBaoCluster` that reports the requested
+version and flag failed or uncertain `OpenBaoRestore` operations. The operator does not install these checks.
+They use the `kubebao.org` API group. The scripts and fixtures are under `config/argocd/kubebao.org/` in the
+operator source tree. The 0.7.0 tag does not include them.
 
 ## Add the health checks
 
@@ -166,9 +166,14 @@ condition omits that field. A paused cluster retains its last phase. The pause t
 so a cluster paused after a failed upgrade reports `Suspended`. A sync wave that requires health keeps waiting.
 
 `Available=True` means all requested voters are ready. The old voters can still be ready after you request an
-upgrade, so the check also compares `status.currentVersion` with `spec.version`. The check and the decision to start
-a rolling upgrade ignore a single leading `v`. This does not change image tags. If you omit `spec.image`, use the
-actual image tag in `spec.version`, for example `2.7.3`. See [Verify the result](../../operate/upgrades/#verify-the-result).
+upgrade, so the check also compares `status.currentVersion` with `spec.version`. It ignores a single leading `v`.
+If you omit `spec.image`, the operator uses the literal version as the image tag. Changing the prefix can then
+trigger a rolling upgrade even when the version comparison passes.
+
+After initialization, if no upgrade is in progress and the operator cannot read the Pod version labels, it can
+set an empty `status.currentVersion` from `spec.version`. Argo CD can report `Healthy` before the operator observes
+the running version. If a later sync wave requires a specific OpenBao version, verify the version reported by
+each running voter before you proceed. See [Verify the result](../../operate/upgrades/#verify-the-result).
 
 Build metadata must match exactly. For example, a Pod label can report `2.7.3-build.1` for `2.7.3+build.1`
 because Kubernetes label values cannot contain `+`. The first value is also a valid prerelease version.

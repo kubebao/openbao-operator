@@ -22,10 +22,9 @@ var healthPages = []string{
 func TestDocsMatchHealthChecks(t *testing.T) {
 	scripts := map[string]string{}
 	for _, script := range healthScripts(t) {
-		kindDir, err := filepath.Rel(customizationsDir, filepath.Dir(script))
-		require.NoError(t, err)
-		group, kind := filepath.Split(kindDir)
-		scripts[healthKeyPrefix+strings.TrimSuffix(group, "/")+"_"+kind] = script
+		kindDir := filepath.Dir(script)
+		group := filepath.Base(filepath.Dir(kindDir))
+		scripts[healthKeyPrefix+group+"_"+filepath.Base(kindDir)] = script
 	}
 	for _, page := range healthPages {
 		name, err := filepath.Rel("../../../website", page)
