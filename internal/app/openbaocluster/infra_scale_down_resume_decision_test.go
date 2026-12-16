@@ -247,6 +247,39 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 	}
 }
 
+func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		requested    int32
+		cleared      bool
+	}{
+		{"reduction held", constants.ReasonVoterStartupInputsMissing, 2, false},
+		{"reduction withdrawn", constants.ReasonVoterStartupInputsMissing, 3, true},
+		{"scale up instead", constants.ReasonVoterStartupInputsMissing, 4, true},
+		{"another error", constants.ReasonVoterScaleDownCheckFailed, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c openbaov1alpha1.OpenBaoCluster
+			c.Spec.Replicas = tc.requested
+			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: tc.reason}
+			c.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
+			voters := guardedStatefulSet{sts: &appsv1.StatefulSet{}}
+			// A frozen publication can temporarily keep the live count even
+			// when the user has requested fewer voters.
+			voters.spec.Replicas = 3
+			voters.sts.Spec.Replicas = &voters.spec.Replicas
+			wait, err := (&infraReconciler{}).reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), &c, voters)
+			require.NoError(t, err)
+			require.False(t, wait)
+			if tc.cleared {
+				require.Nil(t, c.Status.Workload.LastError)
+			} else {
+				require.Same(t, previous, c.Status.Workload.LastError)
+			}
+		})
+	}
+}
+
 func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

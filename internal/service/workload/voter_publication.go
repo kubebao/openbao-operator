@@ -119,7 +119,7 @@ func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portwork
 // reconciliation owns recovery when the published bytes can be reproduced.
 func (m *Manager) CheckVoterUpgradeConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	name := resourceidentity.ConfigMapNameWithRevision(cluster, portworkload.StableVoterRevision(cluster))
-	available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, name, nil)
+	_, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, name, nil)
 	if err != nil {
 		return err
 	}

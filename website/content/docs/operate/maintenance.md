@@ -11,6 +11,11 @@ verifiedBy:
   - internal/controller/openbaocluster/status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/service/bootstrap/config.go
+  - internal/adapter/config/published_seal.go
+  - internal/service/workload/seal_wiring.go
+  - internal/service/bootstrap/voter_inputs.go
+  - internal/adapter/cluster/rbac.go
+  - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
@@ -27,6 +32,7 @@ verifiedBy:
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
   - test/integration/scale_down_restore_test.go
+  - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -70,6 +76,29 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. When
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
+
+If you reduce the voter count during a configuration rollout, the operator first finishes the published
+rollout. Wait for the rollout and the reduction to finish before changing the unseal Secret reference.
+Keep the old Secret and its files until all voters use the new reference.
+
+If `status.workload.lastError.reason` is `VoterStartupInputsMissing`, check the input named in the error
+against the current StatefulSet template and its mounted configuration.
+
+- If changing `spec.unseal.credentialsSecretRef` removed the operator's access to the old Secret, restore
+  the previous unseal configuration. The provisioner reconciles read access from the current reference.
+  Restoring the Secret alone cannot restore access.
+- Restore any missing Secret or file. For a KMS plugin, include the files that the published seal
+  configuration references under `/etc/bao/seal-creds`.
+- For a static seal, restore the original key material. The operator checks only the Secret metadata
+  and does not generate a replacement key during this wait.
+
+The operator checks the published inputs again before it replaces another voter. If every voter in an
+`OnDelete` repair is already Ready on the corrected template, the operator can finish the repair without
+reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you restored
+the previous reference, reapply the change after the rollout and reduction finish.
+
+If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
+copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.
 
 A restore blocks new peer removals as soon as it acquires the operation lock. If the StatefulSet still
 specifies the old count when the operator checks the [restore target](../restore/#before-you-begin), the

@@ -104,6 +104,17 @@ func (m *Manager) reconcileVoterTemplateRepair(
 		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
+	return m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
+}
+
+func (m *Manager) finishVoterTemplateRepair(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (recon.Result, error) {
+	// The requested reduction must not change the voter count for the final Raft check.
+	if cluster.Spec.Replicas != *sts.Spec.Replicas {
+		cluster = cluster.DeepCopy()
+		cluster.Spec.Replicas = *sts.Spec.Replicas
+	}
 	if err := m.CheckVoterRollout(ctx, logger, cluster, sts, "", false); err != nil {
 		return m.voterRolloutHeld(logger, cluster, "", err)
 	}

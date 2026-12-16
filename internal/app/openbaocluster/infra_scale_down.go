@@ -171,12 +171,24 @@ func scaleDownMetadata(sts *appsv1.StatefulSet) metav1.ObjectMeta {
 	return meta
 }
 
+func clearVoterStartupInputError(cluster *openbaov1alpha1.OpenBaoCluster) {
+	status := cluster.Status.Workload
+	if status != nil && status.LastError != nil && status.LastError.Reason == constants.ReasonVoterStartupInputsMissing {
+		status.LastError = nil
+	}
+}
+
 // Finish a published rollout or an interrupted decrement before preparing a
 // new removal. Neither path publishes a pending template.
 func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
 ) (bool, error) {
 	if !voters.shrinking() {
+		// A frozen publication can mask a pending reduction. Use the actual
+		// request before retiring the scale-down input check on withdrawal.
+		if voters.sts != nil && voters.sts.Spec.Replicas != nil && cluster.Spec.Replicas >= *voters.sts.Spec.Replicas {
+			clearVoterStartupInputError(cluster)
+		}
 		return false, nil
 	}
 	manager := r.newWorkloadManager().
@@ -185,7 +197,28 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render)
+	checkRollout := func(content string, finishingRepair bool) (bool, error) {
+		current, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
+		if err != nil {
+			return false, err
+		}
+		if finishingRepair {
+			clearVoterStartupInputError(cluster)
+			return true, nil
+		}
+		ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
+		if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
+			return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+		}
+		if ready && err == nil {
+			clearVoterStartupInputError(cluster)
+		}
+		return ready, err
+	}
+	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkRollout)
+	if errors.Is(err, errScaleDownChanged) {
+		return true, err
+	}
 	// A rollout hold precedes audit storage validation and may require
 	// maintenance for recreation. An ownership pass may only record the UID.
 	if result == workloadsvc.VoterScaleDownWaitForRollout &&
@@ -209,6 +242,11 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	}
 	if result != workloadsvc.VoterScaleDownCheckSafety {
 		return true, nil
+	}
+	// The StatefulSet can finish a rollout before Workload saves the
+	// status clear. Recover it even if a separate safety check must wait.
+	if workloadsvc.VoterRevisionsConverged(cluster, voters.sts) {
+		clearVoterStartupInputError(cluster)
 	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
 }
