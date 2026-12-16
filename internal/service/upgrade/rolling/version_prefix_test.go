@@ -64,6 +64,9 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters},
 			}
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
+			if tc.retained || (tc.voters > 1 && tc.changed) {
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:pending"
+			}
 			if tc.retained {
 				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "rev-a", "rev-b"
 			}

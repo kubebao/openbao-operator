@@ -92,9 +92,8 @@ func CompareVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
 	return PrefixUnchanged
 }
 
-// CompareRetainedVoterImage checks the requested image before expanding a
-// single-voter StatefulSet after a BlueGreen handoff. The published image may
-// already have changed while the partition kept the voter on currentRevision.
+// CompareRetainedVoterImage checks a requested image against a voter held
+// at currentRevision. The template can already contain a different image.
 func CompareRetainedVoterImage(sts, desired *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
 	switch CompareVoterImage(sts, pod) {
 	case PrefixWaiting:

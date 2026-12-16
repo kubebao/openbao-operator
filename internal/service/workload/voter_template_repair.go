@@ -19,6 +19,19 @@ import (
 )
 
 func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) error {
+	// Never activate a withheld image as an OnDelete repair. If all voters
+	// are still on the previous image, revise the request under the full lock.
+	if voterPartition(existing) >= *existing.Spec.Replicas &&
+		strings.HasPrefix(existing.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate) &&
+		existing.Annotations[constants.AnnotationVoterTemplateRepair] == "" && existing.Annotations[constants.AnnotationVoterRetryHold] == "" {
+		published, requested, err := m.heldVoterImages(ctx, existing, desired)
+		if err != nil {
+			return err
+		}
+		if published == portworkload.PrefixUpgrade {
+			return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
+		}
+	}
 	// Complete the published replica count and version before changing either.
 	if *existing.Spec.Replicas != cluster.Spec.Replicas || portworkload.PrefixChangesImage(cluster, existing, desired) ||
 		(cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)) {

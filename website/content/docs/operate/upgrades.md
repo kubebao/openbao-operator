@@ -122,7 +122,15 @@ If the version prefix still differs and a previous operator locked a single vote
 upgrade, the rolling manager resumes the upgrade even when the images match. Wait for the operator to
 release the partition.
 
-If you withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
+To withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
+Restoring only the version spelling can leave a different image in the request. If the operator has
+locked the original voter for expansion, it waits for the original image or a new upgrade request.
+
+If the new image has reached the StatefulSet but no voter has been replaced, the operator checks the
+running voters before it publishes the restored image. It keeps the full partition during this write,
+even if the write fails and the controller restarts. An ordinary configuration rollout can then resume.
+Voters retained by a BlueGreen handoff stay on their original revision.
+
 For a single voter, the operator waits for the StatefulSet to reflect the current request and checks that
 the voter uses the published image before it releases the partition. If you still request more voters,
 the operator keeps the original voter in place while the new voters join.
@@ -140,7 +148,7 @@ If the StatefulSet template already specifies a different image from the origina
 checks the template against its recorded image and the Pod against `status.currentRevision` on the
 StatefulSet. The scale-up waits if the operator cannot verify either value.
 
-If a later prefix edit locks an unlocked rolling voter, the operator records the StatefulSet UID in
+If a later prefix edit locks a rolling StatefulSet at partition 0, the operator records the StatefulSet UID in
 `openbao.org/voter-prefix-hold`. This lets the operator release that partition after you withdraw the edit,
 even when the cluster has BlueGreen history. An edit cannot take over a partition retained by the switch.
 
