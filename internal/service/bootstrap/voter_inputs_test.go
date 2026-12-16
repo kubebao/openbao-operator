@@ -30,7 +30,7 @@ func TestPublishedSelfInitRequiresCompletionAndOwnership(t *testing.T) {
 	m := NewManager(c, testScheme, "operator")
 	check := func() {
 		t.Helper()
-		ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod)
+		ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, "")
 		require.Error(t, err)
 		require.False(t, ready)
 	}
@@ -121,7 +121,7 @@ func TestPublishedVoterSealReferences(t *testing.T) {
 					return next.Get(ctx, key, obj, opts...)
 				},
 			})
-			ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(ctx, cluster, pod)
+			ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(ctx, cluster, pod, "")
 			require.Equal(t, tt.wantReady, ready)
 			switch {
 			case tt.wantReady:
@@ -165,7 +165,7 @@ func TestPublishedVoterChecksMountedAndEnvironmentKeysTogether(t *testing.T) {
 				return nil
 			},
 		})
-		ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(t.Context(), cluster, pod)
+		ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(t.Context(), cluster, pod, "")
 		require.Equal(t, 1, calls)
 		require.Equal(t, missing == "", ready)
 		if missing == "" {

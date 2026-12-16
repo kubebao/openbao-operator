@@ -1,0 +1,54 @@
+package config
+
+import (
+	"fmt"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+)
+
+// PublishedSealFiles reads only the file attributes that the seal builder
+// renders. The rest of the published configuration can contain private values.
+// Keep source text and parser diagnostics out of status and events.
+func PublishedSealFiles(content string) ([]string, error) {
+	file, diags := hclsyntax.ParseConfig([]byte(content), "config.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("cannot parse the published voter configuration")
+	}
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil, fmt.Errorf("expected a native HCL voter configuration")
+	}
+	var paths []string
+	for _, block := range body.Blocks {
+		if block.Type != "seal" || len(block.Labels) != 1 {
+			continue
+		}
+		var attributes []string
+		switch block.Labels[0] {
+		case portopenbao.SealTypeTransit:
+			attributes = []string{"tls_ca_cert", "tls_client_cert", "tls_client_key"}
+		case portopenbao.SealTypeGCPCKMS:
+			attributes = []string{"credentials"}
+		case portopenbao.SealTypeKMIP:
+			attributes = []string{"client_cert", "client_key", "ca_cert"}
+		default:
+			continue
+		}
+		for _, name := range attributes {
+			attr := block.Body.Attributes[name]
+			if attr == nil {
+				continue
+			}
+			value, diags := attr.Expr.Value(nil)
+			if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
+				return nil, fmt.Errorf("expected a file path for %s in the published seal configuration", name)
+			}
+			paths = append(paths, value.AsString())
+		}
+	}
+	return paths, nil
+}

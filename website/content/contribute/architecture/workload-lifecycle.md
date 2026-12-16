@@ -38,6 +38,8 @@ verifiedBy:
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
+  - internal/adapter/config/published_seal.go
+  - internal/service/workload/seal_wiring.go
   - internal/service/bootstrap/voter_inputs.go
   - internal/service/bootstrap/manager.go
   - test/integration/selfinit_completion_test.go
@@ -146,9 +148,15 @@ leaves the key in place. During a hold, the service restores a missing key only 
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
 
 When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
-Before Workload releases a voter, Bootstrap checks the self-init ConfigMap and unseal references in the published
-Pod template. It can restore a completed self-init marker and verify it on the next pass. It checks only metadata
-for static unseal Secrets. These checks cannot guarantee that an input remains available until the Pod starts.
+Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
+Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
+It checks only metadata for static unseal Secrets. It can restore a completed self-init marker and verify it on
+the next pass. It clears `VoterStartupInputsMissing` when the check succeeds.
+
+Tenant permissions follow the current unseal reference. If Kubernetes denies the controller access to a
+superseded external Secret, the rollout can proceed without that check. A missing Secret still blocks the
+rollout when the controller can read the reference. These checks cannot guarantee that an input remains
+available until the Pod starts.
 
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
 existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap

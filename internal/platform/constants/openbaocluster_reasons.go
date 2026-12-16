@@ -9,6 +9,8 @@ const (
 	ReasonVoterRolloutWaiting = "VoterRolloutWaiting"
 	// ReasonVoterScaleDownCheckFailed reports a failed rollout check before peer removal.
 	ReasonVoterScaleDownCheckFailed = "VoterScaleDownCheckFailed"
+	// ReasonVoterStartupInputsMissing identifies a missing input of a published voter template.
+	ReasonVoterStartupInputsMissing = "VoterStartupInputsMissing"
 )
 
 // Shared condition reasons used across app, service, and controller layers for

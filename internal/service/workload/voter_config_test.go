@@ -113,16 +113,21 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cm).Build()
 			m := NewManager(c, testScheme, "")
-			ok, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, name, nil)
+			content, ok, err := m.readPublishedVoterConfig(ctx, cluster, sts, name, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.ok, ok)
+			if tc.ok {
+				require.Equal(t, accepted, content)
+			} else {
+				require.Empty(t, content)
+			}
 			if !tc.ok {
 				_, publishErr := m.publishVoterConfig(ctx, cluster, sts, name, "next")
 				require.ErrorContains(t, publishErr, "restore ConfigMap")
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 				require.Equal(t, tc.data, cm.Data)
 			}
-			ok, err = m.publishedVoterConfigAvailable(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
+			_, ok, err = m.readPublishedVoterConfig(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
 			require.NoError(t, err)
 			require.Equal(t, tc.ok, ok, "recheck a restored key on the next pass")
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))

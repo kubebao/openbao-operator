@@ -11,6 +11,8 @@ verifiedBy:
   - internal/controller/openbaocluster/status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/service/bootstrap/config.go
+  - internal/adapter/config/published_seal.go
+  - internal/service/workload/seal_wiring.go
   - internal/service/bootstrap/voter_inputs.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
@@ -74,9 +76,14 @@ the operator's admission policies are enabled, they reject updates to the `scale
 StatefulSets, even in maintenance mode.
 
 If you reduce the voter count during a configuration rollout, the operator first finishes the published
-rollout. If `status.workload.lastError` reports a missing unseal Secret or key, restore the input named in
-the current StatefulSet template. A later change to `spec.unseal` can name a different Secret. For a static
-seal, restore the original key material. The operator does not generate a replacement key during this wait.
+rollout. Keep the old unseal Secret and its files until all voters use the new template. After a reference
+change, tenant permissions can prevent the operator from reading the old Secret. In that case, the rollout
+can continue without checking that Secret. Kubernetes still needs it to start the replacement Pods.
+
+If `status.workload.lastError.reason` is `VoterStartupInputsMissing`, check the input named in the error
+against the current StatefulSet template and its mounted configuration. Restore any missing Secret or file.
+For a static seal, restore the original key material. The operator checks only the Secret metadata and
+does not generate a replacement key during this wait.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
 copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.

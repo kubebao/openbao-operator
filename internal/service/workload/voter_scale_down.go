@@ -92,7 +92,7 @@ const (
 // all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
-	render func() (string, error), checkBootstrap func() (bool, error),
+	render func() (string, error), checkBootstrap func(content string) (bool, error),
 ) (VoterScaleDownResult, error) {
 	action := planVoterScaleDown(cluster, spec, sts)
 	switch action {
@@ -121,14 +121,14 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	default:
 		return 0, fmt.Errorf("unknown voter scale-down action %d", action)
 	}
-	available, err := m.publishedVoterConfigAvailable(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
+	content, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
 	if err != nil || !available {
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
 	}
 	// This path returns before normal bootstrap preparation. Check the same
 	// published template before a partition change or an OnDelete repair.
-	ready, err := checkBootstrap()
+	ready, err := checkBootstrap(content)
 	if err != nil || !ready {
 		logger.Info("Waiting for voter startup inputs before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
@@ -139,38 +139,41 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 
 // This path runs before normal configuration publication. Observe the mounted
 // bytes before releasing a voter. Recheck a recreated map on the next pass.
-func (m *Manager) publishedVoterConfigAvailable(
+func (m *Manager) readPublishedVoterConfig(
 	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
-) (bool, error) {
+) (string, bool, error) {
 	key, ok := mountedVoterConfigKey(sts, name)
 	if !ok {
-		return false, nil
+		return "", false, nil
 	}
 	config := &corev1.ConfigMap{}
 	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return false, err
+		return "", false, err
 	}
 	if err == nil {
 		if err := resourceownership.RequireManagedControllerOwnerProof("observe voter configuration", config, cluster,
 			api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
-			return false, err
+			return "", false, err
 		}
 		if config.DeletionTimestamp != nil {
-			return false, nil
+			return "", false, nil
 		}
 		if content, found := config.Data[key]; found {
-			return computeConfigHash(content) == sts.Spec.Template.Annotations[configHashAnnotation], nil
+			if computeConfigHash(content) != sts.Spec.Template.Annotations[configHashAnnotation] {
+				return "", false, nil
+			}
+			return content, true, nil
 		}
 	}
 	if render == nil {
-		return false, nil
+		return "", false, nil
 	}
 	content, err := render()
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
+	return "", false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
 }
 
 func planVoterScaleDown(

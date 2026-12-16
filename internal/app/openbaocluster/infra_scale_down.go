@@ -185,12 +185,21 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	checkBootstrap := func() (bool, error) {
+	checkBootstrap := func(content string) (bool, error) {
 		current, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 		if err != nil {
 			return false, err
 		}
-		return r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec)
+		ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
+		if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
+			return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+		}
+		// Only a successful check of these inputs can retire this specific hold.
+		if status := cluster.Status.Workload; ready && err == nil && status != nil && status.LastError != nil &&
+			status.LastError.Reason == constants.ReasonVoterStartupInputsMissing {
+			status.LastError = nil
+		}
+		return ready, err
 	}
 	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkBootstrap)
 	if errors.Is(err, errScaleDownChanged) {

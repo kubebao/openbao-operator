@@ -13,18 +13,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	configbuilder "github.com/kubebao/openbao-operator/internal/adapter/config"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 // PublishedVoterInputsReady checks the bootstrap inputs used by the next
 // replacement. The desired spec can already refer to a different provider.
 // Never generate unseal material or render new requests for this template.
 func (m *Manager) PublishedVoterInputsReady(
-	ctx context.Context, cluster *api.OpenBaoCluster, pod *corev1.PodSpec,
+	ctx context.Context, cluster *api.OpenBaoCluster, pod *corev1.PodSpec, content string,
 ) (bool, error) {
-	required := publishedSealKeys(pod)
+	required, files := publishedSealKeys(pod)
 	for _, volume := range pod.Volumes {
 		switch volume.Name {
 		case constants.VolumeConfigInit:
@@ -46,13 +48,11 @@ func (m *Manager) PublishedVoterInputsReady(
 				}
 				continue
 			}
-			// A full-volume mount still requires the Secret, even without
-			// individual key selectors. Combine files and env for one read.
-			keys := required[source.SecretName]
-			for _, item := range source.Items {
-				keys = append(keys, item.Key)
+			req := required[source.SecretName]
+			if err := req.addMountedKeys(source, files, content); err != nil {
+				return false, providerPrerequisitesError(err)
 			}
-			required[source.SecretName] = keys
+			required[source.SecretName] = req
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(required)) {
@@ -97,53 +97,125 @@ func (m *Manager) checkPublishedMount(ctx context.Context, cluster *api.OpenBaoC
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := m.reader.Get(ctx, key, metadata); err != nil && !apierrors.IsNotFound(err) {
+	if err := m.reader.Get(ctx, key, metadata); supersededSealAccess(cluster, name, err) {
+		return nil
+	} else if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("check voter Secret %s: %w", key, err)
 	} else if err != nil || metadata.DeletionTimestamp != nil {
 		return providerPrerequisitesError(fmt.Errorf("required voter Secret %s is unavailable", key))
 	}
 	if name == resourceidentity.UnsealSecretName(cluster) {
-		return resourceownership.RequireManagedControllerOwnerProof("use existing unseal Secret", metadata, cluster,
-			api.GroupVersion.WithKind("OpenBaoCluster"))
+		return resourceownership.RequirePublishedInputOwnerProof("use existing unseal Secret", metadata, cluster)
 	}
 	return nil
 }
 
-func publishedSealKeys(pod *corev1.PodSpec) map[string][]string {
-	required := make(map[string][]string)
+// Tenant permissions follow the current reference. After rotation Kubernetes
+// can still mount a superseded Secret that the controller can no longer read.
+// Keep checking it whenever the controller retains access.
+func supersededSealAccess(cluster *api.OpenBaoCluster, name string, err error) bool {
+	if !apierrors.IsForbidden(err) || isOperatorManagedSystemSecretName(name) {
+		return false
+	}
+	cfg := cluster.Spec.Unseal
+	return cfg == nil || cfg.CredentialsSecretRef == nil || cfg.CredentialsSecretRef.Name != name
+}
+
+type publishedCredentials struct {
+	keys      []string
+	ociConfig string
+}
+
+// If Kubernetes projects the whole Secret, the Pod environment and the
+// seal block in the published configuration identify the files it uses.
+func (req *publishedCredentials) addMountedKeys(source *corev1.SecretVolumeSource, files publishedCredentials, content string) error {
+	if len(source.Items) != 0 {
+		for _, item := range source.Items {
+			req.keys = append(req.keys, item.Key)
+		}
+		return nil
+	}
+	paths, err := configbuilder.PublishedSealFiles(content)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if key, mounted := mountedSealCredentialsKey(path); mounted {
+			req.keys = append(req.keys, key)
+		}
+	}
+	req.keys = append(req.keys, files.keys...)
+	req.ociConfig = files.ociConfig
+	return nil
+}
+
+// Some provider settings are optional to Kubernetes even though the published
+// authentication method requires them. Azure workload identity publishes a
+// literal client ID and omits the client Secret selector.
+func requiredSealEnv(name string, ref *corev1.SecretKeySelector) bool {
+	switch name {
+	case portopenbao.EnvBaoHSMPIN, "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY":
+		return true
+	}
+	return !ptr.Deref(ref.Optional, false)
+}
+
+func publishedSealKeys(pod *corev1.PodSpec) (map[string]publishedCredentials, publishedCredentials) {
+	required := make(map[string]publishedCredentials)
+	var files publishedCredentials
 	for _, container := range pod.Containers {
 		if container.Name != constants.ContainerBao {
 			continue
 		}
 		for _, env := range container.Env {
-			if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil {
+			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil {
+				ref := env.ValueFrom.SecretKeyRef
+				if requiredSealEnv(env.Name, ref) {
+					req := required[ref.Name]
+					req.keys = append(req.keys, ref.Key)
+					required[ref.Name] = req
+				}
 				continue
 			}
-			ref := env.ValueFrom.SecretKeyRef
-			if ptr.Deref(ref.Optional, false) {
-				continue
+			if env.Name == "GOOGLE_APPLICATION_CREDENTIALS" || env.Name == "OCI_CONFIG_FILE" {
+				if key, mounted := mountedSealCredentialsKey(env.Value); mounted {
+					files.keys = append(files.keys, key)
+					if env.Name == "OCI_CONFIG_FILE" {
+						files.ociConfig = key
+					}
+				}
 			}
-			required[ref.Name] = append(required[ref.Name], ref.Key)
 		}
 	}
-	return required
+	return required, files
 }
 
 func (m *Manager) checkPublishedCredentials(
-	ctx context.Context, cluster *api.OpenBaoCluster, name string, keys []string,
+	ctx context.Context, cluster *api.OpenBaoCluster, name string, req publishedCredentials,
 ) error {
 	if name == "" || isOperatorManagedSystemSecretName(name) {
 		return providerPrerequisitesError(fmt.Errorf("invalid unseal credentials reference in the published voter template"))
 	}
-	if len(keys) == 0 {
+	if len(req.keys) == 0 {
 		return m.checkPublishedMount(ctx, cluster, name)
 	}
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
 	secret := &corev1.Secret{}
-	if err := m.reader.Get(ctx, key, secret); err != nil && !apierrors.IsNotFound(err) {
+	if err := m.reader.Get(ctx, key, secret); supersededSealAccess(cluster, name, err) {
+		return nil
+	} else if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("check voter credentials Secret %s: %w", key, err)
 	} else if err != nil || secret.DeletionTimestamp != nil {
 		return providerPrerequisitesError(fmt.Errorf("required voter credentials Secret %s is unavailable", key))
 	}
-	return providerPrerequisitesError(requireSecretKeys(secret.Data, cluster.Namespace, name, "voter credentials", keys...))
+	if req.ociConfig != "" {
+		profile, err := parseOCIKMSDefaultProfile(secret.Data[req.ociConfig])
+		file, mounted := mountedSealCredentialsKey(profile["key_file"])
+		if err != nil || !mounted {
+			return providerPrerequisitesError(fmt.Errorf("required voter credentials Secret %s lacks a usable OCI key_file reference", key))
+		}
+		req.keys = append(req.keys, file)
+	}
+	slices.Sort(req.keys)
+	return providerPrerequisitesError(requireSecretKeys(secret.Data, cluster.Namespace, name, "voter credentials", slices.Compact(req.keys)...))
 }
