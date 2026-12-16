@@ -1,0 +1,30 @@
+tests:
+- healthStatus:
+    status: Progressing
+    message: Waiting for the operator to report status
+  inputPath: testdata/progressing_noStatus.yaml
+- healthStatus:
+    status: Progressing
+    message: Restore phase is Pending
+  inputPath: testdata/progressing_pending.yaml
+- healthStatus:
+    status: Progressing
+    message: Validating restore preconditions
+  inputPath: testdata/progressing_validating.yaml
+- healthStatus:
+    status: Progressing
+    message: Waiting for terminal conditions and executor termination for restore Job openbao-restore-7f3c2.
+  inputPath: testdata/progressing_running.yaml
+- healthStatus:
+    status: Healthy
+    message: Restore completed successfully after post-restore recovery
+  inputPath: testdata/healthy_completed.yaml
+- healthStatus:
+    status: Degraded
+    message: Expected snapshot size exceeds maxSnapshotSizeBytes
+  inputPath: testdata/degraded_failed.yaml
+- healthStatus:
+    status: Degraded
+    message: Snapshot request accepted; application is unconfirmed. Follow the administrator recovery runbook before
+      acknowledging Resume or Abandon.
+  inputPath: testdata/degraded_unknown.yaml

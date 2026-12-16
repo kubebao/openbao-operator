@@ -1,0 +1,18 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoRestore
+metadata:
+  name: openbao-restore
+  namespace: openbao
+  generation: 1
+spec:
+  cluster: openbao
+  source:
+    target:
+      endpoint: https://s3.amazonaws.com
+      bucket: openbao-backups
+      region: us-east-1
+      credentialsSecretRef:
+        name: s3-credentials
+    key: clusters/openbao/2026-12-01-020000.snap
+status:
+  phase: Pending

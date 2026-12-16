@@ -1,0 +1,31 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 2
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 1
+  phase: Initializing
+  readyReplicas: 0
+  conditions:
+  - type: Available
+    status: "False"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: ProfileNotSet
+    message: spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set
+  - type: Degraded
+    status: "True"
+    observedGeneration: 1
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: ProfileNotSet
+    message: spec.profile is not set; defaults may be inappropriate for production and could lead to insecure
+      deployment

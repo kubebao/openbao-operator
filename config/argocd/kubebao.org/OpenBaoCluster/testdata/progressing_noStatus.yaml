@@ -1,0 +1,13 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 1
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true

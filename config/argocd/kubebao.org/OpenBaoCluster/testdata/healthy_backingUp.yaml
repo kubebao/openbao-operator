@@ -1,0 +1,37 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 2
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 2
+  phase: BackingUp
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  conditions:
+  - type: Available
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReplicasReady
+    message: All 3 replicas are ready
+  - type: BackingUp
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-12-01T02:00:00Z"
+    reason: InProgress
+    message: Backup Job openbao-backup-29412360 is running
+  - type: Degraded
+    status: "False"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: Reconciling
+    message: No degradation has been recorded by the controller

@@ -41,6 +41,7 @@ certificate trust or credentials is not an operational signal.
 
 | Task | Outcome |
 | --- | --- |
+| [Add Argo CD health checks](argocd-health/) | Wait for cluster availability and report failed or uncertain restores. |
 | [Configure read replicas](read-replicas/) | Add a non-voter pool, choose its endpoint, and understand storage and upgrade behavior. |
 | [Use private registries](air-gapped/) | Mirror every runtime image and separate kubelet pull credentials from controller verification credentials. |
 

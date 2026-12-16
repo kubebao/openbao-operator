@@ -1,0 +1,40 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 2
+spec:
+  version: "2.7.2"
+  replicas: 3
+  profile: Development
+  controllerJWTMode: Target
+  reconcilePolicies: true
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 2
+  phase: Running
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  conditions:
+  - type: Available
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReplicasReady
+    message: All 3 replicas are ready
+  - type: PolicyReconciliationReady
+    status: "False"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:02:00Z"
+    reason: PolicyReconciliationFailed
+    message: 'cannot reconcile operational policies; verify approval, JWT role, and auth method: policy
+      openbao-operator-backup: write: permission denied'
+  - type: Degraded
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:02:00Z"
+    reason: PolicyReconciliationFailed
+    message: 'cannot reconcile operational policies; verify approval, JWT role, and auth method: policy
+      openbao-operator-backup: write: permission denied'
