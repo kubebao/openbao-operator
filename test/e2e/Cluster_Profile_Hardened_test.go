@@ -4,10 +4,21 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -32,6 +43,8 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
 )
@@ -1213,6 +1226,23 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		})
 	})
 
+	It("rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter", Label(
+		"case:hardened-external-ml-dsa-rollover",
+		"covers:ml-dsa-ca-rollover",
+		"covers:raft-rejoin",
+	), func(ctx SpecContext) {
+		version, image := openBaoVersion, openBaoImage
+		supported, err := platformsemver.AtLeast(version, 2, 7, 0)
+		Expect(err).NotTo(HaveOccurred())
+		if !supported {
+			// Keep the lane's baseline for the other Hardened cases.
+			version = "2.7.2"
+			image = "ghcr.io/openbao/openbao:" + version
+		}
+		ensureTransitTokenSecret()
+		qualifyHardenedMLDSARollover(ctx, f, infraBaoName, infraBaoKeyName, infraBaoTokenSecretName, version, image)
+	})
+
 	It("verifies Raft Autopilot is configured with cleanup_dead_servers enabled", Label(
 		"case:cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
 	), func() {
@@ -1397,5 +1427,334 @@ func e2eRecoveryKeyRecipients() []openbaov1alpha1.RecoveryKeyRecipient {
 				"VctBY9iDutCMgLrzYlsh",
 			}, ""),
 		},
+	}
+}
+
+func qualifyHardenedMLDSARollover(ctx SpecContext, f *framework.Framework, transitName, transitKey, credentials, version, image string) {
+	const (
+		name = "pq-rollover"
+		role = "pq-raft-read"
+	)
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: f.Namespace},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
+			Profile:           openbaov1alpha1.ProfileHardened,
+			Version:           version,
+			Image:             image,
+			Replicas:          3,
+			InitContainer:     &openbaov1alpha1.InitContainerConfig{Enabled: true, Image: hardenedConfigInitImage},
+			TLS:               openbaov1alpha1.TLSConfig{Enabled: true, Mode: openbaov1alpha1.TLSModeExternal},
+			Storage:           openbaov1alpha1.StorageConfig{Size: "1Gi"},
+			DeletionPolicy:    openbaov1alpha1.DeletionPolicyDeleteAll,
+			Configuration: &openbaov1alpha1.OpenBaoConfiguration{
+				Listener: &openbaov1alpha1.ListenerConfig{
+					TLSMinVersion:             openbaov1alpha1.TLSVersion13,
+					TLSKeyExchangePreferences: []openbaov1alpha1.TLSKeyExchangeGroup{openbaov1alpha1.TLSKeyExchangeX25519MLKEM768},
+				},
+			},
+			RecoveryKeys: &openbaov1alpha1.RecoveryKeysConfig{
+				Initial: &openbaov1alpha1.InitialRecoveryKeysConfig{Shares: 3, Threshold: 2, Recipients: e2eRecoveryKeyRecipients()},
+			},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled: true,
+				OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				Requests: e2ehelpers.CreateJWTPolicyRoleRequests(f.Namespace, "default", role, role,
+					`path "sys/storage/raft/configuration" { capabilities = ["read"] }`),
+			},
+			Unseal: &openbaov1alpha1.UnsealConfig{
+				Type: "transit",
+				Transit: &openbaov1alpha1.TransitSealConfig{
+					Address:   fmt.Sprintf("https://%s.%s.svc:8200", transitName, f.Namespace),
+					MountPath: "transit",
+					KeyName:   transitKey,
+					TLSCACert: "/etc/bao/seal-creds/ca.crt",
+				},
+				CredentialsSecretRef: &corev1.LocalObjectReference{Name: credentials},
+			},
+			Network: &openbaov1alpha1.NetworkConfig{
+				APIServerCIDR:        apiServerCIDR,
+				APIServerEndpointIPs: apiServerEndpointIPs,
+				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
+				EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+					To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"app": transitName},
+					}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt(8200))}},
+				}},
+			},
+		},
+	}
+	Expect(e2ehelpers.ApplyCandidateHelperTrust(cluster, os.Getenv("E2E_CANDIDATE_PR"))).To(Succeed())
+	serverName := portopenbao.ComputeTLSServerName(cluster)
+	Expect(e2ehelpers.EnsureExternalTLSSecrets(ctx, f.Client, f.Namespace, name, 3, serverName)).To(Succeed())
+	caSecret := &corev1.Secret{}
+	serverSecret := &corev1.Secret{}
+	Expect(f.Client.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: name + constants.SuffixTLSCA}, caSecret)).To(Succeed())
+	Expect(f.Client.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: name + constants.SuffixTLSServer}, serverSecret)).To(Succeed())
+
+	oldRoot := bytes.Clone(caSecret.Data["ca.crt"])
+	newRoot, newLeaf, newKey := issueMLDSARolloverChain(serverName)
+	overlap := append(bytes.Clone(oldRoot), newRoot...)
+
+	waitForVoters := func(count int32) {
+		_, err := f.WaitForStatefulSetReady(ctx, name, count, 7*time.Minute, framework.DefaultPollInterval)
+		Expect(err).NotTo(HaveOccurred())
+		f.WaitForCondition(name, openbaov1alpha1.ConditionTLSReady, metav1.ConditionTrue)
+		f.WaitForCondition(name, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
+		expected := make([]string, 0, count)
+		for ordinal := int32(0); ordinal < count; ordinal++ {
+			expected = append(expected, fmt.Sprintf("%s-%d", name, ordinal))
+		}
+		Eventually(func(g Gomega) {
+			output, err := runRaftJWTCommand(ctx, f, cluster, role,
+				"bao status -format=json\nbao read -format=json sys/storage/raft/configuration")
+			g.Expect(err).NotTo(HaveOccurred())
+			decoder := json.NewDecoder(strings.NewReader(output))
+			var server struct {
+				Version string `json:"version"`
+			}
+			g.Expect(decoder.Decode(&server)).To(Succeed())
+			g.Expect(platformsemver.SameVersion(server.Version, version)).To(BeTrue(),
+				"OpenBao reports %q, expected %q for the rollover", server.Version, version)
+			GinkgoWriter.Printf("Hardened External TLS rollover server version %s, requested voters %d\n", server.Version, count)
+			var response struct {
+				Data portopenbao.RaftConfigurationResponse `json:"data"`
+			}
+			g.Expect(decoder.Decode(&response)).To(Succeed())
+			voters := make([]string, 0, len(response.Data.Config.Servers))
+			for _, peer := range response.Data.Config.Servers {
+				g.Expect(peer.Voter).To(BeTrue(), "peer %s is not a voter", peer.NodeID)
+				voters = append(voters, peer.NodeID)
+			}
+			g.Expect(voters).To(ConsistOf(expected))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	}
+	resize := func(count int32) {
+		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		before := cluster.DeepCopy()
+		cluster.Spec.Replicas = count
+		Expect(f.Client.Patch(ctx, cluster, client.MergeFrom(before))).To(Succeed())
+		waitForVoters(count)
+	}
+	setTrust := func(bundle []byte) {
+		before := caSecret.DeepCopy()
+		caSecret.Data["ca.crt"] = bundle
+		Expect(f.Client.Patch(ctx, caSecret, client.MergeFrom(before))).To(Succeed())
+		before = serverSecret.DeepCopy()
+		serverSecret.Data["ca.crt"] = bundle
+		Expect(f.Client.Patch(ctx, serverSecret, client.MergeFrom(before))).To(Succeed())
+	}
+	waitForBundle := func(count int32, bundle []byte) {
+		Eventually(func(g Gomega) {
+			for ordinal := int32(0); ordinal < count; ordinal++ {
+				pod := fmt.Sprintf("%s-%d", name, ordinal)
+				cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				got, err := exec.CommandContext(cmdCtx, "kubectl", "-n", f.Namespace, "exec", pod, "-c", constants.ContainerBao,
+					"--", "cat", "/etc/bao/tls/ca.crt").Output() // #nosec G204 -- owned E2E namespace and fixed command
+				cancel()
+				g.Expect(err).NotTo(HaveOccurred(), "read the projected CA in %s", pod)
+				g.Expect(bytes.Equal(got, bundle)).To(BeTrue(), "projected CA bundle in %s", pod)
+			}
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	}
+
+	By("creating three Hardened Raft voters with the ECDSA chain")
+	Expect(f.Client.Create(ctx, cluster)).To(Succeed())
+	waitForVoters(3)
+
+	By("staging both CA roots in the operator and pod Secret bundles")
+	setTrust(overlap)
+	waitForBundle(3, overlap)
+
+	By("checking TLS 1.3 with the current ECDSA chain on every original voter")
+	original := rolloverVoterProcesses(ctx, f, cluster.Name, 3)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 3, serverName, oldRoot, serverSecret.Data["tls.crt"], nil)
+
+	By("hot-reloading ML-DSA-87 certificate and key from the serving Secret")
+	before := serverSecret.DeepCopy()
+	serverSecret.Data["tls.crt"], serverSecret.Data["tls.key"] = newLeaf, newKey
+	Expect(f.Client.Patch(ctx, serverSecret, client.MergeFrom(before))).To(Succeed())
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 3, serverName, newRoot, newLeaf, nil)
+	Expect(rolloverVoterProcesses(ctx, f, cluster.Name, 3)).To(Equal(original), "all three OpenBao processes must reload the leaf without restarting")
+
+	By("joining a fresh fourth voter while both roots are trusted")
+	resize(4)
+	waitForBundle(4, overlap)
+
+	By("retiring the ECDSA root and checking every API listener against both trust decisions")
+	setTrust(newRoot)
+	waitForBundle(4, newRoot)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 4, serverName, newRoot, newLeaf, oldRoot)
+
+	By("waiting for scale-down to remove the fourth voter and its PVC")
+	victim := client.ObjectKey{Namespace: f.Namespace, Name: name + "-3"}
+	claimKey := client.ObjectKey{Namespace: f.Namespace, Name: "data-" + victim.Name}
+	oldClaim := &corev1.PersistentVolumeClaim{}
+	Expect(f.Client.Get(ctx, claimKey, oldClaim)).To(Succeed())
+	resize(3)
+	Eventually(func() bool {
+		return apierrors.IsNotFound(f.Client.Get(ctx, victim, &corev1.Pod{}))
+	}, 3*time.Minute, 5*time.Second).Should(BeTrue())
+	Eventually(func() bool {
+		return apierrors.IsNotFound(f.Client.Get(ctx, claimKey, &corev1.PersistentVolumeClaim{}))
+	}, 3*time.Minute, 5*time.Second).Should(BeTrue())
+
+	By("replacing the fourth voter on a fresh claim with only the ML-DSA root")
+	resize(4)
+	claim := &corev1.PersistentVolumeClaim{}
+	Expect(f.Client.Get(ctx, claimKey, claim)).To(Succeed())
+	Expect(claim.UID).NotTo(Equal(oldClaim.UID))
+	waitForBundle(4, newRoot)
+	assertRolloverServingChain(ctx, cluster.Namespace, cluster.Name, 4, serverName, newRoot, newLeaf, oldRoot)
+}
+
+func issueMLDSARolloverChain(serverName string) (root, leaf, key []byte) {
+	issuer, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	Expect(err).NotTo(HaveOccurred())
+	signer, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	Expect(err).NotTo(HaveOccurred())
+	now := time.Now()
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "E2E ML-DSA-87 CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
+	}
+	server := &x509.Certificate{
+		SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
+		DNSNames: []string{serverName}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, ca, ca, issuer.Public(), issuer)
+	Expect(err).NotTo(HaveOccurred())
+	leafDER, err := x509.CreateCertificate(rand.Reader, server, ca, signer.Public(), issuer)
+	Expect(err).NotTo(HaveOccurred())
+	keyDER, err := x509.MarshalPKCS8PrivateKey(signer)
+	Expect(err).NotTo(HaveOccurred())
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
+// Pod status can still describe the previous container when a new one
+// starts serving. Read the PID and kernel start time (field 22) of the
+// wrapper's live bao child on both sides of the Secret update.
+func rolloverServerIdentity(ctx context.Context, key client.ObjectKey) string {
+	GinkgoHelper()
+	// A launcher can exec a renamed binary such as bao.real. Check the
+	// wrapper's server arguments instead of the process name. Strip the
+	// parenthesized name first so spaces in it cannot shift the fields.
+	const identity = `for dir in /proc/[0-9]*; do
+		IFS= read -r stat < "$dir/stat" || continue
+		set -- ${stat##*) }
+		[ "$2" = 1 ] || continue
+		case "$1" in Z|X|x) continue ;; esac
+		printf '%s %s\000' "${dir##*/}" "${20}"
+		cat "$dir/cmdline" || :
+		printf '\n'
+	done`
+	cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "kubectl", "-n", key.Namespace, "exec", key.Name, "-c", constants.ContainerBao,
+		"--", "sh", "-ec", identity).Output() // #nosec G204 -- owned E2E namespace and fixed command
+	Expect(err).NotTo(HaveOccurred(), "read the OpenBao process on %s", key)
+	var servers []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		// The first field is the PID and start time. Linux separates
+		// the following command arguments with NUL bytes.
+		fields := strings.Split(line, "\x00")
+		if len(fields) >= 5 && fields[2] == "server" && hasRolloverConfig(fields[3:]) {
+			servers = append(servers, fields[0])
+		}
+	}
+	id := strings.Join(servers, "\n")
+	Expect(id).To(MatchRegexp(`^[0-9]+ [0-9]+$`), "expected one running OpenBao server on %s", key)
+	return id
+}
+
+// A launcher can move the flag or split -config=PATH into two arguments.
+func hasRolloverConfig(args []string) bool {
+	for i, arg := range args {
+		name, path, inline := strings.Cut(arg, "=")
+		if name != "-config" && name != "--config" {
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			path = args[i+1]
+		}
+		return path != ""
+	}
+	return false
+}
+
+type rolloverProcess struct {
+	PodUID         types.UID
+	ContainerID    string
+	RestartCount   int32
+	ServerIdentity string
+}
+
+func rolloverVoterProcesses(ctx context.Context, f *framework.Framework, name string, count int32) map[string]rolloverProcess {
+	GinkgoHelper()
+	processes := make(map[string]rolloverProcess, count)
+	for ordinal := int32(0); ordinal < count; ordinal++ {
+		key := client.ObjectKey{Namespace: f.Namespace, Name: fmt.Sprintf("%s-%d", name, ordinal)}
+		pod := &corev1.Pod{}
+		Expect(f.Client.Get(ctx, key, pod)).To(Succeed())
+		Expect(pod.UID).NotTo(BeEmpty(), "Pod UID for %s", key)
+		Expect(pod.DeletionTimestamp).To(BeNil(), "terminating voter %s", key)
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == constants.ContainerBao {
+				Expect(status.State.Running).NotTo(BeNil(), "OpenBao is not running on %s", key)
+				Expect(status.ContainerID).NotTo(BeEmpty(), "OpenBao container ID for %s", key)
+				processes[key.Name] = rolloverProcess{
+					PodUID: pod.UID, ContainerID: status.ContainerID, RestartCount: status.RestartCount,
+					ServerIdentity: rolloverServerIdentity(ctx, key),
+				}
+				break
+			}
+		}
+		Expect(processes).To(HaveKey(key.Name), "missing OpenBao container status for %s", key)
+	}
+	return processes
+}
+
+func assertRolloverServingChain(ctx context.Context, namespace, name string, count int32, serverName string, root, leaf, retiredRoot []byte) {
+	expected, _ := pem.Decode(leaf)
+	Expect(expected).NotTo(BeNil())
+	dial := func(address string, ca []byte) (tls.ConnectionState, error) {
+		roots := x509.NewCertPool()
+		Expect(roots.AppendCertsFromPEM(ca)).To(BeTrue())
+		dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{
+			RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		}}
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			return tls.ConnectionState{}, err
+		}
+		defer func() { _ = conn.Close() }()
+		return conn.(*tls.Conn).ConnectionState(), nil
+	}
+	checkPod := func(pod string) {
+		GinkgoHelper()
+		address, stop, err := startTLSPodPortForward(namespace, pod)
+		Expect(err).NotTo(HaveOccurred())
+		defer stop()
+		Eventually(func(g Gomega) {
+			state, err := dial(address, root)
+			g.Expect(err).NotTo(HaveOccurred(), "handshake to %s", pod)
+			g.Expect(state.Version).To(Equal(uint16(tls.VersionTLS13)))
+			g.Expect(state.CurveID).To(Equal(tls.X25519MLKEM768))
+			g.Expect(state.PeerCertificates[0].Raw).To(Equal(expected.Bytes))
+			if len(retiredRoot) != 0 {
+				_, err := dial(address, retiredRoot)
+				var unknownCA x509.UnknownAuthorityError
+				g.Expect(errors.As(err, &unknownCA)).To(BeTrue(), "retired root for %s: %v", pod, err)
+			}
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	}
+	for ordinal := int32(0); ordinal < count; ordinal++ {
+		checkPod(fmt.Sprintf("%s-%d", name, ordinal))
 	}
 }

@@ -108,7 +108,7 @@ path "sys/storage/raft/remove-peer" {
 				retainedUIDs[pod.Name] = pod.UID
 			}
 		}
-		command := func(script string) (string, error) { return scaleRecoveryJWTCommand(ctx, f, cluster, role, script) }
+		command := func(script string) (string, error) { return runRaftJWTCommand(ctx, f, cluster, role, script) }
 		readState := func() (portopenbao.RaftConfigurationResponse, portopenbao.RaftAutopilotStateResponse, error) {
 			output, err := command("bao read -format=json sys/storage/raft/configuration\nbao read -format=json sys/storage/raft/autopilot/state")
 			var membership struct {
@@ -374,7 +374,7 @@ path "sys/storage/raft/remove-peer" {
 	), func(ctx SpecContext) { run(ctx, true) })
 })
 
-func scaleRecoveryJWTCommand(ctx context.Context, f *framework.Framework, cluster *openbaov1alpha1.OpenBaoCluster, role, command string) (string, error) {
+func runRaftJWTCommand(ctx context.Context, f *framework.Framework, cluster *openbaov1alpha1.OpenBaoCluster, role, command string) (string, error) {
 	cfg, err := ctrlconfig.GetConfig()
 	if err != nil {
 		return "", err
@@ -404,7 +404,7 @@ export BAO_TOKEN
 					ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "openbao-internal", ExpirationSeconds: ptr.To(int64(3600)), Path: "token"},
 				}}}}},
 			},
-			Containers: []corev1.Container{{Name: "bao", Image: openBaoImage, ImagePullPolicy: corev1.PullIfNotPresent,
+			Containers: []corev1.Container{{Name: "bao", Image: cluster.Spec.Image, ImagePullPolicy: corev1.PullIfNotPresent,
 				Command: []string{"/bin/sh", "-ec"}, Args: []string{script},
 				VolumeMounts: []corev1.VolumeMount{{Name: "ca", MountPath: "/ca", ReadOnly: true}, {Name: "jwt", MountPath: "/jwt", ReadOnly: true}},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false),
@@ -418,7 +418,7 @@ export BAO_TOKEN
 		return "", err
 	}
 	if result.Phase != corev1.PodSucceeded {
-		return "", fmt.Errorf("authenticated scale-down client failed: %s", result.Logs)
+		return "", fmt.Errorf("authenticated Raft client failed: %s", result.Logs)
 	}
 	return strings.TrimSpace(result.Logs), nil
 }

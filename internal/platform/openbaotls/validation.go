@@ -18,17 +18,22 @@ import (
 // ValidateCABundle validates that the PEM data contains at least one
 // certificate suitable for use as a trust bundle.
 func ValidateCABundle(pemBytes []byte) error {
+	_, err := parseCABundle(pemBytes)
+	return err
+}
+
+func parseCABundle(pemBytes []byte) (*x509.CertPool, error) {
 	if len(pemBytes) == 0 {
-		return fmt.Errorf("ca.crt is empty")
+		return nil, fmt.Errorf("ca.crt is empty")
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
-		return fmt.Errorf("ca.crt is not valid PEM certificate data")
+		return nil, fmt.Errorf("ca.crt is not valid PEM certificate data")
 	}
 	if err := cryptopolicy.ValidatePEMCertificates(pemBytes); err != nil {
-		return fmt.Errorf("ca.crt key policy: %w", err)
+		return nil, fmt.Errorf("ca.crt key policy: %w", err)
 	}
-	return nil
+	return pool, nil
 }
 
 // ValidateServerSecret parses and validates the server TLS Secret contents,
@@ -62,50 +67,56 @@ func ValidateServerSecret(secret *corev1.Secret) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// ValidateExternalServerSecret ensures the externally managed TLS assets are
-// usable for operator probes and day-2 workflows.
-func ValidateExternalServerSecret(cluster *openbaov1alpha1.OpenBaoCluster, caSecret *corev1.Secret, serverSecret *corev1.Secret) error {
+// ValidateExternalServerSecret returns the leaf certificate after verifying it
+// against the trust bundles used by operator clients and by OpenBao pods.
+func ValidateExternalServerSecret(cluster *openbaov1alpha1.OpenBaoCluster, caSecret, serverSecret *corev1.Secret) (*x509.Certificate, error) {
 	if caSecret == nil {
-		return fmt.Errorf("CA Secret is nil")
-	}
-	caPEM := caSecret.Data["ca.crt"]
-	if err := ValidateCABundle(caPEM); err != nil {
-		return fmt.Errorf("CA Secret ca.crt is invalid: %w", err)
+		return nil, fmt.Errorf("CA Secret is nil")
 	}
 
 	cert, err := ValidateServerSecret(serverSecret)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return fmt.Errorf("CA Secret ca.crt is not valid PEM certificate data")
-	}
-	// ValidateServerSecret checks the full serving chain. Use certificates after
-	// the leaf for chain building while retaining ca.crt as the only trust pool.
+	// Only ca.crt supplies trust anchors. Certificates after the leaf in tls.crt
+	// can help build a chain, even if the serving Secret includes a root.
 	_, intermediatePEM := pemDecodeCertificate(serverSecret.Data["tls.crt"])
 	intermediates := x509.NewCertPool()
 	intermediates.AppendCertsFromPEM(intermediatePEM)
 
 	serverName := portopenbao.ComputeTLSServerName(cluster)
 	if serverName == "" {
-		return fmt.Errorf("failed to determine internal TLS server name")
+		return nil, fmt.Errorf("failed to determine internal TLS server name")
 	}
-	if _, err := cert.Verify(x509.VerifyOptions{
-		DNSName:       serverName,
-		Roots:         roots,
-		Intermediates: intermediates,
-	}); err != nil {
-		return fmt.Errorf("server certificate is not trusted for %q: %w", serverName, err)
+	// The two bundles may differ while the external issuer stages CA overlap.
+	// Each bundle must verify the current serving chain independently.
+	for _, bundle := range []struct {
+		secret string
+		pem    []byte
+	}{
+		{secret: "CA TLS Secret", pem: caSecret.Data["ca.crt"]},
+		{secret: "server TLS Secret", pem: serverSecret.Data["ca.crt"]},
+	} {
+		roots, err := parseCABundle(bundle.pem)
+		if err != nil {
+			return nil, fmt.Errorf("%s ca.crt is invalid: %w", bundle.secret, err)
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{
+			DNSName:       serverName,
+			Roots:         roots,
+			Intermediates: intermediates,
+		}); err != nil {
+			return nil, fmt.Errorf("server certificate is not trusted for %q by %s ca.crt: %w", serverName, bundle.secret, err)
+		}
 	}
 
 	requiredDNS, requiredIPs := requiredExternalTLSSubjectAltNames(cluster)
 	if err := validateRequiredSANs(cert, requiredDNS, requiredIPs); err != nil {
-		return err
+		return nil, err
 	}
 
-	return nil
+	return cert, nil
 }
 
 func requiredExternalTLSSubjectAltNames(cluster *openbaov1alpha1.OpenBaoCluster) ([]string, []net.IP) {

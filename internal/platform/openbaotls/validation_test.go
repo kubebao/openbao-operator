@@ -33,14 +33,14 @@ func TestValidateExternalServerSecret(t *testing.T) {
 
 	t.Run("valid", func(t *testing.T) {
 		caSecret, serverSecret := newExternalTLSValidationSecrets(t, []string{"openbao-cluster-example.local"}, nil)
-		if err := ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
+		if _, err := ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
 			t.Fatalf("ValidateExternalServerSecret() error = %v", err)
 		}
 	})
 
 	t.Run("missing required dns san", func(t *testing.T) {
 		caSecret, serverSecret := newExternalTLSValidationSecrets(t, []string{"wrong-name.local"}, nil)
-		err := ValidateExternalServerSecret(cluster, caSecret, serverSecret)
+		_, err := ValidateExternalServerSecret(cluster, caSecret, serverSecret)
 		if err == nil || err.Error() == "" {
 			t.Fatal("expected SAN validation error")
 		}
@@ -54,7 +54,7 @@ func TestValidateExternalServerSecret(t *testing.T) {
 			[]string{"openbao-cluster-example.local"},
 			[]net.IP{net.ParseIP("192.0.2.10")},
 		)
-		if err := ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
+		if _, err := ValidateExternalServerSecret(cluster, caSecret, serverSecret); err != nil {
 			t.Fatalf("ValidateExternalServerSecret() error = %v", err)
 		}
 	})

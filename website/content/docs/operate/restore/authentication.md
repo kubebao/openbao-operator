@@ -92,7 +92,11 @@ For dynamic key retirement, verify that a fresh login rejects a still-valid test
 In the same test, the key stayed usable from cache after the issuer removed it. Reapplying the auth mount
 configuration refreshed the cache. Verify the result on each OpenBao endpoint that handles logins.
 
-For a planned rotation on a mount that uses `jwt_validation_pubkeys`:
+If you plan to switch from static keys to an HTTPS endpoint, follow
+[Migrate operator JWT verification to dynamic JWKS](../../operator-jwks-migration/). Test the endpoint and
+prepare a rollback before you change the live mount.
+
+For a planned rotation on a mount that uses `jwt_validation_pubkeys`, follow these steps.
 
 1. Retain an administrator session independent of the JWT issuer. Obtain the current and replacement public keys
    from the trusted issuer.

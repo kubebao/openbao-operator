@@ -912,7 +912,6 @@ func TestReconcileExternalModeTriggersReloadOnExistingSecrets(t *testing.T) {
 		Data: map[string][]byte{
 			tlsCertKey: serverCertPEM,
 			tlsKeyKey:  serverKeyPEM,
-			caCertKey:  parsedCAPEM,
 		},
 	}
 
@@ -922,6 +921,24 @@ func TestReconcileExternalModeTriggersReloadOnExistingSecrets(t *testing.T) {
 	manager := NewManagerWithReloader(client, scheme, reloader)
 
 	ctx := context.Background()
+
+	result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+	if err != nil {
+		t.Fatalf("Reconcile() error waiting for pod CA bundle: %v", err)
+	}
+	if result.RequeueAfter == 0 || reloader.called {
+		t.Fatal("expected to wait without triggering reload until the server TLS Secret has a valid CA bundle")
+	}
+
+	if err := client.Get(ctx, types.NamespacedName{
+		Namespace: cluster.Namespace, Name: serverSecretName(cluster),
+	}, serverSecret); err != nil {
+		t.Fatalf("failed to read server TLS Secret: %v", err)
+	}
+	serverSecret.Data[caCertKey] = parsedCAPEM
+	if err := client.Update(ctx, serverSecret); err != nil {
+		t.Fatalf("failed to update server TLS Secret: %v", err)
+	}
 
 	// Reconcile should find the secrets and trigger reload
 	_, err = manager.Reconcile(ctx, logr.Discard(), cluster)

@@ -684,6 +684,40 @@
     "suiteTitle": ""
   },
   {
+    "id": "hardened-external-ml-dsa-rollover",
+    "generatedId": "cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-e591ea93",
+    "caseLabel": "hardened-external-ml-dsa-rollover",
+    "coverage": [
+      "ml-dsa-ca-rollover",
+      "raft-rejoin"
+    ],
+    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
+    "type": "It",
+    "name": "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "case:hardened-external-ml-dsa-rollover",
+      "covers:ml-dsa-ca-rollover",
+      "covers:raft-rejoin"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false,
+    "suiteFile": "",
+    "suiteTitle": ""
+  },
+  {
     "id": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
     "generatedId": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
     "caseLabel": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
