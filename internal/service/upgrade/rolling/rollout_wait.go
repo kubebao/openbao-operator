@@ -24,7 +24,7 @@ import (
 
 var errPartitionRetry = errors.New("StatefulSet partition update requires retry")
 
-// setStatefulSetPartition updates only the StatefulSet rolling-update partition.
+// setStatefulSetPartition updates the partition and retires a prefix hold at zero.
 // MergeFrom avoids the full-object validation burden of SSA for StatefulSets.
 func (m *Manager) setStatefulSetPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, partition int32) error {
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
@@ -57,6 +57,9 @@ func (m *Manager) updateStatefulSetPartition(ctx context.Context, cluster *openb
 		}
 	}
 	newSts := sts.DeepCopy()
+	if partition == 0 {
+		delete(newSts.Annotations, constants.AnnotationVoterPrefixHold)
+	}
 	newSts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
 	newSts.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{
 		Partition: &partition,

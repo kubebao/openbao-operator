@@ -7,6 +7,11 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/strategy.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -105,9 +110,62 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 }'
 {{< /command >}}
 
-The version must be semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set
-`spec.image`, keep a semantic tag aligned with `spec.version`; digest-pinned images still use `spec.version` as the
-upgrade intent.
+Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set `spec.image`,
+keep its tag aligned with `spec.version`. For digest-pinned images, `spec.version` still declares the upgrade target.
+
+With `RollingUpdate`, a leading `v` can differ between `spec.version` and `status.currentVersion` when all voters
+already use the image in the published template. If you omit `spec.image`, the operator uses the literal version as
+the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
+An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
+
+If you change the target version and reduce the voter count before the upgrade starts, the partition
+protects every voter still in the StatefulSet. For example, when you scale from five voters to three,
+the operator keeps partition 5 until the StatefulSet accepts four replicas. If the write fails, the
+partition stays in place to prevent a rollout of the superseded image.
+
+If the version prefix still differs and a previous operator locked a single voter before it recorded the
+upgrade, the rolling manager resumes the upgrade even when the images match. Wait for the operator to
+release the partition.
+
+To withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
+Restoring only the version spelling can leave a different image in the request. If the operator has
+locked the original voter for expansion, it waits for the original image or a new upgrade request.
+
+If the new image has reached the StatefulSet but no voter has been replaced, the operator checks the
+running voters before it publishes the restored image. It keeps the full partition during this write,
+even if the write fails and the controller restarts. An ordinary configuration rollout can then resume.
+Voters retained by a BlueGreen handoff stay on their original revision.
+
+For a single voter, the operator waits for the StatefulSet to reflect the current request and checks that
+the voter uses the published image before it releases the partition. If you still request more voters,
+the operator keeps the original voter in place while the new voters join.
+
+After a switch from `BlueGreen` to `RollingUpdate`, the only voter can still run an older revision of the
+StatefulSet template. Before you add voters, compare `spec.version` with `status.currentVersion`.
+An earlier edit can leave a leading `v` on only one of these values.
+
+If the values differ only by a leading `v`, the operator verifies the original Pod and compares its image
+with the requested image. It sets the partition before publishing the new replica count, even if the
+StatefulSet still uses `OnDelete`.
+
+- If the images match, partition 1 keeps the original voter in place while the new voters join.
+- If the images differ, the operator sets the partition to the requested voter count. It waits for the
+  voters to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
+
+When `spec.version` exactly matches `status.currentVersion`, including any leading `v`, a change to the
+image digest during scale-up keeps partition 1. The original voter keeps its image and the new voters
+use the requested image. This also applies if the StatefulSet still uses `OnDelete`.
+
+If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
+request an upgrade before continuing.
+
+If the StatefulSet template already specifies a different image from the original Pod, the operator
+checks the template against its recorded image and the Pod against `status.currentRevision` on the
+StatefulSet. The scale-up waits if the operator cannot verify either value.
+
+If a later prefix edit locks a rolling StatefulSet at partition 0, the operator records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This lets the operator release that partition after you withdraw the edit,
+even when the cluster has BlueGreen history. An edit cannot take over a partition retained by the switch.
 
 ## Wait for Raft catch-up between voter replacements
 
@@ -228,5 +286,5 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` equals `spec.version`, `status.phase=Running`, `Available=True`, all declared
+Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`, `Available=True`, all declared
 replicas are Ready, and Raft membership matches the intended topology.

@@ -6,11 +6,13 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -25,6 +27,12 @@ const (
 type statefulSetStrategyDecision struct {
 	action   statefulSetStrategyAction
 	strategy appsv1.StatefulSetUpdateStrategy
+}
+
+// Workload patches the partition before it applies the template and replica
+// count. Protect the live voters and any new ordinals across both writes.
+func fullVoterPartition(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) int32 {
+	return max(cluster.Spec.Replicas, ptr.Deref(existing.Spec.Replicas, 0))
 }
 
 // decideStatefulSetUpdateStrategy selects workload-owned mutations. AdminOps
@@ -44,9 +52,9 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		return statefulSetStrategyDecision{}
 	}
 	pendingVersionUpgrade := rolling && cluster.Status.Initialized && cluster.Status.Upgrade == nil &&
-		cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion != cluster.Spec.Version
+		cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 	if pendingVersionUpgrade {
-		partition := cluster.Spec.Replicas
+		partition := fullVoterPartition(cluster, existing)
 		if current := existing.Spec.UpdateStrategy.RollingUpdate; current != nil &&
 			current.Partition != nil && *current.Partition == partition {
 			return statefulSetStrategyDecision{}
@@ -79,7 +87,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		existing.Status.CurrentRevision != existing.Status.UpdateRevision {
 		// A promoted Blue workload can have a newer template than its healthy
 		// OnDelete pods. Keep those pods until the next orchestrated upgrade.
-		partition = cluster.Spec.Replicas
+		partition = fullVoterPartition(cluster, existing)
 	}
 	return statefulSetStrategyDecision{
 		action: transitionStatefulSetStrategy,
@@ -114,6 +122,11 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// API-defaulted rollingUpdate payload while switching to OnDelete.
 	patched := existing.DeepCopy()
 	patched.Spec.UpdateStrategy = decision.strategy
+	// Resizing a rolling partition keeps the original hold until AdminOps
+	// releases it or Workload finishes a withdrawn request.
+	if existing.Spec.UpdateStrategy.Type != decision.strategy.Type {
+		delete(patched.Annotations, constants.AnnotationVoterPrefixHold)
+	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)

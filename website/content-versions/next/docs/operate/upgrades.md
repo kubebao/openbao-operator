@@ -7,6 +7,9 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/service/workload/voter_rollout.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -105,9 +108,16 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 }'
 {{< /command >}}
 
-The version must be semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set
-`spec.image`, keep a semantic tag aligned with `spec.version`; digest-pinned images still use `spec.version` as the
-upgrade intent.
+Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set `spec.image`,
+keep its tag aligned with `spec.version`. For digest-pinned images, `spec.version` still declares the upgrade target.
+
+With `RollingUpdate`, a leading `v` can differ between `spec.version` and `status.currentVersion` when all voters
+already use the image in the published template. If you omit `spec.image`, the operator uses the literal version as
+the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
+An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
+
+If a previous operator locked a single voter before it recorded the upgrade, the rolling manager resumes the upgrade
+even when the images match. Wait for the operator to release the partition.
 
 ## Wait for Raft catch-up between voter replacements
 
@@ -228,5 +238,5 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` equals `spec.version`, `status.phase=Running`, `Available=True`, all declared
+Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`, `Available=True`, all declared
 replicas are Ready, and Raft membership matches the intended topology.

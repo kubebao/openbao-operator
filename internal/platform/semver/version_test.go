@@ -92,3 +92,26 @@ func TestAtLeast(t *testing.T) {
 		})
 	}
 }
+
+func TestSameVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		a    string
+		b    string
+		want bool
+	}{
+		{name: "equal", a: "2.7.3", b: "2.7.3", want: true},
+		{name: "v prefix on first", a: "v2.7.3", b: "2.7.3", want: true},
+		{name: "v prefix on second", a: "2.7.3", b: "v2.7.3", want: true},
+		{name: "different version", a: "v2.7.3", b: "2.7.2", want: false},
+		{name: "build metadata counts", a: "2.7.3+build.1", b: "2.7.3+build.2", want: false},
+		{name: "build metadata is not prerelease", a: "2.7.3+build.1", b: "2.7.3-build.1", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SameVersion(tt.a, tt.b); got != tt.want {
+				t.Fatalf("SameVersion(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
