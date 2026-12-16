@@ -45,10 +45,10 @@ let
 
   goPackage = exactPackage "Go" goVersion (
     pkgs.go_1_27.overrideAttrs {
-      version = "1.27.4";
+      version = "1.27.5";
       src = pkgs.fetchurl {
-        url = "https://go.dev/dl/go1.27.4.src.tar.gz";
-        hash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
+        url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+        hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
       };
     }
   );
