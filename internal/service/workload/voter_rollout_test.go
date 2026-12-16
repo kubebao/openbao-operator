@@ -64,6 +64,7 @@ func voterTemplateFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoClust
 		objects = append(objects, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: types.UID(name),
 			Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: revision},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+			Spec:   *sts.Spec.Template.Spec.DeepCopy(),
 			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}}})
 		observer.configuration.Config.Servers = append(observer.configuration.Config.Servers, portopenbao.RaftServer{NodeID: name, Voter: true, Leader: ordinal == 0})
 		observer.state.Voters = append(observer.state.Voters, name)
@@ -263,4 +264,39 @@ func TestVoterTemplateRolloutDoesNotAdvanceWhilePausedOrInBreakGlass(t *testing.
 			require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		})
 	}
+}
+
+func TestVersionPrefixLocksSingleVoterBeforeImagePublication(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	cluster.Spec.Replicas = 1
+	sts.Spec.Replicas = ptr.To(int32(1))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	sts.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+	require.NoError(t, m.reconcileStatefulSetUpdateStrategy(t.Context(), logr.Discard(), cluster, spec.Pool, sts))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.NotEqual(t, desired.Spec.Template.Spec.Containers[0].Image, sts.Spec.Template.Spec.Containers[0].Image)
+}
+
+func TestVersionPrefixDoesNotReleaseImageRollout(t *testing.T) {
+	m, cluster, sts, observer := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(cluster.Generation, 10)
+	sts.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	for _, contact := range []string{"1ms", freshVoterContact} {
+		peer := observer.state.Servers["bao-2"]
+		peer.LastContact = contact
+		observer.state.Servers["bao-2"] = peer
+		_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
+		require.NoError(t, err)
+	}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 }

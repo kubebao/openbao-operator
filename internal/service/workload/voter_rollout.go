@@ -20,7 +20,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -32,7 +31,15 @@ const deferredVoterTemplate = "deferred:"
 func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate ||
-		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
+		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
+		return nil
+	}
+	if *existing.Spec.Replicas == 1 {
+		// Single voters do not use the ordinary rollout controller. Lock before
+		// publishing a new tag so Kubernetes waits for the upgrade snapshot.
+		if cluster.Status.Upgrade == nil && portworkload.PrefixChangesImage(cluster, existing, desired) {
+			return m.lockVoterTemplate(ctx, cluster, existing)
+		}
 		return nil
 	}
 	data, err := json.Marshal(desired.Spec.Template)
@@ -70,6 +77,14 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		(existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" && existing.Status.CurrentRevision != existing.Status.UpdateRevision) {
 		return m.prepareVoterTemplateCorrection(ctx, cluster, existing, desired, fingerprint)
 	}
+	if err := m.lockVoterTemplate(ctx, cluster, existing); err != nil {
+		return err
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	return nil
+}
+
+func (m *Manager) lockVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
 		return err
@@ -94,7 +109,6 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		}
 		*existing = *locked.DeepCopy()
 	}
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	return nil
 }
 
@@ -216,9 +230,8 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 	if marker == "" || (strings.HasPrefix(marker, deferredVoterTemplate) && sts.Annotations[constants.AnnotationVoterTemplateRepair] == "") {
 		return recon.Result{}, nil
 	}
-	if cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version) &&
-		sts.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) {
-		return recon.Result{}, nil // AdminOps owns the published version-change template.
+	if wait, err := m.waitForVersionUpgrade(ctx, cluster, sts); err != nil || wait {
+		return recon.Result{}, err
 	}
 	if err := resourceownership.RequireOwnerProof("advance voter template rollout", sts, cluster); err != nil {
 		return recon.Result{}, err
@@ -282,6 +295,26 @@ func (m *Manager) ReconcileVoterRollout(ctx context.Context, logger logr.Logger,
 	}
 	logger.Info("Advanced voter template rollout", "statefulset", sts.Name, "partition", partition)
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+// Finish a previously published configuration before a deferred version
+// change. AdminOps owns an image change once its generation is published.
+func (m *Manager) waitForVersionUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (bool, error) {
+	if cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version ||
+		sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10) {
+		return false, nil
+	}
+	if !portworkload.VersionPrefixDiffers(cluster) {
+		return true, nil
+	}
+	state, err := portworkload.ComparePrefixRollout(sts, func(name string) (*corev1.Pod, error) {
+		pod := &corev1.Pod{}
+		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		return pod, nil
+	})
+	return state != portworkload.PrefixUnchanged, err
 }
 
 func skipVoterRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {

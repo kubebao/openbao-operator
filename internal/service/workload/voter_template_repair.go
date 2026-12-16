@@ -20,7 +20,7 @@ import (
 
 func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) error {
 	// Complete the published replica count and version before changing either.
-	if *existing.Spec.Replicas != cluster.Spec.Replicas ||
+	if *existing.Spec.Replicas != cluster.Spec.Replicas || portworkload.PrefixChangesImage(cluster, existing, desired) ||
 		(cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)) {
 		if previous := existing.Annotations[constants.AnnotationVoterRolloutTemplate]; strings.HasPrefix(previous, deferredVoterTemplate) {
 			if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, strings.TrimPrefix(previous, deferredVoterTemplate)); err != nil {
