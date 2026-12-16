@@ -122,8 +122,9 @@ func supersededSealAccess(cluster *api.OpenBaoCluster, name string, err error) b
 }
 
 type publishedCredentials struct {
-	keys      []string
-	ociConfig string
+	keys                         []string
+	ociConfig                    string
+	googleApplicationCredentials string
 }
 
 // If Kubernetes projects the whole Secret, the Pod environment and the
@@ -135,7 +136,7 @@ func (req *publishedCredentials) addMountedKeys(source *corev1.SecretVolumeSourc
 		}
 		return nil
 	}
-	paths, err := configbuilder.PublishedSealFiles(content)
+	paths, err := configbuilder.PublishedSealFiles(content, files.googleApplicationCredentials)
 	if err != nil {
 		return err
 	}
@@ -177,12 +178,13 @@ func publishedSealKeys(pod *corev1.PodSpec) (map[string]publishedCredentials, pu
 				}
 				continue
 			}
-			if env.Name == "GOOGLE_APPLICATION_CREDENTIALS" || env.Name == "OCI_CONFIG_FILE" {
+			switch env.Name {
+			case "GOOGLE_APPLICATION_CREDENTIALS":
+				files.googleApplicationCredentials = env.Value
+			case "OCI_CONFIG_FILE":
 				if key, mounted := mountedSealCredentialsKey(env.Value); mounted {
 					files.keys = append(files.keys, key)
-					if env.Name == "OCI_CONFIG_FILE" {
-						files.ociConfig = key
-					}
+					files.ociConfig = key
 				}
 			}
 		}

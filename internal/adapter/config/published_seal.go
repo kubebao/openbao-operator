@@ -13,7 +13,7 @@ import (
 // PublishedSealFiles reads only the file attributes that the seal builder
 // renders. The rest of the published configuration can contain private values.
 // Keep source text and parser diagnostics out of status and events.
-func PublishedSealFiles(content string) ([]string, error) {
+func PublishedSealFiles(content, googleApplicationCredentials string) ([]string, error) {
 	file, diags := hclsyntax.ParseConfig([]byte(content), "config.hcl", hcl.InitialPos)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("cannot parse the published voter configuration")
@@ -47,8 +47,16 @@ func PublishedSealFiles(content string) ([]string, error) {
 			if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
 				return nil, fmt.Errorf("expected a file path for %s in the published seal configuration", name)
 			}
+			if block.Labels[0] == portopenbao.SealTypeGCPCKMS && value.AsString() != "" {
+				// The wrapper reads the configured path before the SDK checks
+				// GOOGLE_APPLICATION_CREDENTIALS.
+				googleApplicationCredentials = ""
+			}
 			paths = append(paths, value.AsString())
 		}
+	}
+	if googleApplicationCredentials != "" {
+		paths = append(paths, googleApplicationCredentials)
 	}
 	return paths, nil
 }

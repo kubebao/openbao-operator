@@ -22,11 +22,11 @@ seal "kmip" {
  ca_cert = "kmip-ca.pem"
 }
 seal "static" { current_key = "ignore" }
-`)
+`, "ignored.json")
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"ca.pem", "client.pem", "client.key", "alternate.json", "kmip.pem", "kmip.key", "kmip-ca.pem"}, paths)
 	for _, input := range []string{`seal "transit" { tls_client_cert = private_value }`, `seal "gcpckms" { credentials = "private_value"`} {
-		paths, err := PublishedSealFiles(input)
+		paths, err := PublishedSealFiles(input, "")
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "private_value")
 		require.Empty(t, paths)
