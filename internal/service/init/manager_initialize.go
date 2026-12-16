@@ -26,7 +26,7 @@ func (m *Manager) initializeCluster(
 		return err
 	}
 
-	client, healthResp, err := m.observeBootstrapHealth(ctx, cluster, pod)
+	client, healthResp, err := m.prepareOperatorInit(ctx, cluster, pod)
 	if err != nil {
 		return fmt.Errorf("observe bootstrap voter health before initialization: %w", err)
 	}

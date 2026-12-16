@@ -43,6 +43,9 @@ verifiedBy:
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
   - internal/service/certs/reload_test.go
+  - internal/adapter/openbao/client_health.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
@@ -168,9 +171,23 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
-OpenBao performs its own initialization. The initialization service observes readiness, health, and registration state,
-then sets `status.initialized` and `status.selfInitialized`. It does not create a root-token Secret. After success, it
-makes the self-init request ConfigMap inert so a later restart cannot replay the bootstrap request.
+OpenBao performs its own initialization. The initialization service verifies the first voter and checks its
+initialization and seal state. Both values must come from the same observation. Pod readiness can reflect an earlier
+state. It cannot confirm completion.
+
+The service checks the voter's registration labels. If both are absent or report an initialized but sealed voter,
+the service checks the voter over HTTPS. This handles a delayed seal update after unseal on both original and
+revisioned voters. Incomplete or malformed registration keeps self-init pending. New restore targets use HTTPS
+until handoff because their configuration omits service registration.
+
+For self-init health checks, the client resolves the Pod's DNS name and connects only to addresses in the
+verified Pod's status. It can use either IP family. It verifies the cluster's TLS identity and refuses redirects.
+After a positive response, the service checks the StatefulSet and Pod ownership again. It accepts the result only
+if the Pod UID and resource version still match.
+
+After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
+before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
+root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
 
 ### Legacy operator initialization
 

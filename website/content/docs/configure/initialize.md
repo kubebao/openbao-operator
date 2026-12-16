@@ -6,9 +6,13 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/config/builder.go
+  - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
-  - internal/controller/openbaocluster/status_user_access_bootstrap.go
+  - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/port/auth/operator_jwt.go
 ---
@@ -34,9 +38,20 @@ secret engines, audit devices, or upstream workflow definitions. Before acceptin
 checks that the current voter StatefulSet controls the first voter Pod and that the Pod was created from its
 trusted template. Both self-init and standard initialization use these checks.
 
-For a revisioned first voter, the operator records native self-init completion only when the verified Pod
-is Ready or its service registration labels report that it is initialized and unsealed. The HTTPS
-fallback and legacy operator-driven initialization are unavailable for a revisioned first voter.
+The operator records self-init completion when the verified voter reports that it is initialized and unsealed.
+Pod readiness alone cannot confirm completion. The operator checks the Kubernetes service registration labels
+on the first voter, including a revisioned BlueGreen voter.
+
+- If `openbao-initialized=true` and `openbao-sealed=false`, the operator records completion.
+- If both labels are absent or both are `true`, the operator checks the voter's health over HTTPS. A delayed
+  registration update can report that a voter is sealed after it has unsealed.
+- If only one label is present, a value is invalid, or `openbao-initialized=false`, the operator waits for
+  updated registration.
+
+New restore targets use HTTPS until handoff because their configuration omits service registration.
+For each HTTPS check, the voter's DNS name must resolve to an IP address in the Pod's status. One health
+response must confirm both states. If the Pod changes during the check, the operator retries.
+Legacy operator-driven initialization still requires an unrevisioned voter.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
