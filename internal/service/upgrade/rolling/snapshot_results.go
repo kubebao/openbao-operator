@@ -26,7 +26,7 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 ) (bool, error) {
 	state := snapshothelpers.JobStateFromBatchJob(job)
 	if portworkload.VersionPrefixDiffers(cluster) {
-		if err := m.setSnapshotCleanup(ctx, job, false); err != nil {
+		if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
 			return false, err
 		}
 	}
@@ -49,7 +49,16 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 
 // An older controller can leave a TTL on an unacknowledged Job. Update only
 // the owned Job revision whose outcome we observed.
-func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, enable bool) error {
+type snapshotCleanup int
+
+const (
+	keepSnapshot snapshotCleanup = iota
+	expireSnapshot
+	stopSupersededSnapshot
+)
+
+func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, action snapshotCleanup) error {
+	enable := action != keepSnapshot
 	cleanupEnabled := job.Spec.TTLSecondsAfterFinished != nil
 	if enable == cleanupEnabled {
 		return nil
@@ -58,6 +67,11 @@ func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, enab
 	job.Spec.TTLSecondsAfterFinished = nil
 	if enable {
 		job.Spec.TTLSecondsAfterFinished = ptr.To(int32(portbackup.JobTTLSeconds))
+		if action == stopSupersededSnapshot {
+			// A TTL counts from completion. Bound pending and running Jobs
+			// too, so a withdrawn request cannot hold scheduled backups.
+			job.Spec.ActiveDeadlineSeconds = ptr.To(int64(1))
+		}
 	}
 	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("configure cleanup of pre-upgrade snapshot Job %s: %w", job.Name, err)

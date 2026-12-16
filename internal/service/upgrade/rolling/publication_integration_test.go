@@ -386,6 +386,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	reconcile(live)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(prior), prior))
 	require.NotNil(t, prior.Spec.TTLSecondsAfterFinished)
+	require.Equal(t, ptr.To(int64(1)), prior.Spec.ActiveDeadlineSeconds)
 	require.Equal(t, "concurrent edit", prior.Annotations["test"])
 	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
 	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)

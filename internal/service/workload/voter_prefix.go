@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 
 	"github.com/go-logr/logr"
@@ -183,31 +184,40 @@ func (m *Manager) restoreReaderImage(
 	return nil
 }
 
-// A repair can stop after switching to OnDelete but before publishing its
-// template. Finish that repair on the accepted image. Status needs the
-// original spelling to identify the prefix change once the voters settle.
-func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
+// Match the managed workload admission policy for an image reused in a repair.
+var pinnedVoterImage = regexp.MustCompile(`^.+@sha256:[a-f0-9]{64}$`)
+
+// A voter can need several corrections before it becomes Ready. During
+// OnDelete repair, keep the accepted image and version spelling until
+// status can identify the pending prefix change on the settled voters.
+func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) (bool, error) {
 	if !portworkload.PrefixCorrectionPending(cluster, existing) {
-		return nil
+		return false, nil
 	}
 	image := existing.Annotations[constants.AnnotationResolvedMainImage]
 	if image == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
-		return nil
+		return false, nil
 	}
-	repair := existing.Annotations[constants.AnnotationVoterTemplateRepair]
-	if repair == "" || repair == existing.Annotations[constants.AnnotationVoterRolloutTemplate] ||
+	if existing.Annotations[constants.AnnotationVoterTemplateRepair] == "" ||
 		existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
-		return portworkload.ErrVoterTemplateRolloutPending
+		return false, portworkload.ErrVoterTemplateRolloutPending
+	}
+	// A Development image was not necessarily verified under Hardened
+	// policy. Never replace the verified image with that earlier reference.
+	if security.ManagedWorkloadDigestEnforcementRequired(cluster) &&
+		(existing.Labels[constants.LabelOpenBaoDigestEnforcement] != constants.LabelValueDigestEnforcementRequired ||
+			!pinnedVoterImage.MatchString(image)) {
+		return false, fmt.Errorf("%w: finish the voter repair before switching to Hardened", portworkload.ErrVoterTemplateRolloutPending)
 	}
 	bao := workloadContainer(desired.Spec.Template.Spec.Containers, constants.ContainerBao)
 	if bao == nil {
-		return portworkload.ErrVoterTemplateRolloutPending
+		return false, portworkload.ErrVoterTemplateRolloutPending
 	}
 	bao.Image = image
 	desired.Annotations[constants.AnnotationResolvedMainImage] = image
 	desired.Annotations[constants.AnnotationVoterTemplateVersion] = existing.Annotations[constants.AnnotationVoterTemplateVersion]
-	return nil
+	return true, nil
 }
 
 func workloadContainer(containers []corev1.Container, name string) *corev1.Container {

@@ -132,7 +132,8 @@ Changing `2.7.2` to `v2.7.2` or removing the prefix can therefore request a diff
 exists. OpenBao can report `2.7.2` for both tags. When the voter StatefulSet has converged, the operator uses the
 version spelling recorded on that StatefulSet to distinguish the two tags.
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
-the original image before it starts the image change.
+the original image before it starts the image change. If a voter stays unready, you can correct the configuration
+again. Finish the repair with the original profile before switching from Development to Hardened.
 
 When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
 
@@ -145,8 +146,9 @@ When the versions differ only by a leading `v`, the operator checks the publishe
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If an earlier checkpoint lacks the Job name, the operator records the result when it resumes. The first
-voter gets a new readiness deadline only if both the checkpoint and the StatefulSet still hold every voter.
+If an earlier checkpoint lacks the Job name, the operator can record the result and restart the first voter's
+readiness deadline while both the checkpoint and the StatefulSet still hold every voter. Enabling snapshots
+after the first voter is released does not create a pre-upgrade recovery point for that rollout.
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 
@@ -154,6 +156,8 @@ If the pre-upgrade snapshot for a prefix change fails, inspect the failed
 `pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator keeps that Job and stops retrying while
 it exists for the current generation. Correct the cause in the cluster spec. A spec change starts a new
 generation. The operator starts a new snapshot if required and schedules the old Job for cleanup.
+If the superseded Job is still pending or running, the operator sets its active deadline to one second.
+Regular backups wait until Kubernetes reports that the Job has finished and its Pods have stopped.
 If cleanup fails, the operator retries it separately. The new snapshot must still succeed before a voter
 can be replaced.
 

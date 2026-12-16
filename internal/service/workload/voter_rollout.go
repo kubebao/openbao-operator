@@ -37,7 +37,8 @@ func (m *Manager) prepareVoterTemplateRollout(
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
 		return nil
 	}
-	if err := preparePrefixCorrection(cluster, existing, desired); err != nil {
+	repairingOriginal, err := preparePrefixCorrection(cluster, existing, desired)
+	if err != nil {
 		return err
 	}
 	template := readVoterTemplate(existing)
@@ -72,6 +73,10 @@ func (m *Manager) prepareVoterTemplateRollout(
 		return err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
+	if repairingOriginal && template.repair == template.marker &&
+		(template.marker == fingerprint || apiequality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template)) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
 	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
 }
 

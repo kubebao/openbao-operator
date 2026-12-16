@@ -670,6 +670,8 @@ func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
 	cluster.Status.CurrentVersion = requestedVoterVersion
 	original := "v" + requestedVoterVersion
 	cluster.Spec.Version, cluster.Spec.Replicas = original, 3
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	sts.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(original)
 	sts.Annotations[constants.AnnotationVoterTemplateVersion] = original
 	sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
 	require.NoError(t, m.client.Update(ctx, sts))
@@ -696,18 +698,58 @@ func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
 	request.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(cluster.Spec.Version)
 	request.Spec.Template.Spec.Containers[0].Image = request.Annotations[constants.AnnotationResolvedMainImage]
 	require.True(t, portworkload.PrefixCorrectionPending(cluster, sts))
+	t.Run("finish repair before switching from tags to Hardened", func(t *testing.T) {
+		hardened := cluster.DeepCopy()
+		hardened.Spec.Profile = openbaov1alpha1.ProfileHardened
+		pinned := request.DeepCopy()
+		pinned.Labels = map[string]string{constants.LabelOpenBaoDigestEnforcement: constants.LabelValueDigestEnforcementRequired}
+		pinned.Spec.Template.Spec.Containers[0].Image = fmt.Sprintf("example.test/bao@sha256:%064x", 1)
+		pinned.Annotations[constants.AnnotationResolvedMainImage] = pinned.Spec.Template.Spec.Containers[0].Image
+		before := pinned.DeepCopy()
+		require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, hardened, spec, sts.DeepCopy(), pinned), portworkload.ErrVoterTemplateRolloutPending)
+		require.Equal(t, before, pinned)
+		// An enforcement label alone cannot establish that the image is pinned.
+		accepted := sts.DeepCopy()
+		accepted.Labels = pinned.Labels
+		_, err := preparePrefixCorrection(hardened, accepted, pinned)
+		require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+		require.Equal(t, before, pinned)
+		image := fmt.Sprintf("example.test/bao@sha256:%064x", 2)
+		accepted.Annotations[constants.AnnotationResolvedMainImage] = image
+		accepted.Spec.Template.Spec.Containers[0].Image = image
+		held, err := preparePrefixCorrection(hardened, accepted, pinned)
+		require.NoError(t, err)
+		require.True(t, held)
+		require.Equal(t, image, pinned.Spec.Template.Spec.Containers[0].Image)
+		require.Equal(t, image, pinned.Annotations[constants.AnnotationResolvedMainImage])
+		require.Equal(t, original, pinned.Annotations[constants.AnnotationVoterTemplateVersion])
+	})
 	resumed := request.DeepCopy()
 	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, resumed))
 	require.Equal(t, correction.Spec.Template, resumed.Spec.Template)
 	require.Equal(t, original, resumed.Annotations[constants.AnnotationVoterTemplateVersion])
 	require.Equal(t, sts.Annotations[constants.AnnotationResolvedMainImage], resumed.Annotations[constants.AnnotationResolvedMainImage])
 	require.Equal(t, repair, resumed.Annotations[constants.AnnotationVoterRolloutTemplate])
-	// Once the marker matches, wait for the repair. Only a settled revision
-	// can correct status and turn the pending image edit into an upgrade.
+	// Replaying the same request waits. An unready voter can need another
+	// configuration edit before the original image can settle.
 	sts.Spec.Template = resumed.Spec.Template
 	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = repair
 	require.NoError(t, m.client.Update(ctx, sts))
 	require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, request.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
+	cluster.Generation++
+	second := request.DeepCopy()
+	second.Spec.Template.Annotations["example.com/config"] = "corrected-again"
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, second))
+	require.Equal(t, correction.Spec.Template.Spec, second.Spec.Template.Spec)
+	require.Equal(t, original, second.Annotations[constants.AnnotationVoterTemplateVersion])
+	next := second.Annotations[constants.AnnotationVoterRolloutTemplate]
+	require.NotEmpty(t, next)
+	require.NotEqual(t, repair, next)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, next, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	sts.Spec.Template = second.Spec.Template
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = next
 	sts.Status.CurrentRevision = sts.Status.UpdateRevision
 	sts.Status.Replicas, sts.Status.ReadyReplicas = 3, 3
 	sts.Status.ObservedGeneration = sts.Generation

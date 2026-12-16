@@ -88,7 +88,11 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 		if generation == cluster.Generation && !snapshotAcknowledged(cluster, job) {
 			continue
 		}
-		if err := m.setSnapshotCleanup(ctx, job, true); client.IgnoreNotFound(err) != nil {
+		action := expireSnapshot
+		if generation < cluster.Generation && kube.JobTerminalCondition(job) == "" {
+			action = stopSupersededSnapshot
+		}
+		if err := m.setSnapshotCleanup(ctx, job, action); client.IgnoreNotFound(err) != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}

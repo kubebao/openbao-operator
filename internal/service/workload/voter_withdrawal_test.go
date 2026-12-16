@@ -27,8 +27,10 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const keepHardened = "keep Hardened"
 	const revertProfile = "restore Development"
 	const restoredRevision = "restored"
+	const drained = "drained"
 	for _, change := range []string{
 		"restore", "remove readers", revertProfile, keepHardened, restoreHardened,
+		drained, "drained older image", "drained stale generation", "drained still registered", "drained terminating", "drained still requested", "drained other owner",
 		"stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter",
 		earlierTarget, buildMetadata, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
 		"earlier target with mixed images", "earlier target with old revision", "earlier target with another owner",
@@ -57,7 +59,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			}
 			cluster.Generation = 2
 			cluster.Spec.Replicas = 1
-			if change != "remove readers" {
+			if change != "remove readers" && !strings.HasPrefix(change, drained) {
 				cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 			}
 			require.NoError(t, m.client.Update(ctx, cluster))
@@ -116,6 +118,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				reads.Spec.Template.Spec.Containers[0].Image = earlier
 				seedEarlierReaders(t, m.client, reads, pod, cluster.Status.CurrentVersion, change)
 			}
+			empty := configureReaderDrain(cluster, reads, change)
 			require.NoError(t, m.client.Create(ctx, reads))
 			key := client.ObjectKeyFromObject(reads)
 			if change == "stale request" {
@@ -141,6 +144,14 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			require.EqualValues(t, 3, count)
 			prepare := func() error {
 				return m.prepareVoterTemplateRollout(ctx, cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: count}, voters, desired)
+			}
+			if empty {
+				desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+				require.NoError(t, prepare())
+				// Once the voter publication lands, normal disabled-pool cleanup can run.
+				_, refresh := VoterPublicationReplicas(cluster, desired, cluster.Spec.Replicas)
+				require.False(t, refresh)
+				return
 			}
 			require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
 			live := &appsv1.StatefulSet{}
@@ -217,4 +228,33 @@ func seedEarlierReaders(t *testing.T, c client.Client, reads *appsv1.StatefulSet
 		}
 		require.NoError(t, c.Create(t.Context(), reader))
 	}
+}
+
+// configureReaderDrain returns whether the withdrawal can finish without
+// waiting for a reader image change.
+func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet, change string) bool {
+	if !strings.HasPrefix(change, "drained") {
+		return false
+	}
+	reads.Spec.Replicas = ptr.To(int32(0))
+	reads.Status = appsv1.StatefulSetStatus{ObservedGeneration: reads.Generation}
+	switch change {
+	case "drained":
+		return true
+	case "drained older image":
+		reads.Annotations[constants.AnnotationResolvedMainImage] = "earlier"
+		reads.Spec.Template.Spec.Containers[0].Image = "earlier"
+		return true
+	case "drained stale generation":
+		reads.Generation++
+	case "drained still registered":
+		cluster.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: 1}
+	case "drained terminating":
+		reads.Status.Replicas = 1
+	case "drained still requested":
+		cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	case "drained other owner":
+		reads.OwnerReferences[0].UID = otherVoterOwner
+	}
+	return false
 }

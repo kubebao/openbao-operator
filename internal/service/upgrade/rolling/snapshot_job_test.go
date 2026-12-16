@@ -1106,6 +1106,11 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 			want = ptr.To(int32(3600))
 		}
 		require.Equal(t, want, live.Spec.TTLSecondsAfterFinished, j.Name)
+		if j == running {
+			require.Equal(t, ptr.To(int64(1)), live.Spec.ActiveDeadlineSeconds)
+		} else {
+			require.Nil(t, live.Spec.ActiveDeadlineSeconds, j.Name)
+		}
 	}
 }
 
@@ -1224,6 +1229,16 @@ func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 	}
 }
 
+func snapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32) *appsv1.StatefulSet {
+	return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: cluster.Name, Namespace: cluster.Namespace, UID: "voters",
+		Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationClusterGeneration: "2"},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+	}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+		Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
+	}}}
+}
+
 func TestPrefixSnapshotCheckpointOnResume(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
@@ -1234,7 +1249,7 @@ func TestPrefixSnapshotCheckpointOnResume(t *testing.T) {
 	}
 	job := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1})
 	job.Name = snapshotJobPrefix(cluster) + "2"
-	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), job)
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), job, snapshotVoters(cluster, 3))
 	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	seedUpgradeStatus(t, m.client, cluster)
 	name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
@@ -1311,13 +1326,7 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 				ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion,
 				CurrentPartition: tc.checkpoint, StartedAt: old.DeepCopy(), CompletedPods: tc.completed,
 			}
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
-				Name: cluster.Name, Namespace: cluster.Namespace, UID: "voters",
-				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationClusterGeneration: "2"},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
-			}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
-				Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &tc.live},
-			}}}
+			sts := snapshotVoters(cluster, tc.live)
 			m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts)
 			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 			seedUpgradeStatus(t, m.client, cluster)
@@ -1328,7 +1337,21 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 			require.ErrorContains(t, m.validateUpgrade(ctx, testLogger(), waiting), "quorum-ready replicas")
 			require.Equal(t, tc.refresh, waiting.Status.Upgrade.Failure == nil)
 			require.True(t, old.Equal(waiting.Status.Upgrade.StartedAt))
-			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			if tc.refresh {
+				require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			} else {
+				// Opting in during replacement cannot create a pre-upgrade
+				// recovery point, even when a Job succeeded concurrently.
+				receipt, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+				require.NoError(t, err)
+				require.True(t, ready)
+				require.Empty(t, receipt)
+				var jobs batchv1.JobList
+				require.NoError(t, m.client.List(ctx, &jobs))
+				require.Empty(t, jobs.Items)
+				require.Error(t, m.recordResumedSnapshot(ctx, cluster, name))
+				name = ""
+			}
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 			progress := cluster.Status.Upgrade
 			require.Equal(t, name, progress.PreUpgradeSnapshotJobName)
