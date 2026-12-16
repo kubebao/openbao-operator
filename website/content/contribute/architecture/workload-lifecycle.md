@@ -4,6 +4,8 @@ description: How the workload path prepares TLS and infrastructure, initializes 
 weight: 2
 verifiedBy:
   - internal/app/openbaocluster/applications.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
@@ -32,6 +34,7 @@ verifiedBy:
   - internal/app/openbaocluster/patch.go
   - test/integration/cluster_status_identity_test.go
   - internal/platform/resourceapply/observed.go
+  - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/manager.go
@@ -201,11 +204,15 @@ when an existing Shared cluster disables self-init. The marker retires the reque
 a marker from a previous cluster with the same name cannot establish completion.
 
 A user can enable self-init after standard initialization stores its result but before Workload saves status.
-Until status identifies the initialization method, Init checks the marker and the cluster's root-token Secret
-before it loads the first voter. A stored token with the current controller reference and owner UID annotation
-selects standard recovery. Init requires an initialized and unsealed response over HTTPS from the unrevisioned
-first voter. It records only `status.initialized` and never repeats the init request. If the Secret is unreadable,
-incomplete, deleting or has conflicting ownership, recovery stops for that pass.
+Until status identifies the initialization method, Init checks the marker and looks for a standard result
+before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
+UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
+the controller reference but leaves the previous cluster's UID on the Secret. Other read errors stop the pass.
+
+If the annotation matches, Init requires the exact controller reference, a nonempty result and no deletion
+timestamp. If any check fails, recovery stops for that pass. To recover standard initialization, Init confirms
+over HTTPS that the unrevisioned first voter is initialized and unsealed. It records only `status.initialized`
+and never repeats the init request.
 
 Without a stored standard result, Init checks the current voter for self-init completion before restoring
 both status fields. A later marker cannot change a method that Workload already recorded.

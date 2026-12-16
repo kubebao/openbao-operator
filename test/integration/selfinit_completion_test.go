@@ -28,7 +28,7 @@ import (
 )
 
 func TestSelfInitCompletionAfterRestart(t *testing.T) {
-	// Only existing Shared clusters can withdraw these requests. Create both
+	// Only existing Shared clusters can withdraw these requests. Create the
 	// fixtures before the admission policy starts requiring Target on create.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
@@ -36,7 +36,8 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 	ns := createNamespace(t, ctx, c)
 	typed, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
-	for _, name := range []string{"unchanged", "disabled"} {
+	names := []string{"unchanged", "disabled", "retained"}
+	for _, name := range names {
 		cluster := newMinimalClusterObj(ns, name)
 		cluster.Spec.ControllerJWTMode = api.ControllerJWTModeShared
 		cluster.Spec.SelfInit.OIDC = nil
@@ -46,7 +47,7 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 	}
 	installControllerJWTAdmission(t, c, ns)
 
-	for _, name := range []string{"unchanged", "disabled"} {
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			key := client.ObjectKey{Namespace: ns, Name: name}
 			load := func() *api.OpenBaoCluster {
@@ -75,6 +76,20 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 			}
 
 			cluster := load()
+			resultKey := client.ObjectKey{Namespace: ns, Name: name + constants.SuffixRootToken}
+			var retained corev1.Secret
+			if name == "retained" {
+				// Retain removes the controller reference and keeps the previous cluster's UID.
+				retained = corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: resultKey.Name, Namespace: ns,
+						Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: "previous"},
+					},
+					Immutable: ptr.To(true),
+					Data:      map[string][]byte{"token": []byte("previous-result")},
+				}
+				require.NoError(t, c.Create(ctx, &retained))
+			}
 			sts := resources(cluster)
 			require.EqualValues(t, 1, *sts.Spec.Replicas)
 			pod := createRegisteredBootstrapVoter(t, c, sts)
@@ -84,7 +99,7 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 			var marker corev1.ConfigMap
 			require.NoError(t, c.Get(ctx, cmKey, &marker))
 			require.Equal(t, constants.CompletedSelfInitConfig, marker.Data[constants.OpenBaoConfigFileName])
-			if name == "disabled" {
+			if name == "disabled" || name == "retained" {
 				cluster.Spec.SelfInit = nil
 				require.NoError(t, c.Update(ctx, cluster))
 			}
@@ -108,7 +123,15 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 			require.Equal(t, finished.Spec.Replicas, *resources(finished).Spec.Replicas)
 			require.NoError(t, c.Get(ctx, cmKey, &preserved))
 			require.Equal(t, marker.Data, preserved.Data)
-			require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name + constants.SuffixRootToken}, &corev1.Secret{})))
+			var result corev1.Secret
+			err := c.Get(ctx, resultKey, &result)
+			if name == "retained" {
+				require.NoError(t, err)
+				require.Equal(t, retained.UID, result.UID)
+				require.Equal(t, retained.ResourceVersion, result.ResourceVersion)
+			} else {
+				require.True(t, apierrors.IsNotFound(err))
+			}
 		})
 	}
 }

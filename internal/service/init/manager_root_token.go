@@ -33,6 +33,11 @@ func (m *Manager) hasStandardInitResult(ctx context.Context, cluster *openbaov1a
 			fmt.Errorf("check standard initialization result %s/%s: %w", cluster.Namespace, name, err),
 		)
 	}
+	// Retain can leave a previous cluster's result at the same name.
+	// Only a result marked for this cluster can affect self-init.
+	if !resourceownership.HasOwnerUIDAnnotation(secret, cluster) {
+		return false, nil
+	}
 	if err := resourceownership.RequireManagedControllerOwnerProof(
 		"recover standard initialization", secret, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
 	); err != nil {

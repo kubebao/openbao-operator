@@ -455,8 +455,9 @@ func TestReconcileRecoversOwnedLegacyMarkerWithoutWriting(t *testing.T) {
 	}
 }
 
+const previousUID = "previous"
+
 func TestWithdrawnSelfInitNeedsCompletionEvidence(t *testing.T) {
-	const previousUID = "previous"
 	for _, tt := range []struct {
 		name                                               string
 		change                                             func(*corev1.ConfigMap, *corev1.Pod)
@@ -547,6 +548,47 @@ func bootstrapCompletionMarker(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.
 	}
 }
 
+func TestSelfInitIgnoresUnrelatedStandardResults(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*corev1.Secret)
+	}{
+		{name: "unrelated Secret", change: func(s *corev1.Secret) {
+			s.Annotations, s.OwnerReferences, s.Labels, s.Data = nil, nil, nil, nil
+		}},
+		{name: "retained result", change: func(s *corev1.Secret) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+			s.OwnerReferences = nil
+		}},
+		{name: "controller reference without an owner UID", change: func(s *corev1.Secret) {
+			s.Annotations = nil
+		}},
+		{name: "controller reference with a different owner UID", change: func(s *corev1.Secret) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
+				Spec:       openbaov1alpha1.OpenBaoClusterSpec{SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true}},
+			}
+			pod := registeredBootstrapPod(cluster)
+			sts := bindBootstrapTestPod(cluster, pod)
+			stored := buildRootTokenSecret(cluster, "stored")
+			tt.change(stored)
+			c := kubernetesfake.NewClientset(sts, pod, bootstrapCompletionMarker(cluster), stored)
+			manager := newTestManager(t, &rest.Config{}, c, nil)
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.True(t, cluster.Status.Initialized)
+			require.True(t, cluster.Status.SelfInitialized)
+			for _, action := range c.Actions() {
+				require.Equal(t, "get", action.GetVerb())
+			}
+		})
+	}
+}
+
 func TestSelfInitCompletionAfterStandardInit(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -559,10 +601,8 @@ func TestSelfInitCompletionAfterStandardInit(t *testing.T) {
 		{name: "enabled", enabled: true},
 		{name: "enabled before retirement", enabled: true, pending: true},
 		{name: "standard result lookup timed out", readFailure: true},
-		{name: "previous cluster", change: func(s *corev1.Secret) { s.OwnerReferences[0].UID = "previous" }},
-		{name: "conflicting owner annotation", change: func(s *corev1.Secret) {
-			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "previous"
-		}},
+		{name: "previous controller", change: func(s *corev1.Secret) { s.OwnerReferences[0].UID = previousUID }},
+		{name: "missing controller", change: func(s *corev1.Secret) { s.OwnerReferences = nil }},
 		{name: "empty result", change: func(s *corev1.Secret) { s.Data[rootTokenSecretKey] = []byte(" ") }},
 		{name: "deleting result", change: func(s *corev1.Secret) {
 			now := metav1.Now()

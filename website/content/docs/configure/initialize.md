@@ -10,7 +10,10 @@ verifiedBy:
   - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
   - internal/service/init/manager_client.go
@@ -64,7 +67,8 @@ The voter count stays at one until the operator saves `status.initialized`.
 If you enabled self-init after standard initialization stored its result, keep the cluster's root-token Secret
 in place. The operator checks the unrevisioned first voter over HTTPS. Once the voter is initialized and
 unsealed, the operator sets only `status.initialized`. It does not submit another initialization request.
-If the operator cannot verify the stored result, it leaves recovery pending.
+If the operator cannot verify a result marked with the current cluster's UID, it leaves recovery pending.
+During self-init, the operator ignores a root-token Secret retained from an earlier cluster with the same name.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
