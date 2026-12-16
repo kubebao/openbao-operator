@@ -16,21 +16,29 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
+	const restoreHardened = "restore Hardened"
+	const earlierTarget = "earlier target"
 	const keepHardened = "keep Hardened"
 	const revertProfile = "restore Development"
 	const restoredRevision = "restored"
-	for _, change := range []string{"restore", "remove readers", revertProfile, keepHardened, "stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter"} {
+	for _, change := range []string{
+		"restore", "remove readers", revertProfile, keepHardened, restoreHardened,
+		"stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter",
+		earlierTarget, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
+		"earlier target with mixed images", "earlier target with old revision", "earlier target with another owner",
+	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, voters, _ := voterTemplateFixture(t)
 			cluster.Spec.Image = portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
 			pending := "example.test/bao@sha256:" + strings.Repeat("a", 64)
 			cluster.Spec.Profile = api.ProfileDevelopment
-			if change == keepHardened {
+			if change == keepHardened || change == restoreHardened {
 				cluster.Spec.Profile = api.ProfileHardened
 				cluster.Spec.Image = "example.test/bao@sha256:" + strings.Repeat("b", 64)
 				for i := range *voters.Spec.Replicas {
@@ -89,6 +97,18 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			if change == "another reader image" {
 				reads.Spec.Template.Spec.Containers[0].Image = "other-image"
 			}
+			if change == restoreHardened {
+				reads.Spec.Template.Spec.InitContainers = []corev1.Container{
+					{Name: "other", Image: pending},
+					{Name: configInitContainerName, Image: "example.test/init:dev", Args: []string{"reader"}},
+				}
+			}
+			if strings.HasPrefix(change, earlierTarget) {
+				earlier := "example.test/bao@sha256:" + strings.Repeat("c", 64)
+				reads.Annotations[constants.AnnotationResolvedMainImage] = earlier
+				reads.Spec.Template.Spec.Containers[0].Image = earlier
+				seedEarlierReaders(t, m.client, reads, pod, cluster.Status.CurrentVersion, change)
+			}
 			require.NoError(t, m.client.Create(ctx, reads))
 			key := client.ObjectKeyFromObject(reads)
 			if change == "stale request" {
@@ -98,6 +118,11 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				require.NoError(t, m.client.Update(ctx, newer))
 			}
 			desired := voters.DeepCopy()
+			if change == restoreHardened {
+				desired.Spec.Template.Spec.InitContainers = []corev1.Container{{
+					Name: configInitContainerName, Image: "example.test/init@sha256:" + strings.Repeat("e", 64), Args: []string{"voter"},
+				}}
+			}
 			if change == "another image" {
 				desired.Spec.Template.Spec.Containers[0].Image = "other-image"
 			} else {
@@ -113,7 +138,9 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
 			live := &appsv1.StatefulSet{}
 			require.NoError(t, m.client.Get(ctx, key, live))
-			if change != "restore" && change != "remove readers" && change != revertProfile && change != keepHardened {
+			switch change {
+			case "restore", "remove readers", revertProfile, keepHardened, restoreHardened, earlierTarget:
+			default:
 				require.Equal(t, reads.ResourceVersion, live.ResourceVersion)
 				return
 			}
@@ -121,6 +148,11 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			if change == revertProfile {
 				expect.Labels[constants.LabelOpenBaoProfile] = string(api.ProfileDevelopment)
 				delete(expect.Labels, constants.LabelOpenBaoDigestEnforcement)
+			}
+			if change == restoreHardened {
+				expect.Labels[constants.LabelOpenBaoProfile] = string(api.ProfileHardened)
+				expect.Labels[constants.LabelOpenBaoDigestEnforcement] = constants.LabelValueDigestEnforcementRequired
+				expect.Spec.Template.Spec.InitContainers[1].Image = desired.Spec.Template.Spec.InitContainers[0].Image
 			}
 			require.Equal(t, expect.Labels, live.Labels)
 			expect.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
@@ -134,6 +166,9 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				reader.UID, reader.ResourceVersion = types.UID(reader.Name), ""
 				reader.Labels[appsv1.StatefulSetRevisionLabel] = restoredRevision
 				reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(live, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+				if change == earlierTarget {
+					require.NoError(t, m.client.Delete(ctx, reader))
+				}
 				require.NoError(t, m.client.Create(ctx, reader))
 			}
 			live.Status.CurrentRevision, live.Status.UpdateRevision = restoredRevision, restoredRevision
@@ -144,5 +179,35 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			require.EqualValues(t, 3, voterPartition(live))
 			require.EqualValues(t, 3, *live.Spec.Replicas)
 		})
+	}
+}
+
+func seedEarlierReaders(t *testing.T, c client.Client, reads *appsv1.StatefulSet, pod *corev1.Pod, version, change string) {
+	t.Helper()
+	for i := range *reads.Spec.Replicas {
+		reader := pod.DeepCopy()
+		reader.Name = fmt.Sprintf("%s-%d", reads.Name, i)
+		reader.UID, reader.ResourceVersion = types.UID(reader.Name), ""
+		reader.Labels[appsv1.StatefulSetRevisionLabel] = reads.Status.CurrentRevision
+		reader.Labels[portopenbao.LabelVersion] = "v" + version
+		reader.Spec.Containers[0].Image = reads.Annotations[constants.AnnotationResolvedMainImage]
+		reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		if i == 1 {
+			switch change {
+			case "earlier target with missing Pod":
+				continue
+			case "earlier target with no registration":
+				delete(reader.Labels, portopenbao.LabelVersion)
+			case "earlier target with another version":
+				reader.Labels[portopenbao.LabelVersion] = "2.7.5"
+			case "earlier target with mixed images":
+				reader.Spec.Containers[0].Image = "another-image"
+			case "earlier target with old revision":
+				reader.Labels[appsv1.StatefulSetRevisionLabel] = "previous-reader-revision"
+			case "earlier target with another owner":
+				reader.OwnerReferences[0].UID = otherVoterOwner
+			}
+		}
+		require.NoError(t, c.Create(t.Context(), reader))
 	}
 }

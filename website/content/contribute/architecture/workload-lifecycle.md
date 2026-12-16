@@ -404,10 +404,12 @@ counts selected for this reconciliation.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
   read-replica decrement waits. During withdrawal of a prefix edit, Workload first confirms that all frozen
-  voters still use the original image. It restores the reader image, its annotation and the current profile
-  labels in one patch. Returning to Development clears the digest requirement. Hardened still requires
-  digest-pinned images. Workload waits for the readers to converge before it publishes the voter template at
-  the live replica count.
+  voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
+  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
+  digest for the configuration init container. Workload waits for the readers to converge before it publishes
+  the voter template at the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.

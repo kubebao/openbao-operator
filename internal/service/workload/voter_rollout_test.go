@@ -663,3 +663,55 @@ func TestVersionPrefixRemovalDuringPartitionedConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.CurrentVersion = requestedVoterVersion
+	original := "v" + requestedVoterVersion
+	cluster.Spec.Version, cluster.Spec.Replicas = original, 3
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = original
+	sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
+	require.NoError(t, m.client.Update(ctx, sts))
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Status().Update(ctx, pod))
+
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	correction := sts.DeepCopy()
+	correction.Spec.Template.Annotations = map[string]string{"example.com/config": "corrected"}
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, correction))
+	repair := correction.Annotations[constants.AnnotationVoterRolloutTemplate]
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, repair, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.NotEqual(t, repair, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+
+	// Stop after the OnDelete hold, before publishing the repaired template.
+	cluster.Spec.Version = requestedVoterVersion
+	cluster.Generation++
+	request := correction.DeepCopy()
+	request.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	request.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(cluster.Spec.Version)
+	request.Spec.Template.Spec.Containers[0].Image = request.Annotations[constants.AnnotationResolvedMainImage]
+	require.True(t, portworkload.PrefixCorrectionPending(cluster, sts))
+	resumed := request.DeepCopy()
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, resumed))
+	require.Equal(t, correction.Spec.Template, resumed.Spec.Template)
+	require.Equal(t, original, resumed.Annotations[constants.AnnotationVoterTemplateVersion])
+	require.Equal(t, sts.Annotations[constants.AnnotationResolvedMainImage], resumed.Annotations[constants.AnnotationResolvedMainImage])
+	require.Equal(t, repair, resumed.Annotations[constants.AnnotationVoterRolloutTemplate])
+	// Once the marker matches, wait for the repair. Only a settled revision
+	// can correct status and turn the pending image edit into an upgrade.
+	sts.Spec.Template = resumed.Spec.Template
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = repair
+	require.NoError(t, m.client.Update(ctx, sts))
+	require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, request.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.Replicas, sts.Status.ReadyReplicas = 3, 3
+	sts.Status.ObservedGeneration = sts.Generation
+	cluster.Status.CurrentVersion = portworkload.SettledVoterVersion(cluster, sts, cluster.Status.CurrentVersion)
+	require.Equal(t, original, cluster.Status.CurrentVersion)
+	require.True(t, portworkload.PrefixChangesImage(cluster, sts, request))
+}

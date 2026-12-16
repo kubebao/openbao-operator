@@ -117,6 +117,7 @@ func newPreUpgradeSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, status ba
 
 func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...client.Object) *Manager {
 	scheme := runtime.NewScheme()
+	_ = appsv1.AddToScheme(scheme)
 	_ = batchv1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
 	_ = rbacv1.AddToScheme(scheme)
@@ -1286,4 +1287,57 @@ func TestPrefixSnapshotCheckpointOnResume(t *testing.T) {
 	require.False(t, ready)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: snapshotJobPrefix(cluster) + "3"}, job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
+}
+
+func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		checkpoint, live int32
+		completed        []int32
+		refresh          bool
+	}{
+		{name: "receipt pruned before first release", checkpoint: 3, live: 3, refresh: true},
+		{name: "first voter released before checkpoint", checkpoint: 3, live: 2},
+		{name: "progress recorded", checkpoint: 2, live: 3},
+		{name: "completed voter", checkpoint: 3, live: 3, completed: []int32{2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			old := metav1.NewTime(time.Now().Add(-24 * time.Hour).Truncate(time.Second))
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion,
+				CurrentPartition: tc.checkpoint, StartedAt: old.DeepCopy(), CompletedPods: tc.completed,
+			}
+			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+				Name: cluster.Name, Namespace: cluster.Namespace, UID: "voters",
+				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationClusterGeneration: "2"},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+				Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &tc.live},
+			}}}
+			m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts)
+			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+			seedUpgradeStatus(t, m.client, cluster)
+			name := snapshotJobPrefix(cluster) + "2"
+			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			progress := cluster.Status.Upgrade
+			require.Equal(t, name, progress.PreUpgradeSnapshotJobName)
+			require.Equal(t, "original", progress.ExecutionID)
+			require.Equal(t, tc.checkpoint, progress.CurrentPartition)
+			require.Equal(t, tc.completed, progress.CompletedPods)
+			if tc.refresh {
+				require.NoError(t, failUpgradeIfStartedTimeout(cluster, podRevisionTimeout(sts.Name+"-2", cluster)))
+			} else {
+				require.True(t, old.Equal(progress.StartedAt))
+			}
+			// A persisted receipt cannot extend the deadline on later reconciles.
+			progress.StartedAt = old.DeepCopy()
+			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			require.True(t, old.Equal(cluster.Status.Upgrade.StartedAt))
+		})
+	}
 }

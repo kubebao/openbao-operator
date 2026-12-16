@@ -5,9 +5,12 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -48,6 +51,10 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
+	beforeFirstRelease, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+	if err != nil {
+		return err
+	}
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || obj.Spec.Version != progress.TargetVersion ||
 			obj.DeletionTimestamp != nil || progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" ||
@@ -55,6 +62,10 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
+		if beforeFirstRelease {
+			now := metav1.Now()
+			obj.Status.Upgrade.StartedAt = &now
+		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
@@ -64,6 +75,26 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 		return rollingAttemptChanged()
 	}
 	return confirmSnapshotCheckpoint(current, name)
+}
+
+// An older CRD can keep the start time but prune the snapshot receipt.
+// Only restart the readiness clock when neither the checkpoint nor the
+// live StatefulSet shows that a voter has been released.
+func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	progress := cluster.Status.Upgrade
+	if progress.StartedAt == nil || progress.CurrentPartition <= 0 || len(progress.CompletedPods) != 0 ||
+		progress.LastStepDownTime != nil || progress.Failure != nil {
+		return false, nil
+	}
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	update := sts.Spec.UpdateStrategy.RollingUpdate
+	return progress.CurrentPartition == replicas && sts.DeletionTimestamp == nil &&
+		resourceownership.HasExactControllerOwnerReference(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) &&
+		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
+		update != nil && update.Partition != nil && *update.Partition == replicas, nil
 }
 
 func confirmSnapshotCheckpoint(progress *openbaov1alpha1.UpgradeProgress, name string) error {

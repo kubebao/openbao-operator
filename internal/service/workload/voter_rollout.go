@@ -37,11 +37,8 @@ func (m *Manager) prepareVoterTemplateRollout(
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
 		return nil
 	}
-	// Keep the last accepted spelling available to Status until it can
-	// distinguish an image-changing prefix edit from a configuration edit.
-	if portworkload.PrefixCorrectionPending(cluster, existing) &&
-		portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
-		return portworkload.ErrVoterTemplateRolloutPending
+	if err := preparePrefixCorrection(cluster, existing, desired); err != nil {
+		return err
 	}
 	template := readVoterTemplate(existing)
 	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, template, desired); err != nil {

@@ -131,6 +131,8 @@ of these values. If you omit `spec.image`, the operator uses the literal version
 Changing `2.7.2` to `v2.7.2` or removing the prefix can therefore request a different image. Verify that the tag
 exists. OpenBao can report `2.7.2` for both tags. When the voter StatefulSet has converged, the operator uses the
 version spelling recorded on that StatefulSet to distinguish the two tags.
+If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
+the original image before it starts the image change.
 
 When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
 
@@ -143,6 +145,8 @@ When the versions differ only by a leading `v`, the operator checks the publishe
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
+If an earlier checkpoint lacks the Job name, the operator records the result when it resumes. The first
+voter gets a new readiness deadline only if both the checkpoint and the StatefulSet still hold every voter.
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 
@@ -173,9 +177,13 @@ partition, it checks the retained voters before publishing the original template
 BlueGreen handoff stays on its original revision.
 
 If the readers received the new image while all voters still run the original image, the operator can
-restore the reader image first. This applies to a prefix change that keeps the same server version. The
-operator holds both replica counts until the reader Pods are ready on the original image. If a reader has
-already moved to a newer server version, use the recovery procedure for that upgrade.
+restore the reader image first. This applies to a prefix change that keeps the same server version. If you
+changed the target again, the readers might still use the first target image. The operator waits for every
+reader to be ready on that image and report the original server version before restoring it.
+
+When you return to Hardened, the operator restores the digest-pinned configuration init image with the
+server image. It holds both replica counts until the reader Pods are ready on the original image. If a
+reader has already moved to a newer server version, use the recovery procedure for that upgrade.
 
 ### Add voters after a BlueGreen handoff
 

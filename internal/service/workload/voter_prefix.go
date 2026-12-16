@@ -127,10 +127,7 @@ func (m *Manager) restoreReaderImage(
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
 	if !template.heldPrefixImage(cluster) || !template.observedFrozen(cluster) || !template.frozenAtCurrentRevision() ||
-		image == "" || image == template.image || image != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) ||
-		reads.DeletionTimestamp != nil || reads.Annotations[constants.AnnotationResolvedMainImage] != template.image ||
-		portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) != template.image ||
-		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		image == "" || image == template.image || image != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
 		return nil
 	}
 	published, requested, err := m.heldVoterImages(ctx, template.sts, desired)
@@ -152,9 +149,14 @@ func (m *Manager) restoreReaderImage(
 	if voters.UID != template.sts.UID || voters.ResourceVersion != template.sts.ResourceVersion {
 		return nil
 	}
+	pod := &reads.Spec.Template.Spec
+	bao := workloadContainer(pod.Containers, constants.ContainerBao)
+	if bao == nil {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
 	before := reads.DeepCopy()
-	// A withdrawn Hardened profile can leave the readers requiring digests.
-	// Publish the live profile and the restored image in the same patch.
+	// Restore both managed images and the profile together. Admission
+	// checks init containers too when Hardened requires image digests.
 	if reads.Labels == nil {
 		reads.Labels = make(map[string]string)
 	}
@@ -163,14 +165,56 @@ func (m *Manager) restoreReaderImage(
 	}
 	security.AddManagedWorkloadSecurityLabels(reads.Labels, live)
 	reads.Annotations[constants.AnnotationResolvedMainImage] = image
-	for i := range reads.Spec.Template.Spec.Containers {
-		if reads.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {
-			reads.Spec.Template.Spec.Containers[i].Image = image
+	bao.Image = image
+	if security.ManagedWorkloadDigestEnforcementRequired(live) {
+		init := workloadContainer(pod.InitContainers, configInitContainerName)
+		verified := workloadContainer(desired.Spec.Template.Spec.InitContainers, configInitContainerName)
+		if init != nil {
+			if verified == nil || verified.Image == "" {
+				return portworkload.ErrVoterTemplateRolloutPending
+			}
+			init.Image = verified.Image
 		}
 	}
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, reads, patch); err != nil {
 		return fmt.Errorf("restore reader image after prefix withdrawal: %w", err)
+	}
+	return nil
+}
+
+// A repair can stop after switching to OnDelete but before publishing its
+// template. Finish that repair on the accepted image. Status needs the
+// original spelling to identify the prefix change once the voters settle.
+func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
+	if !portworkload.PrefixCorrectionPending(cluster, existing) {
+		return nil
+	}
+	image := existing.Annotations[constants.AnnotationResolvedMainImage]
+	if image == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
+		return nil
+	}
+	repair := existing.Annotations[constants.AnnotationVoterTemplateRepair]
+	if repair == "" || repair == existing.Annotations[constants.AnnotationVoterRolloutTemplate] ||
+		existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
+		existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	bao := workloadContainer(desired.Spec.Template.Spec.Containers, constants.ContainerBao)
+	if bao == nil {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	bao.Image = image
+	desired.Annotations[constants.AnnotationResolvedMainImage] = image
+	desired.Annotations[constants.AnnotationVoterTemplateVersion] = existing.Annotations[constants.AnnotationVoterTemplateVersion]
+	return nil
+}
+
+func workloadContainer(containers []corev1.Container, name string) *corev1.Container {
+	for i := range containers {
+		if containers[i].Name == name {
+			return &containers[i]
+		}
 	}
 	return nil
 }

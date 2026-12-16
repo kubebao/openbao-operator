@@ -387,6 +387,17 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(job), job))
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	// Simulate a checkpoint saved without the receipt before the first
+	// partition change. Time spent waiting for the new CRD does not count
+	// against the first Pod's readiness deadline.
+	old := metav1.NewTime(time.Now().Add(-time.Hour))
+	cluster.Status.Upgrade.StartedAt = &old
+	cluster.Status.Upgrade.PreUpgradeSnapshotJobName = ""
+	require.NoError(t, live.Status().Update(ctx, cluster))
+	reconcile(live)
+	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.True(t, cluster.Status.Upgrade.StartedAt.After(old.Time))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	for id, peer := range observer.state.Servers {
 		peer.LastContact = refreshedRaftContact
 		observer.state.Servers[id] = peer
