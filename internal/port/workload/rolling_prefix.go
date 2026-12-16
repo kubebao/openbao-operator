@@ -2,6 +2,7 @@ package workload
 
 import (
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
+
+// DeferredVoterTemplatePrefix marks a template held for a promotion or upgrade.
+const DeferredVoterTemplatePrefix = "deferred:"
 
 // VersionPrefixDiffers reports the one spelling difference that can describe
 // the same server version and still select a different container tag.
@@ -23,6 +27,19 @@ func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
 // from the running voter publication. A desired template under a partition
 // cannot establish the version of the voters it will replace.
 func SettledVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, version string) string {
+	if sts == nil || !voterTemplateSettled(sts) {
+		return version
+	}
+	return publishedVoterVersion(cluster, sts, version)
+}
+
+func voterTemplateSettled(sts *appsv1.StatefulSet) bool {
+	status := &sts.Status
+	return status.ObservedGeneration >= sts.Generation && status.CurrentRevision != "" && status.CurrentRevision == status.UpdateRevision &&
+		sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && *sts.Spec.Replicas == status.Replicas && status.ReadyReplicas == status.Replicas
+}
+
+func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, version string) string {
 	if sts == nil || version == "" || sts.DeletionTimestamp != nil || sts.UID == "" ||
 		sts.Name != StableVoterStatefulSetName(cluster) || sts.Namespace != cluster.Namespace ||
 		!resourceownership.HasControllerOwnerReference(sts, cluster) {
@@ -30,11 +47,6 @@ func SettledVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, v
 	}
 	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
 	if declared == "" || declared == version || !semver.SameVersion(declared, version) {
-		return version
-	}
-	status := &sts.Status
-	if status.ObservedGeneration < sts.Generation || status.CurrentRevision == "" || status.CurrentRevision != status.UpdateRevision ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || *sts.Spec.Replicas != status.Replicas || status.ReadyReplicas != status.Replicas {
 		return version
 	}
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
@@ -49,8 +61,36 @@ func SettledVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, v
 func PrefixCorrectionPending(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	current := cluster.Status.CurrentVersion
 	requested := cluster.Spec.Version
-	return cluster.Status.Upgrade == nil && (current == "" || current == requested) &&
-		SettledVoterVersion(cluster, sts, requested) != requested
+	if cluster.Status.Upgrade != nil || (current != "" && current != requested) ||
+		publishedVoterVersion(cluster, sts, requested) == requested {
+		return false
+	}
+	// An ordinary rollout can replace a voter even under a full partition.
+	// An unready voter can also enter OnDelete repair. Let both finish on
+	// the published image before changing the tag.
+	strategy := &sts.Spec.UpdateStrategy
+	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
+		return true
+	}
+	if strategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		// A divergent BlueGreen handoff retains the promoted voters.
+		return !HasDistinctVoterRevisions(sts) || !RetainedBlueVoter(cluster, sts)
+	}
+	rolling := strategy.RollingUpdate
+	if rolling == nil || rolling.Partition == nil || sts.Spec.Replicas == nil ||
+		*rolling.Partition < *sts.Spec.Replicas || voterTemplateSettled(sts) {
+		return true
+	}
+	// A frozen upgrade must remain withdrawable. Single-voter upgrades
+	// can hold a partition without publishing a deferred fingerprint.
+	return *sts.Spec.Replicas > 1 && !strings.HasPrefix(sts.Annotations[constants.AnnotationVoterRolloutTemplate], DeferredVoterTemplatePrefix)
+}
+
+// HasDistinctVoterRevisions reports whether Kubernetes has identified a
+// template different from the one used by the current voters.
+func HasDistinctVoterRevisions(sts *appsv1.StatefulSet) bool {
+	s := &sts.Status
+	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
 }
 
 // OpenBaoContainerImage returns the image of the named OpenBao container.

@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
@@ -118,8 +119,8 @@ func (m *Manager) voterPod(ctx context.Context, sts *appsv1.StatefulSet, name st
 }
 
 // A prefix edit can reach the readers while every voter still runs the
-// original image. Restore only that image, without applying a replica edit
-// or releasing a voter. A rollback across server versions needs recovery.
+// original image. Restore the image and its admission labels without applying
+// a replica edit or releasing a voter. A rollback across versions needs recovery.
 func (m *Manager) restoreReaderImage(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 	desired, reads *appsv1.StatefulSet,
@@ -152,6 +153,15 @@ func (m *Manager) restoreReaderImage(
 		return nil
 	}
 	before := reads.DeepCopy()
+	// A withdrawn Hardened profile can leave the readers requiring digests.
+	// Publish the live profile and the restored image in the same patch.
+	if reads.Labels == nil {
+		reads.Labels = make(map[string]string)
+	}
+	if live.Spec.Profile == openbaov1alpha1.ProfileDevelopment {
+		delete(reads.Labels, constants.LabelOpenBaoDigestEnforcement)
+	}
+	security.AddManagedWorkloadSecurityLabels(reads.Labels, live)
 	reads.Annotations[constants.AnnotationResolvedMainImage] = image
 	for i := range reads.Spec.Template.Spec.Containers {
 		if reads.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {

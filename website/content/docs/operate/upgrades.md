@@ -156,6 +156,9 @@ StatefulSet accepts four replicas. A failed write leaves the partition in place.
 
 ### Withdraw an interrupted prefix edit
 
+Keep the operator that accepted the edit in place until withdrawal finishes. If you also need to change the
+operator version, follow the [operator recovery checks](../upgrade-operator/#recover-from-a-failed-operator-upgrade).
+
 Before the upgrade starts, restore both the original version and the original image. Changing only the version
 can leave a different image in the request. If the operator has already published the new image under a full
 partition, it checks the retained voters before publishing the original template. A voter retained by a

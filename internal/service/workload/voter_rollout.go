@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	deferredVoterTemplate = "deferred:"
+	deferredVoterTemplate = portworkload.DeferredVoterTemplatePrefix
 	voterRetryHoldValue   = "true"
 )
 

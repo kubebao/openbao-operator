@@ -20,13 +20,26 @@ import (
 )
 
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
-	const pending = "pending"
+	const keepHardened = "keep Hardened"
+	const revertProfile = "restore Development"
 	const restoredRevision = "restored"
-	for _, change := range []string{"restore", "remove readers", "stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter"} {
+	for _, change := range []string{"restore", "remove readers", revertProfile, keepHardened, "stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, voters, _ := voterTemplateFixture(t)
 			cluster.Spec.Image = portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
+			pending := "example.test/bao@sha256:" + strings.Repeat("a", 64)
+			cluster.Spec.Profile = api.ProfileDevelopment
+			if change == keepHardened {
+				cluster.Spec.Profile = api.ProfileHardened
+				cluster.Spec.Image = "example.test/bao@sha256:" + strings.Repeat("b", 64)
+				for i := range *voters.Spec.Replicas {
+					voter := &corev1.Pod{}
+					require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: fmt.Sprintf("%s-%d", voters.Name, i)}, voter))
+					voter.Spec.Containers[0].Image = cluster.Spec.Image
+					require.NoError(t, m.client.Update(ctx, voter))
+				}
+			}
 			cluster.Generation = 2
 			cluster.Spec.Replicas = 1
 			if change != "remove readers" {
@@ -59,6 +72,12 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			}
 
 			reads := voters.DeepCopy()
+			reads.Labels = resourceidentity.Labels(cluster)
+			reads.Labels[constants.LabelOpenBaoProfile] = string(api.ProfileDevelopment)
+			if change == revertProfile || change == keepHardened || change == "stale request" {
+				reads.Labels[constants.LabelOpenBaoProfile] = string(api.ProfileHardened)
+				reads.Labels[constants.LabelOpenBaoDigestEnforcement] = constants.LabelValueDigestEnforcementRequired
+			}
 			reads.Name, reads.UID, reads.ResourceVersion = resourceidentity.ReadReplicaStatefulSetName(cluster), "readers", ""
 			reads.Spec.Replicas = ptr.To(int32(2))
 			reads.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
@@ -74,6 +93,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			key := client.ObjectKeyFromObject(reads)
 			if change == "stale request" {
 				newer := cluster.DeepCopy()
+				newer.Spec.Profile = api.ProfileHardened
 				newer.Generation++
 				require.NoError(t, m.client.Update(ctx, newer))
 			}
@@ -93,11 +113,16 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
 			live := &appsv1.StatefulSet{}
 			require.NoError(t, m.client.Get(ctx, key, live))
-			if change != "restore" && change != "remove readers" {
+			if change != "restore" && change != "remove readers" && change != revertProfile && change != keepHardened {
 				require.Equal(t, reads.ResourceVersion, live.ResourceVersion)
 				return
 			}
 			expect := reads.DeepCopy()
+			if change == revertProfile {
+				expect.Labels[constants.LabelOpenBaoProfile] = string(api.ProfileDevelopment)
+				delete(expect.Labels, constants.LabelOpenBaoDigestEnforcement)
+			}
+			require.Equal(t, expect.Labels, live.Labels)
 			expect.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
 			expect.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 			require.Equal(t, expect.Spec, live.Spec)

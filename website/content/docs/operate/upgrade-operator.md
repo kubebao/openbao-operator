@@ -11,6 +11,9 @@ verifiedBy:
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - internal/service/workload/voter_config.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_withdrawal_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - .github/workflows/release.yml
 ---
@@ -111,6 +114,15 @@ controller from starting against an older schema.
    ```
 
 ## Recover from a failed operator upgrade
+
+If adding or removing the leading `v` in `spec.version` changes the OpenBao image, keep the current operator
+in place until the rolling upgrade finishes. An older controller might not recognize the pending image change
+or resume a rollout while the voter partition is held.
+
+If the upgrade has not started, you can [withdraw the prefix edit](../upgrades/#withdraw-an-interrupted-prefix-edit)
+with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
+and their Pods use the intended image and that all requested replicas are ready. The reported OpenBao version
+alone cannot distinguish the two image tags.
 
 Prefer a forward fix on a newer stable release. If that is not possible, validate the exact older controller and CRD
 combination in staging before changing production. Use backup and restore procedures when the failure affects the

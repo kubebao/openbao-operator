@@ -73,8 +73,7 @@ func (v voterTemplate) changesVersion(cluster *api.OpenBaoCluster) bool {
 }
 
 func (v voterTemplate) hasDistinctRevisions() bool {
-	s := &v.sts.Status
-	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
+	return portworkload.HasDistinctVoterRevisions(v.sts)
 }
 
 func (v voterTemplate) awaitingRepairTemplate() bool {

@@ -576,10 +576,90 @@ func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
 	desired := sts.DeepCopy()
 	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
 	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
-	require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
+	for _, state := range []string{"observing configuration", "replacing voter", "default partition", "converting OnDelete", "waiting for readiness", "settled"} {
+		t.Run(state, func(t *testing.T) {
+			live := sts.DeepCopy()
+			switch state {
+			case "observing configuration":
+				live.Status.ObservedGeneration--
+			case "replacing voter":
+				live.Status.UpdateRevision = "config-change"
+			case "default partition":
+				live.Status.UpdateRevision = "config-change"
+				live.Spec.UpdateStrategy.RollingUpdate = nil
+			case "converting OnDelete":
+				live.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				live.Status.ObservedGeneration--
+			case "waiting for readiness":
+				live.Status.ReadyReplicas = 0
+			}
+			require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, live, desired.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
+			require.Zero(t, voterPartition(live))
+			require.Equal(t, old, portworkload.OpenBaoContainerImage(&live.Spec.Template.Spec))
+			// A configuration repair that keeps the original image can proceed.
+			repair := live.DeepCopy()
+			repair.Spec.Template.Annotations = map[string]string{"config": "repaired"}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, live, repair))
+		})
+	}
+	// Once Status has recovered the old spelling, the normal upgrade path
+	// must still lock the voter before publishing the new tag.
 	cluster.Status.CurrentVersion = declared
 	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 1, voterPartition(sts))
 	require.Equal(t, old, sts.Spec.Template.Spec.Containers[0].Image)
+}
+
+func TestVersionPrefixRemovalDuringPartitionedConfiguration(t *testing.T) {
+	for _, state := range []string{"before first replacement", "during replacement", "during repair"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, observer := voterTemplateFixture(t)
+			cluster.Status.CurrentVersion = requestedVoterVersion
+			cluster.Spec.Version, cluster.Spec.Replicas = requestedVoterVersion, 3
+			cluster.Generation++
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = "v" + cluster.Spec.Version
+			sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
+			switch state {
+			case "before first replacement":
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
+			case "during repair":
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = sts.Annotations[constants.AnnotationVoterRolloutTemplate]
+			}
+			require.NoError(t, m.client.Update(ctx, sts))
+			pod := &corev1.Pod{}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-2"}, pod))
+			if state == "before first replacement" {
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				require.NoError(t, m.client.Update(ctx, pod))
+			}
+			pod.Status.Conditions[0].Status = corev1.ConditionFalse
+			require.NoError(t, m.client.Status().Update(ctx, pod))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			before := sts.DeepCopy()
+			require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, before.Spec.UpdateStrategy, sts.Spec.UpdateStrategy)
+			require.Equal(t, before.Annotations, sts.Annotations)
+			if state == "during replacement" {
+				// The pending edit must not take ownership away from the previous rollout.
+				pod.Status.Conditions[0].Status = corev1.ConditionTrue
+				require.NoError(t, m.client.Status().Update(ctx, pod))
+				_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				peer := observer.state.Servers[pod.Name]
+				peer.LastContact = freshVoterContact
+				observer.state.Servers[pod.Name] = peer
+				_, err = m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+				require.EqualValues(t, 1, voterPartition(sts))
+				require.Equal(t, before.Spec.Template, sts.Spec.Template)
+			}
+		})
+	}
 }

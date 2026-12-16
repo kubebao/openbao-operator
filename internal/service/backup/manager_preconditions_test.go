@@ -163,17 +163,20 @@ func TestCheckPreconditions(t *testing.T) {
 			expectNil: true,
 		},
 		{
-			name: "waits for a prefix removal before status corrects the registration spelling",
+			name:     "waits for a prefix removal before status corrects the registration spelling",
+			mutate:   prefixRemovalBeforeCorrection,
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "holds a regular backup during prefix removal while a configuration rolls out",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
-				objects := prefixBackupVoters(cluster, 0, true)
-				sts := objects[0].(*appsv1.StatefulSet)
-				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-				sts.Status = appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1, CurrentRevision: "old", UpdateRevision: "old"}
-				cluster.Spec.Version = cluster.Status.CurrentVersion
-				cluster.Generation++
+				objects := prefixRemovalBeforeCorrection(cluster)
+				objects[0].(*appsv1.StatefulSet).Status.UpdateRevision = "config-change"
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
 				return objects
 			},
-			wantErr:  "upgrade pending",
+			wantErr:  "upgrade pending with pre-upgrade snapshot enabled",
 			exactErr: true,
 		},
 		{
@@ -657,6 +660,16 @@ func TestRestoreReleaseForBackup(t *testing.T) {
 			require.Equal(t, tc.wantBlocked, blocked)
 		})
 	}
+}
+
+func prefixRemovalBeforeCorrection(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+	objects := prefixBackupVoters(cluster, 0, true)
+	sts := objects[0].(*appsv1.StatefulSet)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Status = appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1, CurrentRevision: "old", UpdateRevision: "old"}
+	cluster.Spec.Version = cluster.Status.CurrentVersion
+	cluster.Generation++
+	return objects
 }
 
 func prefixBackupVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32, sameImage bool) []client.Object {

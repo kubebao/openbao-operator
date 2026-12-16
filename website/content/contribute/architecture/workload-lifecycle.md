@@ -3,6 +3,8 @@ title: Workload lifecycle
 description: How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.
 weight: 2
 verifiedBy:
+  - config/policy/openbao-enforce-managed-image-digests.yaml
+  - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/app/openbaocluster/deletionops/retention.go
@@ -388,9 +390,11 @@ Before preparing a new Raft peer removal, `planReadPool` compares the live State
 counts selected for this reconciliation.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a prefix edit, Workload can restore the reader image
-  and its image annotation after it confirms that all frozen voters still use the original image. It waits
-  for the readers to converge before it publishes the voter template at the live replica count.
+  read-replica decrement waits. During withdrawal of a prefix edit, Workload first confirms that all frozen
+  voters still use the original image. It restores the reader image, its annotation and the current profile
+  labels in one patch. Returning to Development clears the digest requirement. Hardened still requires
+  digest-pinned images. Workload waits for the readers to converge before it publishes the voter template at
+  the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.
