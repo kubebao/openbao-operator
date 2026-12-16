@@ -124,6 +124,34 @@ func TestPlanVoterScaleDown(t *testing.T) {
 	}
 }
 
+func TestVoterRevisionsConverged(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.ReadyReplicas = 2
+	require.True(t, VoterRevisionsConverged(cluster, sts), "readiness is a separate scale-down check")
+	require.False(t, VoterRevisionsConverged(cluster, nil))
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet)
+	}{
+		{"unobserved generation", func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{"no revisions", func(s *appsv1.StatefulSet) { s.Status.CurrentRevision, s.Status.UpdateRevision = "", "" }},
+		{"mixed revisions", func(s *appsv1.StatefulSet) { s.Status.CurrentRevision = "old" }},
+		{"repair", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
+		}},
+		{"retry", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
+		{"previous owner", func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "previous-cluster" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := sts.DeepCopy()
+			tc.change(changed)
+			require.False(t, VoterRevisionsConverged(cluster, changed))
+		})
+	}
+}
+
 func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
 	const published = "published"
 	for _, tc := range []struct {

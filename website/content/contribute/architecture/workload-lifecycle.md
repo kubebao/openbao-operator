@@ -160,7 +160,9 @@ self-init marker and verify it on the next pass.
 
 Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
 template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
-hold on the replica change does not cancel the reduction.
+hold on the replica change does not cancel the reduction. If the rollout finishes before Workload saves
+the status update, Workload clears the error when the StatefulSet reports matching revisions for its
+current generation with no repair or retry hold. Scale-down still waits for voter readiness and Raft health.
 
 Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
 published template, Workload holds replacements and retries. Restoring the previous unseal reference lets

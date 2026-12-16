@@ -243,6 +243,11 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	if result != workloadsvc.VoterScaleDownCheckSafety {
 		return true, nil
 	}
+	// The StatefulSet can finish a rollout before Workload saves the
+	// status clear. Recover it even if a separate safety check must wait.
+	if workloadsvc.VoterRevisionsConverged(cluster, voters.sts) {
+		clearVoterStartupInputError(cluster)
+	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
 }
 

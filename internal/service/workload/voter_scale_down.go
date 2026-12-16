@@ -222,6 +222,15 @@ func planVoterScaleDown(
 	return continueVoterRollout
 }
 
+// VoterRevisionsConverged reports whether a fresh StatefulSet observation
+// rules out a pending template replacement. It does not establish readiness.
+func VoterRevisionsConverged(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return sts != nil && sts.DeletionTimestamp.IsZero() &&
+		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.CurrentRevision != "" &&
+		sts.Status.CurrentRevision == sts.Status.UpdateRevision && !readVoterTemplate(sts).hasReplacementHold() &&
+		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
+}
+
 // The two-to-one replica patch bypasses the normal apply that records
 // the owner UID. Migrate only a settled legacy workload before removal.
 func needsVoterOwnerUID(spec StatefulSetSpec, sts *appsv1.StatefulSet) bool {

@@ -238,6 +238,12 @@ func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 }
 
 func TestScaleDownFinalizesRepairAfterSecretRotation(t *testing.T) {
+	t.Run("status saved", func(t *testing.T) { testScaleDownAfterSecretRotation(t, false) })
+	t.Run("interrupted status write", func(t *testing.T) { testScaleDownAfterSecretRotation(t, true) })
+}
+
+func testScaleDownAfterSecretRotation(t *testing.T, interrupted bool) {
+	t.Helper()
 	const input = "published-transit"
 	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) {
 		c.Spec.Unseal = &api.UnsealConfig{Type: "transit", CredentialsSecretRef: &corev1.LocalObjectReference{Name: input},
@@ -309,24 +315,47 @@ func TestScaleDownFinalizesRepairAfterSecretRotation(t *testing.T) {
 	require.Equal(t, constants.ReasonVoterStartupInputsMissing, c.Status.Workload.LastError.Reason)
 	last.Status.Conditions[0].Status = corev1.ConditionTrue
 	require.NoError(t, k8sClient.Status().Update(ctx, last))
-	first := step()
+	repairStep := step
+	if interrupted {
+		// Stop after each StatefulSet write, before Workload publishes status.
+		repairStep = func() *appsv1.StatefulSet { return f.reconcile(t) }
+	}
+	first := repairStep()
 	require.NotEmpty(t, first.Annotations[constants.AnnotationVoterRolloutObservation])
 	require.Equal(t, repair.Spec, first.Spec)
 	if c.Status.Workload != nil {
 		require.Nil(t, c.Status.Workload.LastError)
 	}
-	require.Equal(t, repair.Spec, step().Spec, "a repeated Raft sample cannot finish the repair")
+	require.Equal(t, repair.Spec, repairStep().Spec, "a repeated Raft sample cannot finish the repair")
 	f.raft.index++
-	finished := step()
+	finished := repairStep()
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, finished.Spec.UpdateStrategy.Type)
 	require.Zero(t, *finished.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Empty(t, finished.Annotations[constants.AnnotationVoterTemplateRepair])
 	require.Empty(t, finished.Annotations[constants.AnnotationVoterRolloutObservation])
 
-	// Report StatefulSet convergence. Only the next pass can remove a peer.
 	finished.Status.ObservedGeneration = finished.Generation
 	finished.Status.CurrentReplicas = *finished.Spec.Replicas
 	finished.Status.CurrentRevision = finished.Status.UpdateRevision
+	if interrupted {
+		// All voters use the new revision, but one is no longer Ready.
+		// Scale-down must wait without asking for the old Secret again.
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+		require.NotNil(t, c.Status.Workload)
+		require.NotNil(t, c.Status.Workload.LastError)
+		require.Equal(t, constants.ReasonVoterStartupInputsMissing, c.Status.Workload.LastError.Reason)
+		last.Status.Conditions[0].Status = corev1.ConditionFalse
+		require.NoError(t, k8sClient.Status().Update(ctx, last))
+		finished.Status.ReadyReplicas--
+		require.NoError(t, k8sClient.Status().Update(ctx, finished))
+		finished = step()
+		if c.Status.Workload != nil {
+			require.Nil(t, c.Status.Workload.LastError)
+		}
+		last.Status.Conditions[0].Status = corev1.ConditionTrue
+		require.NoError(t, k8sClient.Status().Update(ctx, last))
+		finished.Status.ReadyReplicas++
+	}
 	require.NoError(t, k8sClient.Status().Update(ctx, finished))
 	reduced := f.reconcile(t)
 	require.Equal(t, [][2]int32{{3, 2}}, f.raft.steps)
