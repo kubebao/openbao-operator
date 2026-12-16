@@ -6,6 +6,7 @@ import (
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -21,16 +22,23 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 	// New upgrades require a fully healthy cluster. In-progress upgrades use a
 	// narrower gate so the target pod can be temporarily unavailable while the
 	// controller waits for it to recover or time out.
-	if cluster.Status.Upgrade != nil {
-		if err := m.verifyResumeClusterHealth(ctx, logger, cluster); err != nil {
+	progress := cluster.Status.Upgrade
+	if progress == nil {
+		return m.verifyClusterHealth(ctx, logger, cluster)
+	}
+
+	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot &&
+		progress.PreUpgradeSnapshotJobName == "" && portworkload.VersionPrefixDiffers(cluster) {
+		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+		if err != nil {
 			return err
 		}
-		return nil
+		if held {
+			// Keep every resume health check. Until the snapshot receipt is
+			// saved, the first voter's readiness clock has not started.
+			cluster = cluster.DeepCopy()
+			cluster.Status.Upgrade.StartedAt = nil
+		}
 	}
-
-	if err := m.verifyClusterHealth(ctx, logger, cluster); err != nil {
-		return err
-	}
-
-	return nil
+	return m.verifyResumeClusterHealth(ctx, logger, cluster)
 }

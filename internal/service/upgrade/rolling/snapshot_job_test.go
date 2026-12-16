@@ -1322,6 +1322,12 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 			seedUpgradeStatus(t, m.client, cluster)
 			name := snapshotJobPrefix(cluster) + "2"
+			// A temporary loss of quorum cannot consume the first voter's
+			// readiness budget while confirmation is still pending.
+			waiting := cluster.DeepCopy()
+			require.ErrorContains(t, m.validateUpgrade(ctx, testLogger(), waiting), "quorum-ready replicas")
+			require.Equal(t, tc.refresh, waiting.Status.Upgrade.Failure == nil)
+			require.True(t, old.Equal(waiting.Status.Upgrade.StartedAt))
 			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 			progress := cluster.Status.Upgrade
@@ -1338,6 +1344,8 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 			progress.StartedAt = old.DeepCopy()
 			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 			require.True(t, old.Equal(cluster.Status.Upgrade.StartedAt))
+			require.ErrorContains(t, m.validateUpgrade(ctx, testLogger(), cluster), "quorum-ready replicas")
+			require.NotNil(t, cluster.Status.Upgrade.Failure)
 		})
 	}
 }

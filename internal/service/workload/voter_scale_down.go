@@ -340,7 +340,7 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
 	if pod.UID == "" || pod.DeletionTimestamp != nil ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
-		(version != "" && !semver.SameVersion(version, currentVersion)) {
+		(version != "" && !portopenbao.MatchesVersionLabel(version, currentVersion)) {
 		return "", false
 	}
 	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && isPodReady(pod)

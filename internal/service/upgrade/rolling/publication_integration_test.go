@@ -22,6 +22,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
@@ -332,15 +333,19 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 
 	// Recreate the manager between passes. Only the stored publication and
 	// the result of the snapshot Job survive a restart.
-	reconcile := func(c client.WithWatch) {
+	attempt := func(c client.WithWatch) error {
 		t.Helper()
 		require.NoError(t, live.Get(ctx, key, cluster))
 		manager := newManagerWithClientFactory(c, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		_, err := manager.Reconcile(ctx, logger, cluster)
-		require.NoError(t, err)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.NoError(t, live.Get(ctx, key, cluster))
+		return err
+	}
+	reconcile := func(c client.WithWatch) {
+		t.Helper()
+		require.NoError(t, attempt(c))
 	}
 	// Race the cleanup patch against an edit to the prior Job. The new
 	// snapshot must still start, with all voters behind the partition.
@@ -390,10 +395,21 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	// Simulate a checkpoint saved without the receipt before the first
 	// partition change. Time spent waiting for the new CRD does not count
 	// against the first Pod's readiness deadline.
-	old := metav1.NewTime(time.Now().Add(-time.Hour))
+	old := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
 	cluster.Status.Upgrade.StartedAt = &old
 	cluster.Status.Upgrade.PreUpgradeSnapshotJobName = ""
 	require.NoError(t, live.Status().Update(ctx, cluster))
+	sts.Status.ReadyReplicas = 1
+	require.NoError(t, live.Status().Update(ctx, sts))
+	blocked := attempt(live)
+	require.ErrorContains(t, blocked, "quorum-ready replicas")
+	require.True(t, operatorerrors.IsTransientClusterState(blocked), "%v", blocked)
+	require.Nil(t, cluster.Status.Upgrade.Failure)
+	require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.True(t, cluster.Status.Upgrade.StartedAt.Equal(&old))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	sts.Status.ReadyReplicas = 3
+	require.NoError(t, live.Status().Update(ctx, sts))
 	reconcile(live)
 	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 	require.True(t, cluster.Status.Upgrade.StartedAt.After(old.Time))

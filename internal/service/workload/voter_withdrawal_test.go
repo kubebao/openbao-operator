@@ -23,13 +23,14 @@ import (
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const restoreHardened = "restore Hardened"
 	const earlierTarget = "earlier target"
+	const buildMetadata = "earlier target with build metadata"
 	const keepHardened = "keep Hardened"
 	const revertProfile = "restore Development"
 	const restoredRevision = "restored"
 	for _, change := range []string{
 		"restore", "remove readers", revertProfile, keepHardened, restoreHardened,
 		"stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter",
-		earlierTarget, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
+		earlierTarget, buildMetadata, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
 		"earlier target with mixed images", "earlier target with old revision", "earlier target with another owner",
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -38,8 +39,14 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			cluster.Spec.Image = portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
 			pending := "example.test/bao@sha256:" + strings.Repeat("a", 64)
 			cluster.Spec.Profile = api.ProfileDevelopment
+			if change == buildMetadata {
+				cluster.Spec.Version = "2.7.2+build.1"
+				cluster.Status.CurrentVersion = cluster.Spec.Version
+			}
 			if change == keepHardened || change == restoreHardened {
 				cluster.Spec.Profile = api.ProfileHardened
+			}
+			if cluster.Spec.Profile == api.ProfileHardened || change == buildMetadata {
 				cluster.Spec.Image = "example.test/bao@sha256:" + strings.Repeat("b", 64)
 				for i := range *voters.Spec.Replicas {
 					voter := &corev1.Pod{}
@@ -139,7 +146,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			live := &appsv1.StatefulSet{}
 			require.NoError(t, m.client.Get(ctx, key, live))
 			switch change {
-			case "restore", "remove readers", revertProfile, keepHardened, restoreHardened, earlierTarget:
+			case "restore", "remove readers", revertProfile, keepHardened, restoreHardened, earlierTarget, buildMetadata:
 			default:
 				require.Equal(t, reads.ResourceVersion, live.ResourceVersion)
 				return
@@ -166,7 +173,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				reader.UID, reader.ResourceVersion = types.UID(reader.Name), ""
 				reader.Labels[appsv1.StatefulSetRevisionLabel] = restoredRevision
 				reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(live, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
-				if change == earlierTarget {
+				if strings.HasPrefix(change, earlierTarget) {
 					require.NoError(t, m.client.Delete(ctx, reader))
 				}
 				require.NoError(t, m.client.Create(ctx, reader))
@@ -189,7 +196,7 @@ func seedEarlierReaders(t *testing.T, c client.Client, reads *appsv1.StatefulSet
 		reader.Name = fmt.Sprintf("%s-%d", reads.Name, i)
 		reader.UID, reader.ResourceVersion = types.UID(reader.Name), ""
 		reader.Labels[appsv1.StatefulSetRevisionLabel] = reads.Status.CurrentRevision
-		reader.Labels[portopenbao.LabelVersion] = "v" + version
+		reader.Labels[portopenbao.LabelVersion] = "v" + strings.Replace(version, "+", "-", 1)
 		reader.Spec.Containers[0].Image = reads.Annotations[constants.AnnotationResolvedMainImage]
 		reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 		if i == 1 {
