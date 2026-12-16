@@ -69,19 +69,6 @@ leave the ConfigMap in place. The operator preserves the marker even if you disa
 Shared cluster. The operator must still verify the first voter and confirm its state before recording completion.
 The voter count stays at one until the operator saves `status.initialized`.
 
-If you enabled self-init after standard initialization stored its result, keep the cluster's root-token Secret
-in place. The operator checks the unrevisioned first voter over HTTPS. Once the voter is initialized and
-unsealed, the operator sets only `status.initialized`. It does not submit another initialization request.
-If the operator cannot verify a result marked with the current cluster's UID, it leaves recovery pending.
-During self-init, the operator ignores a root-token Secret retained from an earlier cluster with the same name.
-
-If standard initialization stops after OpenBao initializes, check whether the operator saved the
-`<cluster-name>-root-token` Secret. Resolve any Kubernetes API errors before concluding that it is missing.
-With standard initialization still selected, the operator waits for that Secret when the voter reports it is
-already initialized. If the operator lost the result before saving it, retrying cannot recover it.
-Preserve the cluster data and use your established access recovery procedure. Do not switch initialization
-methods to clear the wait.
-
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,
 or network path works. If the requests do not create usable access, recovery requires an established generate-root
@@ -91,9 +78,13 @@ procedure or cluster recreation.
 ## Finish existing bootstrap before upgrading
 
 Finish bootstrap on the current operator. Confirm that the first voter is initialized and unsealed and that
-the operator has set `status.initialized: true`. If OpenBao used self-init, also check
-`status.selfInitialized: true` and [review the requests](#check-self-init-before-an-operator-upgrade).
-If you enabled self-init after standard initialization, do not wait for `status.selfInitialized`.
+the operator has set `status.initialized: true`. Use the method that initialized the cluster to decide which
+checks apply. The current value of `spec.selfInit.enabled` can differ from the original setting.
+
+- **Standard initialization.** If `status.initialized` is still pending,
+  [recover the standard initialization result](#recover-interrupted-standard-initialization).
+- **Self-init.** [Review the bootstrap requests](#check-self-init-before-an-operator-upgrade) and confirm
+  `status.selfInitialized: true`.
 
 The new operator adds a creation ID when it creates a bootstrap StatefulSet. It cannot verify the origin of
 an existing Pod that lacks this ID, even if the self-init ConfigMap has a completion marker.
@@ -103,6 +94,41 @@ Follow the [operator upgrade recovery procedure](../../operate/upgrade-operator/
 If no forward fix is available, finish bootstrap with the earlier operator only after you verify its
 compatibility with the installed CRDs in staging. Do not copy a creation ID, create a marker or edit status
 to force completion.
+
+### Recover interrupted standard initialization
+
+If OpenBao initialized but `status.initialized` is still pending, check whether the operator saved the
+`<cluster-name>-root-token` Secret for this cluster. Resolve any Kubernetes API errors before concluding
+that the Secret is missing.
+
+If the operator saved the result, follow these steps:
+
+1. Leave the Secret in place. If the operator cannot verify a result marked with the current cluster's UID,
+   it leaves recovery pending. During self-init, it ignores a Secret retained from an earlier cluster
+   with the same name.
+2. If you enabled self-init after the operator saved the result,
+   [resolve any bootstrap configuration errors](#resolve-bootstrap-configuration-errors) that block recovery.
+   The operator verifies the stored result and checks the unrevisioned first voter over HTTPS. It records
+   completion once the voter is initialized and unsealed. It does not submit another initialization request.
+3. Wait for `status.initialized: true`. Standard initialization does not set `status.selfInitialized`.
+
+With standard initialization still selected, the operator waits for the Secret when the voter reports it is
+already initialized. If the operator lost the result before saving it, retrying cannot recover it.
+Preserve the cluster data and use your established access recovery procedure. Do not switch initialization
+methods to clear the wait.
+
+### Resolve bootstrap configuration errors
+
+If self-init is enabled and neither completion status nor an owned marker exists, the new operator can stop
+before it checks the first voter. This can happen even when the operator saved a standard initialization result.
+
+- **Ownership error.** The operator checks any existing `<cluster-name>-config-init` ConfigMap before rendering
+  requests. If the check fails, the operator leaves the ConfigMap unchanged. Check which cluster owns the
+  ConfigMap. Editing requests cannot resolve an ownership error.
+- **Rendering error.** If the ConfigMap is absent or passes the ownership check, the operator renders the
+  requests. Correct the reported validation error in requests that have not run. Restarting the operator
+  cannot resolve a request validation error. If you already upgraded and bootstrap is blocked,
+  follow the [bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading).
 
 ## Define access before self-init
 
@@ -190,8 +216,9 @@ part of the access contract must fail the bootstrap when it cannot be applied.
 
 ### Check self-init before an operator upgrade
 
-If the cluster used standard initialization and `status.initialized` is `true`, skip this section even if
-`spec.selfInit.enabled` is now `true`.
+If the cluster used standard initialization, skip this checklist even if you enabled self-init later.
+If `status.initialized` is still pending,
+[recover the standard initialization result](#recover-interrupted-standard-initialization).
 
 Review bootstrap requests for the following inputs before upgrading:
 
@@ -205,15 +232,8 @@ Review bootstrap requests for the following inputs before upgrading:
 The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished
 self-init, leave the requests in place and wait for the current operator to record completion before upgrading.
 
-If self-init is enabled and neither completion status nor an owned marker exists, the new operator can stop
-before it checks the first voter, even if the voter is initialized and unsealed.
-
-- **Ownership error.** The operator checks any existing `<cluster-name>-config-init` ConfigMap before rendering
-  requests. If the check fails, the operator leaves the ConfigMap unchanged. Check which cluster owns the
-  ConfigMap. Editing requests cannot resolve an ownership error.
-- **Rendering error.** If the ConfigMap is absent or passes the ownership check, the operator renders the
-  requests. Restarting the operator cannot resolve a request validation error. If you already upgraded,
-  follow the [bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading).
+If a ConfigMap or request error blocks recovery,
+[resolve the bootstrap configuration error](#resolve-bootstrap-configuration-errors).
 
 If OpenBao has not finished self-init, follow these steps on the current operator:
 

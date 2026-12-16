@@ -37,8 +37,9 @@ Take and verify a current backup for every managed production cluster. An operat
 {{< /callout >}}
 
 [Finish any in-progress bootstrap](../../configure/initialize/#finish-existing-bootstrap-before-upgrading)
-on the current operator. Before upgrading to a release with stricter request validation, also follow the
-[self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade).
+on the current operator. If the cluster used self-init, follow the
+[self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade)
+before upgrading to a release with stricter request validation.
 
 Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
 with the controller. An older StatefulSet mutation policy can reject the first configuration change.
