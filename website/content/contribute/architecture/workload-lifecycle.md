@@ -18,6 +18,7 @@ verifiedBy:
   - internal/service/networking/service_revision.go
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
+  - internal/adapter/raft/autopilot_runtime_test.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -236,6 +237,11 @@ into an import API for unmanaged clusters.
 
 Initialization makes an initial attempt to configure Raft Autopilot. A separate Day 2 reconciler retries and applies
 later Autopilot changes after initialization. It yields while an upgrade owns the relevant lifecycle state.
+
+When Raft needs a stored standard initialization result, it checks the controller reference and owner UID
+annotation on each read. If the Secret is absent, belongs to another cluster, is being deleted or lacks a usable
+result, Autopilot skips configuration. Raft operations that require the result return an error. Other API read
+errors stop both paths.
 
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the

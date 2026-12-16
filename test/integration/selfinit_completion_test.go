@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/raft"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
@@ -65,7 +66,8 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 			}
 			reconcile := func(observed *api.OpenBaoCluster, complete bool) *api.OpenBaoCluster {
 				t.Helper()
-				manager, err := initmanager.NewManager(config, typed, nil, bootstrapPodRaftRuntime{})
+				raftManager := raft.NewManager(typed, unexpectedBootstrapClient{t}, nil)
+				manager, err := initmanager.NewManager(config, typed, nil, raftManager)
 				require.NoError(t, err)
 				desired := observed.DeepCopy()
 				_, err = manager.Reconcile(ctx, discardLogger(), desired)
@@ -134,6 +136,14 @@ func TestSelfInitCompletionAfterRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// None of the restart cases has a current standard result or operator JWT bootstrap.
+type unexpectedBootstrapClient struct{ t *testing.T }
+
+func (u unexpectedBootstrapClient) FactoryFor(string, []byte, string) raft.ClientFactory {
+	u.t.Fatal("unexpected Raft client during self-init recovery")
+	return nil
 }
 
 func createRegisteredBootstrapVoter(t *testing.T, c client.Client, sts *appsv1.StatefulSet) *corev1.Pod {
