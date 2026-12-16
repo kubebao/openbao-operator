@@ -205,7 +205,7 @@ If the controller stops before Workload saves status, Bootstrap preserves the ow
 when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
 a marker from a previous cluster with the same name cannot establish completion.
 
-A user can enable self-init after standard initialization stores its result but before Workload saves status.
+A user can enable self-init while standard initialization is running or after it stores its result.
 Until status identifies the initialization method, Init checks the marker and looks for a standard result
 before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
 UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
@@ -231,8 +231,9 @@ rendered in a Pod.
 
 If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
 is enabled and both completion records are missing. A validation error ends the pass before Init can
-observe the voter. A healthy voter cannot identify which requests ran. A legacy StatefulSet without
-a creation ID also lacks the evidence that Init requires to verify the voter. Follow the
+recover a stored standard result or observe the voter. A healthy voter cannot identify which requests ran.
+A legacy StatefulSet without a creation ID also lacks the evidence that Init requires to verify the voter.
+Follow the
 [bootstrap upgrade checks for the next release](/next/docs/configure/initialize/#finish-existing-bootstrap-before-upgrading)
 before changing operators.
 

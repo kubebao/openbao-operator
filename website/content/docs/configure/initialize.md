@@ -106,10 +106,11 @@ If the operator saved the result, follow these steps:
 1. Leave the Secret in place. If the operator cannot verify a result marked with the current cluster's UID,
    it leaves recovery pending. During self-init, it ignores a Secret retained from an earlier cluster
    with the same name.
-2. If you enabled self-init after the operator saved the result,
-   [resolve any bootstrap configuration errors](#resolve-bootstrap-configuration-errors) that block recovery.
-   The operator verifies the stored result and checks the unrevisioned first voter over HTTPS. It records
-   completion once the voter is initialized and unsealed. It does not submit another initialization request.
+2. [Resolve any reported bootstrap configuration errors](#resolve-bootstrap-configuration-errors).
+   If `spec.selfInit.enabled` is `true` during recovery, a rendering error can block verification of the
+   stored result. This applies even if you enabled self-init while standard initialization was running.
+   To recover the result with self-init enabled, the operator checks the unrevisioned first voter over HTTPS.
+   It records completion once the voter is initialized and unsealed. It does not repeat initialization.
 3. Wait for `status.initialized: true`. Standard initialization does not set `status.selfInitialized`.
 
 With standard initialization still selected, the operator waits for the Secret when the voter reports it is
@@ -119,14 +120,14 @@ methods to clear the wait.
 
 ### Resolve bootstrap configuration errors
 
-If self-init is enabled and neither completion status nor an owned marker exists, the new operator can stop
-before it checks the first voter. This can happen even when the operator saved a standard initialization result.
+The operator can stop before it checks the first voter, even if it saved a standard initialization result.
 
 - **Ownership error.** The operator checks any existing `<cluster-name>-config-init` ConfigMap before rendering
   requests. If the check fails, the operator leaves the ConfigMap unchanged. Check which cluster owns the
   ConfigMap. Editing requests cannot resolve an ownership error.
-- **Rendering error.** If the ConfigMap is absent or passes the ownership check, the operator renders the
-  requests. Correct the reported validation error in requests that have not run. Restarting the operator
+- **Rendering error.** If the ConfigMap is absent or passes the ownership check, the operator renders pending
+  requests when self-init is enabled and neither completion status nor an owned marker exists.
+  Correct the reported validation error in requests that have not run. Restarting the operator
   cannot resolve a request validation error. If you already upgraded and bootstrap is blocked,
   follow the [bootstrap recovery guidance](#finish-existing-bootstrap-before-upgrading).
 
@@ -216,7 +217,7 @@ part of the access contract must fail the bootstrap when it cannot be applied.
 
 ### Check self-init before an operator upgrade
 
-If the cluster used standard initialization, skip this checklist even if you enabled self-init later.
+If the cluster used standard initialization, skip this checklist even if self-init is now enabled.
 If `status.initialized` is still pending,
 [recover the standard initialization result](#recover-interrupted-standard-initialization).
 
