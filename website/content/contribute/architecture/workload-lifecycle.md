@@ -40,6 +40,7 @@ verifiedBy:
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/manager.go
   - test/integration/selfinit_completion_test.go
+  - test/integration/selfinit_upgrade_test.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_status.go
@@ -204,7 +205,7 @@ If the controller stops before Workload saves status, Bootstrap preserves the ow
 when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
 a marker from a previous cluster with the same name cannot establish completion.
 
-A user can enable self-init after standard initialization stores its result but before Workload saves status.
+A user can enable self-init while standard initialization is running or after it stores its result.
 Until status identifies the initialization method, Init checks the marker and looks for a standard result
 before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
 UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
@@ -215,8 +216,26 @@ timestamp. If any check fails, recovery stops for that pass. To recover standard
 over HTTPS that the unrevisioned first voter is initialized and unsealed. It records only `status.initialized`
 and never repeats the init request.
 
-Without a stored standard result, Init checks the current voter for self-init completion before restoring
-both status fields. A later marker cannot change a method that Workload already recorded.
+When self-init is enabled and no standard result is available, Init checks the current voter before setting
+both status fields. An owned marker also permits this check after self-init is disabled. A later marker
+cannot change a method that Workload already recorded.
+
+Workload runs Infrastructure before Init. Bootstrap checks the ownership of any existing self-init ConfigMap
+before rendering requests. If the check fails, Bootstrap leaves the ConfigMap unchanged and returns an
+ownership error. For example, a completion marker with a conflicting owner UID stops the pass before
+request validation.
+
+With self-init enabled, Bootstrap can recreate a missing marker from published initialization status.
+An owned marker lets Bootstrap skip rendering while status is pending. Neither path changes a copy already
+rendered in a Pod.
+
+If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
+is enabled and both completion records are missing. A validation error ends the pass before Init can
+recover a stored standard result or observe the voter. A healthy voter cannot identify which requests ran.
+A legacy StatefulSet without a creation ID also lacks the evidence that Init requires to verify the voter.
+Follow the
+[bootstrap upgrade checks for the next release](/next/docs/configure/initialize/#finish-existing-bootstrap-before-upgrading)
+before changing operators.
 
 Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
 If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
@@ -230,8 +249,10 @@ the initialization service waits for the first pod and required TLS material, ch
 initialized, and calls the init API only when needed. It stores the returned root token in the cluster root-token Secret
 without logging the init response, then marks the cluster initialized.
 
-Detecting an already initialized cluster is a recovery path for an operator-managed cluster. It does not turn the CRD
-into an import API for unmanaged clusters.
+The initialization API returns the result once. If Kubernetes stored the Secret before an interruption,
+a later pass can observe the initialized voter and finish publishing status. If the result was lost before
+storage, the operator waits for the missing Secret. Another health check cannot reconstruct the result.
+This recovery path applies only to operator-managed clusters.
 
 ### Autopilot and scale-out
 
