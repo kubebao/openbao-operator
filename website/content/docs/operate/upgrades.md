@@ -129,8 +129,9 @@ the operator keeps the original voter in place while the new voters join.
 
 After a switch from `BlueGreen` to `RollingUpdate`, the single voter can still use an older configuration
 than the StatefulSet template. If the switch leaves `status.currentRevision` and `status.updateRevision`
-different, partition 1 protects the original voter. New voters can join without replacing it. The next
-managed upgrade can replace that voter.
+different, partition 1 protects the original voter. New voters can join without replacing it. If you also
+add or remove the leading `v`, the operator checks that the requested image matches both the StatefulSet
+template and the original voter Pod. If the image changes, complete the upgrade before adding voters.
 
 If a later prefix edit locks an unlocked rolling voter, the operator records the StatefulSet UID in
 `openbao.org/voter-prefix-hold`. This lets the operator release that partition after you withdraw the edit,

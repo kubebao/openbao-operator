@@ -58,10 +58,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
 	if scaleUpRetainsBlueVoter(cluster, existing) {
-		// New ordinals can join on the published template. Retain the
-		// promoted voter at ordinal zero across subsequent reconciles.
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
-		return nil
+		return m.prepareRetainedVoterScaleUp(ctx, cluster, existing, desired, fingerprint)
 	}
 	if accepted, err := m.prepareMatchingVoterTemplate(ctx, cluster, existing, desired, fingerprint); err != nil || accepted {
 		return err
@@ -101,8 +98,30 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 
 func scaleUpRetainsBlueVoter(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	return *sts.Spec.Replicas == 1 && cluster.Spec.Replicas > 1 && voterPartition(sts) == 1 &&
-		retainedBlueVoter(cluster, sts) && cluster.Spec.Version == cluster.Status.CurrentVersion &&
+		retainedBlueVoter(cluster, sts) &&
 		sts.Annotations[constants.AnnotationVoterTemplateRepair] == "" && sts.Annotations[constants.AnnotationVoterRetryHold] == ""
+}
+
+func (m *Manager) prepareRetainedVoterScaleUp(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string,
+) error {
+	// A leading v can change a default image tag. New ordinals may use the
+	// template only if the spelling change preserves the retained voter's image.
+	if cluster.Spec.Version != cluster.Status.CurrentVersion {
+		if !portworkload.VersionPrefixDiffers(cluster) || portworkload.PrefixChangesImage(cluster, existing, desired) {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+		matches, err := m.singleVoterMatchesTemplate(ctx, existing)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+	}
+	// Keep ordinal zero on the promoted revision across subsequent reconciles.
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	return nil
 }
 
 func voterTemplateNeedsCorrection(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
@@ -373,14 +392,19 @@ func (m *Manager) reconcileSingleVoterPartition(
 	if retainedBlueVoter(cluster, sts) {
 		return recon.Result{}, nil
 	}
-	pod := &corev1.Pod{}
-	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod); err != nil {
-		return wait, client.IgnoreNotFound(err)
-	}
-	if portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
-		return wait, nil
+	matches, err := m.singleVoterMatchesTemplate(ctx, sts)
+	if err != nil || !matches {
+		return wait, err
 	}
 	return m.advanceVoterPartition(ctx, logger, sts, 0)
+}
+
+func (m *Manager) singleVoterMatchesTemplate(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {
+	pod := &corev1.Pod{}
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return portworkload.CompareVoterImage(sts, pod) == portworkload.PrefixUnchanged, nil
 }
 
 func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, partition int32) (recon.Result, error) {

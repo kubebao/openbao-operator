@@ -27,6 +27,7 @@ const (
 	rolloutNewRevision    = "new"
 	freshVoterContact     = "500us"
 	requestedVoterVersion = "2.7.2"
+	voterRetryHoldValue   = "true"
 )
 
 type voterMembershipStub struct {
@@ -325,6 +326,63 @@ func TestVersionPrefixGuardsTemplateWhenAddingVoters(t *testing.T) {
 	require.NotEqual(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], desired.Annotations[constants.AnnotationVoterRolloutTemplate])
 }
 
+func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
+	for _, name := range []string{
+		"same image", "changed template", "different voter image", "another owner",
+		"missing voter", "terminating voter", "missing image", "retry hold", "repair",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			sts.Spec.Replicas = ptr.To(int32(1))
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+			pod := &corev1.Pod{}
+			ctx := t.Context()
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
+			switch name {
+			case "different voter image":
+				pod.Spec.Containers[0].Image = "different"
+				require.NoError(t, m.client.Update(ctx, pod))
+			case "another owner":
+				pod.OwnerReferences[0].UID = "other"
+				require.NoError(t, m.client.Update(ctx, pod))
+			case "missing voter":
+				require.NoError(t, m.client.Delete(ctx, pod))
+			case "terminating voter":
+				pod.Finalizers = []string{"example.org/hold"}
+				require.NoError(t, m.client.Update(ctx, pod))
+				require.NoError(t, m.client.Delete(ctx, pod))
+			case "missing image":
+				sts.Spec.Template.Spec.Containers[0].Image = ""
+			case "retry hold":
+				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			case "repair":
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "held"
+			}
+			require.NoError(t, m.client.Update(ctx, sts))
+			desired := sts.DeepCopy()
+			desired.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
+			if name == "changed template" {
+				desired.Spec.Template.Spec.Containers[0].Image = "different"
+			}
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
+			err := m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired)
+			if name == "same image" {
+				require.NoError(t, err)
+				require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+			} else {
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+				require.Equal(t, sts.Annotations, desired.Annotations)
+			}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.EqualValues(t, 1, voterPartition(sts))
+			require.EqualValues(t, 1, *sts.Spec.Replicas)
+		})
+	}
+}
+
 func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 	for _, name := range []string{"withdrawn", "prefix pending", "active upgrade", "operation lock", "old generation", "image change", "another owner", "retry hold", "pending scale"} {
 		t.Run(name, func(t *testing.T) {
@@ -351,7 +409,7 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 				pod.OwnerReferences[0].UID = "other"
 				require.NoError(t, m.client.Update(t.Context(), pod))
 			case "retry hold":
-				sts.Annotations[constants.AnnotationVoterRetryHold] = "true"
+				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			case "pending scale":
 				c.Spec.Replicas = 3
 			}
