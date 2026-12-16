@@ -4,6 +4,8 @@ description: How the workload path prepares TLS and infrastructure, initializes 
 weight: 2
 verifiedBy:
   - internal/app/openbaocluster/applications.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
@@ -16,6 +18,7 @@ verifiedBy:
   - internal/service/networking/service_revision.go
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
+  - internal/adapter/raft/autopilot_runtime_test.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -29,7 +32,14 @@ verifiedBy:
   - internal/app/openbaocluster/storage_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
+  - internal/app/openbaocluster/patch.go
+  - test/integration/cluster_status_identity_test.go
+  - internal/platform/resourceapply/observed.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
   - internal/service/bootstrap/manager.go
+  - test/integration/selfinit_completion_test.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_status.go
@@ -47,6 +57,7 @@ verifiedBy:
   - internal/service/init/manager_client.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
@@ -189,6 +200,29 @@ After OpenBao reports that it is initialized and unsealed, the service makes the
 before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
 root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
 
+If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
+when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
+a marker from a previous cluster with the same name cannot establish completion.
+
+A user can enable self-init after standard initialization stores its result but before Workload saves status.
+Until status identifies the initialization method, Init checks the marker and looks for a standard result
+before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
+UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
+the controller reference but leaves the previous cluster's UID on the Secret. Other read errors stop the pass.
+
+If the annotation matches, Init requires the exact controller reference, a nonempty result and no deletion
+timestamp. If any check fails, recovery stops for that pass. To recover standard initialization, Init confirms
+over HTTPS that the unrevisioned first voter is initialized and unsealed. It records only `status.initialized`
+and never repeats the init request.
+
+Without a stored standard result, Init checks the current voter for self-init completion before restoring
+both status fields. A later marker cannot change a method that Workload already recorded.
+
+Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
+If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
+Legacy markers with the exact controller reference and managed labels but no owner UID annotation are
+read-only evidence.
+
 ### Legacy operator initialization
 
 New clusters require self-init OIDC and Target mode. For existing clusters that use standard initialization,
@@ -203,6 +237,11 @@ into an import API for unmanaged clusters.
 
 Initialization makes an initial attempt to configure Raft Autopilot. A separate Day 2 reconciler retries and applies
 later Autopilot changes after initialization. It yields while an upgrade owns the relevant lifecycle state.
+
+When Raft needs a stored standard initialization result, it checks the controller reference and owner UID
+annotation on each read. If the Secret is absent, belongs to another cluster, is being deleted or lacks a usable
+result, Autopilot skips configuration. Raft operations that require the result return an error. Other API read
+errors stop both paths.
 
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the

@@ -10,10 +10,16 @@ verifiedBy:
   - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
   - internal/service/init/manager_client.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/port/auth/operator_jwt.go
 ---
 
@@ -52,6 +58,17 @@ New restore targets use HTTPS until handoff because their configuration omits se
 For each HTTPS check, the voter's DNS name must resolve to an IP address in the Pod's status. One health
 response must confirm both states. If the Pod changes during the check, the operator retries.
 Legacy operator-driven initialization still requires an unrevisioned voter.
+
+If the operator restarts after it marks the self-init ConfigMap complete but before it saves cluster status,
+leave the ConfigMap in place. The operator preserves the marker even if you disabled self-init on an existing
+Shared cluster. The operator checks the first voter again before recording completion.
+The voter count stays at one until the operator saves `status.initialized`.
+
+If you enabled self-init after standard initialization stored its result, keep the cluster's root-token Secret
+in place. The operator checks the unrevisioned first voter over HTTPS. Once the voter is initialized and
+unsealed, the operator sets only `status.initialized`. It does not submit another initialization request.
+If the operator cannot verify a result marked with the current cluster's UID, it leaves recovery pending.
+During self-init, the operator ignores a root-token Secret retained from an earlier cluster with the same name.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

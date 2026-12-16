@@ -136,7 +136,14 @@ func checkBootstrapAdoptionPermit(t *testing.T, controller client.Client, pod *c
 	require.NoError(t, controller.Update(ctx, orphan))
 	adopt := orphan.DeepCopy()
 	adopt.OwnerReferences = pod.OwnerReferences
-	require.ErrorContains(t, controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll), "needs a migration permit")
+	// Policy installation can return before the API server enforces the
+	// binding. Retry only successful dry runs and check the first rejection.
+	var denial error
+	require.Eventually(t, func() bool {
+		denial = controller.Update(ctx, adopt.DeepCopy(), client.DryRunAll)
+		return denial != nil
+	}, 5*time.Second, 50*time.Millisecond, "waiting for the voter adoption policy")
+	require.ErrorContains(t, denial, "needs a migration permit")
 
 	key := client.ObjectKey{Name: "openbao-operator-openbao-restrict-bootstrap-voter-adoption"}
 	setPermits := func(expression string) {
