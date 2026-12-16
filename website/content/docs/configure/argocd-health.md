@@ -9,6 +9,9 @@ verifiedBy:
   - test/manifests/argocd
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaorestore_types.go
+  - internal/adapter/openbao/api_paths.go
+  - internal/adapter/openbao/client_health.go
+  - internal/port/openbao/health.go
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/versioning.go
@@ -172,8 +175,8 @@ trigger a rolling upgrade even when the version comparison passes.
 
 After initialization, if no upgrade is in progress and the operator cannot read the Pod version labels, it can
 set an empty `status.currentVersion` from `spec.version`. Argo CD can report `Healthy` before the operator observes
-the running version. If a later sync wave requires a specific OpenBao version, verify the version reported by
-each running voter before you proceed. See [Verify the result](../../operate/upgrades/#verify-the-result).
+the running version. If a dependency requires a specific version, use a
+[separate sync](#verify-the-running-version-before-a-separate-sync).
 
 Build metadata must match exactly. For example, a Pod label can report `2.7.3-build.1` for `2.7.3+build.1`
 because Kubernetes label values cannot contain `+`. The first value is also a valid prerelease version.
@@ -203,6 +206,9 @@ See [Monitor recovery](../../operate/restore/recover-uncertain/#monitor-recovery
 [OpenBaoRestore status](../../reference/status-and-events/#openbaorestore-status).
 
 ## Wait for OpenBao before dependent resources
+
+Use waves in one Application only when dependent resources can rely on the version the cluster reports.
+Argo CD can start the next wave as soon as the current wave is healthy.
 
 Within one Application, place the operator, its CRDs and tenant prerequisites in an earlier sync wave than the
 cluster. Keep prerequisites in the default wave `0` if they have no wave annotation.
@@ -236,3 +242,16 @@ See [Apply tenant and cluster together](../../get-started/onboard-namespace/#app
    With automated sync, wait for Argo CD to apply the target revision. Check the revision before relying on
    health because an earlier revision can still be healthy. If a command times out, inspect the Application
    before continuing. Test any required auth methods or policies separately.
+
+## Verify the running version before a separate sync
+
+If a workload requires a specific OpenBao version, put it in a separate Application. Keep automated sync
+disabled for that Application until you finish these checks.
+
+1. Sync the Application that manages OpenBao. Wait for the intended revision to report `Synced` and `Healthy`.
+2. Send `GET /v1/sys/health` directly to each running voter Pod using its API address and the cluster's TLS
+   settings. A request through a load-balanced Service can reach the same voter more than once.
+3. Check the `version` field in every response against the required version, including any build metadata.
+   If a voter is unreachable, omits the version or reports a different version, leave the dependent Application
+   unsynced and investigate.
+4. After every voter reports the required version, sync the dependent Application.
