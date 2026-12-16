@@ -26,7 +26,7 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 ) (bool, error) {
 	state := snapshothelpers.JobStateFromBatchJob(job)
 	if portworkload.VersionPrefixDiffers(cluster) {
-		if err := m.setSnapshotCleanup(ctx, job, state == snapshothelpers.JobStateSucceeded); err != nil {
+		if err := m.setSnapshotCleanup(ctx, job, false); err != nil {
 			return false, err
 		}
 	}
@@ -47,7 +47,7 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 	})
 }
 
-// An older controller can leave a TTL on a running or failed Job. Update only
+// An older controller can leave a TTL on an unacknowledged Job. Update only
 // the owned Job revision whose outcome we observed.
 func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, enable bool) error {
 	cleanupEnabled := job.Spec.TTLSecondsAfterFinished != nil

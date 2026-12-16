@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -47,6 +48,12 @@ func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return "pre-upgrade-backup-" + cluster.Name + "-gen"
 }
 
+func snapshotGeneration(cluster *openbaov1alpha1.OpenBaoCluster, name string) (int64, bool) {
+	suffix, ok := strings.CutPrefix(name, snapshotJobPrefix(cluster))
+	generation, err := strconv.ParseInt(suffix, 10, 64)
+	return generation, ok && err == nil && generation > 0 && generation <= cluster.Generation && strconv.FormatInt(generation, 10) == suffix
+}
+
 func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabels {
 	return client.MatchingLabels{
 		constants.LabelAppInstance:       cluster.Name,
@@ -59,30 +66,45 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 
 // Use the Job watch cache to find candidates. Generations only increase for
 // this cluster UID. An optimistic patch protects against Job replacement.
-func (m *Manager) expireSupersededSnapshots(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if !cluster.Status.Initialized || cluster.Generation <= 1 || cluster.DeletionTimestamp != nil {
+func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if !cluster.Status.Initialized || cluster.Generation < 1 || cluster.DeletionTimestamp != nil {
 		return nil
 	}
 	var jobs batchv1.JobList
 	if err := m.client.List(ctx, &jobs, client.InNamespace(cluster.Namespace), snapshotLabels(cluster)); err != nil {
-		return fmt.Errorf("list superseded pre-upgrade snapshot Jobs: %w", err)
+		return fmt.Errorf("list pre-upgrade snapshot Jobs for cleanup: %w", err)
 	}
+	var cleanupErr error
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
 		if job.DeletionTimestamp != nil || job.Spec.TTLSecondsAfterFinished != nil ||
 			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 			continue
 		}
-		suffix, ok := strings.CutPrefix(job.Name, snapshotJobPrefix(cluster))
-		generation, err := strconv.ParseInt(suffix, 10, 64)
-		if !ok || err != nil || generation < 1 || generation >= cluster.Generation || strconv.FormatInt(generation, 10) != suffix {
+		generation, ok := snapshotGeneration(cluster, job.Name)
+		if !ok {
+			continue
+		}
+		if generation == cluster.Generation && !snapshotAcknowledged(cluster, job) {
 			continue
 		}
 		if err := m.setSnapshotCleanup(ctx, job, true); client.IgnoreNotFound(err) != nil {
-			return err
+			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
-	return nil
+	return cleanupErr
+}
+
+func snapshotAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	if !kube.JobSucceeded(job) {
+		return false
+	}
+	if progress := cluster.Status.Upgrade; progress != nil {
+		return progress.PreUpgradeSnapshotJobName == job.Name
+	}
+	// Cleanup can still be pending after the status controller publishes the
+	// target and AdminOps retires the completed checkpoint.
+	return cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion == cluster.Spec.Version
 }
 
 // countFailedPreUpgradeBackupJobs counts failed pre-upgrade backup jobs that belong

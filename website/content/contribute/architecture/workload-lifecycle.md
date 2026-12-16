@@ -78,9 +78,14 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/adapter/kube/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
+  - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/service/upgrade/rolling/snapshot_create.go
+  - internal/service/upgrade/rolling/snapshot_job.go
   - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - api/v1alpha1/openbaocluster_status_types.go
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
@@ -337,9 +342,17 @@ publish the current generation. They compare the image in the StatefulSet templa
 owned voter Pod. If the images match, an ordinary configuration rollout can continue. AdminOps resumes a locked
 single voter even when its image matches, except when BlueGreen still retains a different revision.
 
-For a prefix change, the pre-upgrade snapshot Job has no automatic cleanup deadline until AdminOps observes
-success. A failed Job blocks another attempt for that generation while the Job exists. The controller checks
-ownership and the resource version before changing the cleanup deadline.
+For a prefix change, AdminOps records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
+that field must save the observed success against the same checkpoint before it can advance. A retry of
+the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+
+The rolling manager reconciles the current request before it schedules Job cleanup. It restores the
+cleanup deadline after the checkpoint records success or a later spec generation supersedes the Job.
+A failed Job blocks another attempt for that generation while the Job exists. The controller checks
+ownership and the resource version before changing the deadline.
+If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
+after one minute or at the next earlier reconciliation.
 
 Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
 template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the

@@ -110,8 +110,8 @@ func (m *Manager) buildPreUpgradeBackupJob(
 		return nil, fmt.Errorf("failed to build backup job: %w", err)
 	}
 
-	// Keep the generation's only failure evidence across controller outages.
-	// Restore the TTL on success or when a later generation supersedes it.
+	// Keep the result until the rolling checkpoint records success or a
+	// later generation supersedes the request.
 	if portworkload.VersionPrefixDiffers(cluster) {
 		job.Spec.TTLSecondsAfterFinished = nil
 	}

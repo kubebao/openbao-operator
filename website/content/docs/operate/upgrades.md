@@ -8,6 +8,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/adapter/kube/rolling_prefix.go
+  - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
@@ -140,10 +141,17 @@ When the versions differ only by a leading `v`, the operator checks the publishe
   the upgrade even if the images match. A voter retained by a BlueGreen handoff stays on its current revision
   when only the configuration differs.
 
+For a prefix change, the operator records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
+If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
+updated cluster. Changing the target version starts a separate upgrade.
+
 If the pre-upgrade snapshot for a prefix change fails, inspect the failed
 `pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator keeps that Job and stops retrying while
 it exists for the current generation. Correct the cause in the cluster spec. A spec change starts a new
-generation. The operator enables timed cleanup for the old Job and starts a new snapshot if required.
+generation. The operator starts a new snapshot if required and schedules the old Job for cleanup.
+If cleanup fails, the operator retries it separately. The new snapshot must still succeed before a voter
+can be replaced.
 
 If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
 deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you

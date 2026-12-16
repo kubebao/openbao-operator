@@ -1108,6 +1108,61 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	}
 }
 
+func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
+	for _, failure := range []string{"list", "patch"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 3
+			cluster.Spec.Version = cluster.Status.CurrentVersion
+			cluster.Status.OperationLock = heldUpgradeLock()
+			old := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{})
+			old.Name = snapshotJobPrefix(cluster) + "1"
+			other := old.DeepCopy()
+			other.Name = snapshotJobPrefix(cluster) + "2"
+			m := newPreUpgradeSnapshotManager(cluster, old, other)
+			live, ok := m.client.(client.WithWatch)
+			require.True(t, ok)
+			var blocked bool
+			m.client = interceptor.NewClient(live, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, jobs := list.(*batchv1.JobList); jobs && failure == "list" {
+						blocked = true
+						return apierrors.NewServiceUnavailable("Job cache unavailable")
+					}
+					return c.List(ctx, list, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if obj.GetName() == old.Name && failure == "patch" {
+						blocked = true
+						return apierrors.NewServiceUnavailable("old Job update unavailable")
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			result, err := m.Reconcile(ctx, testLogger(), cluster)
+			require.True(t, blocked)
+			require.NoError(t, err)
+			require.True(t, result.SnapshotCleanupPending)
+			require.Zero(t, result.RequeueAfter, "keep the backup reconciler runnable")
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			require.Nil(t, cluster.Status.OperationLock)
+			if failure == "patch" {
+				require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(other), other))
+				require.NotNil(t, other.Spec.TTLSecondsAfterFinished)
+			}
+
+			m.client = live
+			result, err = m.Reconcile(ctx, testLogger(), cluster)
+			require.NoError(t, err)
+			require.False(t, result.SnapshotCleanupPending)
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(old), old))
+			require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
+		})
+	}
+}
+
 func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 	const succeeded = "succeeded"
 	for _, outcome := range []string{"created", "failed", "legacy", succeeded} {
@@ -1123,7 +1178,7 @@ func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 			job := &batchv1.Job{}
 			require.NoError(t, m.client.Get(ctx, key, job))
 			if outcome == "created" {
-				require.Nil(t, job.Spec.TTLSecondsAfterFinished, "only an observed success can start automatic cleanup")
+				require.Nil(t, job.Spec.TTLSecondsAfterFinished, "keep the Job until the controller saves its result")
 				return
 			}
 
@@ -1153,11 +1208,7 @@ func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 				current := &batchv1.Job{}
 				require.NoError(t, m.client.Get(ctx, key, current))
 				require.Equal(t, job.UID, current.UID)
-				if outcome == succeeded {
-					require.Equal(t, ptr.To(int32(3600)), current.Spec.TTLSecondsAfterFinished)
-				} else {
-					require.Nil(t, current.Spec.TTLSecondsAfterFinished)
-				}
+				require.Nil(t, current.Spec.TTLSecondsAfterFinished, "observing success does not persist the checkpoint")
 			}
 			if outcome == succeeded {
 				return
@@ -1170,4 +1221,69 @@ func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 			require.NoError(t, m.client.Get(ctx, key, &batchv1.Job{}))
 		})
 	}
+}
+
+func TestPrefixSnapshotCheckpointOnResume(t *testing.T) {
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
+	}
+	job := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1})
+	job.Name = snapshotJobPrefix(cluster) + "2"
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), job)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	seedUpgradeStatus(t, m.client, cluster)
+	name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, job.Name, name)
+
+	// A stale observation cannot store the receipt for a different execution
+	// or arm the TTL before the winning controller saves its result.
+	stale := cluster.DeepCopy()
+	stale.Status.Upgrade.ExecutionID = "previous"
+	require.Error(t, m.recordResumedSnapshot(ctx, stale, name))
+	require.NoError(t, m.scheduleSnapshotCleanup(ctx, stale))
+	key := client.ObjectKeyFromObject(job)
+	require.NoError(t, m.client.Get(ctx, key, job))
+	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
+	require.ErrorContains(t, confirmSnapshotCheckpoint(cluster.Status.Upgrade, name), "matching OpenBaoCluster CRD")
+
+	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.NoError(t, m.scheduleSnapshotCleanup(ctx, cluster))
+	require.NoError(t, m.client.Get(ctx, key, job))
+	require.Equal(t, ptr.To(int32(3600)), job.Spec.TTLSecondsAfterFinished)
+
+	// Retrying the same rollout after a spec edit still uses the original
+	// recovery point, even when the successful Job has expired.
+	cluster.Generation++
+	clearUpgradeFailureForRetry(cluster)
+	cluster.Status.Upgrade.ExecutionID = "retry"
+	m = newPreUpgradeSnapshotManager(cluster)
+	name, ready, err = m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, job.Name, name)
+	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+	jobs := &batchv1.JobList{}
+	require.NoError(t, m.client.List(ctx, jobs))
+	require.Empty(t, jobs.Items)
+
+	cluster.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJobPrefix(cluster) + "4"
+	_, ready, err = m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+	require.ErrorContains(t, err, "invalid pre-upgrade snapshot")
+	require.False(t, ready)
+
+	// Retargeting retires the checkpoint. A new request must still wait.
+	cluster.Status.Upgrade = nil
+	_, ready, err = m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+	require.NoError(t, err)
+	require.False(t, ready)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: snapshotJobPrefix(cluster) + "3"}, job))
+	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 }

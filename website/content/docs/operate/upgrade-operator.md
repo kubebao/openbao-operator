@@ -10,6 +10,9 @@ verifiedBy:
   - website/content/docs/configure/initialize.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - internal/service/workload/voter_config.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_prefix.go
@@ -75,6 +78,11 @@ If the target release restricts audit file storage mounts, check any custom moun
    ```
 
    Confirm that all three CRDs apply successfully before upgrading the chart.
+
+   For a rolling image change caused by adding or removing the version prefix, the controller records
+   the successful pre-upgrade snapshot Job in `status.upgrade.preUpgradeSnapshotJobName`. If an older
+   `OpenBaoCluster` CRD rejects or drops this field, the controller waits before replacing a voter.
+   Apply the matching CRD and leave the successful Job in place.
 
 3. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each values file you
    use for this installation, including the CSI provisioner allowlist when required. Omit `--values` if you
