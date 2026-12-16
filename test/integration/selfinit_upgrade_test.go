@@ -4,6 +4,7 @@ package integration
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,85 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
+
+func TestPendingSelfInitRequestPublication(t *testing.T) {
+	ns := newTestNamespace(t)
+	cluster := newMinimalClusterObj(ns, "pending-input")
+	cluster.Spec.SelfInit.Requests = []api.SelfInitRequest{{
+		Name: "example", Operation: api.SelfInitOperationUpdate, Path: "sys/config/example",
+		Data: &apiextensionsv1.JSON{Raw: []byte(`{"value":"original-input"}`)},
+	}}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, ns, cluster.Name)
+	controller := newControllerClient(t)
+	key := client.ObjectKeyFromObject(cluster)
+	cmKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigInitMapName(cluster)}
+	publish := func() (*corev1.ConfigMap, *appsv1.StatefulSet) {
+		t.Helper()
+		require.NoError(t, reconcileClusterResources(ctx, discardLogger(), controller, k8sScheme,
+			cluster, newTestStatefulSetSpec(cluster)))
+		var cm corev1.ConfigMap
+		require.NoError(t, k8sClient.Get(ctx, cmKey, &cm))
+		requireIntegrationOwnerProof(t, &cm, cluster)
+		var sts appsv1.StatefulSet
+		require.NoError(t, k8sClient.Get(ctx, key, &sts))
+		require.EqualValues(t, 1, *sts.Spec.Replicas)
+		return &cm, &sts
+	}
+
+	before, original := publish()
+	require.Contains(t, before.Data[constants.OpenBaoConfigFileName], "original-input")
+	requirePendingSelfInitFiles(t, &original.Spec.Template.Spec, before.Name)
+
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	cluster.Spec.SelfInit.Requests[0].Data.Raw = []byte(`{"value":"corrected-input"}`)
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	after, current := publish()
+	require.Equal(t, before.UID, after.UID)
+	require.NotEqual(t, before.ResourceVersion, after.ResourceVersion)
+	require.Contains(t, after.Data[constants.OpenBaoConfigFileName], "corrected-input")
+	require.NotContains(t, after.Data[constants.OpenBaoConfigFileName], "original-input")
+
+	// A request-only correction updates the input without triggering a template rollout.
+	require.Equal(t, original.UID, current.UID)
+	require.Equal(t, original.Spec.Template, current.Spec.Template)
+}
+
+func requirePendingSelfInitFiles(t *testing.T, pod *corev1.PodSpec, configMapName string) {
+	t.Helper()
+	volumes := make(map[string]corev1.VolumeSource)
+	for _, v := range pod.Volumes {
+		volumes[v.Name] = v.VolumeSource
+	}
+	require.NotNil(t, volumes["config-init"].ConfigMap)
+	require.Equal(t, configMapName, volumes["config-init"].ConfigMap.Name)
+	require.NotNil(t, volumes["config-rendered"].EmptyDir)
+
+	// Follow the ConfigMap into the renderer and its separate output into OpenBao.
+	require.Len(t, pod.InitContainers, 1)
+	renderer := pod.InitContainers[0]
+	require.Equal(t, "bao-config-init", renderer.Name)
+	require.Contains(t, renderer.VolumeMounts, corev1.VolumeMount{
+		Name: "config-init", ReadOnly: true, MountPath: "/etc/bao/config-init",
+	})
+	for flag, file := range map[string]string{
+		"--self-init": "/etc/bao/config-init/config.hcl",
+		"--output":    "/etc/bao/rendered-config/config.hcl",
+	} {
+		i := slices.Index(renderer.Args, flag)
+		require.NotEqual(t, -1, i, "missing %s", flag)
+		require.Less(t, i+1, len(renderer.Args))
+		require.Equal(t, file, renderer.Args[i+1])
+	}
+
+	shared := corev1.VolumeMount{Name: "config-rendered", MountPath: "/etc/bao/rendered-config"}
+	require.Contains(t, renderer.VolumeMounts, shared)
+	require.Len(t, pod.Containers, 1)
+	server := pod.Containers[0]
+	require.Equal(t, constants.ContainerBao, server.Name)
+	require.Contains(t, server.VolumeMounts, shared)
+	require.Contains(t, server.Args, "-config=/etc/bao/rendered-config/config.hcl")
+}
 
 func TestSelfInitAfterRendererUpgrade(t *testing.T) {
 	// Model existing Shared clusters. New clusters require Target mode.
