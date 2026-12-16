@@ -113,7 +113,14 @@ func (m *Manager) selfInitConfirmed(
 			logger.Info("Waiting for valid OpenBao initialization and seal labels", "pod", pod.Name)
 			return false
 		}
-		return initialized && !sealed
+		if !initialized {
+			return false
+		}
+		if !sealed {
+			return true
+		}
+		// Registration can retry an older sealed=true update after unseal.
+		// Require both states from live health before overriding that label.
 	}
 
 	if !isUnrevisionedBootstrapPod(cluster, pod) {

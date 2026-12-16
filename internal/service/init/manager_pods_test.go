@@ -28,6 +28,13 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 		{name: "owned unrevisioned voter", wantComplete: true},
 		{name: "owned BlueGreen voter", baseRevision: "blue", wantComplete: true},
 		{
+			name:         "ready BlueGreen voter reports sealed",
+			baseRevision: "blue",
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
+				pod.Labels[portopenbao.LabelSealed] = "true"
+			},
+		},
+		{
 			name:         "ready BlueGreen voter without registration",
 			baseRevision: "blue",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {

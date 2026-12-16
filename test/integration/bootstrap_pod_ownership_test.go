@@ -34,6 +34,7 @@ func TestBootstrapPodOwnershipRealAPI(t *testing.T) {
 	}{
 		{name: "ready only"},
 		{name: "pending", initialized: "false", sealed: "true"},
+		{name: "sealed without live confirmation", initialized: "true", sealed: "true"},
 		{name: "malformed registration", initialized: "true", sealed: "unknown"},
 		{name: "initialized and unsealed", initialized: "true", sealed: "false", wantComplete: true},
 	} {

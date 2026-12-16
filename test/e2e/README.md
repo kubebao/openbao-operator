@@ -9,7 +9,9 @@ restore in [restore-cross-cluster.md](restore-cross-cluster.md).
 
 Changes to the bootstrap paths in [the lifecycle path list](../../hack/ci/e2e-lifecycle-paths.txt) select both
 the upgrade and backup suites. BlueGreen starts with a revisioned voter that needs service registration.
-A new restore target starts without registration and relies on a direct health check.
+The fresh-target restore tests cover the restore controller's independent health check and the restore outcome.
+The restore controller can place a hold before Workload records `status.selfInitialized`. These tests do not
+verify that Workload confirmed self-init before the handoff.
 
 ## Upgrade version sequences
 
