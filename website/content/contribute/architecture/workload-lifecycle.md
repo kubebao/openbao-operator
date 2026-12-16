@@ -402,8 +402,14 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
+For a version prefix change, `VoterPublicationReplicas` checks whether the voter template has a deferred
+fingerprint and its version differs from `status.currentVersion` only by a leading `v`. When the request
+restores the original version before the upgrade starts, that deferred template holds the read pool.
+A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
+does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a prefix edit, Workload first confirms that all frozen
+  read-replica decrement waits. During withdrawal of a deferred prefix change, Workload confirms that all frozen
   voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
   reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
   version. It restores the reader image, its annotation and the current profile labels in one patch.

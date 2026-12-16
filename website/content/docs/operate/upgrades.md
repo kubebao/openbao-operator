@@ -11,10 +11,13 @@ verifiedBy:
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
+  - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/statusops/versioning.go
+  - internal/platform/constants/annotations.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_template_repair.go
@@ -27,7 +30,7 @@ verifiedBy:
   - test/integration/rolling_execution_retirement_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
-  - internal/service/upgrade/bluegreen/version_compatibility_test.go
+  - internal/service/upgrade/version_compatibility_test.go
   - internal/service/upgrade/raftops/pod_client.go
 ---
 
@@ -180,25 +183,35 @@ StatefulSet accepts four replicas. A failed write leaves the partition in place.
 Keep the operator that accepted the edit in place until withdrawal finishes. If you also need to change the
 operator version, follow the [operator recovery checks](../upgrade-operator/#recover-from-a-failed-operator-upgrade).
 
-Before the upgrade starts, restore both the original version and the original image. Changing only the version
-can leave a different image in the request. If the operator has already published the new image under a full
-partition, it checks the retained voters before publishing the original template. A voter retained by a
+Before the upgrade starts, restore the original `spec.version`, including any leading `v`, and the original
+image. Changing only the version can leave a different image in the request. A voter retained by a
 BlueGreen handoff stays on its original revision.
 
-If the readers received the new image while all voters still run the original image, the operator can
-restore the reader image first. This applies to a prefix change that keeps the same server version. If you
-changed the target again, the readers might still use the first target image. The operator waits for every
-reader to be ready on that image and report the original server version before restoring it.
+Check the voter StatefulSet annotations before you change the read pool. The operator has deferred a
+prefix change when both conditions hold.
+
+- `openbao.org/voter-rollout-template` starts with `deferred:`.
+- `openbao.org/voter-template-version` differs from the cluster's `status.currentVersion` only by a leading `v`.
+
+A cluster that keeps one voter throughout the edit can hold partition 1 without deferring the template.
+In that case, if the read StatefulSet is absent, you can request a new read pool in the same update
+that restores the original version and image.
+
+For a deferred prefix change, the operator checks the retained voters and the read pool before restoring
+the voter template. If all voters still run the original image, the operator can restore the reader image
+first. If you changed the target again, the readers might still use the first target image. The operator
+waits for every reader to be ready on that image and report the original server version before restoring it.
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
 server image. It holds both replica counts until the reader Pods are ready on the original image.
 If a reader has already moved to a newer server version, use the recovery procedure for that upgrade.
 
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
-image in that template before scaling up. If the read StatefulSet is absent, requesting readers
-during withdrawal blocks both withdrawal and creation of the new pool.
+image in that template before scaling up.
 
-Use separate updates when you add readers for the first time or re-enable a pool after cleanup.
+If the read StatefulSet is absent and the voter template has a deferred prefix change, requesting
+readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
+when you add readers for the first time or re-enable a pool after cleanup.
 
 1. Leave `spec.readReplicas` unset when you restore the original version and image. If you already
    combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
