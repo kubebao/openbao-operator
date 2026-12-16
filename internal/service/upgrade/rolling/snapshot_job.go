@@ -3,18 +3,19 @@ package rolling
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -39,25 +40,56 @@ func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *
 // backupJobName generates a deterministic name for a pre-upgrade backup job.
 // The name is based on cluster generation to ensure idempotency per upgrade operation.
 func (m *Manager) backupJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return fmt.Sprintf("pre-upgrade-backup-%s-gen%d", cluster.Name, cluster.Generation)
+	return snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
+}
+
+func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return "pre-upgrade-backup-" + cluster.Name + "-gen"
+}
+
+func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabels {
+	return client.MatchingLabels{
+		constants.LabelAppInstance:       cluster.Name,
+		constants.LabelAppManagedBy:      constants.LabelValueAppManagedByOpenBaoOperator,
+		constants.LabelOpenBaoCluster:    cluster.Name,
+		constants.LabelOpenBaoComponent:  constants.ComponentBackup,
+		constants.LabelOpenBaoBackupType: constants.BackupTypePreUpgrade,
+	}
+}
+
+// Use the Job watch cache to find candidates. Generations only increase for
+// this cluster UID. An optimistic patch protects against Job replacement.
+func (m *Manager) expireSupersededSnapshots(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if !cluster.Status.Initialized || cluster.Generation <= 1 || cluster.DeletionTimestamp != nil {
+		return nil
+	}
+	var jobs batchv1.JobList
+	if err := m.client.List(ctx, &jobs, client.InNamespace(cluster.Namespace), snapshotLabels(cluster)); err != nil {
+		return fmt.Errorf("list superseded pre-upgrade snapshot Jobs: %w", err)
+	}
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if job.DeletionTimestamp != nil || job.Spec.TTLSecondsAfterFinished != nil ||
+			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+			continue
+		}
+		suffix, ok := strings.CutPrefix(job.Name, snapshotJobPrefix(cluster))
+		generation, err := strconv.ParseInt(suffix, 10, 64)
+		if !ok || err != nil || generation < 1 || generation >= cluster.Generation || strconv.FormatInt(generation, 10) != suffix {
+			continue
+		}
+		if err := m.setSnapshotCleanup(ctx, job, true); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // countFailedPreUpgradeBackupJobs counts failed pre-upgrade backup jobs that belong
 // to the current upgrade attempt name family (expected name and optional suffixes).
 func (m *Manager) countFailedPreUpgradeBackupJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, expectedJobName string) (int, error) {
 	jobList := &batchv1.JobList{}
-	labelSelector := labels.SelectorFromSet(map[string]string{
-		constants.LabelAppInstance:       cluster.Name,
-		constants.LabelAppManagedBy:      constants.LabelValueAppManagedByOpenBaoOperator,
-		constants.LabelOpenBaoCluster:    cluster.Name,
-		constants.LabelOpenBaoComponent:  constants.ComponentBackup,
-		constants.LabelOpenBaoBackupType: constants.BackupTypePreUpgrade,
-	})
-
-	if err := m.jobReader().List(ctx, jobList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabelsSelector{Selector: labelSelector},
-	); err != nil {
+	if err := m.jobReader().List(ctx, jobList, client.InNamespace(cluster.Namespace), snapshotLabels(cluster)); err != nil {
 		return 0, fmt.Errorf("failed to list backup jobs: %w", err)
 	}
 

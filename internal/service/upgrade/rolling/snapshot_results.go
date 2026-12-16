@@ -26,7 +26,7 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 ) (bool, error) {
 	state := snapshothelpers.JobStateFromBatchJob(job)
 	if portworkload.VersionPrefixDiffers(cluster) {
-		if err := m.reconcilePrefixSnapshotCleanup(ctx, job, state); err != nil {
+		if err := m.setSnapshotCleanup(ctx, job, state == snapshothelpers.JobStateSucceeded); err != nil {
 			return false, err
 		}
 	}
@@ -49,15 +49,14 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 
 // An older controller can leave a TTL on a running or failed Job. Update only
 // the owned Job revision whose outcome we observed.
-func (m *Manager) reconcilePrefixSnapshotCleanup(ctx context.Context, job *batchv1.Job, state snapshothelpers.JobState) error {
-	success := state == snapshothelpers.JobStateSucceeded
+func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, enable bool) error {
 	cleanupEnabled := job.Spec.TTLSecondsAfterFinished != nil
-	if success == cleanupEnabled {
+	if enable == cleanupEnabled {
 		return nil
 	}
 	before := job.DeepCopy()
 	job.Spec.TTLSecondsAfterFinished = nil
-	if success {
+	if enable {
 		job.Spec.TTLSecondsAfterFinished = ptr.To(int32(portbackup.JobTTLSeconds))
 	}
 	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {

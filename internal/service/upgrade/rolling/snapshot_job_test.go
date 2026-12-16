@@ -1075,6 +1075,39 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 	}
 }
 
+func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 6
+	cluster.Spec.Version = cluster.Status.CurrentVersion
+	job := func(suffix string) *batchv1.Job {
+		j := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{})
+		j.Name = "pre-upgrade-backup-test-cluster-gen" + suffix
+		return j
+	}
+	running, failed, finished := job("1"), job("2"), job("3")
+	failed.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	finished.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	foreign, other, configured := job("4"), job("02"), job("5")
+	foreign.OwnerReferences[0].UID = "previous-cluster"
+	configured.Spec.TTLSecondsAfterFinished = ptr.To(int32(12))
+	current, newer := job("6"), job("7")
+	m := newPreUpgradeSnapshotManager(cluster, running, failed, finished, foreign, other, configured, current, newer)
+	for range 2 {
+		_, err := m.Reconcile(ctx, testLogger(), cluster)
+		require.NoError(t, err)
+	}
+	for _, j := range []*batchv1.Job{running, failed, finished, current, newer, foreign, other, configured} {
+		live := &batchv1.Job{}
+		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(j), live))
+		want := j.Spec.TTLSecondsAfterFinished
+		if j == running || j == failed || j == finished {
+			want = ptr.To(int32(3600))
+		}
+		require.Equal(t, want, live.Spec.TTLSecondsAfterFinished, j.Name)
+	}
+}
+
 func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
 	const succeeded = "succeeded"
 	for _, outcome := range []string{"created", "failed", "legacy", succeeded} {

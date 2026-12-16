@@ -1,0 +1,123 @@
+package workload
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+)
+
+func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
+	const pending = "pending"
+	const restoredRevision = "restored"
+	for _, change := range []string{"restore", "remove readers", "stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, voters, _ := voterTemplateFixture(t)
+			cluster.Spec.Image = portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
+			cluster.Generation = 2
+			cluster.Spec.Replicas = 1
+			if change != "remove readers" {
+				cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			}
+			require.NoError(t, m.client.Update(ctx, cluster))
+			voters.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+			voters.Annotations[constants.AnnotationVoterTemplateVersion] = "v" + cluster.Status.CurrentVersion
+			voters.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + strings.Repeat("a", 64)
+			voters.Annotations[constants.AnnotationResolvedMainImage] = pending
+			voters.Annotations[constants.AnnotationClusterGeneration] = "1"
+			voters.Spec.Template.Spec.Containers[0].Image = pending
+			voters.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
+			if change == "partial rollout" {
+				voters.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(2))
+			}
+			if change == "another version" {
+				voters.Annotations[constants.AnnotationVoterTemplateVersion] = "2.7.5"
+			}
+			require.NoError(t, m.client.Update(ctx, voters))
+			voters.Status.Replicas, voters.Status.CurrentReplicas, voters.Status.ReadyReplicas = 3, 3, 3
+			voters.Status.ObservedGeneration = voters.Generation
+			require.NoError(t, m.client.Status().Update(ctx, voters))
+			pod := &corev1.Pod{}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = voters.Status.CurrentRevision
+			require.NoError(t, m.client.Update(ctx, pod))
+			if change == "absent voter" {
+				require.NoError(t, m.client.Delete(ctx, pod))
+			}
+
+			reads := voters.DeepCopy()
+			reads.Name, reads.UID, reads.ResourceVersion = resourceidentity.ReadReplicaStatefulSetName(cluster), "readers", ""
+			reads.Spec.Replicas = ptr.To(int32(2))
+			reads.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+			reads.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationResolvedMainImage: pending}
+			reads.Status = appsv1.StatefulSetStatus{ObservedGeneration: reads.Generation, CurrentRevision: "target", UpdateRevision: "target", Replicas: 2, CurrentReplicas: 2, ReadyReplicas: 2}
+			if change == "other owner" {
+				reads.OwnerReferences[0].UID = otherVoterOwner
+			}
+			if change == "another reader image" {
+				reads.Spec.Template.Spec.Containers[0].Image = "other-image"
+			}
+			require.NoError(t, m.client.Create(ctx, reads))
+			key := client.ObjectKeyFromObject(reads)
+			if change == "stale request" {
+				newer := cluster.DeepCopy()
+				newer.Generation++
+				require.NoError(t, m.client.Update(ctx, newer))
+			}
+			desired := voters.DeepCopy()
+			if change == "another image" {
+				desired.Spec.Template.Spec.Containers[0].Image = "other-image"
+			} else {
+				desired.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+			}
+			desired.Annotations[constants.AnnotationResolvedMainImage] = desired.Spec.Template.Spec.Containers[0].Image
+			count, hold := VoterPublicationReplicas(cluster, voters, cluster.Spec.Replicas)
+			require.True(t, hold)
+			require.EqualValues(t, 3, count)
+			prepare := func() error {
+				return m.prepareVoterTemplateRollout(ctx, cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: count}, voters, desired)
+			}
+			require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
+			live := &appsv1.StatefulSet{}
+			require.NoError(t, m.client.Get(ctx, key, live))
+			if change != "restore" && change != "remove readers" {
+				require.Equal(t, reads.ResourceVersion, live.ResourceVersion)
+				return
+			}
+			expect := reads.DeepCopy()
+			expect.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+			expect.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+			require.Equal(t, expect.Spec, live.Spec)
+			require.Equal(t, expect.Annotations, live.Annotations)
+			require.ErrorIs(t, prepare(), portworkload.ErrVoterTemplateRolloutPending)
+			for i := range *live.Spec.Replicas {
+				reader := pod.DeepCopy()
+				reader.Name = fmt.Sprintf("%s-%d", live.Name, i)
+				reader.UID, reader.ResourceVersion = types.UID(reader.Name), ""
+				reader.Labels[appsv1.StatefulSetRevisionLabel] = restoredRevision
+				reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(live, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+				require.NoError(t, m.client.Create(ctx, reader))
+			}
+			live.Status.CurrentRevision, live.Status.UpdateRevision = restoredRevision, restoredRevision
+			live.Status.ObservedGeneration = live.Generation
+			require.NoError(t, m.client.Status().Update(ctx, live))
+			require.NoError(t, prepare())
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(voters), live))
+			require.EqualValues(t, 3, voterPartition(live))
+			require.EqualValues(t, 3, *live.Spec.Replicas)
+		})
+	}
+}

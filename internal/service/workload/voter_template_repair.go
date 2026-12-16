@@ -42,6 +42,9 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 	}
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
 	if !readPoolOnOriginalImage(cluster, reads, image) {
+		if err := m.restoreReaderImage(ctx, cluster, template, desired, reads); err != nil {
+			return err
+		}
 		return held
 	}
 	for ordinal := range *reads.Spec.Replicas {

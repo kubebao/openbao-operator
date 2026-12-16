@@ -99,6 +99,10 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			jobs := &batchv1.JobList{}
 			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
 			require.Len(t, jobs.Items, tc.wantSnapshots)
+			for i := range jobs.Items {
+				container := jobs.Items[i].Spec.Template.Spec.Containers[0]
+				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
+			}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, tc.partition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "partition must not advance before the snapshot completes")
 			require.Nil(t, cluster.Status.Upgrade)

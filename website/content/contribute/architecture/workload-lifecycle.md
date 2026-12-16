@@ -88,6 +88,7 @@ verifiedBy:
   - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
@@ -386,8 +387,10 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
-- **Hold the read pool.** A frozen voter upgrade needs a refresh or withdrawal. The operator reconciles the
-  voter template at the live replica count first. Even an interrupted read-replica decrement waits.
+- **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
+  read-replica decrement waits. During withdrawal of a prefix edit, Workload can restore the reader image
+  and its image annotation after it confirms that all frozen voters still use the original image. It waits
+  for the readers to converge before it publishes the voter template at the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.

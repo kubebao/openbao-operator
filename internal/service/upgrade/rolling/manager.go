@@ -111,6 +111,11 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 //
 // Returns the reconcile result for follow-up scheduling along with any error.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
+	// A spec change can withdraw the request or switch strategies. The
+	// snapshot workflow will no longer visit the previous generation.
+	if err := m.expireSupersededSnapshots(ctx, cluster); err != nil {
+		return outcome, err
+	}
 	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
 	return outcome, err
 }

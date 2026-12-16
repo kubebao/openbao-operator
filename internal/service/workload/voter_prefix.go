@@ -116,3 +116,51 @@ func (m *Manager) voterPod(ctx context.Context, sts *appsv1.StatefulSet, name st
 	}
 	return pod, nil
 }
+
+// A prefix edit can reach the readers while every voter still runs the
+// original image. Restore only that image, without applying a replica edit
+// or releasing a voter. A rollback across server versions needs recovery.
+func (m *Manager) restoreReaderImage(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
+	desired, reads *appsv1.StatefulSet,
+) error {
+	image := desired.Annotations[constants.AnnotationResolvedMainImage]
+	if !template.heldPrefixImage(cluster) || !template.observedFrozen(cluster) || !template.frozenAtCurrentRevision() ||
+		image == "" || image == template.image || image != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) ||
+		reads.DeletionTimestamp != nil || reads.Annotations[constants.AnnotationResolvedMainImage] != template.image ||
+		portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) != template.image ||
+		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return nil
+	}
+	published, requested, err := m.heldVoterImages(ctx, template.sts, desired)
+	if err != nil || published != portworkload.PrefixUpgrade || requested != portworkload.PrefixUnchanged {
+		return err
+	}
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return fmt.Errorf("confirm reader image withdrawal: %w", err)
+	}
+	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.OperationLock != nil ||
+		!template.withdrawalRequested(live) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
+		return nil
+	}
+	voters := &appsv1.StatefulSet{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(template.sts), voters); err != nil {
+		return fmt.Errorf("confirm frozen voters before reader image withdrawal: %w", err)
+	}
+	if voters.UID != template.sts.UID || voters.ResourceVersion != template.sts.ResourceVersion {
+		return nil
+	}
+	before := reads.DeepCopy()
+	reads.Annotations[constants.AnnotationResolvedMainImage] = image
+	for i := range reads.Spec.Template.Spec.Containers {
+		if reads.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {
+			reads.Spec.Template.Spec.Containers[i].Image = image
+		}
+	}
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := m.client.Patch(ctx, reads, patch); err != nil {
+		return fmt.Errorf("restore reader image after prefix withdrawal: %w", err)
+	}
+	return nil
+}

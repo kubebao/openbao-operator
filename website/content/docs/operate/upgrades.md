@@ -6,6 +6,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/adapter/kube/rolling_prefix.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/port/workload/rolling_prefix.go
@@ -14,6 +15,7 @@ verifiedBy:
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -138,11 +140,15 @@ When the versions differ only by a leading `v`, the operator checks the publishe
   the upgrade even if the images match. A voter retained by a BlueGreen handoff stays on its current revision
   when only the configuration differs.
 
-If the pre-upgrade snapshot for a prefix change fails, the operator keeps the failed Job and stops creating
-snapshots for that cluster generation. Inspect the Job and correct the cause. A spec change starts a new
-generation. To retry the same request after correcting an external dependency, delete only the failed
-`pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator creates a replacement if the upgrade still
-requires a snapshot.
+If the pre-upgrade snapshot for a prefix change fails, inspect the failed
+`pre-upgrade-backup-<cluster>-gen<generation>` Job. The operator keeps that Job and stops retrying while
+it exists for the current generation. Correct the cause in the cluster spec. A spec change starts a new
+generation. The operator enables timed cleanup for the old Job and starts a new snapshot if required.
+
+If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
+deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
+submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
+retry the same generation by deleting the failed Job.
 
 If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
 StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the
@@ -152,8 +158,13 @@ StatefulSet accepts four replicas. A failed write leaves the partition in place.
 
 Before the upgrade starts, restore both the original version and the original image. Changing only the version
 can leave a different image in the request. If the operator has already published the new image under a full
-partition, it checks the retained voters before publishing the original template. It also checks the read pool
-when withdrawing a deferred upgrade. A voter retained by a BlueGreen handoff stays on its original revision.
+partition, it checks the retained voters before publishing the original template. A voter retained by a
+BlueGreen handoff stays on its original revision.
+
+If the readers received the new image while all voters still run the original image, the operator can
+restore the reader image first. This applies to a prefix change that keeps the same server version. The
+operator holds both replica counts until the reader Pods are ready on the original image. If a reader has
+already moved to a newer server version, use the recovery procedure for that upgrade.
 
 ### Add voters after a BlueGreen handoff
 

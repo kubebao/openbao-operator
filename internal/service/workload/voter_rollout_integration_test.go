@@ -428,6 +428,9 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	count, refresh = VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
 	require.True(t, refresh)
 	require.EqualValues(t, 5, count)
+	spec.Replicas = count
+	publish("retargeted")
+	require.Equal(t, count, voterPartition(sts))
 	for _, next := range []int32{4, 3} {
 		spec.Replicas = next
 		before := sts.DeepCopy()

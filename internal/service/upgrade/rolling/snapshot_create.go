@@ -102,6 +102,7 @@ func (m *Manager) buildPreUpgradeBackupJob(
 ) (*batchv1.Job, error) {
 	job, err := m.backupRuntime.BuildPreUpgradeJob(cluster, portbackup.JobBuildOptions{
 		JobName:                jobName,
+		TargetStatefulSetName:  portworkload.StableVoterStatefulSetName(cluster),
 		FilenamePrefix:         constants.BackupTypePreUpgrade,
 		VerifiedExecutorDigest: verifiedExecutorDigest,
 	})
@@ -110,7 +111,7 @@ func (m *Manager) buildPreUpgradeBackupJob(
 	}
 
 	// Keep the generation's only failure evidence across controller outages.
-	// Enable the usual TTL only after the controller observes success.
+	// Restore the TTL on success or when a later generation supersedes it.
 	if portworkload.VersionPrefixDiffers(cluster) {
 		job.Spec.TTLSecondsAfterFinished = nil
 	}
