@@ -87,15 +87,15 @@ func (m *Manager) confirmSelfInitHealth(
 		return false, err
 	}
 	healthCtx, cancel := context.WithTimeout(ctx, bootstrapHealthTimeout)
-	defer cancel()
 	health, err := observe(healthCtx, addresses)
+	cancel()
 	if err != nil || health == nil || !health.Initialized || health.Sealed {
 		return false, err
 	}
 
 	// A replacement can reuse both the DNS name and IP. Recheck ownership
 	// and discard the response if the Pod changed during the request.
-	current, err := m.findBootstrapPod(healthCtx, cluster)
+	current, err := m.findBootstrapPod(ctx, cluster)
 	if err != nil {
 		return false, err
 	}
