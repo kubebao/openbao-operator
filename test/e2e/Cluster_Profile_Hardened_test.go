@@ -1662,14 +1662,29 @@ func rolloverServerIdentity(ctx context.Context, key client.ObjectKey) string {
 	for line := range strings.SplitSeq(string(out), "\n") {
 		// The first field is the PID and start time. Linux separates
 		// the following command arguments with NUL bytes.
-		fields := strings.SplitN(line, "\x00", 5)
-		if len(fields) == 5 && fields[2] == "server" && strings.HasPrefix(fields[3], "-config=") {
+		fields := strings.Split(line, "\x00")
+		if len(fields) >= 5 && fields[2] == "server" && hasRolloverConfig(fields[3:]) {
 			servers = append(servers, fields[0])
 		}
 	}
 	id := strings.Join(servers, "\n")
 	Expect(id).To(MatchRegexp(`^[0-9]+ [0-9]+$`), "expected one running OpenBao server on %s", key)
 	return id
+}
+
+// A launcher can move the flag or split -config=PATH into two arguments.
+func hasRolloverConfig(args []string) bool {
+	for i, arg := range args {
+		name, path, inline := strings.Cut(arg, "=")
+		if name != "-config" && name != "--config" {
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			path = args[i+1]
+		}
+		return path != ""
+	}
+	return false
 }
 
 type rolloverProcess struct {
