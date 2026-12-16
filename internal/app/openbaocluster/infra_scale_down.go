@@ -171,12 +171,24 @@ func scaleDownMetadata(sts *appsv1.StatefulSet) metav1.ObjectMeta {
 	return meta
 }
 
+func clearVoterStartupInputError(cluster *openbaov1alpha1.OpenBaoCluster) {
+	status := cluster.Status.Workload
+	if status != nil && status.LastError != nil && status.LastError.Reason == constants.ReasonVoterStartupInputsMissing {
+		status.LastError = nil
+	}
+}
+
 // Finish a published rollout or an interrupted decrement before preparing a
 // new removal. Neither path publishes a pending template.
 func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
 ) (bool, error) {
 	if !voters.shrinking() {
+		// A frozen publication can mask a pending reduction. Use the actual
+		// request before retiring the scale-down input check on withdrawal.
+		if voters.sts != nil && voters.sts.Spec.Replicas != nil && cluster.Spec.Replicas >= *voters.sts.Spec.Replicas {
+			clearVoterStartupInputError(cluster)
+		}
 		return false, nil
 	}
 	manager := r.newWorkloadManager().
@@ -194,10 +206,8 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 		if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
 			return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
 		}
-		// Only a successful check of these inputs can retire this specific hold.
-		if status := cluster.Status.Workload; ready && err == nil && status != nil && status.LastError != nil &&
-			status.LastError.Reason == constants.ReasonVoterStartupInputsMissing {
-			status.LastError = nil
+		if ready && err == nil {
+			clearVoterStartupInputError(cluster)
 		}
 		return ready, err
 	}

@@ -14,6 +14,8 @@ verifiedBy:
   - internal/adapter/config/published_seal.go
   - internal/service/workload/seal_wiring.go
   - internal/service/bootstrap/voter_inputs.go
+  - internal/adapter/cluster/rbac.go
+  - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
@@ -76,14 +78,22 @@ the operator's admission policies are enabled, they reject updates to the `scale
 StatefulSets, even in maintenance mode.
 
 If you reduce the voter count during a configuration rollout, the operator first finishes the published
-rollout. Keep the old unseal Secret and its files until all voters use the new template. After a reference
-change, tenant permissions can prevent the operator from reading the old Secret. In that case, the rollout
-can continue without checking that Secret. Kubernetes still needs it to start the replacement Pods.
+rollout. Wait for the rollout and the reduction to finish before changing the unseal Secret reference.
+Keep the old Secret and its files until all voters use the new reference.
 
 If `status.workload.lastError.reason` is `VoterStartupInputsMissing`, check the input named in the error
-against the current StatefulSet template and its mounted configuration. Restore any missing Secret or file.
-For a static seal, restore the original key material. The operator checks only the Secret metadata and
-does not generate a replacement key during this wait.
+against the current StatefulSet template and its mounted configuration.
+
+- If changing `spec.unseal.credentialsSecretRef` removed the operator's access to the old Secret, restore
+  the previous unseal configuration. The provisioner reconciles read access from the current reference.
+  Restoring the Secret alone cannot restore access.
+- Restore any missing Secret or file. For a KMS plugin, include the files that the published seal
+  configuration references under `/etc/bao/seal-creds`.
+- For a static seal, restore the original key material. The operator checks only the Secret metadata
+  and does not generate a replacement key during this wait.
+
+The operator checks the published inputs again before it resumes the rollout. After the rollout and the
+reduction finish, reapply the reference change.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
 copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.

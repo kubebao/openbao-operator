@@ -94,15 +94,10 @@ func (m *Manager) publishedSelfInitReady(
 
 // Kubernetes mounts static keys. Never retrieve their contents.
 func (m *Manager) checkPublishedMount(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
-	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := m.reader.Get(ctx, key, metadata); supersededSealAccess(cluster, name, err) {
-		return nil
-	} else if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("check voter Secret %s: %w", key, err)
-	} else if err != nil || metadata.DeletionTimestamp != nil {
-		return providerPrerequisitesError(fmt.Errorf("required voter Secret %s is unavailable", key))
+	if err := m.readPublishedSecret(ctx, cluster, name, metadata); err != nil {
+		return err
 	}
 	if name == resourceidentity.UnsealSecretName(cluster) {
 		return resourceownership.RequirePublishedInputOwnerProof("use existing unseal Secret", metadata, cluster)
@@ -110,15 +105,26 @@ func (m *Manager) checkPublishedMount(ctx context.Context, cluster *api.OpenBaoC
 	return nil
 }
 
-// Tenant permissions follow the current reference. After rotation Kubernetes
-// can still mount a superseded Secret that the controller can no longer read.
-// Keep checking it whenever the controller retains access.
-func supersededSealAccess(cluster *api.OpenBaoCluster, name string, err error) bool {
-	if !apierrors.IsForbidden(err) || isOperatorManagedSystemSecretName(name) {
-		return false
+// The provisioner can revoke read access to a previous reference before
+// the rollout finishes. Wait for access to the input the voter will mount.
+func (m *Manager) readPublishedSecret(ctx context.Context, cluster *api.OpenBaoCluster, name string, obj client.Object) error {
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
+	err := m.reader.Get(ctx, key, obj)
+	if apierrors.IsForbidden(err) {
+		cfg := cluster.Spec.Unseal
+		if !isOperatorManagedSystemSecretName(name) && (cfg == nil || cfg.CredentialsSecretRef == nil || cfg.CredentialsSecretRef.Name != name) {
+			return providerPrerequisitesError(fmt.Errorf("cannot read published voter Secret %s. Restore the previous unseal reference until the rollout finishes", key))
+		}
+		// The provisioner may still be reconciling the restored reference.
+		return providerPrerequisitesError(fmt.Errorf("cannot read published voter Secret %s: %w", key, err))
 	}
-	cfg := cluster.Spec.Unseal
-	return cfg == nil || cfg.CredentialsSecretRef == nil || cfg.CredentialsSecretRef.Name != name
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("check voter Secret %s: %w", key, err)
+	}
+	if err != nil || obj.GetDeletionTimestamp() != nil {
+		return providerPrerequisitesError(fmt.Errorf("required voter Secret %s is unavailable", key))
+	}
+	return nil
 }
 
 type publishedCredentials struct {
@@ -201,20 +207,15 @@ func (m *Manager) checkPublishedCredentials(
 	if len(req.keys) == 0 {
 		return m.checkPublishedMount(ctx, cluster, name)
 	}
-	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
 	secret := &corev1.Secret{}
-	if err := m.reader.Get(ctx, key, secret); supersededSealAccess(cluster, name, err) {
-		return nil
-	} else if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("check voter credentials Secret %s: %w", key, err)
-	} else if err != nil || secret.DeletionTimestamp != nil {
-		return providerPrerequisitesError(fmt.Errorf("required voter credentials Secret %s is unavailable", key))
+	if err := m.readPublishedSecret(ctx, cluster, name, secret); err != nil {
+		return err
 	}
 	if req.ociConfig != "" {
 		profile, err := parseOCIKMSDefaultProfile(secret.Data[req.ociConfig])
 		file, mounted := mountedSealCredentialsKey(profile["key_file"])
 		if err != nil || !mounted {
-			return providerPrerequisitesError(fmt.Errorf("required voter credentials Secret %s lacks a usable OCI key_file reference", key))
+			return providerPrerequisitesError(fmt.Errorf("required voter credentials Secret %s lacks a usable OCI key_file reference", client.ObjectKeyFromObject(secret)))
 		}
 		req.keys = append(req.keys, file)
 	}

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -18,8 +19,11 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/service/provisioner"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestScaleDownRechecksPublishedVoterInputs(t *testing.T) {
@@ -127,14 +131,21 @@ func rolloutTransitSecret(namespace, name string) *corev1.Secret {
 	}
 }
 
+type voterRolloutStep struct{ manager *workload.Manager }
+
+func (s voterRolloutStep) Reconcile(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster) (recon.Result, error) {
+	return s.manager.ReconcileVoterRollout(ctx, logger, cluster)
+}
+
 func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 	const input = "published-transit"
 	for _, tc := range []struct {
-		name   string
-		rotate bool
+		name             string
+		rotate, withdraw bool
 	}{
-		{"restore a referenced file", false},
-		{"rotate the reference and revoke the old grant", true},
+		{name: "restore a referenced file"},
+		{name: "restore the reference after losing access", rotate: true},
+		{name: "withdraw reduction after restoring file", withdraw: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _, cert, key := externalTLSChainPEM(t, "unused.invalid")
@@ -154,45 +165,34 @@ func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 			old := &corev1.Secret{}
 			oldKey := client.ObjectKey{Namespace: c.Namespace, Name: input}
 			require.NoError(t, k8sClient.Get(ctx, oldKey, old))
+			original := c.Spec.Unseal.DeepCopy()
 			c.Spec.Replicas = 2
 			// The next template no longer needs these files.
 			c.Spec.Unseal.Transit.TLSCACert = ""
 			c.Spec.Unseal.Transit.TLSClientCert = ""
 			c.Spec.Unseal.Transit.TLSClientKey = ""
-			denied := 0
+			var syncAccess func(bool)
 			if tc.rotate {
+				syncAccess = setupVoterSecretAccess(t, f, oldKey)
+				syncAccess(true)
 				c.Spec.Unseal.CredentialsSecretRef.Name = "pending-transit"
 				require.NoError(t, k8sClient.Create(ctx, rolloutTransitSecret(c.Namespace, "pending-transit")))
-				restricted := newImpersonatedClientWithGroups(t, "voter-no-old-grant", "system:authenticated")
-				f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
-					Get: func(ctx context.Context, next client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-						if k == oldKey {
-							err := restricted.Get(ctx, k, obj, opts...)
-							require.True(t, apierrors.IsForbidden(err), "expected a name-scoped denial, got %v", err)
-							denied++
-							return err
-						}
-						return next.Get(ctx, k, obj, opts...)
-					},
-				})
-			} else {
-				delete(old.Data, "client.pem")
-				require.NoError(t, k8sClient.Update(ctx, old))
 			}
 			require.NoError(t, k8sClient.Update(ctx, c))
-			step := func(wantPartition int32, wantError bool) {
+			steps := []app.SubReconciler{app.NewInfraReconciler(f.deps)}
+			step := func(wantPartition int32, wantError string) {
 				t.Helper()
 				f.raft.index++
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
-				result, err := app.RunWorkloadReconcilers(ctx, f.operator, f.operator, logr.Discard(), c.DeepCopy(), c, []app.SubReconciler{app.NewInfraReconciler(f.deps)}, nil, nil, app.DefaultWorkloadResultPolicy())
+				result, err := app.RunWorkloadReconcilers(ctx, f.operator, f.operator, logr.Discard(), c.DeepCopy(), c, steps, nil, nil, app.DefaultWorkloadResultPolicy())
 				require.NoError(t, err)
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
-				if wantError {
-					require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+				if wantError != "" {
 					require.NotNil(t, c.Status.Workload)
 					require.NotNil(t, c.Status.Workload.LastError)
 					require.Equal(t, constants.ReasonVoterStartupInputsMissing, c.Status.Workload.LastError.Reason)
-					require.Contains(t, c.Status.Workload.LastError.Message, "client.pem")
+					require.Contains(t, c.Status.Workload.LastError.Message, wantError)
 				} else if c.Status.Workload != nil {
 					require.Nil(t, c.Status.Workload.LastError)
 				}
@@ -204,16 +204,66 @@ func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 				require.Equal(t, wantPartition, *observed.Spec.UpdateStrategy.RollingUpdate.Partition)
 				require.Empty(t, f.raft.steps)
 			}
-			if !tc.rotate {
-				step(3, true)
-				old.Data["client.pem"] = cert
-				require.NoError(t, k8sClient.Update(ctx, old))
-			}
-			step(3, false)
-			step(2, false)
 			if tc.rotate {
-				require.Equal(t, 2, denied)
+				syncAccess(false)
+				// Denial must block the rollout even when the Secret is intact.
+				step(3, "previous unseal reference")
 			}
+			delete(old.Data, "client.pem")
+			require.NoError(t, k8sClient.Update(ctx, old))
+			if tc.rotate {
+				step(3, "previous unseal reference")
+				c.Spec.Unseal = original
+				require.NoError(t, k8sClient.Update(ctx, c))
+				// The spec can reach Workload before the provisioner restores the grant.
+				step(3, "cannot read published voter Secret")
+				syncAccess(true)
+			}
+			step(3, "client.pem")
+			old.Data["client.pem"] = cert
+			require.NoError(t, k8sClient.Update(ctx, old))
+			if tc.withdraw {
+				c.Spec.Unseal = original
+				c.Spec.Replicas = 3
+				require.NoError(t, k8sClient.Update(ctx, c))
+				// The ordinary rollout waits for a second Raft observation. This
+				// pass must retire the obsolete error even though it requeues.
+				mgr := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
+				steps = append(steps, voterRolloutStep{mgr})
+			}
+			step(3, "")
+			step(2, "")
 		})
+	}
+}
+
+// Use the provisioner's actual name-scoped grant for the published Secret.
+// The rest of the fixture uses the normal integration controller client.
+func setupVoterSecretAccess(t *testing.T, f *voterScaleDownFixture, key client.ObjectKey) func(bool) {
+	t.Helper()
+	t.Setenv("POD_NAMESPACE", "openbao-operator-system")
+	t.Setenv("OPERATOR_SERVICE_ACCOUNT_NAME", "openbao-operator-controller")
+	ensureProvisionerRBACApplied(t)
+	manager, err := provisioner.NewManager(newImpersonatedClient(t, provisionerUsername), logr.Discard())
+	require.NoError(t, err)
+	reader := newImpersonatedClientWithGroups(t, controllerUsername, "system:authenticated")
+	f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Get: func(ctx context.Context, next client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if k == key {
+				return reader.Get(ctx, k, obj, opts...)
+			}
+			return next.Get(ctx, k, obj, opts...)
+		},
+	})
+	return func(allowed bool) {
+		t.Helper()
+		require.NoError(t, manager.EnsureTenantSecretRBAC(ctx, key.Namespace))
+		require.Eventually(t, func() bool {
+			err := reader.Get(ctx, key, &corev1.Secret{})
+			if allowed {
+				return err == nil
+			}
+			return apierrors.IsForbidden(err)
+		}, 10*time.Second, 100*time.Millisecond)
 	}
 }

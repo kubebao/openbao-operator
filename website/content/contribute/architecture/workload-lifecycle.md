@@ -41,6 +41,8 @@ verifiedBy:
   - internal/adapter/config/published_seal.go
   - internal/service/workload/seal_wiring.go
   - internal/service/bootstrap/voter_inputs.go
+  - internal/adapter/cluster/rbac.go
+  - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/bootstrap/manager.go
   - test/integration/selfinit_completion_test.go
   - test/integration/selfinit_upgrade_test.go
@@ -150,13 +152,17 @@ published digest. Read replicas and the initial single-voter restore handoff use
 When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
 Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
 Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
-It checks only metadata for static unseal Secrets. It can restore a completed self-init marker and verify it on
-the next pass. It clears `VoterStartupInputsMissing` when the check succeeds.
+For a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to
+files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
+self-init marker and verify it on the next pass.
 
-Tenant permissions follow the current unseal reference. If Kubernetes denies the controller access to a
-superseded external Secret, the rollout can proceed without that check. A missing Secret still blocks the
-rollout when the controller can read the reference. These checks cannot guarantee that an input remains
-available until the Pod starts.
+Workload clears `VoterStartupInputsMissing` after the check succeeds or the requested voter count reaches
+or exceeds the published count. A temporary hold on the replica change does not cancel the reduction.
+
+Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
+published template, Workload holds the rollout and retries. Restoring the previous unseal reference lets
+the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
+does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
 
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
 existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap

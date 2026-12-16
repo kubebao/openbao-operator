@@ -15,6 +15,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -110,37 +111,57 @@ func TestPublishedVoterSecretAccessAfterRotation(t *testing.T) {
 	const name = "published"
 	for _, tc := range []struct {
 		name, volume, current string
-		generated, allow      bool
+		generated, superseded bool
 	}{
 		{"same external reference", constants.VolumeSealCredentials, name, false, false},
 		{"same static reference", constants.VolumeUnseal, name, false, false},
 		{"superseded external reference", constants.VolumeSealCredentials, "next", false, true},
 		{"superseded static reference", constants.VolumeUnseal, "next", false, true},
+		{"superseded GCP file", constants.VolumeSealCredentials, "", false, true},
 		{"generated input", constants.VolumeUnseal, "next", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newMinimalCluster("voters", "default")
-			cluster.Spec.Unseal = &api.UnsealConfig{CredentialsSecretRef: &corev1.LocalObjectReference{Name: tc.current}}
+			cluster.Spec.Unseal = nil
+			if tc.current != "" {
+				cluster.Spec.Unseal = &api.UnsealConfig{CredentialsSecretRef: &corev1.LocalObjectReference{Name: tc.current}}
+			}
 			old := name
 			if tc.generated {
 				old = resourceidentity.UnsealSecretName(cluster)
 			}
 			pod := &corev1.PodSpec{Volumes: []corev1.Volume{publishedCredentialVolume(tc.volume, old)}}
-			if tc.volume == constants.VolumeSealCredentials {
+			if tc.current == "" {
+				pod.Containers = []corev1.Container{{Name: constants.ContainerBao, Env: []corev1.EnvVar{{
+					Name: "GOOGLE_APPLICATION_CREDENTIALS", Value: sealCredsVolumeMountPath + "/credentials.json",
+				}}}}
+			} else if tc.volume == constants.VolumeSealCredentials {
 				ref := &corev1.SecretKeySelector{Key: "token"}
 				ref.Name = old
 				pod.Containers = []corev1.Container{{Name: constants.ContainerBao, Env: []corev1.EnvVar{{Name: "VAULT_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref}}}}}
 			}
 			c := newTestClient(t)
 			reader := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
-				Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+				Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 					require.Equal(t, old, key.Name)
+					if tc.volume == constants.VolumeSealCredentials {
+						require.IsType(t, &corev1.Secret{}, obj)
+					} else {
+						require.IsType(t, &metav1.PartialObjectMetadata{}, obj)
+					}
 					return apierrors.NewForbidden(corev1.Resource("secrets"), old, errors.New("reference access revoked"))
 				},
 			})
 			ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(t.Context(), cluster, pod, "")
-			require.Equal(t, tc.allow, ready)
-			require.Equal(t, !tc.allow, apierrors.IsForbidden(err))
+			require.False(t, ready)
+			require.ErrorIs(t, err, operatorerrors.ErrPermanentPrerequisitesMissing)
+			require.ErrorContains(t, err, old)
+			if tc.superseded {
+				require.ErrorContains(t, err, "previous unseal reference")
+			} else {
+				require.True(t, apierrors.IsForbidden(err))
+				require.NotContains(t, err.Error(), "previous unseal reference")
+			}
 		})
 	}
 }
@@ -160,6 +181,13 @@ func TestPublishedVoterMountedFiles(t *testing.T) {
 			data: map[string][]byte{"alternate.json": []byte("example")}},
 		{name: "GCP credentials outside the mount", content: `seal "gcpckms" { credentials = "/etc/other/credentials.json" }`,
 			env: []corev1.EnvVar{{Name: "GOOGLE_APPLICATION_CREDENTIALS", Value: "/etc/bao/seal-creds/credentials.json"}}},
+		{name: "plugin credential file", missing: "plugin-ca.pem", content: `seal "corp-kms" {
+ ca_file = "/etc/bao/seal-creds/plugin-ca.pem"
+ endpoint = "https://kms-broker.example.com:8443"
+}
+plugin "kms" "corp-kms" {}`},
+		{name: "plugin with a provider name", missing: "plugin-key", content: `plugin "kms" "awskms" {}
+seal "awskms" { extra_input = "/etc/bao/seal-creds/plugin-key" }`},
 		{name: "KMIP certificate", content: `seal "kmip" { client_cert = "/etc/bao/seal-creds/client.pem" }`, missing: "client.pem"},
 		{name: "OCI key file", env: []corev1.EnvVar{{Name: "OCI_CONFIG_FILE", Value: "/etc/bao/seal-creds/config"}}, missing: "oci.key",
 			data: map[string][]byte{"config": []byte("[DEFAULT]\nkey_file=/etc/bao/seal-creds/oci.key")}},
