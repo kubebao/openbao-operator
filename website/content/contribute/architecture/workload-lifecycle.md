@@ -29,7 +29,13 @@ verifiedBy:
   - internal/app/openbaocluster/storage_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
+  - internal/app/openbaocluster/patch.go
+  - test/integration/cluster_status_identity_test.go
+  - internal/platform/resourceapply/observed.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
   - internal/service/bootstrap/manager.go
+  - test/integration/selfinit_completion_test.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_status.go
@@ -188,6 +194,17 @@ if the Pod UID and resource version still match.
 After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
 before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
 root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
+
+If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
+when an existing Shared cluster disables self-init. The marker retires the requests. Init still verifies that
+the first voter is initialized and unsealed before it restores both status fields. A pending request or a
+marker from a previous cluster with the same name cannot establish completion. If another pass has already
+recorded standard initialization, the marker cannot change that result.
+
+Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
+If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
+Legacy markers with the exact controller reference and managed labels but no owner UID annotation are
+read-only evidence.
 
 ### Legacy operator initialization
 

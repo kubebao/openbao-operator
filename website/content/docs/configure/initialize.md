@@ -11,6 +11,8 @@ verifiedBy:
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
   - internal/service/init/manager_client.go
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
@@ -52,6 +54,11 @@ New restore targets use HTTPS until handoff because their configuration omits se
 For each HTTPS check, the voter's DNS name must resolve to an IP address in the Pod's status. One health
 response must confirm both states. If the Pod changes during the check, the operator retries.
 Legacy operator-driven initialization still requires an unrevisioned voter.
+
+If the operator restarts after it marks the self-init ConfigMap complete but before it saves cluster status,
+leave the ConfigMap in place. The operator preserves the marker even if you disabled self-init on an existing
+Shared cluster. It checks the first voter again before setting `status.initialized` and `status.selfInitialized`.
+The voter count stays at one until the operator saves `status.initialized`.
 
 {{< callout type="warning" title="A non-empty request list does not prove access" >}}
 Admission checks that `selfInit.requests` is non-empty. It does not prove that a user, role, credential, policy binding,

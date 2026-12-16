@@ -255,6 +255,15 @@ func TestWorkloadInitializationConflict(t *testing.T) {
 			current.Status.Workload.PolicyRevision = "later"
 			patch(edited, current)
 			assertInitialized("later")
+
+			// A later spec can retire input even on a cluster initialized by
+			// the operator. A stale pass must not change the recorded mode.
+			competing := confirmed.DeepCopy()
+			competing.Status.SelfInitialized = !selfInit
+			patch(observed, competing)
+			assertInitialized("later")
+			patch(edited, competing)
+			assertInitialized("later")
 		})
 	}
 }
