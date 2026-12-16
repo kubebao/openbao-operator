@@ -141,18 +141,23 @@ the voter uses the published image before it releases the partition. If you stil
 the operator keeps the original voter in place while the new voters join.
 
 After a switch from `BlueGreen` to `RollingUpdate`, the only voter can still run an older revision of the
-StatefulSet template. If you add voters and change the leading `v`, the operator verifies the original Pod
-and compares its image with the requested image. It sets the partition before publishing the new replica
-count, even if the StatefulSet still uses `OnDelete` when you submit the request.
+StatefulSet template. Before you add voters, compare `spec.version` with `status.currentVersion`.
+An earlier edit can leave a leading `v` on only one of these values.
+
+If the values differ only by a leading `v`, the operator verifies the original Pod and compares its image
+with the requested image. It sets the partition before publishing the new replica count, even if the
+StatefulSet still uses `OnDelete`.
 
 - If the images match, partition 1 keeps the original voter in place while the new voters join.
 - If the images differ, the operator sets the partition to the requested voter count. It waits for the
   voters to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
 
-If you leave the version string unchanged and change only the image digest during this expansion,
-partition 1 keeps the original voter in place. The new voters use the requested image. This also applies
-if the StatefulSet still uses `OnDelete`. If an earlier prefix edit already locked the expansion, restore
-the original image or request an upgrade before continuing.
+When `spec.version` exactly matches `status.currentVersion`, including any leading `v`, a change to the
+image digest during scale-up keeps partition 1. The original voter keeps its image and the new voters
+use the requested image. This also applies if the StatefulSet still uses `OnDelete`.
+
+If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
+request an upgrade before continuing.
 
 If the StatefulSet template already specifies a different image from the original Pod, the operator
 checks the template against its recorded image and the Pod against `status.currentRevision` on the
