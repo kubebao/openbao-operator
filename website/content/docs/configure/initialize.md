@@ -258,7 +258,8 @@ ConfigMap without replacing the Pod. An existing Pod can still start OpenBao wit
 
 Kubernetes can start OpenBao as soon as the init container finishes, even if you
 [pause reconciliation](../../operate/maintenance/#pause-reconciliation-for-a-bounded-repair).
-While paused, the operator skips the workload updates that publish corrections.
+When the workload reconciler reads `spec.paused: true`, it skips the ConfigMap update.
+A reconciliation that read the cluster before the pause can still publish the correction.
 
 Use this procedure on the current operator only if your cluster administrator can let `bao-config-init`
 finish while preventing OpenBao from starting. If you lose that control or cannot verify the correction,
