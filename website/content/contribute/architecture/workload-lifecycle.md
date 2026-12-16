@@ -46,8 +46,12 @@ verifiedBy:
   - internal/service/restore/manager_status.go
   - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
+  - internal/service/workload/statefulset_builder_containers.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
+  - internal/service/workload/statefulset_builder_spec.go
   - internal/service/workload/voter_config.go
   - cmd/bao-config-init/render.go
+  - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - test/integration/voter_startup_config_test.go
   - test/integration/voter_config_publication_integration_test.go
@@ -183,6 +187,16 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
+Bootstrap publishes active requests in `<cluster-name>-config-init`. The digest for the voter configuration
+covers the base template. It excludes this separate input. Changing just the request payload can update the
+ConfigMap without changing the Pod template.
+
+On a voter that receives `--self-init`, `bao-config-init` appends the mounted requests only for ordinal zero.
+It writes the result to an `emptyDir` shared with the OpenBao container. Updating the mounted input leaves
+that file unchanged. A replacement Pod renders the input mounted when its init container runs. The Pod UID
+identifies the replacement, but carries no record of the input it read. With an `OnDelete` StatefulSet,
+a new template revision alone also leaves existing Pods in place.
+
 OpenBao performs its own initialization. The initialization service verifies the first voter and checks its
 initialization and seal state. Both values must come from the same observation. Pod readiness can reflect an earlier
 state. It cannot confirm completion.
@@ -199,7 +213,8 @@ if the Pod UID and resource version still match.
 
 After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
 before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
-root-token Secret. A change to the ConfigMap does not update the copy that a Pod has already rendered.
+root-token Secret. A later render that reads the completion marker omits the requests. The marker cannot
+withdraw requests from an earlier render.
 
 If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
 when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
@@ -226,8 +241,7 @@ ownership error. For example, a completion marker with a conflicting owner UID s
 request validation.
 
 With self-init enabled, Bootstrap can recreate a missing marker from published initialization status.
-An owned marker lets Bootstrap skip rendering while status is pending. Neither path changes a copy already
-rendered in a Pod.
+An owned marker lets Bootstrap skip rendering while status is pending.
 
 If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
 is enabled and both completion records are missing. A validation error ends the pass before Init can

@@ -8,7 +8,9 @@ verifiedBy:
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
-  - internal/controller/openbaocluster/status_pause_profile.go
+  - internal/controller/openbaocluster/status.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
+  - internal/service/bootstrap/config.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
@@ -202,15 +204,18 @@ and StatefulSets.
 
 ## Pause reconciliation for a bounded repair
 
-Use `spec.paused` when the operator must stop changing one cluster while you inspect it:
+Set `spec.paused` to `true` to pause reconciliation for one cluster during inspection.
 
 {{< command label="apply" title="Pause a cluster" >}}
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{"spec":{"paused":true}}'
 {{< /command >}}
 
-The workload and admin-operation reconcilers stop, while the status reconciler continues deletion and finalizer work
-and marks evaluated conditions with reason `Paused`. `Available` becomes `Unknown`; a paused status is not proof of
-health.
+The workload and admin-operation reconcilers skip a pass when they read `spec.paused: true`.
+Updates already in progress can still complete. For example, a workload reconciliation that read the cluster
+before the pause can still update the self-init ConfigMap.
+
+The status reconciler continues to handle deletion and finalizers. When it reports the pause, it sets
+`Available` to `Unknown` with reason `Paused`. Check cluster health separately.
 
 Kubernetes controllers continue acting while the operator is paused. A StatefulSet can recreate a Pod, a scheduler
 can move it, and storage or node controllers can still change infrastructure.

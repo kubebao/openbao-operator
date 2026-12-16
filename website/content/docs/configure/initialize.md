@@ -5,6 +5,8 @@ weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - api/v1alpha1/openbaocluster_status_types.go
+  - cmd/bao-config-init/render.go
+  - cmd/bao-config-init/main_test.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/config/builder.go
   - internal/adapter/openbao/client_health.go
@@ -16,6 +18,7 @@ verifiedBy:
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
   - internal/app/openbaocluster/workload.go
+  - internal/controller/openbaocluster/split_reconcilers.go
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
@@ -24,6 +27,12 @@ verifiedBy:
   - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_root_token.go
+  - internal/service/workload/constants.go
+  - internal/service/workload/statefulset_builder.go
+  - internal/service/workload/statefulset_builder_common.go
+  - internal/service/workload/statefulset_builder_containers.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
+  - internal/service/workload/statefulset_builder_spec.go
   - internal/port/auth/operator_jwt.go
   - test/integration/selfinit_upgrade_test.go
 ---
@@ -218,7 +227,7 @@ part of the access contract must fail the bootstrap when it cannot be applied.
 ### Check self-init before an operator upgrade
 
 If the cluster used standard initialization, skip this checklist even if self-init is now enabled.
-If `status.initialized` is still pending,
+If that cluster still lacks `status.initialized: true`,
 [recover the standard initialization result](#recover-interrupted-standard-initialization).
 
 Review bootstrap requests for the following inputs before upgrading:
@@ -230,22 +239,53 @@ Review bootstrap requests for the following inputs before upgrading:
 - File audit paths outside the configured audit mount or with surrounding whitespace. The destinations `stdout` and
   `discard` do not need a path under the mount.
 
-The renderer checks request paths even when `when` would skip the request. If OpenBao has already finished
-self-init, leave the requests in place and wait for the current operator to record completion before upgrading.
+The renderer checks request paths even when `when` would skip the request.
 
+If OpenBao has finished self-init, leave the requests in place. Verify the resulting settings and wait for the
+current operator to record completion.
 If a ConfigMap or request error blocks recovery,
 [resolve the bootstrap configuration error](#resolve-bootstrap-configuration-errors).
 
-If OpenBao has not finished self-init, follow these steps on the current operator:
+If self-init is in progress, let it finish before upgrading. Pending status alone cannot tell you whether
+any requests ran. If the outcome is uncertain, defer the upgrade and have a cluster administrator check
+the resulting state. Do not replay the requests.
 
-1. Correct requests that have not run. Use canonical paths and the structured fields for their endpoints. Keep file
-   audit paths within the configured audit mount and omit leading or trailing whitespace. You cannot add `dataFrom`
-   mappings to an existing cluster.
-2. Verify that the current operator has republished the corrected `<cluster-name>-config-init` ConfigMap.
-   If a pending bootstrap Pod has already rendered the old configuration, defer the upgrade until a replacement Pod
-   uses the corrected configuration. Updating the ConfigMap does not replace the Pod's rendered copy.
-3. Verify that the first Pod finishes self-init with the corrected configuration and the current operator sets
-   `status.selfInitialized: true`. Upgrade only after both checks pass.
+#### Correct pending requests
+
+The first voter Pod's `bao-config-init` container reads the `<cluster-name>-config-init` ConfigMap and writes
+`/etc/bao/rendered-config/config.hcl` to a separate volume. Changing only the request content can update the
+ConfigMap without replacing the Pod. An existing Pod can still start OpenBao with the earlier file.
+
+Kubernetes can start OpenBao as soon as the init container finishes, even if you
+[pause reconciliation](../../operate/maintenance/#pause-reconciliation-for-a-bounded-repair).
+When the workload reconciler reads `spec.paused: true`, it skips the ConfigMap update.
+A reconciliation that read the cluster before the pause can still publish the correction.
+
+Use this procedure on the current operator only if your cluster administrator can let `bao-config-init`
+finish while preventing OpenBao from starting. If you lose that control or cannot verify the correction,
+stop the procedure. Defer the upgrade and have the administrator check which requests ran.
+
+1. Have the administrator block OpenBao startup on the first voter and any replacement Pod.
+   Keep the block in place while `bao-config-init` runs and you verify the rendered file.
+2. Confirm that initialization has not started. If it might have started, stop here. Leave the requests
+   unchanged and defer the upgrade.
+3. If the first voter Pod exists, record its UID and check whether `bao-config-init` has finished.
+4. Correct `spec.selfInit.requests` on the `OpenBaoCluster`. Use canonical paths and the structured fields for their
+   endpoints. You cannot add `dataFrom` mappings to an existing cluster.
+5. Verify that the operator published the correction in the ConfigMap's `config.hcl` entry. Check the changed
+   request itself. A new ConfigMap resource version can also reflect an unrelated change.
+6. Wait for `bao-config-init` to finish successfully on the first voter. Check the correction in that Pod's
+   rendered file. For example, verify a changed, non-sensitive setting. Keep the full configuration out of
+   logs and support tickets.
+7. If the file contains the old requests, arrange a controlled Pod replacement with the administrator.
+   Restarting only the OpenBao container can reuse the same file. With an `OnDelete` StatefulSet, updating
+   the Pod template alone leaves the existing Pod in place. Confirm that the Pod UID changed and repeat
+   the file check. A new Pod UID alone cannot confirm which input the init container read.
+8. Release the block only for the Pod whose file you verified. If the Pod changes or `bao-config-init`
+   runs again before startup, verify the new file before allowing OpenBao to start.
+9. Confirm that the first voter is initialized and unsealed and that the required settings took effect. Wait for
+   both `status.initialized: true` and `status.selfInitialized: true` before upgrading. Neither field identifies
+   which copy the voter used.
 
 ### Supply Secret inputs
 
