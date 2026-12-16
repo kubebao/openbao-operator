@@ -3,6 +3,8 @@ title: Expose OpenBao
 description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
 weight: 9
 verifiedBy:
+  - internal/app/openbaocluster/statusops/tls_readiness.go
+  - test/integration/external_tls_chain_test.go
   - api/v1alpha1/openbaocluster_networking_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -112,7 +114,7 @@ dedicated integration-readiness condition for a direct Service.
 
 ## Supply external certificates
 
-With `tls.mode: External`, create these same-namespace Secrets before expecting the cluster to become ready:
+With `spec.tls.mode: External`, create both Secrets in the cluster namespace.
 
 | Secret | Required keys |
 | --- | --- |
@@ -129,10 +131,21 @@ enabled Ingress or Gateway hostname and every entry in `spec.tls.extraSANs`. Val
 IP SANs; all other values must be DNS SANs. The operator validates this contract but does not issue or rotate External
 certificates.
 
-For an ML-DSA leaf certificate, use OpenBao 2.7.0 or later and allow TLS 1.3 on the listener. If
-`spec.configuration.listener.tlsMaxVersion` is unset, OpenBao allows TLS 1.3 by default. During an upgrade, wait for
-`status.currentVersion` to reach 2.7.0 or later before switching the serving certificate. The `TLSReady` condition
-reports incompatible versions and trust bundles. Check that clients, metrics scrapers, and any proxy that connects
+An ML-DSA leaf certificate requires OpenBao 2.7.0 or later and TLS 1.3. If
+`spec.configuration.listener.tlsMaxVersion` is unset, OpenBao allows TLS 1.3 by default.
+
+During an upgrade, keep the current serving certificate and key until both checks pass.
+
+1. Confirm that `spec.version` and `status.currentVersion` both report OpenBao 2.7.0 or later.
+   When the operator evaluates an ML-DSA leaf, an older reported version results in `TLSReady=False`.
+   While reconciliation is paused, the operator skips this check and sets `TLSReady=Unknown`.
+2. Connect directly to each affected Pod. Confirm that it reports OpenBao 2.7.0 or later and completes a fresh
+   TLS 1.3 handshake with the current certificate chain. Verify the server name and certificate chain on each connection.
+
+A load balancer can route repeated checks to the same Pod. Cluster status alone cannot confirm that every
+listener has applied the new settings.
+
+Check that clients, metrics scrapers, and any proxy that connects
 to OpenBao can verify the full chain. For post-quantum server authentication, use ML-DSA
 throughout the chain and retire any previous authentication anchors after migration. Configure hybrid key exchange
 separately to protect session confidentiality. [Require hybrid TLS key exchange](../server/#require-post-quantum-tls-key-exchange)
@@ -147,7 +160,7 @@ openssl pkey -in server-export.key -provparam ml-dsa.output_formats=seed-only -o
 If Kubernetes accepts the Secret with a key parsing warning, check the `TLSReady` condition and verify the
 certificate on a fresh handshake.
 
-To change the CA during a planned migration:
+To replace the CA, update trust before replacing the certificate.
 
 1. Put a trust bundle that includes both the current and replacement CAs in the `ca.crt` key of both Secrets.
    Update any separately configured client or proxy trust stores.
