@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -21,6 +22,70 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
+
+func TestRevokeOwnedMaintenanceLegacyPools(t *testing.T) {
+	cluster := newMinimalCluster("example", "default")
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"}
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	for _, tc := range []struct {
+		name   string
+		set    string
+		change func(*appsv1.StatefulSet)
+		revoke bool
+	}{
+		{name: "retained voter", set: "example-blue", revoke: true},
+		{name: "draining reader", set: "example-read", revoke: true},
+		{name: "previous voter", set: "example"},
+		{name: "other revision", set: "example-green"},
+		{name: "stamped revision", set: "example-green", revoke: true, change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+		}},
+		{name: "conflicting stamp", set: "example-read", change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "old-uid"
+		}},
+		{name: "empty stamp", set: "example-blue", change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = ""
+		}},
+		{name: "other controller", set: "example-read", change: func(s *appsv1.StatefulSet) {
+			s.OwnerReferences[0].UID = "unrelated-cluster-uid"
+		}},
+		{name: "unmanaged", set: "example-blue", change: func(s *appsv1.StatefulSet) {
+			delete(s.Labels, constants.LabelAppManagedBy)
+		}},
+		{name: "another cluster", set: "example-read", change: func(s *appsv1.StatefulSet) {
+			s.Labels[constants.LabelOpenBaoCluster] = "unrelated-cluster"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+				Name: tc.set, Namespace: cluster.Namespace, UID: "set-uid",
+				Labels:          resourceidentity.Labels(cluster),
+				Annotations:     map[string]string{constants.AnnotationMaintenance: maintenanceAnnotationEnabledValue},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			}}
+			if tc.change != nil {
+				tc.change(set)
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Name: set.Name + "-0", Namespace: cluster.Namespace,
+				Labels:          resourceidentity.Labels(cluster),
+				Annotations:     map[string]string{constants.AnnotationMaintenance: maintenanceAnnotationEnabledValue},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+			}}
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(set, pod).Build()
+			manager := NewManager(c, testScheme, "")
+			require.NoError(t, manager.RevokeOwnedMaintenance(t.Context(), cluster))
+			for _, obj := range []client.Object{set, pod} {
+				want := maps.Clone(obj.GetAnnotations())
+				if tc.revoke {
+					delete(want, constants.AnnotationMaintenance)
+				}
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+				require.True(t, maps.Equal(want, obj.GetAnnotations()), "%s annotations = %v, want %v", obj.GetName(), obj.GetAnnotations(), want)
+			}
+		})
+	}
+}
 
 func TestRevokeOwnedMaintenanceChecksOwnershipAndVersion(t *testing.T) {
 	ctx := t.Context()

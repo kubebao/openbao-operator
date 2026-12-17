@@ -37,7 +37,7 @@ func (m *Manager) RevokeOwnedMaintenance(ctx context.Context, cluster *openbaov1
 	owned := make(map[string]*appsv1.StatefulSet)
 	for i := range sets.Items {
 		set := &sets.Items[i]
-		if !resourceownership.HasManagedControllerOwnerProof(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		if !canRevokeSetMaintenance(cluster, set) {
 			continue
 		}
 		owned[set.Name] = set
@@ -70,6 +70,20 @@ func (m *Manager) RevokeOwnedMaintenance(ctx context.Context, cluster *openbaov1
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// The list already selects the cluster's managed labels. A legacy pool can
+// have a grant from the Azure recreation guard before it has an owner UID.
+// Allow only revocation on the current voter and reader in that case.
+func canRevokeSetMaintenance(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) bool {
+	if !resourceownership.HasExactControllerOwnerReference(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return false
+	}
+	if _, stamped := set.Annotations[constants.AnnotationOpenBaoOwnerUID]; stamped {
+		return resourceownership.HasOwnerUIDAnnotation(set, cluster)
+	}
+	return set.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) ||
+		set.Name == statefulSetNameWithRevision(cluster, BlueGreenStableRevision(cluster))
 }
 
 func (m *Manager) revokeMaintenance(ctx context.Context, original, desired client.Object) error {

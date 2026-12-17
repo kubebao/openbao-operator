@@ -117,6 +117,9 @@ replica pods join through the rendered Raft configuration.
 
 When maintenance is disabled, the infrastructure reconciler revokes maintenance access on owned StatefulSets
 and their Pods before validating workload changes. This metadata update can proceed while scaling is blocked.
+If the owner UID annotation is absent, the reconciler can still revoke access on the current voter or
+reader StatefulSet when its managed labels and cluster controller reference match. Each Pod must have
+that StatefulSet as its controller. Revocation does not record ownership or authorize a replica change.
 
 For a settled legacy voter or reader StatefulSet without an owner UID annotation, scale-down first checks
 the managed labels, controller reference and current revision. The operator records the owner UID in a

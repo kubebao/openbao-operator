@@ -17,13 +17,30 @@ import (
 func TestScaleDownRevokesMaintenance(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
 	installRestoreExecutionPolicy(t)
-	for _, mode := range []string{"staged", "blocked by restore"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, mode := range []struct {
+		name         string
+		legacyReader bool
+		blocked      bool
+	}{
+		{name: "staged"},
+		{name: "blocked by restore", blocked: true},
+		{name: "legacy reader", legacyReader: true},
+		{name: "legacy reader blocked by restore", legacyReader: true, blocked: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
 			f := newRestoreScaleDown(t, 3, true)
 			c := f.cluster
 			c.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
 			require.NoError(t, k8sClient.Update(ctx, c))
 			voters := f.reconcile(t)
+			if mode.legacyReader {
+				// The Azure recreation guard can grant maintenance without
+				// migrating a legacy reader's ownership annotation.
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), f.target))
+				before := f.target.DeepCopy()
+				delete(f.target.Annotations, constants.AnnotationOpenBaoOwnerUID)
+				require.NoError(t, f.operator.Patch(ctx, f.target, client.MergeFrom(before)))
+			}
 			checkMaintenance := func(enabled bool) {
 				t.Helper()
 				checkAnnotation := func(obj client.Object) {
@@ -39,6 +56,10 @@ func TestScaleDownRevokesMaintenance(t *testing.T) {
 					require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(set), &live))
 					checkAnnotation(&live)
 					require.Equal(t, set.Spec.Template, live.Spec.Template)
+					if mode.legacyReader && set == f.target {
+						require.NotContains(t, live.Annotations, constants.AnnotationOpenBaoOwnerUID)
+						require.Equal(t, set.Spec.Replicas, live.Spec.Replicas)
+					}
 				}
 				var pods corev1.PodList
 				require.NoError(t, k8sClient.List(ctx, &pods, client.InNamespace(c.Namespace)))
@@ -51,13 +72,13 @@ func TestScaleDownRevokesMaintenance(t *testing.T) {
 			c.Spec.Maintenance = nil
 			c.Spec.Replicas = 1
 			require.NoError(t, k8sClient.Update(ctx, c))
-			if mode == "blocked by restore" {
+			if mode.blocked {
 				f.prepareRestore(t)
 			}
 			f.raft.beforeChange = func() { checkMaintenance(false) }
 			f.reconcile(t)
 			checkMaintenance(false)
-			if mode == "blocked by restore" {
+			if mode.blocked {
 				require.Empty(t, f.raft.steps)
 				return
 			}
