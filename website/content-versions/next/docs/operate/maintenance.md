@@ -9,7 +9,7 @@ verifiedBy:
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
-  - internal/controller/openbaocluster/status_pause_profile.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
   - internal/adapter/raft/autopilot.go
@@ -23,6 +23,7 @@ verifiedBy:
   - test/integration/scale_down_maintenance_test.go
   - test/integration/scale_down_restore_test.go
   - cmd/bao-wrapper/process_runner.go
+  - test/integration/selfinit_upgrade_test.go
 ---
 
 Use the parent `OpenBaoCluster` controls for planned work. Directly changing operator-managed StatefulSets, Pods, or
@@ -171,12 +172,15 @@ Use `spec.paused` when the operator must stop changing one cluster while you ins
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{"spec":{"paused":true}}'
 {{< /command >}}
 
-The workload and admin-operation reconcilers stop, while the status reconciler continues deletion and finalizer work
-and marks evaluated conditions with reason `Paused`. `Available` becomes `Unknown`; a paused status is not proof of
-health.
+When the workload and admin-operation reconcilers observe the pause, they skip normal reconciliation.
+The pause does not cancel writes already in progress. The status reconciler continues deletion and
+finalizer work and marks evaluated conditions with reason `Paused`. `Available` becomes `Unknown`.
 
 Kubernetes controllers continue acting while the operator is paused. A StatefulSet can recreate a Pod, a scheduler
-can move it, and storage or node controllers can still change infrastructure.
+can move it, and storage or node controllers can still change infrastructure. An existing Pod can start
+OpenBao with a previously rendered configuration. Before you correct
+[pending self-init requests](../../configure/initialize/#check-pending-requests), control startup
+independently of the pause.
 
 Resume only after you record the manual change and its desired-state consequence:
 

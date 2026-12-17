@@ -9,9 +9,20 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/config/selfinit_render.go
   - internal/adapter/config/selfinit_gohcl.go
-  - internal/controller/openbaocluster/status_user_access_bootstrap.go
+  - internal/app/openbaocluster/statusops/user_access_bootstrap.go
   - internal/service/init/manager_reconcile.go
   - internal/port/auth/operator_jwt.go
+  - cmd/bao-config-init/render.go
+  - internal/adapter/openbao/client_health.go
+  - internal/app/openbaocluster/patch.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_initialize.go
+  - internal/service/init/manager_pods.go
+  - internal/service/init/manager_root_token.go
+  - test/integration/selfinit_completion_test.go
+  - test/integration/selfinit_upgrade_test.go
 ---
 
 Use self-init to apply one-time bootstrap requests and revoke the bootstrap root token. Before enabling it, define a
@@ -38,6 +49,82 @@ Admission checks that `selfInit.requests` is non-empty. It does not prove that a
 or network path works. If the requests do not create usable access, recovery requires an established generate-root
 procedure or cluster recreation.
 {{< /callout >}}
+
+## Check bootstrap before an operator upgrade
+
+Finish initialization on the current operator before upgrading. Check the first voter and the
+[initialization status](#verify-bootstrap-and-access). Confirm which method initialized the cluster.
+An administrator can enable self-init on an existing cluster after standard initialization.
+
+- For self-init, confirm that the first voter is initialized and unsealed. Wait for both `status.initialized`
+  and `status.selfInitialized` to be `true`.
+- For standard initialization, confirm `status.initialized: true` and check custody of the root token.
+  `status.selfInitialized` can be absent.
+
+If initialization is incomplete, keep the cluster data and the `<cluster>-config-init` ConfigMap.
+Do not edit status or create a completion marker. The operator cannot reconstruct a lost initialization
+result from Pod readiness.
+
+### Verify the first voter
+
+For self-init, version 0.7.1 checks the first voter of the stable StatefulSet, including a revisioned
+BlueGreen StatefulSet. It checks that the StatefulSet belongs to this cluster and that the Pod belongs
+to that StatefulSet. The operator uses the service registration labels on that Pod.
+
+| `openbao-initialized` | `openbao-sealed` | Action |
+| --- | --- | --- |
+| `true` | `false` | Confirm initialization and unseal |
+| `true` | `true` | Check live health over HTTPS in case registration is delayed |
+| Absent | Absent | Check live health over HTTPS |
+| `false` | Either value | Wait for initialization |
+
+If a label is invalid or only one label is present, the operator waits for updated registration.
+
+A new restore target uses HTTPS until handoff because it starts without service registration.
+The voter's DNS name must resolve to an address in the Pod's status. The operator requires a single
+health response that confirms both initialization and unseal. If the Pod changes during the check,
+the operator retries.
+
+If the ConfigMap exists, the operator replaces the one-time requests with a completion marker before
+it saves self-init status.
+If the controller restarts between these writes, it preserves the marker and checks the first voter again.
+The voter count stays at one until Workload saves `status.initialized`. If you disable self-init on
+an existing Shared cluster, the operator preserves the marker.
+
+### Check pending requests
+
+Correct rejected requests on the `OpenBaoCluster` only if initialization has not started. Use
+`authMethod` for auth mounts and `auditDevice` for audit devices. If initialization might have started,
+stop and check which requests ran before making changes.
+
+A request edit can change `config.hcl` in `<cluster>-config-init` without changing the Pod template.
+The `bao-config-init` init container writes a separate file to `/etc/bao/rendered-config/config.hcl`.
+An existing Pod can still start OpenBao with the earlier file. Restarting only the OpenBao container
+can reuse it. [Pausing reconciliation](../../operate/maintenance/#pause-reconciliation-for-a-bounded-repair)
+does not stop Kubernetes from starting containers.
+
+If a Pod already exists, work with the cluster administrator to prevent OpenBao from starting until
+you can verify the correction. Defer the upgrade if you cannot control startup.
+
+1. Check the changed request in the ConfigMap. A new resource version alone does not confirm the change.
+2. After `bao-config-init` finishes, verify a non-sensitive part of the change in the rendered file on that
+   Pod. Keep the full configuration out of logs and support tickets.
+3. If the file contains the old request, arrange a controlled Pod replacement. Check the new Pod UID and
+   verify the file again. Repeat the check if the Pod changes or the init container runs again.
+4. Allow the verified Pod to start. Confirm that the requested settings took effect and check access.
+   The initialization flags do not identify which file OpenBao used.
+
+### Recover interrupted standard initialization
+
+If OpenBao initialized before the operator saved status, check whether the operator saved the
+`<cluster>-root-token` Secret for this cluster. Resolve API read errors before concluding that it is missing.
+Leave the stored result in place. If the operator lost the result before saving it, a retry cannot recreate it.
+Use your established recovery procedure. Do not initialize the voter again or copy a Secret from another cluster.
+
+If you enabled self-init after the operator stored the result, resolve any bootstrap configuration errors.
+The operator checks that the Secret belongs to this cluster and that the unrevisioned first voter reports
+initialized and unsealed over HTTPS. It records standard initialization without submitting another request.
+A Secret retained from another cluster with the same name does not count as this cluster's result.
 
 ## Define access before self-init
 
@@ -274,12 +361,14 @@ custodian can decrypt their share, record custody evidence, and remove the tempo
 
 ## Verify bootstrap and access
 
-1. Wait for the operator to observe self-initialization.
+1. Check the initialization flags. Replace `<namespace>` and `<name>` with the cluster's namespace and name.
 
-   {{< command label="verify" title="Check self-init status" >}}
+   {{< command label="verify" title="Check initialization status" >}}
    kubectl -n <namespace> get openbaocluster <name> \
-     -o jsonpath='{.status.selfInitialized}{"\n"}'
+     -o jsonpath='{"initialized="}{.status.initialized}{"\nselfInitialized="}{.status.selfInitialized}{"\n"}'
    {{< /command >}}
+
+   Wait for `initialized=true`. For a cluster that used self-init, also wait for `selfInitialized=true`.
 
 2. Inspect `UserAccessBootstrap`, `ProductionReady`, and the other status conditions.
 

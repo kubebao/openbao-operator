@@ -7,13 +7,15 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/tls_readiness.go
   - internal/platform/openbaotls/validation.go
   - cmd/api-migration/README.md
-  - docs/user-guide/operator/installation.md
+  - website/content/docs/get-started/install.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling/lifecycle.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - .github/workflows/release.yml
+  - internal/service/init/manager_reconcile.go
+  - test/integration/selfinit_upgrade_test.go
 ---
 
 Upgrade the CRDs before the controller whenever the target release changes the CRD bundle. This page covers the
@@ -36,6 +38,15 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 {{< callout type="warning" title="Back up before changing the operator" >}}
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
+
+## Check initialization before upgrading from 0.7.0
+
+Check the initialization method and status on each cluster. Version 0.7.1 requires evidence that
+the first voter is initialized and unsealed before it confirms self-init. A Ready Pod alone is
+insufficient. If initialization is pending, follow the
+[bootstrap checks](../../configure/initialize/#check-bootstrap-before-an-operator-upgrade)
+before replacing the controller. An updated ConfigMap does not prove that the current Pod uses
+the corrected requests.
 
 ## Check External TLS before upgrading from 0.7.0
 
