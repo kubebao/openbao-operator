@@ -88,10 +88,11 @@ Before placing a restore hold on an existing cluster, the operator checks the St
 Each must have the requested `spec.replicas` count and must not be terminating. If you disabled readers,
 any remaining reader StatefulSet owned by the cluster must request zero replicas.
 
-A temporary API read error causes a retry. If a required pool is missing or fails a check, the restore
-enters `Failed` before Job creation. The operator tries to release the operation lock and retries during
-cleanup if needed. Wait for the lock to clear. Resolve any workload errors and let scaling finish before
-you create a new `OpenBaoRestore`.
+The operator retries temporary API errors with the same reservation. If Kubernetes denies a StatefulSet
+read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
+The operator then tries to release the operation lock and retries during cleanup if needed. Wait for the
+lock to clear. Correct any access or workload errors and let scaling finish before you create a new
+`OpenBaoRestore`.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.

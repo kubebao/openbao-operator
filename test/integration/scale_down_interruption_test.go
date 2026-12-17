@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -90,6 +91,37 @@ func TestScaleDownRetriesRestorePoolRead(t *testing.T) {
 	f.restorePass(t)
 	require.Equal(t, api.RestoreExecutionStageCreated, f.request.Status.Execution.Stage)
 	require.Len(t, scaleDownJobs(t, f.cluster.Namespace), 1)
+}
+
+func TestScaleDownReleasesRestoreAfterRejectedPoolRead(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	f := newRestoreScaleDown(t, 3, false)
+	f.prepareRestore(t)
+	denied := interceptor.NewClient(f.operator, interceptor.Funcs{Get: func(
+		call context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption,
+	) error {
+		if _, ok := obj.(*appsv1.StatefulSet); ok && k.Name != f.target.Name {
+			return apierrors.NewForbidden(appsv1.Resource("statefulsets"), k.Name, errors.New("private rejection details"))
+		}
+		return c.Get(call, k, obj, opts...)
+	}})
+	manager := restore.NewManager(f.operator, k8sScheme, nil, nil, "").WithReader(denied)
+	_, err := manager.Reconcile(ctx, logr.Discard(), f.request)
+	require.NoError(t, err)
+	stored := getRestoreModelRequest(t, f.request.Namespace, f.request.Name)
+	require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+	require.Contains(t, stored.Status.Message, "StatefulSet")
+	require.NotContains(t, stored.Status.Message, "private rejection details")
+	require.Equal(t, api.RestoreExecutionStagePrepared, stored.Status.Execution.Stage)
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+	require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, live.Status.OperationLock)
+	require.Empty(t, scaleDownJobs(t, f.cluster.Namespace))
+
+	f.requestScaleDown(t)
+	f.reconcile(t)
+	f.checkCount(t, 2)
 }
 
 func TestScaleDownRetriesRestoreUnlock(t *testing.T) {

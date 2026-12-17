@@ -816,6 +816,31 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 	assert.Contains(t, updated.Status.Message, "Restore will retry automatically")
 }
 
+func TestRestorePoolReadRejected(t *testing.T) {
+	resource := appsv1.Resource("statefulsets")
+	for _, tc := range []struct {
+		name     string
+		err      error
+		rejected bool
+	}{
+		{"forbidden", apierrors.NewForbidden(resource, "voters", errors.New("denied")), true},
+		{"unauthorized", apierrors.NewUnauthorized("denied"), true},
+		{"invalid", apierrors.NewInvalid(appsv1.SchemeGroupVersion.WithKind("StatefulSet").GroupKind(), "voters", nil), true},
+		{"bad request", apierrors.NewBadRequest("invalid request"), true},
+		{"method", apierrors.NewMethodNotSupported(resource, "get"), true},
+		{"timeout", apierrors.NewTimeoutError("timeout", 1), false},
+		{"throttled", apierrors.NewTooManyRequests("throttled", 1), false},
+		{"unavailable", apierrors.NewServiceUnavailable("unavailable"), false},
+		{"internal", apierrors.NewInternalError(errors.New("forbidden")), false},
+		{"transport", errors.New("connection lost"), false},
+		{"canceled", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.rejected, restorePoolReadRejected(fmt.Errorf("read restore target pool: %w", tc.err)))
+		})
+	}
+}
+
 func TestHandleRunning_RestoreJobAlreadyExistsDuringCreate(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
