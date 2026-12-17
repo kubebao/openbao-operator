@@ -161,6 +161,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 	})
 
 	return NewApplications(ApplicationsConfig{
+		APIReader:           config.Kubernetes.APIReader,
 		Client:              config.Kubernetes.Client,
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,

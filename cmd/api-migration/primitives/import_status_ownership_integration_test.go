@@ -240,7 +240,7 @@ func assertNormalStatusWritersAfterImport(t *testing.T, c client.Client, destina
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
 	original := cluster.DeepCopy()
 	cluster.Status.Workload.LastError = &api.ControllerErrorStatus{Reason: "UpdatedObservation"}
-	require.NoError(t, clusterapp.PatchWorkloadOwnedFields(t.Context(), c, logr.Discard(), original, cluster, "test"))
+	require.NoError(t, clusterapp.PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, cluster, "test"))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	require.NoError(t, statusapply.ApplyOpenBaoClusterAdminOpsStatus(t.Context(), c, cluster,

@@ -248,7 +248,7 @@ func TestPatchWorkloadOwnedFields_IgnoresDeletedCluster(t *testing.T) {
 		}).
 		Build()
 
-	if err := PatchWorkloadOwnedFields(context.Background(), k8sClient, logr.Discard(), original, desired, "workload-deleted"); err != nil {
+	if err := PatchWorkloadOwnedFields(context.Background(), k8sClient, k8sClient, logr.Discard(), original, desired, "workload-deleted"); err != nil {
 		t.Fatalf("PatchWorkloadOwnedFields() error = %v", err)
 	}
 }
