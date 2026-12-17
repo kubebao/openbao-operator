@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -14,8 +15,11 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
+
+var errRetrySnapshotPending = errors.New("waiting for pre-upgrade snapshot before retry")
 
 // prepareFailedUpgradeRetry executes a retry selected by decideUpgrade.
 // Lock acquisition only refreshes lock status, so the decision and captured
@@ -29,6 +33,21 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 
 	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetry); err != nil {
 		return err
+	}
+	// Reset can switch to OnDelete and replace voters. Check for a newly
+	// requested snapshot while the original partition still proves whether
+	// the first voter has been released.
+	if portworkload.VersionPrefixDiffers(cluster) {
+		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return errRetrySnapshotPending
+		}
+		if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
+			return err
+		}
 	}
 	if err := m.resetRolloutPodsForRetry(ctx, logger, cluster); err != nil {
 		return err

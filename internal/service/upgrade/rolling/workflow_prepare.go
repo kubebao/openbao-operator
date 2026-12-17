@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -25,6 +26,9 @@ func (m *Manager) prepareUpgradeExecution(
 	decision upgradeDecision,
 ) (recon.Result, bool, error) {
 	if err := m.applyUpgradeDecision(ctx, logger, cluster, decision); err != nil {
+		if errors.Is(err, errRetrySnapshotPending) {
+			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+		}
 		return recon.Result{}, false, err
 	}
 

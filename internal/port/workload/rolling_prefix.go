@@ -45,15 +45,32 @@ func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 		!resourceownership.HasControllerOwnerReference(sts, cluster) {
 		return version
 	}
-	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
-	if declared == "" || declared == version || !semver.SameVersion(declared, version) {
-		return version
-	}
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
 	if image == "" || image != sts.Annotations[constants.AnnotationResolvedMainImage] {
 		return version
 	}
+	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	if declared == "" {
+		return legacyVoterVersion(version, image)
+	}
+	if !semver.SameVersion(declared, version) {
+		return version
+	}
 	return declared
+}
+
+// Older controllers recorded the resolved image but not the version spelling.
+// Only an exact default image can establish the other spelling. A tag on a
+// custom repository or a digest does not identify the original spec.version.
+func legacyVoterVersion(version, image string) string {
+	other, prefixed := strings.CutPrefix(version, "v")
+	if !prefixed {
+		other = "v" + version
+	}
+	if image == constants.GetOpenBaoImage(other) {
+		return other
+	}
+	return version
 }
 
 // PrefixCorrectionPending covers an older controller that copied the bare

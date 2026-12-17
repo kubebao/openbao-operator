@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -72,8 +73,12 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
-		now := metav1.Now()
-		obj.Status.Upgrade.StartedAt = &now
+		// A legacy step-down Job proves it belongs to this attempt by its
+		// creation time. Moving the start would invalidate that evidence.
+		if progress.ExecutionID != "" {
+			now := metav1.Now()
+			obj.Status.Upgrade.StartedAt = &now
+		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
@@ -85,9 +90,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	return confirmSnapshotCheckpoint(current, name)
 }
 
-// An older CRD can keep the start time but prune the snapshot receipt.
-// Only restart the readiness clock when neither the checkpoint nor the
-// live StatefulSet shows that a voter has been released.
+// Both the checkpoint and the live StatefulSet must still hold every voter.
 func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	progress := cluster.Status.Upgrade
 	if progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0 {
@@ -97,12 +100,22 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 	if err != nil {
 		return false, err
 	}
-	update := sts.Spec.UpdateStrategy.RollingUpdate
 	if sts.DeletionTimestamp != nil ||
 		!resourceownership.HasExactControllerOwnerReference(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
-		sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType ||
-		update == nil || update.Partition == nil || *update.Partition < 0 || *update.Partition > replicas ||
 		progress.CurrentPartition < 0 || progress.CurrentPartition > replicas {
+		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
+	}
+	strategy := sts.Spec.UpdateStrategy
+	// OnDelete allows a replacement to use the new image. A retry can
+	// already be at this point while it waits for the StatefulSet controller
+	// to observe the strategy change, before a reset plan exists.
+	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
+		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
+		return false, nil
+	}
+	update := strategy.RollingUpdate
+	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
+		update.Partition == nil || *update.Partition < 0 || *update.Partition > replicas {
 		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
 	}
 	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil

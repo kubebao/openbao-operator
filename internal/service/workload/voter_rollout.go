@@ -88,8 +88,13 @@ func (m *Manager) prepareVoterPublication(
 	}
 	previous := existing.Annotations[constants.AnnotationVoterRolloutTemplate]
 	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.Failure != nil {
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, "true"); err != nil {
-			return err
+		// A configuration edit can arrive with a retry. Preserve a full
+		// prefix partition until AdminOps checks the snapshot and starts
+		// the reset. OnDelete would let a recreated Pod use the new image.
+		if !portworkload.VersionPrefixDiffers(cluster) || voterPartition(existing) < *existing.Spec.Replicas {
+			if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, "true"); err != nil {
+				return err
+			}
 		}
 		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 		return nil

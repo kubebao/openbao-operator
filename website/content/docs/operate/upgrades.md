@@ -144,6 +144,11 @@ already use the image in the published template. If you omit `spec.image`, the o
 the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
 An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
 
+On clusters created by an older operator, the voter StatefulSet might lack the original version string.
+The operator can recover the leading `v` from the default image tag when the recorded image matches the
+OpenBao container image. For custom repositories and digest references, check the running images before
+changing the version.
+
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
 again. Finish the repair with the original profile before switching from Development to Hardened.
@@ -162,9 +167,14 @@ the snapshot record and prevent a voter replacement. Leave the successful Job in
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If an earlier checkpoint lacks the Job name, the operator can record the result and restart the first voter's
-readiness deadline while both the checkpoint and the StatefulSet still hold every voter. Enabling snapshots
-after the first voter is released does not create a pre-upgrade recovery point for that rollout.
+If you enable snapshots when retrying a failed prefix change, the operator checks both the upgrade checkpoint
+and the StatefulSet partition. If both still hold every voter, the operator records the snapshot before
+resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
+recovery point for that rollout.
+
+When the operator records a missing snapshot result, it restarts the first voter's readiness deadline only
+if the upgrade has an execution ID. Older attempts use the original start time to identify their step-down Jobs.
+
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 

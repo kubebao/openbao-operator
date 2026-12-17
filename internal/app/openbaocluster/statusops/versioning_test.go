@@ -272,7 +272,31 @@ func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {
 		}},
 		{"correction", declared, label, declared, nil},
 		{"higher version", label, "2.7.3", "2.7.3", nil},
-		{"no marker", "", label, label, func(sts *appsv1.StatefulSet) { delete(sts.Annotations, constants.AnnotationVoterTemplateVersion) }},
+		{"legacy default image", label, label, declared, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+		}},
+		{"legacy without registration", "", "", declared, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+		}},
+		{"legacy bare image", declared, declared, label, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(label)
+			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
+		}},
+		{"legacy stale image", label, label, label, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(label)
+		}},
+		{"legacy custom repository", label, label, label, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = "example.invalid/custom:" + declared
+			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
+		}},
+		{"legacy digest", label, label, label, func(sts *appsv1.StatefulSet) {
+			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = image + "@sha256:0123456789"
+			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
+		}},
 		{"wrong UID", "", label, label, func(sts *appsv1.StatefulSet) { sts.OwnerReferences[0].UID = "other" }},
 		{"stale status", "", label, label, func(sts *appsv1.StatefulSet) { sts.Status.ObservedGeneration-- }},
 		{"divergent revisions", "", label, label, func(sts *appsv1.StatefulSet) { sts.Status.UpdateRevision = "new" }},

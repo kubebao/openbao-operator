@@ -556,9 +556,38 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 	}
 }
 
+func TestFailedPrefixRetryKeepsOriginalPartition(t *testing.T) {
+	for _, partition := range []int32{3, 2} {
+		t.Run(fmt.Sprintf("partition %d", partition), func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
+				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "StepDownTimeout"},
+			}
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Annotations = map[string]string{"config": "corrected"}
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			if partition == 3 {
+				require.EqualValues(t, 3, voterPartition(sts))
+				require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			} else {
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+				require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
+			}
+		})
+	}
+}
+
 func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	cluster.Status.CurrentVersion = requestedVoterVersion
+	cluster.Spec.Image = ""
 	cluster.Spec.Version = requestedVoterVersion
 	cluster.Spec.Replicas = 1
 	sts.Spec.Replicas = ptr.To(int32(1))
@@ -577,10 +606,12 @@ func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
 	desired := sts.DeepCopy()
 	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
 	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
-	for _, state := range []string{"observing configuration", "replacing voter", "default partition", "converting OnDelete", "waiting for readiness", "settled"} {
+	for _, state := range []string{"observing configuration", "replacing voter", "default partition", "converting OnDelete", "waiting for readiness", "settled", "legacy default image"} {
 		t.Run(state, func(t *testing.T) {
 			live := sts.DeepCopy()
 			switch state {
+			case "legacy default image":
+				delete(live.Annotations, constants.AnnotationVoterTemplateVersion)
 			case "observing configuration":
 				live.Status.ObservedGeneration--
 			case "replacing voter":
