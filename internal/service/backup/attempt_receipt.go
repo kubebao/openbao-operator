@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,7 +29,9 @@ func backupJobLockMessage(jobName string) string {
 	return "backup job " + jobName
 }
 
-func (m *Manager) recoverBackupAttempt(ctx context.Context, cluster *api.OpenBaoCluster, observed *batchv1.Job) (*backupAttemptReceipt, error) {
+func (m *Manager) recoverBackupAttempt(
+	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, observed *batchv1.Job,
+) (*backupAttemptReceipt, error) {
 	if observed == nil {
 		return nil, nil
 	}
@@ -70,9 +73,18 @@ func (m *Manager) recoverBackupAttempt(ctx context.Context, cluster *api.OpenBao
 		cluster.Status.OperationLock.Message != backupJobLockMessage(job.Name) {
 		return nil, fmt.Errorf("backup attempt Job %s/%s does not match the held operation", job.Namespace, job.Name)
 	}
-	if err := m.recordBackupAttempt(ctx, cluster, receipt.Time, receipt.ScheduledTime,
-		receipt.NextScheduled, receipt.ManualTrigger); err != nil {
+	update, err := m.recordBackupAttempt(ctx, cluster, receipt)
+	if err != nil {
 		return nil, fmt.Errorf("record backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
+	}
+	// Both a successful Create and recovery after a lost response arrive here.
+	// Emit events outside the retryable status callback on first confirmation.
+	if update.manualAccepted {
+		m.recordManualTriggerAccepted(logger, cluster, receipt.ManualTrigger)
+	}
+	if update.advanced {
+		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s",
+			receipt.ScheduledTime.UTC().Format(time.RFC3339))
 	}
 	return &receipt, nil
 }
@@ -97,5 +109,8 @@ func (m *Manager) recoverLegacyBackupSchedule(ctx context.Context, cluster *api.
 	if next.IsZero() {
 		return nil
 	}
-	return m.recordBackupAttempt(ctx, cluster, now, scheduled, next, "")
+	_, err = m.recordBackupAttempt(ctx, cluster, backupAttemptReceipt{
+		Time: now, ScheduledTime: scheduled, NextScheduled: next,
+	})
+	return err
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -130,7 +132,9 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			interrupted := errors.New("controller stopped before attempt acknowledgement")
 			persist := adminopsstatus.NewMutator(k8sClient, k8sClient)
-			manager := newIntegrationBackupManager(t).WithAdminOpsStatusMutator(func(
+			recorder := events.NewFakeRecorder(20)
+			manager := newIntegrationBackupManagerWithClient(t, newControllerClient(t), recorder)
+			manager.WithAdminOpsStatusMutator(func(
 				callCtx context.Context, target *api.OpenBaoCluster,
 				mutate func(*api.OpenBaoCluster) error, ownership adminops.OwnershipPolicy,
 			) error {
@@ -152,6 +156,7 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			})
 			_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 			require.ErrorIs(t, err, interrupted)
+			requireBackupReceiptEvents(t, recorder)
 
 			var stored api.OpenBaoCluster
 			require.NoError(t, k8sClient.Get(ctx, key, &stored))
@@ -186,9 +191,14 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			}
 
 			// A new manager has no memory of the interrupted request.
-			manager = newIntegrationBackupManager(t)
+			manager = newIntegrationBackupManagerWithClient(t, newControllerClient(t), recorder)
 			_, err = manager.Reconcile(ctx, logr.Discard(), &stored)
 			require.NoError(t, err)
+			if testCase.applied || testCase.legacyJob {
+				requireBackupReceiptEvents(t, recorder)
+			} else {
+				requireBackupReceiptEvents(t, recorder, backup.ReasonBackupManualTriggerAccepted, backup.ReasonBackupStarted)
+			}
 			require.NoError(t, k8sClient.Get(ctx, key, &stored))
 			if testCase.legacyJob {
 				require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
@@ -238,6 +248,21 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 	}
 }
 
+// Ignore unrelated events such as Job creation and completion.
+func requireBackupReceiptEvents(t *testing.T, recorder *events.FakeRecorder, want ...string) {
+	t.Helper()
+	var got []string
+	for len(recorder.Events) > 0 {
+		fields := strings.Fields(<-recorder.Events)
+		require.GreaterOrEqual(t, len(fields), 2)
+		switch reason := fields[1]; reason {
+		case backup.ReasonBackupManualTriggerAccepted, backup.ReasonBackupStarted:
+			got = append(got, reason)
+		}
+	}
+	require.Equal(t, want, got)
+}
+
 // Model an API server that committed Create before its response was lost.
 type lostBackupCreateResponseClient struct {
 	client.Client
@@ -273,8 +298,10 @@ func TestBackupRecoversCommittedJobAfterLostCreateResponse(t *testing.T) {
 		status.CurrentVersion = cluster.Spec.Version
 	})
 	fault := &lostBackupCreateResponseClient{Client: newControllerClient(t)}
-	_, err := newIntegrationBackupManagerWithClient(t, fault).Reconcile(ctx, logr.Discard(), cluster)
+	recorder := events.NewFakeRecorder(10)
+	_, err := newIntegrationBackupManagerWithClient(t, fault, recorder).Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorContains(t, err, "response lost")
+	require.Empty(t, recorder.Events)
 	key := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
 	require.NotNil(t, cluster.Status.OperationLock)
@@ -284,9 +311,20 @@ func TestBackupRecoversCommittedJobAfterLostCreateResponse(t *testing.T) {
 	require.Len(t, jobs.Items, 1)
 	jobUID := jobs.Items[0].UID
 
-	_, err = newIntegrationBackupManagerWithClient(t, fault).Reconcile(ctx, logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	// A fresh manager confirms the receipt. Another observation must not
+	// announce the same attempt again or report the request as skipped.
+	for pass := range 2 {
+		_, err = newIntegrationBackupManagerWithClient(t, fault, recorder).Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		if pass == 0 {
+			require.NotEmpty(t, recorder.Events)
+			require.Contains(t, <-recorder.Events, backup.ReasonBackupManualTriggerAccepted)
+			require.NotEmpty(t, recorder.Events)
+			require.Contains(t, <-recorder.Events, backup.ReasonBackupStarted)
+		}
+		require.Empty(t, recorder.Events)
+	}
 	require.Equal(t, "lost-response-request", cluster.Status.Backup.LastHandledManualTrigger)
 	require.Empty(t, cluster.Annotations[constants.AnnotationTriggerBackup])
 	require.NotNil(t, cluster.Status.OperationLock)

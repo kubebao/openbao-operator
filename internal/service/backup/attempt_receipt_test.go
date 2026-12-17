@@ -9,6 +9,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -42,8 +43,12 @@ func TestBackupAttemptReceiptSurvivesControllerRestart(t *testing.T) {
 
 			// The Job exists, but its creator stopped before persisting the receipt.
 			manager := newBackupManager(c)
+			recorder := events.NewFakeRecorder(10)
+			manager.recorder = recorder
 			_, err = manager.Reconcile(ctx, logr.Discard(), cluster.DeepCopy())
 			require.NoError(t, err)
+			expectEventContains(t, recorder, "Normal", ReasonBackupManualTriggerAccepted)
+			expectEventContains(t, recorder, "Normal", ReasonBackupStarted)
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &stored))
 			require.Equal(t, "recovery-request", stored.Status.Backup.LastHandledManualTrigger)
@@ -90,7 +95,7 @@ func TestBackupAttemptReceiptRejectsInvalidOrUnrelatedEvidence(t *testing.T) {
 			c := newTestClient(t, cluster, job)
 			manager := newBackupManager(c)
 			if scenario == "different-operation" {
-				_, err = manager.recoverBackupAttempt(ctx, cluster.DeepCopy(), job)
+				_, err = manager.recoverBackupAttempt(ctx, logr.Discard(), cluster.DeepCopy(), job)
 			} else {
 				_, err = manager.Reconcile(ctx, logr.Discard(), cluster.DeepCopy())
 			}
@@ -127,7 +132,10 @@ func TestRecordBackupAttemptRejectsStaleSourceOrOperation(t *testing.T) {
 			}
 			c := newTestClient(t, stored)
 			manager := newBackupManager(c)
-			err := manager.recordBackupAttempt(ctx, observed, now, now, now.Add(time.Hour), "stale-request")
+			update, err := manager.recordBackupAttempt(ctx, observed, backupAttemptReceipt{
+				Time: now, ScheduledTime: now, NextScheduled: now.Add(time.Hour), ManualTrigger: "stale-request",
+			})
+			require.Zero(t, update)
 			require.Error(t, err)
 			var actual api.OpenBaoCluster
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(stored), &actual))

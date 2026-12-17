@@ -10,10 +10,17 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
+  - internal/service/backup/manager_status.go
+  - internal/service/backup/attempt_receipt.go
+  - internal/service/backup/job.go
+  - internal/service/backup/job_submission.go
+  - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/endpoint_request_guard.go
   - test/integration/backup_manager_test.go
+  - test/integration/backup_submission_test.go
+  - test/integration/backup_attempt_receipt_test.go
   - internal/service/backup/manager_trigger.go
   - internal/service/backup/retention_lifecycle.go
   - cmd/bao-backup/retention_flow.go
@@ -65,8 +72,8 @@ spec:
       maxAge: 336h
 {{< /command >}}
 
-`schedule` is a five-field cron expression. The default provider is `s3`, but set it explicitly so intent remains
-clear.
+The operator evaluates the five-field cron expression in `schedule` in UTC, including after a restart.
+Set the provider explicitly. The default is `s3`.
 
 The operator persists the first scheduled run in `status.backup.nextScheduledBackup` before it waits for that run.
 The deadline survives reconciliation and controller restarts. Check `status.backup.lastBackupTime` and
@@ -165,6 +172,12 @@ kubectl -n <namespace> annotate openbaocluster <name> \
   openbao.org/trigger-backup="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
 {{< /command >}}
 
+The controller reserves the backup operation before it prepares a new Job. When it records submission intent,
+it checks that the reservation still belongs to that Job. If the cluster is being deleted, is paused, or has a restore
+hold, the controller releases its reservation and leaves the manual request pending. If another operation
+took the lock, the controller leaves that lock in place. In both cases, the controller ends the pass before
+scheduling a restore test. A later change to the cluster cannot cancel a submission already in progress.
+
 For a new backup Job, the controller records the request value in `status.backup.lastHandledManualTrigger`
 before clearing the annotation. After a restart, recovery verifies that the Job belongs to the current Cluster UID
 and holds the backup operation lock for that Job. A different held operation blocks recovery.
@@ -172,12 +185,21 @@ Backup Jobs become eligible for collection one hour after completion. If the Job
 acknowledgement, check backup status and object storage before requesting another backup. The controller acknowledges
 only the request recorded in that Job's receipt. A different request value remains queued until the active Job finishes.
 
+After the controller confirms a status update, it emits `BackupManualTriggerAccepted` for a new manual
+acknowledgement and `BackupStarted` for a new attempt. If an older Job receipt matches a pending request,
+the controller can acknowledge the request without changing the latest attempt or emitting another start event.
+
+The controller can emit these events during recovery after a lost Job creation response. If Kubernetes saves
+the status update but the controller loses the response, cannot read back status, or stops before emitting
+the events, recovery does not replay them. Event delivery is best effort. Use backup status and the Job to
+verify the attempt.
+
 If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
 when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.
 This hold also covers a controller interruption after it records submission intent but before it sends Create.
-Inspect `status.operationLock.message`: `submitting backup job <name>` identifies an uncertain submission, and
-`backup job <name>` identifies an observed Job. Check that named Job, backup status, and object storage. A timed-out
-Create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
+Check `status.operationLock.message`. The value `submitting backup job <name>` identifies an uncertain submission.
+The value `backup job <name>` identifies a reservation or an observed Job. Check the named Job, backup status,
+and object storage. A timed-out Create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
 release an uncertain backup submission. Contact the [maintainers](https://github.com/kubebao/openbao-operator/issues)
 with the Cluster UID, operation lock, Job state, and backup observations before changing status or retrying.
 

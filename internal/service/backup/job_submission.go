@@ -14,6 +14,8 @@ import (
 
 const backupSubmissionPrefix = "submitting backup job "
 
+var errBackupSubmissionBlocked = errors.New("backup target is deleting, paused or held for restore")
+
 type uncertainBackupSubmissionError struct {
 	cause error
 }
@@ -47,12 +49,14 @@ func pendingBackupSubmission(cluster *api.OpenBaoCluster) string {
 	return strings.TrimPrefix(cluster.Status.OperationLock.Message, backupSubmissionPrefix)
 }
 
-// Mark submission before Create. Absence after an uncertain response must not
-// release the operation lock or authorize another Job creation.
+// markBackupSubmission changes a reservation into submission intent. The
+// optimistic patch checks the target and reservation together on each retry.
 func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
-	return opslifecycle.AcquireWithReader(ctx,
-		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: backupJobLockMessage(name)},
-		m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: backupSubmissionPrefix + name})
+	reader := retentionGuardReader{
+		Reader: m.reader, uid: cluster.UID, lockMessage: backupJobLockMessage(name), submitting: true,
+	}
+	return opslifecycle.AcquireWithReader(ctx, reader, m.client, cluster, backupOperationLock,
+		opslifecycle.AcquireOptions{Message: backupSubmissionPrefix + name})
 }
 
 // An owned, observed Job resolves submission uncertainty. The reader guards the

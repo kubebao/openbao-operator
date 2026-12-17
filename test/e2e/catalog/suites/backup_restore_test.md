@@ -149,6 +149,7 @@ Recorded checkpoints:
 - acknowledging recovery and waiting for managed voter and read-replica restarts
 - Verifying secret persists after restore
 - Verifying restore metrics are emitted
+- running a new backup while the released restore remains Unknown
 
 
 ## `dr-s3-restore-controller-restart`

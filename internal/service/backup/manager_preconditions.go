@@ -7,11 +7,13 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
@@ -66,13 +68,30 @@ func (m *Manager) hasInProgressRestore(ctx context.Context, logger logr.Logger, 
 			continue
 		}
 		if restore.Status.Phase == openbaov1alpha1.RestorePhaseCompleted ||
-			restore.Status.Phase == openbaov1alpha1.RestorePhaseFailed {
+			restore.Status.Phase == openbaov1alpha1.RestorePhaseFailed ||
+			restoreRecoveryReleased(restore) {
 			continue
 		}
 		return true, nil
 	}
 
 	return false, nil
+}
+
+// A retained restore can keep an Unknown snapshot outcome after the restore
+// controller releases the target. An acknowledgement alone does not release it.
+func restoreRecoveryReleased(request *openbaov1alpha1.OpenBaoRestore) bool {
+	status := &request.Status
+	if status.Phase != openbaov1alpha1.RestorePhaseUnknown || status.CompletionTime.IsZero() {
+		return false
+	}
+	switch status.AdministratorDisposition {
+	case openbaov1alpha1.RestoreAdministratorResume, openbaov1alpha1.RestoreAdministratorAbandon:
+		release := meta.FindStatusCondition(status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+		return release != nil && release.Status == metav1.ConditionTrue && release.ObservedGeneration == request.Generation
+	default:
+		return false
+	}
 }
 
 // versionChangePending uses the same published voter evidence as AdminOps
