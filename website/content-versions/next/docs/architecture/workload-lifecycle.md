@@ -23,6 +23,16 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
+  - internal/app/openbaocluster/infra_oidc.go
+  - internal/app/openbaocluster/patch.go
+  - internal/adapter/openbao/client_health.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
+  - internal/service/init/manager_root_token.go
+  - test/integration/selfinit_upgrade_test.go
+  - test/integration/selfinit_completion_test.go
 ---
 
 The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
@@ -93,19 +103,43 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
-OpenBao performs its own initialization. The initialization service observes readiness, health, and registration state,
-then sets `status.initialized` and `status.selfInitialized`. It does not create a root-token Secret. After success, it
-makes the self-init request ConfigMap inert so a later restart cannot replay the bootstrap request.
+OpenBao initializes itself. The initialization service checks ordinal 0 of the stable voter StatefulSet,
+including a retained BlueGreen revision. The StatefulSet must have no deletion timestamp. Its controller
+reference and `openbao.org/owner-uid` annotation must identify the cluster. The running Pod must have the
+expected cluster and management labels and the exact StatefulSet controller reference. A pool label, when
+present, must identify the voter pool.
+
+The service needs evidence of both initialization and unseal from that voter. It accepts a positive
+initialization label and a negative seal label together. If both labels are absent or both are true, it
+checks HTTPS health on a verified Pod address without following redirects. It checks the Pod UID and
+resource version again before accepting the response. Incomplete or invalid label pairs delay confirmation.
+Pod readiness alone cannot confirm initialization.
+
+The service replaces pending requests in the owned `<cluster>-config-init` ConfigMap with a completion
+marker before Workload publishes `status.initialized` and `status.selfInitialized`. A stale update or
+delete cannot overwrite the marker because the write checks the resource version. After an interruption,
+Bootstrap preserves the marker even if the administrator disabled self-init. The marker retires the
+requests and removes the need for bootstrap OIDC discovery. The initialization service still checks the
+voter before it records completion. Self-init does not create a root token Secret.
+
+If a status write conflicts, Workload checks the cluster UID and reads the latest progress. When the
+generation or `status.workload` changed, Workload can still record a new initialization confirmation.
+It preserves the latest policy observations and error status. Other progress updates require a fresh
+reconcile.
+
+The ConfigMap and the file rendered by `bao-config-init` have separate lifetimes. See
+[Check pending requests](../../configure/initialize/#check-pending-requests) before changing an input.
 
 ### Legacy operator initialization
 
 New clusters require self-init OIDC and Target mode. For existing clusters that use standard initialization,
-the initialization service waits for the first pod and required TLS material, checks whether the cluster is already
-initialized, and calls the init API only when needed. It stores the returned root token in the cluster root-token Secret
-without logging the init response, then marks the cluster initialized.
+the service checks the unrevisioned first voter over HTTPS before it submits the initialization request.
+It stores the returned root token in a Secret before it records `status.initialized`.
 
-Detecting an already initialized cluster is a recovery path for an operator-managed cluster. It does not turn the CRD
-into an import API for unmanaged clusters.
+If an administrator enables self-init before the status write, a stored standard initialization result
+for this cluster still takes precedence. Recovery verifies initialization and unseal over HTTPS,
+retires pending requests and records standard initialization. It does not submit a second request.
+A successful health check cannot recover a lost root token.
 
 ### Autopilot and scale-out
 
@@ -159,8 +193,8 @@ events. A warning event is emitted on the first failure or when its message chan
 | Boundary | Required outcome |
 | --- | --- |
 | Before the first pod | TLS or ACME prerequisites, configuration, networking, identity, and storage are ready enough for startup |
-| Before initialization | Pod 0 is reachable through the configured trust path |
-| Before scale-out | Initialization is confirmed in status; self-init bootstrap requests cannot replay |
+| Before initialization | The operator verifies the identity of the first voter |
+| Before scale-out | Workload records initialization in status after it retires any pending self-init requests |
 | During steady state | Generated resources remain operator-owned and changes route through the custom resource |
 | During an upgrade | Workload repair continues, but Autopilot and rollout changes respect upgrade ordering |
 

@@ -7,18 +7,15 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -86,7 +83,7 @@ func (r *infraReconciler) reducePool(ctx context.Context, logger logr.Logger, cl
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	retryable := func(err error) bool {
-		return ctx.Err() == nil && (apierrors.IsConflict(err) || finish && errors.Is(err, errTransientReductionRead))
+		return ctx.Err() == nil && (apierrors.IsConflict(err) || finish && errors.Is(err, errTransientRead))
 	}
 	err = retry.OnError(retry.DefaultRetry, retryable, func() error {
 		if err := ctx.Err(); err != nil {
@@ -145,7 +142,7 @@ func (r *infraReconciler) currentReductionTarget(ctx context.Context, observed *
 	}
 	live := &appsv1.StatefulSet{}
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(target), live); err != nil {
-		return nil, reductionReadError(err)
+		return nil, classifyReadError(err)
 	}
 	if live.UID == "" || live.ResourceVersion == "" || !samePreparedWorkload(target, live) {
 		return nil, fmt.Errorf("scale-down workload changed")
@@ -169,7 +166,7 @@ func (r *infraReconciler) currentReductionTarget(ctx context.Context, observed *
 	}
 	current := &api.OpenBaoCluster{}
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), current); err != nil {
-		return nil, reductionReadError(err)
+		return nil, classifyReadError(err)
 	}
 	if err := r.validateReductionAuthority(observed, current, finish); err != nil {
 		return nil, err
@@ -214,27 +211,4 @@ func scaleDownMetadata(sts *appsv1.StatefulSet) metav1.ObjectMeta {
 		}
 	}
 	return meta
-}
-
-var errTransientReductionRead = errors.New("temporary Kubernetes read failure")
-
-func reductionReadError(err error) error {
-	// Classify the read before wrapping all failures for reconciliation.
-	if operatorerrors.IsTransientKubernetesAPI(err) || interruptedReductionRead(err) {
-		err = fmt.Errorf("%w: %w", errTransientReductionRead, err)
-	}
-	return err
-}
-
-func interruptedReductionRead(err error) bool {
-	// An API status can quote a connection failure in its message.
-	var status apierrors.APIStatus
-	if errors.As(err, &status) {
-		return false
-	}
-	// Once the headers arrive, client-go can return a wrapped stream
-	// reset or a closed connection while reading the response body.
-	var streamErr http2.StreamError
-	return operatorerrors.IsTransientConnection(err) || errors.As(err, &streamErr) ||
-		utilnet.IsProbableEOF(err) || utilnet.IsHTTP2ConnectionLost(err)
 }

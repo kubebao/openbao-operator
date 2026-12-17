@@ -13,8 +13,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -22,7 +24,6 @@ import (
 const (
 	// rootTokenSecretKey is the key used to store the root token in the Secret data.
 	rootTokenSecretKey = "token"
-	suffixRootToken    = "-root-token"
 	roleNameOperator   = "openbao-operator"
 	portAPI            = 8200
 )
@@ -109,24 +110,16 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 			return fmt.Errorf("failed to create OpenBao client for autopilot config: %w", err)
 		}
 	} else {
-		// Use root token from Secret (non-SelfInit)
-		secretName := cluster.Name + suffixRootToken
-		secret, err := m.clientset.CoreV1().Secrets(cluster.Namespace).Get(ctx, secretName, metav1.GetOptions{})
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				logger.V(1).Info("Root token Secret not found; skipping autopilot config reconciliation", "secret", secretName)
-				return nil
-			}
-			return fmt.Errorf("failed to get root token Secret %s/%s: %w", cluster.Namespace, secretName, err)
+		rootToken, err := m.readClusterRootToken(ctx, cluster)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
 		}
-
-		rootToken, ok := secret.Data[rootTokenSecretKey]
-		if !ok || len(rootToken) == 0 {
-			logger.V(1).Info("Root token Secret missing token data; skipping autopilot config reconciliation", "secret", secretName)
+		if rootToken == "" {
+			logger.V(1).Info("Skipping Autopilot configuration without a current initialization result", "cluster", cluster.Name)
 			return nil
 		}
 
-		client, err = m.newOpenBaoClientWithToken(ctx, cluster, string(rootToken))
+		client, err = m.newOpenBaoClientWithToken(ctx, cluster, rootToken)
 		if err != nil {
 			return fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
 		}
@@ -472,23 +465,40 @@ func (m *Manager) newScaleDownClient(ctx context.Context, cluster *openbaov1alph
 		return m.newOpenBaoClient(ctx, cluster)
 	}
 
-	secretName := cluster.Name + suffixRootToken
-	secret, err := m.clientset.CoreV1().Secrets(cluster.Namespace).Get(ctx, secretName, metav1.GetOptions{})
+	rootToken, err := m.readClusterRootToken(ctx, cluster)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get root token Secret %s/%s: %w", cluster.Namespace, secretName, err)
+		return nil, err
+	}
+	if rootToken == "" {
+		return nil, fmt.Errorf("no usable root token Secret for OpenBaoCluster %s/%s", cluster.Namespace, cluster.Name)
 	}
 
-	rootToken, ok := secret.Data[rootTokenSecretKey]
-	if !ok || len(rootToken) == 0 {
-		return nil, fmt.Errorf("root token Secret %s/%s is missing token data", cluster.Namespace, secretName)
-	}
-
-	client, err := m.newOpenBaoClientWithToken(ctx, cluster, string(rootToken))
+	client, err := m.newOpenBaoClientWithToken(ctx, cluster, rootToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticated OpenBao client: %w", err)
 	}
 
 	return client, nil
+}
+
+// readClusterRootToken checks the same Secret snapshot that supplies the token.
+// Retain can leave a previous cluster's result at the same name.
+func (m *Manager) readClusterRootToken(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	name := cluster.Name + constants.SuffixRootToken
+	secret, err := m.clientset.CoreV1().Secrets(cluster.Namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to get root token Secret %s/%s: %w", cluster.Namespace, name, err)
+	}
+	if !secret.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(
+		secret, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
+	) {
+		return "", nil
+	}
+	token := string(secret.Data[rootTokenSecretKey])
+	if strings.TrimSpace(token) == "" {
+		return "", nil
+	}
+	return token, nil
 }
 
 func (m *Manager) getClientTrustBundle(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (openbaotls.ClientTrustBundle, error) {

@@ -100,13 +100,18 @@ func (f *restoreScaleDownFixture) checkCount(t *testing.T, count int32) {
 	require.Equal(t, f.target.Spec.Template, stored.Spec.Template)
 }
 
+func (f *restoreScaleDownFixture) workloadApp() *app.Applications {
+	return app.NewApplications(app.ApplicationsConfig{
+		Client:              f.operator,
+		APIReader:           k8sClient,
+		WorkloadReconcilers: []app.SubReconciler{app.NewInfraReconciler(f.deps)},
+		WorkloadPolicy:      app.DefaultWorkloadResultPolicy(),
+	})
+}
+
 func (f *restoreScaleDownFixture) expectWait(t *testing.T, observed *api.OpenBaoCluster) {
 	t.Helper()
-	a := app.NewApplications(app.ApplicationsConfig{
-		Client: f.operator, WorkloadReconcilers: []app.SubReconciler{app.NewInfraReconciler(f.deps)},
-		WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
-	})
-	result, err := a.ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
+	result, err := f.workloadApp().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
 	require.NoError(t, err)
 	if observed.Annotations[constants.AnnotationRestoreHold] == "" {
 		require.Positive(t, result.RequeueAfter)
@@ -171,7 +176,13 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			})
 			// Isolate identity from generation and status checks.
 			observed.Generation = replacement.Generation
-			f.expectWait(t, observed)
+			before := getRestoreModelCluster(t, replacement.Namespace, replacement.Name)
+			_, err := f.workloadApp().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
+			require.ErrorContains(t, err, "cluster UID changed before status apply")
+			after := getRestoreModelCluster(t, replacement.Namespace, replacement.Name)
+			require.Equal(t, before.ResourceVersion, after.ResourceVersion)
+			require.Equal(t, before.Status, after.Status)
+			f.checkCount(t, *f.target.Spec.Replicas)
 			require.Empty(t, f.raft.steps)
 		})
 	}

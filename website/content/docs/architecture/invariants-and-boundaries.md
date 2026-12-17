@@ -12,6 +12,8 @@ verifiedBy:
   - internal/app/openbaocluster/applications_test.go
   - internal/app/openbaocluster/patch_test.go
   - internal/platform/statusapply/openbaocluster_test.go
+  - internal/app/openbaocluster/patch.go
+  - test/integration/selfinit_status_test.go
 ---
 
 The operator is a lifecycle supervisor for operator-owned `OpenBaoCluster` resources. It is not an import layer for
@@ -78,13 +80,18 @@ The `OpenBaoCluster` status is divided among server-side apply field managers.
 | Plane | Owns |
 | --- | --- |
 | Observed status | Phase, leader, replicas, current version, observed generation, and conditions |
-| Workload status | Initialization, self-initialization, and workload progress |
+| Workload status | `status.initialized`, `status.selfInitialized`, and `status.workload` |
 | AdminOps status | Backup, upgrade, blue-green, requests, break-glass, and AdminOps state |
 | Operation lock | `status.operationLock` only |
 
 A writer applies only its plane. Within the shared AdminOps plane, a writer must read the latest object, mutate its
 concern, and apply the complete plane; omitting a sibling field with the same field manager can clear it. Read directly
 from the API after a write when the next decision depends on the committed value because the controller cache can lag.
+
+Workload includes the observed resource version in status writes. After a conflict it reads the cluster
+again and rejects a different UID. A new initialization confirmation can survive a generation change
+for the same cluster. The retry preserves current workload progress and any initialization method
+another writer has already recorded. A stale progress update alone cannot cross a generation change.
 
 ## Account for tenancy watch boundaries
 

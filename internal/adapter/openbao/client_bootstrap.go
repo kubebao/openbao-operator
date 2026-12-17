@@ -135,6 +135,9 @@ func (c *Client) Restore(ctx context.Context, reader io.Reader, options portopen
 	return nil
 }
 
+// The init response contains key shares and a token, not a stream.
+const maxInitResponseBytes = 1024 * 1024
+
 // Init initializes an OpenBao cluster by calling PUT /v1/sys/init.
 func (c *Client) Init(ctx context.Context, req InitRequest) (*InitResponse, error) {
 	body, err := json.Marshal(req)
@@ -148,7 +151,9 @@ func (c *Client) Init(ctx context.Context, req InitRequest) (*InitResponse, erro
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	statusCode, respBody, err := c.doAndReadAll(httpReq, c.clientForContextDeadline(ctx), "failed to execute init request")
+	statusCode, respBody, err := c.doAndReadResponse(
+		httpReq, c.clientForContextDeadline(ctx), "failed to execute init request", maxInitResponseBytes,
+	)
 	if err != nil {
 		return nil, err
 	}

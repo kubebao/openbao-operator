@@ -55,7 +55,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 
 	original := cluster.DeepCopy()
 	cluster.Status.Initialized = true
-	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, logger, original, cluster, "fixture"))
+	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, operator, logger, original, cluster, "fixture"))
 	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
 	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, cluster))
 	target := cluster.Spec.Version
