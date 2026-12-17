@@ -49,11 +49,9 @@ func (r *infraReconciler) reconcileReduction(ctx context.Context, logger logr.Lo
 // across a backup reservation or a prepared restore. A repeat read cannot.
 func (r *infraReconciler) reducePool(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
 	target *appsv1.StatefulSet, desired int32, read bool) (recon.Result, error) {
-	// A legacy 2-to-1 reduction needs a separate metadata-only pass. Do
-	// not combine owner migration with permission to remove a Raft member.
-	if _, stamped := target.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped && !read &&
-		cluster.Status.Initialized && *target.Spec.Replicas == 2 && desired == 1 &&
-		statefulSetSettledAtReplicas(target, 2) && target.Status.CurrentRevision != "" && target.Status.CurrentRevision == target.Status.UpdateRevision {
+	// Record legacy ownership in a separate pass. Only a subsequent observation
+	// of the stamped pool can authorize a membership change.
+	if _, stamped := target.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
 		live, err := r.currentReductionTarget(ctx, cluster, target, false, true)
 		if err != nil {
 			return scaleDownWaitResult(logger, err, read), nil
@@ -153,6 +151,12 @@ func (r *infraReconciler) currentReductionTarget(ctx context.Context, observed *
 		return nil, fmt.Errorf("scale-down workload changed")
 	}
 	if legacy {
+		// samePreparedWorkload deliberately ignores status. Recheck convergence
+		// on the resource version used for the metadata patch.
+		if live.Spec.Replicas == nil || !statefulSetSettledAtReplicas(live, *live.Spec.Replicas) ||
+			live.Status.CurrentRevision == "" || live.Status.CurrentRevision != live.Status.UpdateRevision {
+			return nil, fmt.Errorf("waiting for the legacy StatefulSet to settle")
+		}
 		_, stamped := live.Annotations[constants.AnnotationOpenBaoOwnerUID]
 		if stamped || live.Labels[constants.LabelAppManagedBy] != constants.LabelValueAppManagedByOpenBaoOperator ||
 			live.Labels[constants.LabelOpenBaoCluster] != observed.Name ||

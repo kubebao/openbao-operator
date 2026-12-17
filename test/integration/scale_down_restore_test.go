@@ -420,6 +420,66 @@ func TestScaleDownTwoToOneWithLegacyOwner(t *testing.T) {
 	require.Equal(t, before.Spec.Template, stored.Spec.Template)
 }
 
+func TestScaleDownMigratesLegacyPools(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	for _, pool := range []string{"voter", scaleDownReader, "disabled readers"} {
+		t.Run(pool, func(t *testing.T) {
+			f := newRestoreScaleDown(t, 3, pool != "voter")
+			before := f.target.DeepCopy()
+			delete(f.target.Annotations, constants.AnnotationOpenBaoOwnerUID)
+			require.NoError(t, f.operator.Patch(ctx, f.target, client.MergeFrom(before)))
+			if pool == "disabled readers" {
+				f.cluster.Spec.ReadReplicas = nil
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			} else {
+				f.requestScaleDown(t)
+			}
+
+			f.reconcile(t)
+			var stamped appsv1.StatefulSet
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.target), &stamped))
+			require.Equal(t, string(f.cluster.UID), stamped.Annotations[constants.AnnotationOpenBaoOwnerUID])
+			require.Equal(t, before.Spec, stamped.Spec)
+			require.Empty(t, f.raft.steps)
+
+			f.reconcile(t)
+			count := *before.Spec.Replicas
+			f.checkCount(t, count-1)
+			require.Equal(t, [][2]int32{{count, count - 1}}, f.raft.steps)
+		})
+	}
+}
+
+func TestScaleDownRechecksLegacyPoolBeforeStamping(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	f := newRestoreScaleDown(t, 3, false)
+	before := f.target.DeepCopy()
+	delete(f.target.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	require.NoError(t, f.operator.Patch(ctx, f.target, client.MergeFrom(before)))
+	f.requestScaleDown(t)
+	// A Pod becomes unready between the initial observation and the live check.
+	changed := false
+	f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{Get: func(
+		call context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption,
+	) error {
+		if err := c.Get(call, k, obj, opts...); err != nil {
+			return err
+		}
+		if set, ok := obj.(*appsv1.StatefulSet); ok && !changed && set.UID == f.target.UID {
+			live := set.DeepCopy()
+			live.Status.ReadyReplicas--
+			changed = true
+			return k8sClient.Status().Update(call, live)
+		}
+		return nil
+	}})
+	stored := f.reconcile(t)
+	require.True(t, changed)
+	require.NotContains(t, stored.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	require.Equal(t, before.Spec, stored.Spec)
+	require.Empty(t, f.raft.steps)
+}
+
 func TestScaleDownInterruptedByRestore(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)
