@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
@@ -243,6 +245,19 @@ func (m *Manager) createRestoreJob(
 	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
 	}
+	if restore.Spec.ClusterTemplate == nil {
+		pool, err := m.mismatchedRestorePool(ctx, cluster)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if pool != nil {
+			result, err := m.failRestore(ctx, logger, restore, fmt.Sprintf(
+				"Target pool %s is not ready for restore. Check StatefulSet ownership and the requested count "+
+					"(%d replicas), then create a new OpenBaoRestore.",
+				pool.name, pool.replicas))
+			return result, err
+		}
+	}
 	if err := m.holdTarget(ctx, restore, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -322,4 +337,25 @@ func (m *Manager) finishFailedExecution(ctx context.Context, logger logr.Logger,
 
 	return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, request,
 		"Restore executor failed after its submission claim; inspect the target and acknowledge administrator recovery.")
+}
+
+// The hold stops the workload controller. Reject a pending replica change
+// before commitment so the controller can finish it and Resume can use the
+// requested topology. A failed read leaves the prepared request retryable.
+func (m *Manager) mismatchedRestorePool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*restorePool, error) {
+	for _, pool := range restorePools(cluster) {
+		sts := &appsv1.StatefulSet{}
+		err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: pool.name}, sts)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("read restore target pool %s: %w", pool.name, err)
+		}
+		// Disabled readers can still have an owned StatefulSet while they drain.
+		if pool.replicas == 0 && (apierrors.IsNotFound(err) || !metav1.IsControlledBy(sts, cluster)) {
+			continue
+		}
+		if err != nil || !pool.matches(cluster, sts) {
+			return &pool, nil
+		}
+	}
+	return nil, nil
 }

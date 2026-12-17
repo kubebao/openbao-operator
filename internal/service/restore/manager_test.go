@@ -820,6 +820,7 @@ func TestHandleRunning_RestoreJobAlreadyExistsDuringCreate(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 
@@ -861,7 +862,7 @@ func TestHandleRunning_RestoreJobAlreadyExistsDuringCreate(t *testing.T) {
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(cluster, restore).
+		WithObjects(cluster, restore, restoreTestVoterPool(cluster)).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}, &openbaov1alpha1.OpenBaoRestore{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -2091,4 +2092,11 @@ func TestNewManager(t *testing.T) {
 	assert.NotNil(t, mgr)
 	assert.NotNil(t, mgr.client)
 	assert.NotNil(t, mgr.scheme)
+}
+
+func restoreTestVoterPool(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.StatefulSet {
+	return managedVoterStatefulSetForCluster(&appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
+	}, cluster)
 }
