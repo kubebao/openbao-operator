@@ -5,6 +5,7 @@ package rolling
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	}
 	t.Run("prefix change releases the first voter after the snapshot", func(t *testing.T) {
 		testPrefixUpgradeAfterSnapshot(t, live)
+	})
+	t.Run("pinning the published digest preserves the snapshot requirement", func(t *testing.T) {
+		testPinnedLegacyVoterSnapshot(t, live)
 	})
 	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
@@ -197,12 +201,20 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 func publishAcceptedVoters(t *testing.T, workload *workloadsvc.Manager, cluster *api.OpenBaoCluster) error {
 	t.Helper()
 	return workload.EnsureStatefulSet(t.Context(), logr.Discard(), cluster, "fixture", workloadsvc.StatefulSetSpec{
-		Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
+		Name: portworkload.StableVoterStatefulSetName(cluster), Revision: portworkload.StableVoterRevision(cluster),
+		Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
 	})
 }
 
 func publishInitialVoters(
 	t *testing.T, live client.Client, workload *workloadsvc.Manager, ns string, initial int32,
+) (*api.OpenBaoCluster, *appsv1.StatefulSet) {
+	t.Helper()
+	return publishInitialVoterRevision(t, live, workload, ns, initial, "")
+}
+
+func publishInitialVoterRevision(
+	t *testing.T, live client.Client, workload *workloadsvc.Manager, ns string, initial int32, revision string,
 ) (*api.OpenBaoCluster, *appsv1.StatefulSet) {
 	t.Helper()
 	ctx := t.Context()
@@ -221,9 +233,13 @@ func publishInitialVoters(
 		}))
 	}
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
+	if revision != "" {
+		cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: revision}
+		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	}
 	require.NoError(t, live.Status().Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
-	key := client.ObjectKeyFromObject(cluster)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, sts))
 	sts.Status = appsv1.StatefulSetStatus{
@@ -290,6 +306,7 @@ func createRollingVoter(t *testing.T, live client.Client, cluster *api.OpenBaoCl
 	t.Helper()
 	ctx := t.Context()
 	pod := readyRollingTestPod(cluster, ordinal, ordinal == 0)
+	pod.Name = sts.Name + "-" + strconv.Itoa(ordinal)
 	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = revision
 	container := corev1.Container{Name: constants.ContainerBao, Image: "openbao/openbao:2.7.1"}
@@ -505,4 +522,254 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	reconcile(live)
 	err = live.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})
 	require.True(t, apierrors.IsNotFound(err), "the active upgrade recreated its successful snapshot Job: %v", err)
+}
+
+func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	for _, tc := range []struct {
+		name                                     string
+		voters                                   int32
+		interrupt, addReader, retained, withdraw bool
+		revision                                 string
+	}{
+		{name: "single", voters: 1},
+		{name: "multi", voters: 3},
+		{name: "lock", voters: 3, interrupt: true},
+		{name: "retained", voters: 3, interrupt: true, retained: true},
+		{name: "promoted", voters: 3, interrupt: true, retained: true, revision: "blue"},
+		{name: "withdraw", voters: 3, interrupt: true, retained: true, withdraw: true},
+		{name: "readers", voters: 3, addReader: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, logger := t.Context(), logr.Discard()
+			_, _, _, observer := rollingRaftFixture(t, 3)
+			workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+			initial := tc.voters
+			if tc.retained && tc.revision == "" {
+				initial = 1
+			}
+			cluster, sts := publishInitialVoterRevision(t, live, workload, "rolling-legacy-pin-"+tc.name, initial, tc.revision)
+			key := client.ObjectKeyFromObject(sts)
+			original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+			target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
+
+			publishLegacyVoterDigest(t, live, cluster, sts, original)
+			if tc.retained {
+				if tc.revision != "" {
+					sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				} else {
+					cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+					cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+					require.NoError(t, live.Status().Update(ctx, cluster))
+					sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
+				}
+				require.NoError(t, live.Update(ctx, sts))
+				sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, "promoted", 0
+				require.NoError(t, live.Status().Update(ctx, sts))
+				cluster.Spec.Replicas = tc.voters
+			}
+			cluster.Spec.Image = ""
+			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+			cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+			cluster.Spec.Backup.Schedule = "0 0 * * *"
+			require.NoError(t, live.Update(ctx, cluster))
+			spec := workloadsvc.StatefulSetSpec{
+				Name: sts.Name, Revision: tc.revision, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tc.voters, Image: target,
+			}
+			if tc.interrupt {
+				writer := losePartitionResponse(live, sts)
+				first := workloadsvc.NewManager(writer, live.Scheme(), "")
+				require.ErrorIs(t, first.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), context.Canceled)
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, !tc.retained, portworkload.HasVoterPrefixHold(sts))
+				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+				require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, initial, *sts.Spec.Replicas)
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+			} else {
+				require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+				sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = updatedRaftRevision, 0
+			}
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, live.Status().Update(ctx, sts))
+
+			if tc.withdraw {
+				cluster.Spec.Image = original
+				require.NoError(t, live.Update(ctx, cluster))
+				writer := conflictDigestCleanup(t, live, sts)
+				first := workloadsvc.NewManager(writer, live.Scheme(), "").WithRaftMembershipReader(observer)
+				require.True(t, apierrors.IsConflict(publishAcceptedVoters(t, first, cluster)))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+				require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+				require.Equal(t, initial, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.False(t, portworkload.HasVoterPrefixHold(sts))
+				require.NotContains(t, sts.Annotations, constants.AnnotationVoterDigestSource)
+				return
+			}
+
+			// Pin the target before AdminOps has recorded the upgrade.
+			cluster.Spec.Image = target
+			if tc.revision != "" {
+				// A second template edit must stay behind the snapshot.
+				cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 179}}
+			}
+			if tc.addReader {
+				cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			}
+			require.NoError(t, live.Update(ctx, cluster))
+			if tc.addReader {
+				_, hold := workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				require.True(t, hold, "refresh the voter generation before creating readers")
+			}
+			require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+			require.Equal(t, target, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+			require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), sts.Annotations[constants.AnnotationClusterGeneration])
+			require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			if tc.retained {
+				require.False(t, portworkload.HasVoterPrefixHold(sts))
+				require.Equal(t, tc.voters, *sts.Spec.Replicas)
+				createLegacyVoters(t, live, cluster, sts, original, initial)
+				sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = tc.voters, tc.voters, tc.voters
+			}
+			sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
+			require.NoError(t, live.Status().Update(ctx, sts))
+			if tc.addReader {
+				// The next pass must let the reader pool start. The resolved
+				// image identifies a return to the original digest.
+				_, hold := workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				require.False(t, hold)
+				spec.Image = original
+				_, hold = workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				require.True(t, hold)
+				return
+			}
+			stale := cluster.DeepCopy()
+			require.Nil(t, stale.Status.Upgrade)
+			manager := confirmPinnedSnapshot(t, live, workload, cluster, sts)
+			if tc.voters > 1 {
+				require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
+				for _, partition := range []int32{tc.voters, tc.voters - 1, 0} {
+					if partition != tc.voters {
+						sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(partition)
+						require.NoError(t, live.Update(ctx, sts))
+						sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, partition, tc.voters-partition
+						require.NoError(t, live.Status().Update(ctx, sts))
+						// Replay the Workload pass that read the cluster before
+						// AdminOps bound the publication and lowered the partition.
+						require.Equal(t, stale.Generation, cluster.Generation)
+						require.NoError(t, publishAcceptedVoters(t, workload, stale))
+						require.NoError(t, live.Get(ctx, key, sts))
+						require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource], "a stale status must preserve the bound digest")
+						require.True(t, manager.executionTemplateObserved(sts, cluster))
+					}
+					require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+					require.NoError(t, live.Get(ctx, key, sts))
+					require.Equal(t, partition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+					require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+					require.True(t, manager.executionTemplateObserved(sts, cluster))
+				}
+
+				// Once AdminOps retires the checkpoint, a fresh pass must
+				// release the source so it cannot authorize a future upgrade.
+				cluster.Status.Upgrade = nil
+				require.NoError(t, live.Status().Update(ctx, cluster))
+				require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.NotContains(t, sts.Annotations, constants.AnnotationVoterDigestSource)
+			}
+		})
+	}
+}
+
+func publishLegacyVoterDigest(t *testing.T, live client.Client, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, original string) {
+	t.Helper()
+	ctx := t.Context()
+	// The previous controller recorded the digest but not the original tag.
+	delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+	sts.Annotations[constants.AnnotationResolvedMainImage] = original
+	sts.Spec.Template.Spec.Containers[0].Image = original
+	require.NoError(t, live.Update(ctx, sts))
+	sts.Status.ObservedGeneration = sts.Generation
+	require.NoError(t, live.Status().Update(ctx, sts))
+	createLegacyVoters(t, live, cluster, sts, original, 0)
+}
+
+func createLegacyVoters(t *testing.T, live client.Client, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, image string, start int32) {
+	t.Helper()
+	ctx := t.Context()
+	for ordinal := int(start); ordinal < int(cluster.Spec.Replicas); ordinal++ {
+		createRollingVoter(t, live, cluster, sts, ordinal, oldRaftRevision)
+		pod := &corev1.Pod{}
+		name := sts.Name + "-" + strconv.Itoa(ordinal)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
+		pod.Spec.Containers[0].Image = image
+		require.NoError(t, live.Update(ctx, pod))
+	}
+}
+
+// Race the cleanup after the template commits. The retry must observe the
+// new resource version and preserve the retained partition.
+func conflictDigestCleanup(t *testing.T, live client.WithWatch, sts *appsv1.StatefulSet) client.WithWatch {
+	t.Helper()
+	return interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetUID() == sts.UID && obj.GetAnnotations()[constants.AnnotationVoterDigestSource] == "" {
+				current := &appsv1.StatefulSet{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), current))
+				require.Equal(t, int32(3), *current.Spec.Replicas)
+				current.Status.ObservedGeneration = current.Generation
+				require.NoError(t, c.Status().Update(ctx, current))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+}
+
+// Commit the partition but lose the response before the template write.
+func losePartitionResponse(live client.WithWatch, sts *appsv1.StatefulSet) client.WithWatch {
+	return interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if obj.GetUID() == sts.UID {
+				return context.Canceled
+			}
+			return nil
+		},
+	})
+}
+
+func confirmPinnedSnapshot(
+	t *testing.T, live client.WithWatch, workload *workloadsvc.Manager, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
+) *Manager {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	key := client.ObjectKeyFromObject(sts)
+	manager := newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+	_, err := manager.Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Nil(t, cluster.Status.Upgrade)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, cluster.Spec.Replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	job := &batchv1.Job{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, job))
+	completeRollingSnapshot(t, live, job)
+	_, err = manager.Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.NotNil(t, cluster.Status.Upgrade)
+	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	return manager
 }

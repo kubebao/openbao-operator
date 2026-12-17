@@ -17,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -85,8 +86,14 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 		if !ok {
 			continue
 		}
-		if generation == cluster.Generation && !snapshotAcknowledged(cluster, job) {
-			continue
+		if generation == cluster.Generation {
+			acknowledged, err := m.snapshotAcknowledged(ctx, cluster, job)
+			if err != nil {
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
+			if !acknowledged {
+				continue
+			}
 		}
 		action := expireSnapshot
 		if generation < cluster.Generation && kube.JobTerminalCondition(job) == "" {
@@ -99,16 +106,20 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 	return cleanupErr
 }
 
-func snapshotAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
-	if !kube.JobSucceeded(job) {
-		return false
+func (m *Manager) snapshotAcknowledged(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (bool, error) {
+	if job.Spec.TTLSecondsAfterFinished != nil || !kube.JobSucceeded(job) {
+		return false, nil
 	}
 	if progress := cluster.Status.Upgrade; progress != nil {
-		return progress.PreUpgradeSnapshotJobName == job.Name
+		return progress.PreUpgradeSnapshotJobName == job.Name, nil
 	}
-	// Cleanup can still be pending after the status controller publishes the
-	// target and AdminOps retires the completed checkpoint.
-	return cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion == cluster.Spec.Version
+	// A legacy digest change can start with equal version strings. Check
+	// the live publication before treating the checkpoint as retired.
+	if cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version {
+		return false, nil
+	}
+	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
+	return err == nil && state == portworkload.PrefixUnchanged, err
 }
 
 // countFailedPreUpgradeBackupJobs counts failed pre-upgrade backup jobs that belong

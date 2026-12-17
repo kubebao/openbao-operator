@@ -25,7 +25,7 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 	job *batchv1.Job,
 ) (bool, error) {
 	state := snapshothelpers.JobStateFromBatchJob(job)
-	if portworkload.VersionPrefixDiffers(cluster) {
+	if portworkload.SameServerVersion(cluster) {
 		if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
 			return false, err
 		}
@@ -86,7 +86,7 @@ func (m *Manager) handleFailedPreUpgradeBackupJob(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string,
 ) (bool, error) {
-	if portworkload.VersionPrefixDiffers(cluster) {
+	if portworkload.SameServerVersion(cluster) {
 		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", jobName)
 		return false, operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed,
 			fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying", jobName, cluster.Generation))

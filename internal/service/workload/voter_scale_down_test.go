@@ -254,10 +254,10 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(cluster, sts)
 			}
-			count, refresh := VoterPublicationReplicas(cluster, sts, 1)
+			count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: 1})
 			require.Equal(t, tt.want, count)
 			require.False(t, refresh)
-			count, refresh = VoterPublicationReplicas(cluster, sts, 5)
+			count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: 5})
 			require.EqualValues(t, 5, count)
 			require.False(t, refresh)
 		})
@@ -384,7 +384,7 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 				tt.change(sts)
 			}
 			require.False(t, FrozenVoterUpgrade(cluster, sts), "a stale generation cannot authorize recovery")
-			count, refresh := VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+			count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 			require.Equal(t, tt.refresh, refresh)
 			require.Equal(t, tt.refresh, count == *sts.Spec.Replicas)
 		})
