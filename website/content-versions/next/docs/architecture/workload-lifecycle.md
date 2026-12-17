@@ -104,10 +104,10 @@ from racing to form the first Raft cluster.
 ### Self-initialization
 
 OpenBao initializes itself. The initialization service checks ordinal 0 of the stable voter StatefulSet,
-including a retained BlueGreen revision. It verifies the StatefulSet's managed labels, cluster controller
-reference and `openbao.org/owner-uid` annotation. The running Pod must have the expected cluster and
-management labels and the exact StatefulSet controller reference. A pool label, when present, must identify
-the voter pool.
+including a retained BlueGreen revision. The StatefulSet must have no deletion timestamp. Its controller
+reference and `openbao.org/owner-uid` annotation must identify the cluster. The running Pod must have the
+expected cluster and management labels and the exact StatefulSet controller reference. A pool label, when
+present, must identify the voter pool.
 
 The service needs evidence of both initialization and unseal from that voter. It accepts a positive
 initialization label and a negative seal label together. If both labels are absent or both are true, it
@@ -121,6 +121,11 @@ delete cannot overwrite the marker because the write checks the resource version
 Bootstrap preserves the marker even if the administrator disabled self-init. The marker retires the
 requests and removes the need for bootstrap OIDC discovery. The initialization service still checks the
 voter before it records completion. Self-init does not create a root token Secret.
+
+If a status write conflicts, Workload checks the cluster UID and reads the latest progress. When the
+generation or `status.workload` changed, Workload can still record a new initialization confirmation.
+It preserves the latest policy observations and error status. Other progress updates require a fresh
+reconcile.
 
 The ConfigMap and the file rendered by `bao-config-init` have separate lifetimes. See
 [Check pending requests](../../configure/initialize/#check-pending-requests) before changing an input.

@@ -93,9 +93,10 @@ an existing Shared cluster, the operator preserves the marker.
 
 ### Check pending requests
 
-Correct rejected requests on the `OpenBaoCluster` only if initialization has not started. Use
-`authMethod` for auth mounts and `auditDevice` for audit devices. If initialization might have started,
-stop and check which requests ran before making changes.
+Before you inspect or correct pending requests, ask the cluster administrator to block OpenBao startup
+on the first voter and any replacement Pod. Keep the block in place even if no Pod exists. The StatefulSet
+controller can create a Pod while the operator is updating the ConfigMap. If you cannot control startup,
+defer the upgrade.
 
 A request edit can change `config.hcl` in `<cluster>-config-init` without changing the Pod template.
 The `bao-config-init` init container writes a separate file to `/etc/bao/rendered-config/config.hcl`.
@@ -103,15 +104,16 @@ An existing Pod can still start OpenBao with the earlier file. Restarting only t
 can reuse it. [Pausing reconciliation](../../operate/maintenance/#pause-reconciliation-for-a-bounded-repair)
 does not stop Kubernetes from starting containers.
 
-If a Pod already exists, work with the cluster administrator to prevent OpenBao from starting until
-you can verify the correction. Defer the upgrade if you cannot control startup.
-
-1. Check the changed request in the ConfigMap. A new resource version alone does not confirm the change.
-2. After `bao-config-init` finishes, verify a non-sensitive part of the change in the rendered file on that
-   Pod. Keep the full configuration out of logs and support tickets.
-3. If the file contains the old request, arrange a controlled Pod replacement. Check the new Pod UID and
+1. Confirm that initialization has not started. If it might have started, stop and check which requests
+   ran before making changes.
+2. Correct the rejected requests on the `OpenBaoCluster`. Use `authMethod` for auth mounts and
+   `auditDevice` for audit devices.
+3. Check the changed request in the ConfigMap. A new resource version alone does not confirm the change.
+4. When the first voter Pod exists, record its UID. After `bao-config-init` finishes, verify a non-sensitive
+   part of the change in the rendered file on that Pod. Keep the full configuration out of logs and support tickets.
+5. If the file contains the old request, arrange a controlled Pod replacement. Check the new Pod UID and
    verify the file again. Repeat the check if the Pod changes or the init container runs again.
-4. Allow the verified Pod to start. Confirm that the requested settings took effect and check access.
+6. Allow OpenBao to start only on the verified Pod. Confirm that the requested settings took effect and check access.
    The initialization flags do not identify which file OpenBao used.
 
 ### Recover interrupted standard initialization
