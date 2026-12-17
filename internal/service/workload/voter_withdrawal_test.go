@@ -142,7 +142,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				desired.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
 			}
 			desired.Annotations[constants.AnnotationResolvedMainImage] = desired.Spec.Template.Spec.Containers[0].Image
-			count, hold := VoterPublicationReplicas(cluster, voters, cluster.Spec.Replicas)
+			count, hold := VoterPublicationReplicas(cluster, voters, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 			require.True(t, hold)
 			require.EqualValues(t, 3, count)
 			prepare := func() error {
@@ -161,7 +161,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 				require.NoError(t, prepare())
 				// The next pass can reconcile the requested reader count.
-				_, refresh := VoterPublicationReplicas(cluster, desired, cluster.Spec.Replicas)
+				_, refresh := VoterPublicationReplicas(cluster, desired, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 				require.False(t, refresh)
 				return
 			}

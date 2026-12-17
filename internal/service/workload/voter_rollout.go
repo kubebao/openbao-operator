@@ -106,10 +106,7 @@ func (m *Manager) prepareVoterPublication(
 		action = template.planMatchingTemplate(cluster, desired, fingerprint)
 	}
 
-	// A withheld image must never become an OnDelete repair. Recheck
-	// the running voters before revising a fully partitioned template.
-	if (action == activateDeferredVoterTemplate || action == repairVoterTemplate || action == withdrawVoterUpgrade) &&
-		template.deferred && !template.hasReplacementHold() && voterPartition(existing) >= *existing.Spec.Replicas {
+	if template.needsHeldImageCheck(action) {
 		published, requested, err := m.heldVoterImages(ctx, existing, desired)
 		if err != nil {
 			return err
@@ -126,6 +123,11 @@ func (m *Manager) prepareVoterPublication(
 		return portworkload.ErrVoterTemplateRolloutPending
 	case keepVoterTemplate:
 		marker = template.marker
+		// AdminOps uses the source to recognize the deferred fingerprint
+		// throughout a bound upgrade, including after the first voter moves.
+		if source := existing.Annotations[constants.AnnotationVoterDigestSource]; source != "" && template.deferred && cluster.Status.Upgrade != nil {
+			desired.Annotations[constants.AnnotationVoterDigestSource] = source
+		}
 	case holdVoterRetry:
 		// A prefix change or a new digest can select a different image of
 		// the same server version. Preserve the full partition until AdminOps
@@ -247,7 +249,7 @@ func (m *Manager) lockVoterPartition(
 // frozen. Keep the published voter restart and fingerprint all other changes.
 func (v voterTemplate) preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) {
 	published := v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
-	if !published && !v.needsFrozenRefresh(cluster) {
+	if !published && !v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
 		return
 	}
 	if restartAt, ok := v.sts.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
@@ -265,7 +267,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	// A matching template can record a new generation without shrinking the
 	// set, releasing a frozen voter or discarding a retry's Raft observation.
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		(v.retryHeld(cluster) || v.needsFrozenRefresh(cluster)) {
+		(v.retryHeld(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
 		return true
 	}
 	if v.repair != "" {

@@ -140,7 +140,7 @@ func (m *Manager) restoreReaderImage(
 		return fmt.Errorf("confirm reader image withdrawal: %w", err)
 	}
 	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.OperationLock != nil ||
-		!template.withdrawalRequested(live) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
+		!template.withdrawalRequested(live, image) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
 		return nil
 	}
 	voters := &appsv1.StatefulSet{}
@@ -238,9 +238,10 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	}
 	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
 	if previous == "" {
-		// Only a default image can start this handoff. Pinning the new
-		// digest must preserve the source until AdminOps takes over.
-		if cluster.Spec.Image != "" || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
+		// Only a default image can start the handoff. The partition patch
+		// can commit before the source is published and the target is pinned.
+		locked := portworkload.HasVoterPrefixHold(existing) && voterPartition(existing) >= *existing.Spec.Replicas
+		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
 			(current != "" && current != cluster.Spec.Version) {
 			return nil
 		}

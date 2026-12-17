@@ -413,7 +413,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// can prepare peer removal. Revalidate at the live count first.
 	cluster.Generation++
 	cluster.Spec.Replicas = 3
-	count, refresh := VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+	count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	require.True(t, refresh)
 	require.EqualValues(t, 5, count)
 	publish("superseded")
@@ -426,7 +426,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// each staged write after Workload reconciles the partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
-	count, refresh = VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+	count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	require.True(t, refresh)
 	require.EqualValues(t, 5, count)
 	spec.Replicas = count

@@ -951,3 +951,31 @@ func TestPendingLegacyVoterDigest(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedLegacyDigestHold(t *testing.T) {
+	original := fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+	target := fmt.Sprintf("openbao/openbao@sha256:%064x", 2)
+	for _, tc := range []struct {
+		name, hold, wantSource string
+		partition              int32
+	}{
+		{name: "own full partition", hold: "set", partition: 3, wantSource: original},
+		{name: "earlier StatefulSet", hold: "replaced", partition: 3},
+		{name: "ordinary partition", partition: 3},
+		{name: "partial rollout", hold: "set", partition: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Image = target
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.partition)
+			sts.Spec.Template.Spec.Containers[0].Image = original
+			sts.Annotations[constants.AnnotationResolvedMainImage] = original
+			sts.Annotations[constants.AnnotationVoterPrefixHold] = tc.hold
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = target
+			desired.Annotations[constants.AnnotationResolvedMainImage] = target
+			require.NoError(t, prepareLegacyVoterDigest(cluster, sts, desired))
+			require.Equal(t, tc.wantSource, desired.Annotations[constants.AnnotationVoterDigestSource])
+		})
+	}
+}
