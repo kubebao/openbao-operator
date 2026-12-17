@@ -265,11 +265,11 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 		WithObjects(append(objects, cluster)...).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	newManager := func() *Manager { return &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)} }
-	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
+	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""))
 	first := cluster.Status.Upgrade.ExecutionID
 	require.NotEmpty(t, first)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
+	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""))
 	require.Equal(t, first, cluster.Status.Upgrade.ExecutionID)
 	require.NoError(t, newManager().recordUpgradeCompletion(t.Context(), cluster, cluster.Status.Upgrade))
 	original := cluster.DeepCopy()
@@ -278,6 +278,6 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	require.NoError(t, newManager().clearRetiredUpgrade(t.Context(), cluster, ""))
 	cluster.Spec.Version = "2.6.3"
 	require.NoError(t, c.Update(t.Context(), cluster))
-	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
+	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""))
 	require.NotEqual(t, first, cluster.Status.Upgrade.ExecutionID)
 }

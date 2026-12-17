@@ -3,6 +3,8 @@ title: Workload lifecycle
 description: How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.
 weight: 2
 verifiedBy:
+  - config/policy/openbao-enforce-managed-image-digests.yaml
+  - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/app/openbaocluster/deletionops/retention.go
@@ -72,8 +74,28 @@ verifiedBy:
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/service/upgrade/rolling/snapshot_create.go
+  - internal/service/upgrade/rolling/snapshot_job.go
+  - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - api/v1alpha1/openbaocluster_status_types.go
+  - internal/service/upgrade/rolling/manager.go
+  - internal/service/upgrade/rolling/rollout_wait.go
+  - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
@@ -308,6 +330,46 @@ Once initialization status is durable, the infrastructure path removes the one-p
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
 
+### Change the version prefix during a rolling update
+
+A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Status uses
+the published version spelling when the owned voter StatefulSet has converged and the resolved image matches
+the template. This preserves a leading `v` that Pod registration can omit. Workload waits before publishing a
+changed image if Status still needs to record that spelling. Regular backups also wait for this correction.
+
+When `spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
+publish the current generation. They compare the image in the StatefulSet template with the image in each
+owned voter Pod. If the images match, an ordinary configuration rollout can continue. AdminOps resumes a locked
+single voter even when its image matches, except when BlueGreen still retains a different revision.
+
+For a prefix change, AdminOps records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
+that field must save the observed success against the same checkpoint before it can advance. A retry of
+the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+
+For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
+later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
+
+For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
+cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
+The manager checks ownership and uses a resource version precondition to set the older Job's active
+deadline to one second. It preserves any existing cleanup delay after completion. A late success from
+the older Job cannot satisfy the new generation's snapshot requirement.
+If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
+after one minute or at the next earlier reconciliation.
+
+Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
+template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
+upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
+before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
+
+When a prefix edit raises a rolling partition from zero, including during conversion of a converged
+`OnDelete` StatefulSet, Workload records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition that a BlueGreen handoff
+still owns. After withdrawal, Workload checks the current generation and the original Pod image before
+releasing a single voter. A partition retained by the handoff stays in place.
+
 ### Scale down during a voter rollout
 
 If a scale-down request arrives during an ordinary rolling template change, the infrastructure step asks the workload
@@ -344,8 +406,20 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
-- **Hold the read pool.** A frozen voter upgrade needs a refresh or withdrawal. The operator reconciles the
-  voter template at the live replica count first. Even an interrupted read-replica decrement waits.
+For a version prefix change, `VoterPublicationReplicas` checks whether the voter template has a deferred
+fingerprint and its version differs from `status.currentVersion` only by a leading `v`. When the request
+restores the original version before the upgrade starts, that deferred template holds the read pool.
+A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
+does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
+- **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
+  read-replica decrement waits. During withdrawal of a deferred prefix change, Workload confirms that all frozen
+  voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
+  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
+  digest for the configuration init container. Workload waits for the readers to converge before it publishes
+  the voter template at the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.

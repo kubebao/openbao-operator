@@ -148,7 +148,7 @@ func TestRollingStartRequiresVoterPublication(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
 				WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c), voterRolloutGuard: renderingRetryGuard{}}
-			require.ErrorIs(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"), errPartitionRetry)
+			require.ErrorIs(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""), errPartitionRetry)
 			require.Nil(t, cluster.Status.Upgrade)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.Zero(t, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -170,7 +170,7 @@ func TestRollingStartWithdrawnAfterPartitionLock(t *testing.T) {
 		require.NoError(t, c.Update(ctx, latest))
 		return testAdminOpsMutator(c)(ctx, obj, fn, policy)
 	}
-	require.ErrorIs(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"), errPartitionRetry)
+	require.ErrorIs(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""), errPartitionRetry)
 	require.Nil(t, cluster.Status.Upgrade)
 	live := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), key, live))

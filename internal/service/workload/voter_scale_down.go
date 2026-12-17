@@ -54,10 +54,14 @@ func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster) bool {
 	// invalidates the source generation. Revalidate at the live count.
 	staleTarget := pendingVersionUpgrade(cluster) && !v.publishedUpgrade(cluster) &&
 		v.version != "" && semver.SameVersion(v.version, cluster.Spec.Version)
-	return (staleTarget || v.withdrawalRequested(cluster)) && v.canRefreshFrozenVoters(cluster)
+	stalePrefix := v.heldPrefixImage(cluster) && !v.currentGeneration(cluster)
+	return (staleTarget || stalePrefix || v.withdrawalRequested(cluster)) && v.canRefreshFrozenVoters(cluster)
 }
 
 func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster) bool {
+	if v.heldPrefixImage(cluster) {
+		return !skipVoterRollout(cluster) && cluster.Spec.Version == cluster.Status.CurrentVersion
+	}
 	return !skipVoterRollout(cluster) && v.changesVersion(cluster) &&
 		semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 }
@@ -213,7 +217,7 @@ func planVoterScaleDown(
 		}
 		return waitForVoterPublication
 	}
-	if _, observed := template.publication(cluster); !observed {
+	if _, observed := template.publication(cluster); !observed || template.deferred {
 		return waitForVoterPublication
 	}
 	if template.repair == "" && (pendingVersionUpgrade(cluster) || !sameImage) {
@@ -276,8 +280,15 @@ func (v voterTemplate) frozenUpgrade(cluster *api.OpenBaoCluster) bool {
 }
 
 func (v voterTemplate) observedFrozen(cluster *api.OpenBaoCluster) bool {
+	if skipVoterRollout(cluster) || !v.hasDistinctRevisions() || !v.partitionFrozen() {
+		return false
+	}
+	if v.deferred {
+		_, observed := v.versionPublication(cluster)
+		return observed
+	}
 	_, observed := v.publication(cluster)
-	return observed && !skipVoterRollout(cluster) && v.hasDistinctRevisions() && v.partitionFrozen()
+	return observed
 }
 
 // Before the first release, only the published version can distinguish a
@@ -329,8 +340,8 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
 	if pod.UID == "" || pod.DeletionTimestamp != nil ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
-		(version != "" && !semver.SameVersion(version, currentVersion)) {
+		(version != "" && !portopenbao.MatchesVersionLabel(version, currentVersion)) {
 		return "", false
 	}
-	return openBaoContainerImage(pod.Spec.Containers), version != "" && isPodReady(pod)
+	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && isPodReady(pod)
 }

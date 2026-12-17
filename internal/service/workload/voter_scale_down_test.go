@@ -264,6 +264,47 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 	}
 }
 
+func TestPrefixUpgradePublicationRequiresMatchingEvidence(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+	sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+	fingerprint := strings.Repeat("a", 64)
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	publication, ok := m.ObserveVoterUpgrade(cluster, sts)
+	require.True(t, ok)
+	require.Equal(t, fingerprint, publication.Fingerprint)
+
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet)
+	}{
+		{"unobserved write", func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{"replaced owner", func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = otherVoterOwner }},
+		{"another image", func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image + "-changed"
+		}},
+		{"withdrawn prefix", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Status.CurrentVersion
+		}},
+		{"repair", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterTemplateRepair] = fingerprint }},
+		{"retry", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
+		{"invalid fingerprint", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + strings.Repeat("x", 64)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := sts.DeepCopy()
+			tc.change(changed)
+			_, accepted := m.ObserveVoterUpgrade(cluster, changed)
+			require.False(t, accepted)
+		})
+	}
+}
+
 func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	cluster.Status.CurrentVersion = previousVoterVersion

@@ -4,6 +4,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type voterPublicationAction uint8
@@ -75,7 +76,7 @@ func (v voterTemplate) planTemplateChange(
 		return withdrawVoterUpgrade
 	}
 	// Finish the published count and version before changing either.
-	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) {
+	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
 		if v.deferred {
 			return activateDeferredVoterTemplate
 		}
