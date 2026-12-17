@@ -514,25 +514,41 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	for _, tc := range []struct {
-		name                 string
-		voters               int32
-		interrupt, addReader bool
+		name                                     string
+		voters                                   int32
+		interrupt, addReader, retained, withdraw bool
 	}{
 		{name: "single", voters: 1},
 		{name: "multi", voters: 3},
 		{name: "lock", voters: 3, interrupt: true},
+		{name: "retained", voters: 3, interrupt: true, retained: true},
+		{name: "withdraw", voters: 3, interrupt: true, retained: true, withdraw: true},
 		{name: "readers", voters: 3, addReader: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, logger := t.Context(), logr.Discard()
 			_, _, _, observer := rollingRaftFixture(t, 3)
 			workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
-			cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin-"+tc.name, tc.voters)
+			initial := tc.voters
+			if tc.retained {
+				initial = 1
+			}
+			cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin-"+tc.name, initial)
 			key := client.ObjectKeyFromObject(sts)
 			original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
 			target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
 
 			publishLegacyVoterDigest(t, live, cluster, sts, original)
+			if tc.retained {
+				cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+				require.NoError(t, live.Status().Update(ctx, cluster))
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
+				require.NoError(t, live.Update(ctx, sts))
+				sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, "promoted", 0
+				require.NoError(t, live.Status().Update(ctx, sts))
+				cluster.Spec.Replicas = tc.voters
+			}
 			cluster.Spec.Image = ""
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 			cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
@@ -546,10 +562,11 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 				first := workloadsvc.NewManager(writer, live.Scheme(), "")
 				require.ErrorIs(t, first.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), context.Canceled)
 				require.NoError(t, live.Get(ctx, key, sts))
-				require.True(t, portworkload.HasVoterPrefixHold(sts))
+				require.Equal(t, !tc.retained, portworkload.HasVoterPrefixHold(sts))
 				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 				require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-				require.Empty(t, sts.Annotations[constants.AnnotationVoterDigestSource])
+				require.Equal(t, initial, *sts.Spec.Replicas)
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
 			} else {
 				require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
 				require.NoError(t, live.Get(ctx, key, sts))
@@ -558,6 +575,23 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			}
 			sts.Status.ObservedGeneration = sts.Generation
 			require.NoError(t, live.Status().Update(ctx, sts))
+
+			if tc.withdraw {
+				cluster.Spec.Image = original
+				require.NoError(t, live.Update(ctx, cluster))
+				writer := conflictDigestCleanup(t, live, sts)
+				first := workloadsvc.NewManager(writer, live.Scheme(), "").WithRaftMembershipReader(observer)
+				require.True(t, apierrors.IsConflict(publishAcceptedVoters(t, first, cluster)))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+				require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+				require.Equal(t, initial, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.False(t, portworkload.HasVoterPrefixHold(sts))
+				require.NotContains(t, sts.Annotations, constants.AnnotationVoterDigestSource)
+				return
+			}
 
 			// Pin the target before AdminOps has recorded the upgrade.
 			cluster.Spec.Image = target
@@ -575,6 +609,12 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
 			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), sts.Annotations[constants.AnnotationClusterGeneration])
 			require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			if tc.retained {
+				require.False(t, portworkload.HasVoterPrefixHold(sts))
+				require.Equal(t, tc.voters, *sts.Spec.Replicas)
+				createLegacyVoters(t, live, cluster, sts, original, initial)
+				sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = tc.voters, tc.voters, tc.voters
+			}
 			sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
 			require.NoError(t, live.Status().Update(ctx, sts))
 			if tc.addReader {
@@ -618,14 +658,38 @@ func publishLegacyVoterDigest(t *testing.T, live client.Client, cluster *api.Ope
 	require.NoError(t, live.Update(ctx, sts))
 	sts.Status.ObservedGeneration = sts.Generation
 	require.NoError(t, live.Status().Update(ctx, sts))
-	for ordinal := range int(cluster.Spec.Replicas) {
+	createLegacyVoters(t, live, cluster, sts, original, 0)
+}
+
+func createLegacyVoters(t *testing.T, live client.Client, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, image string, start int32) {
+	t.Helper()
+	ctx := t.Context()
+	for ordinal := int(start); ordinal < int(cluster.Spec.Replicas); ordinal++ {
 		createRollingVoter(t, live, cluster, sts, ordinal, oldRaftRevision)
 		pod := &corev1.Pod{}
 		name := sts.Name + "-" + strconv.Itoa(ordinal)
 		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
-		pod.Spec.Containers[0].Image = original
+		pod.Spec.Containers[0].Image = image
 		require.NoError(t, live.Update(ctx, pod))
 	}
+}
+
+// Race the cleanup after the template commits. The retry must observe the
+// new resource version and preserve the retained partition.
+func conflictDigestCleanup(t *testing.T, live client.WithWatch, sts *appsv1.StatefulSet) client.WithWatch {
+	t.Helper()
+	return interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetUID() == sts.UID && obj.GetAnnotations()[constants.AnnotationVoterDigestSource] == "" {
+				current := &appsv1.StatefulSet{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), current))
+				require.Equal(t, int32(3), *current.Spec.Replicas)
+				current.Status.ObservedGeneration = current.Generation
+				require.NoError(t, c.Status().Update(ctx, current))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
 }
 
 // Commit the partition but lose the response before the template write.

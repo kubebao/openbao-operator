@@ -83,6 +83,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/snapshot_create.go
   - internal/service/upgrade/rolling/snapshot_job.go
   - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/retry.go
+  - internal/service/upgrade/rolling/retry_reset.go
+  - internal/service/upgrade/rolling/snapshot_job_test.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - internal/service/upgrade/rolling/workflow_prepare.go
   - api/v1alpha1/openbaocluster_status_types.go
@@ -346,6 +349,12 @@ For a prefix change, AdminOps records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
 that field must save the observed success against the same checkpoint before it can advance. A retry of
 the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+
+Switching a failed rollout to `OnDelete` removes the partition. If the partition had already released a voter
+while the checkpoint still held all voters, Workload or AdminOps records `openbao.org/voter-retry-released`
+in the same patch. The record identifies the StatefulSet and upgrade attempt. If neither source shows a release,
+AdminOps checks the live, owned voter Pods before starting a newly requested snapshot and before saving its
+result. A retry hold or a list of Pods selected for reset does not prove that a replacement occurred.
 
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.

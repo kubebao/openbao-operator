@@ -87,7 +87,7 @@ func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logg
 		return nil // Retry acknowledgement was lost; do not repeat completed repairs.
 	}
 	if replicas > 1 {
-		if err := m.holdVotersForRetry(ctx, sts); err != nil {
+		if err := m.holdVotersForRetry(ctx, cluster, sts); err != nil {
 			return err
 		}
 		held = true
@@ -200,7 +200,7 @@ func retryTemplateCurrent(sts *appsv1.StatefulSet, cluster *openbaov1alpha1.Open
 	return statefulSetTemplateCurrent(sts, cluster) && resolved != "" && strings.TrimSpace(baoContainerImage(sts.Spec.Template.Spec.Containers)) == resolved
 }
 
-func (m *Manager) holdVotersForRetry(ctx context.Context, sts *appsv1.StatefulSet) error {
+func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
 		return nil
 	}
@@ -210,6 +210,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, sts *appsv1.StatefulSe
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+	portworkload.RecordVoterRetryRelease(cluster, sts, updated)
 	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return err
 	}
@@ -347,6 +348,7 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	delete(updated.Annotations, constants.AnnotationVoterRetryHold)
+	delete(updated.Annotations, constants.AnnotationVoterRetryReleased)
 	plan.Complete = true
 	data, err := json.Marshal(plan)
 	if err != nil {

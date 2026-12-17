@@ -215,5 +215,33 @@ func (m *Manager) applyStatefulSet(
 	if err != nil {
 		return err
 	}
+	if err := m.clearRetiredVoterDigest(ctx, sts, response); err != nil {
+		return err
+	}
 	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
+}
+
+// A partition patch can own the source even after the workload manager
+// omits it from server-side apply. Clear it only after the template commits,
+// using the returned resource version to protect a subsequent handoff.
+func (m *Manager) clearRetiredVoterDigest(ctx context.Context, desired *appsv1.StatefulSet, applied client.Object) error {
+	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" ||
+		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return nil
+	}
+	annotations := applied.GetAnnotations()
+	if _, ok := annotations[constants.AnnotationVoterDigestSource]; !ok {
+		return nil
+	}
+	before, ok := applied.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("cannot copy applied voter StatefulSet %T", applied)
+	}
+	delete(annotations, constants.AnnotationVoterDigestSource)
+	applied.SetAnnotations(annotations)
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := m.client.Patch(ctx, applied, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+		return fmt.Errorf("clear retired voter digest: %w", err)
+	}
+	return nil
 }

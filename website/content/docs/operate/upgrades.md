@@ -182,10 +182,11 @@ When the versions differ only by a leading `v`, the operator checks the publishe
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If you enable snapshots when retrying a failed prefix change, the operator checks both the upgrade checkpoint
-and the StatefulSet partition. If both still hold every voter, the operator records the snapshot before
-resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
-recovery point for that rollout.
+If you enable snapshots during a retry, the operator checks the upgrade checkpoint and the StatefulSet
+partition. If retry preparation has switched the voters to `OnDelete`, the operator checks whether the
+partition had already released a voter. It also checks the live voter revisions before taking a snapshot
+and before recording success. If it cannot verify a voter, it waits. Once the operator releases a voter,
+enabling snapshots cannot create a pre-upgrade recovery point for that rollout.
 
 When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
 If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
@@ -266,7 +267,9 @@ during this expansion normally keeps partition 1. The original voter keeps its i
 image.
 
 If the original version string is missing and a default image changes from a verified digest, the operator
-holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`.
+holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`
+when it raises the partition. If the controller stops before it updates the template, you can still pin the
+pending digest without losing the snapshot requirement.
 Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
 
 If you withdraw a prefix edit after the operator locks the expansion, restore the original image or

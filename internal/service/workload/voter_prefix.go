@@ -226,8 +226,8 @@ func workloadContainer(containers []corev1.Container, name string) *corev1.Conta
 	return nil
 }
 
-// A legacy digest does not identify its original tag. Publish the old
-// reference with the new template so AdminOps can check the running Pods
+// A legacy digest does not identify its original tag. Save the original
+// image with the partition and template so AdminOps can check the Pods
 // even when the version strings match. This does not transfer ownership
 // of a partition retained from BlueGreen.
 func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
@@ -238,8 +238,9 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	}
 	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
 	if previous == "" {
-		// Only a default image can start the handoff. The partition patch
-		// can commit before the source is published and the target is pinned.
+		// An older controller could lock the default image before saving
+		// its source. Only a hold for this StatefulSet can recover that
+		// handoff after the user pins the target.
 		locked := portworkload.HasVoterPrefixHold(existing) && voterPartition(existing) >= *existing.Spec.Replicas
 		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
 			(current != "" && current != cluster.Spec.Version) {
