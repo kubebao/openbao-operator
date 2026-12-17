@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -82,8 +83,8 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	return m.prepareVoterPublication(ctx, cluster, existing, desired, fingerprint)
 }
 
-// A legacy digest does not identify its original tag. Publish the old
-// reference with the new template so AdminOps can check the running Pods
+// A legacy digest does not identify its original tag. Save the original
+// image with the partition and template so AdminOps can check the Pods
 // even when the version strings match. This does not transfer ownership
 // of a partition retained from BlueGreen.
 func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
@@ -94,8 +95,9 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	}
 	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
 	if previous == "" {
-		// Only a default image can start the handoff. The partition patch
-		// can commit before the source is published and the target is pinned.
+		// An older controller could lock the default image before saving
+		// its source. Only a hold for this StatefulSet can recover that
+		// handoff after the user pins the target.
 		locked := portworkload.HasVoterPrefixHold(existing) && voterPartition(existing) >= *existing.Spec.Replicas
 		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
 			(current != "" && current != cluster.Spec.Version) {
@@ -255,13 +257,17 @@ func (m *Manager) lockVoterPartition(
 	settled := live.Status.CurrentRevision != "" && live.Status.CurrentRevision == live.Status.UpdateRevision
 	if portworkload.NeedsVoterImageCheck(cluster, desired) && voterPartition(live) == 0 &&
 		(live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType || settled) {
-		if locked.Annotations == nil {
-			locked.Annotations = map[string]string{}
-		}
-		locked.Annotations[constants.AnnotationVoterPrefixHold] = string(live.UID)
+		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterPrefixHold, string(live.UID))
+	}
+	// A retained BlueGreen partition has no prefix hold. Save the original
+	// digest with the lock so a restart before publication can still tell
+	// pinning the target from withdrawing it.
+	if source := desired.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
+		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterDigestSource, source)
 	}
 	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
-	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) || live.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
+	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) ||
+		!apiequality.Semantic.DeepEqual(live.Annotations, locked.Annotations) {
 		if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 			return fmt.Errorf("lock voter partition before changing template: %w", err)
 		}
@@ -356,6 +362,9 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		held.Annotations = map[string]string{}
 	}
 	held.Annotations[annotation] = value
+	if annotation == constants.AnnotationVoterRetryHold {
+		portworkload.RecordVoterRetryRelease(cluster, live, held)
+	}
 	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
 	if annotation == constants.AnnotationVoterTemplateRepair && held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
 		// Activate the published template while a requested version or replica

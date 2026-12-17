@@ -174,10 +174,11 @@ the snapshot record and prevent a voter replacement. Leave the successful Job in
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If you enable snapshots when retrying a failed prefix change, the operator checks both the upgrade checkpoint
-and the StatefulSet partition. If both still hold every voter, the operator records the snapshot before
-resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
-recovery point for that rollout.
+If you enable snapshots during a retry, the operator checks the upgrade checkpoint and the StatefulSet
+partition. If retry preparation has switched the voters to `OnDelete`, the operator checks whether the
+partition had already released a voter. It also checks the live voter revisions before taking a snapshot
+and before recording success. If it cannot verify a voter, it waits. Once the operator releases a voter,
+enabling snapshots cannot create a pre-upgrade recovery point for that rollout.
 
 When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
 If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
