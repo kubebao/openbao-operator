@@ -153,9 +153,22 @@ The operator can recover the leading `v` from the default image tag when the rec
 OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
 operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
 matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
-If you set `spec.image`, check the running images before changing the version. Pinning the pending digest
-keeps the rolling upgrade and its configured snapshot requirement in place. To withdraw the change before
-the upgrade starts, restore the original image.
+If you set `spec.image`, check the running images before changing the version.
+
+Before you pin the pending digest in `spec.image` for this legacy upgrade, check the voter StatefulSet.
+Verify that `spec.updateStrategy.rollingUpdate.partition` is at least `spec.replicas` on that StatefulSet.
+To preserve the configured snapshot requirement, also verify one of these conditions.
+
+- `openbao.org/voter-digest-source` records the original image by digest.
+- `openbao.org/voter-prefix-hold` matches the StatefulSet's `metadata.uid`,
+  `openbao.org/voter-template-version` is absent, and the cluster's `spec.version` matches
+  `status.currentVersion` exactly.
+  The image reference in `openbao.org/resolved-main-image` must also include a digest and match the
+  OpenBao container image in the Pod template.
+
+A partition retained from BlueGreen alone is insufficient. If any required check fails, leave `spec.image`
+unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
+starts, restore the original image.
 
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
@@ -251,8 +264,9 @@ use the requested image. This also applies if the StatefulSet still uses `OnDele
 
 If the original version string is missing and a default image changes from a verified digest, the operator
 holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`
-when it raises the partition. If the controller stops before it updates the template, you can still pin the
-pending digest without losing the snapshot requirement.
+when it raises the partition. If the controller stops before it updates the template, verify the full partition
+and the [image annotations](#request-the-version-change) before you pin the pending digest. A partition
+retained from BlueGreen alone does not preserve the snapshot requirement.
 Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
 
 If you withdraw a prefix edit after the operator locks the expansion, restore the original image or

@@ -153,6 +153,21 @@ operator treats a change from that digest as a rolling upgrade, even if `status.
 matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
 If you set `spec.image`, check the running images before changing the version.
 
+Before you pin the pending digest in `spec.image` for this legacy upgrade, check the voter StatefulSet.
+Verify that `spec.updateStrategy.rollingUpdate.partition` is at least `spec.replicas` on that StatefulSet.
+To preserve the configured snapshot requirement, also verify one of these conditions.
+
+- `openbao.org/voter-digest-source` records the original image by digest.
+- `openbao.org/voter-prefix-hold` matches the StatefulSet's `metadata.uid`,
+  `openbao.org/voter-template-version` is absent, and the cluster's `spec.version` matches
+  `status.currentVersion` exactly.
+  The image reference in `openbao.org/resolved-main-image` must also include a digest and match the
+  OpenBao container image in the Pod template.
+
+A partition retained from BlueGreen alone is insufficient. If any required check fails, leave `spec.image`
+unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
+starts, restore the original image.
+
 If a previous operator locked a single voter before it recorded the upgrade, the rolling manager resumes the upgrade
 even when the images match. Wait for the operator to release the partition.
 
