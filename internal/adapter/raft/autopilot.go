@@ -132,7 +132,7 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 		}
 	}
 
-	return m.configureAutopilotWithClient(ctx, logger, client, cluster)
+	return m.configureAutopilotWithClient(ctx, logger, client, cluster, nil)
 }
 
 // PrepareScaleDown stages a single safe scale-down step by reconciling the
@@ -145,26 +145,30 @@ func (m *Manager) PrepareScaleDown(
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
-) error {
+	check func(context.Context) error,
+) (bool, error) {
 	if currentReplicas <= desiredReplicas {
-		return nil
+		return false, nil
 	}
 	if cluster == nil {
-		return fmt.Errorf("cluster is required")
+		return false, fmt.Errorf("cluster is required")
 	}
 	if strings.TrimSpace(statefulSetName) == "" {
-		return fmt.Errorf("statefulset name is required")
+		return false, fmt.Errorf("statefulset name is required")
+	}
+	if check == nil {
+		return false, fmt.Errorf("scale-down check is required")
 	}
 
 	client, err := m.newScaleDownClient(ctx, cluster)
 	if err != nil {
-		return fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
+		return false, fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
 
 	scaleStepCluster := cluster.DeepCopy()
 	scaleStepCluster.Spec.Replicas = desiredReplicas
-	if err := m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster); err != nil {
-		return err
+	if err := m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, check); err != nil {
+		return false, err
 	}
 
 	configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -172,7 +176,7 @@ func (m *Manager) PrepareScaleDown(
 
 	raftConfig, err := client.ReadRaftConfiguration(configCtx)
 	if err != nil {
-		return m.wrapScaleDownPermissionError(
+		return false, m.wrapScaleDownPermissionError(
 			cluster,
 			fmt.Errorf("failed to read Raft configuration before scale down: %w", err),
 		)
@@ -181,27 +185,30 @@ func (m *Manager) PrepareScaleDown(
 	victimPodName := fmt.Sprintf("%s-%d", statefulSetName, currentReplicas-1)
 	decision := portopenbao.DecideRaftPeerRemoval(raftConfig, victimPodName)
 	if decision.Action == portopenbao.RaftPeerAbsent {
-		logger.Info("Victim pod already absent from Raft configuration; continuing with scale down", "victim", victimPodName)
-		return nil
+		logger.Info("Voter already absent from the Raft configuration", "victim", victimPodName)
+		return false, nil
 	}
 
+	if err := check(configCtx); err != nil {
+		return false, err
+	}
 	if decision.Action == portopenbao.RaftPeerStepDown {
 		logger.Info("Victim pod is current Raft leader; stepping down before scale down", "victim", victimPodName, "node_id", decision.ServerID)
 		if err := client.StepDownLeader(configCtx); err != nil {
-			return fmt.Errorf("failed to step down leader %s before scale down: %w", victimPodName, err)
+			return false, fmt.Errorf("failed to step down leader %s before scale down: %w", victimPodName, err)
 		}
-		return fmt.Errorf("waiting for leader step-down on %s to complete", victimPodName)
+		return false, fmt.Errorf("waiting for leader step-down on %s to complete", victimPodName)
 	}
 
 	logger.Info("Removing Raft peer before scale down", "victim", victimPodName, "node_id", decision.ServerID)
 	if err := client.RemoveRaftPeer(configCtx, decision.ServerID); err != nil {
-		return m.wrapScaleDownPermissionError(
+		return false, m.wrapScaleDownPermissionError(
 			cluster,
 			fmt.Errorf("failed to remove Raft peer %q before scale down: %w", decision.ServerID, err),
 		)
 	}
 
-	return nil
+	return true, nil
 }
 
 // PrepareReadReplicaScaleDown stages a single safe steady-state read-replica
@@ -215,6 +222,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
+	check func(context.Context) error,
 ) error {
 	if currentReplicas <= desiredReplicas {
 		return nil
@@ -224,6 +232,9 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 	}
 	if strings.TrimSpace(statefulSetName) == "" {
 		return fmt.Errorf("statefulset name is required")
+	}
+	if check == nil {
+		return fmt.Errorf("scale-down check is required")
 	}
 
 	client, err := m.newScaleDownClient(ctx, cluster)
@@ -254,6 +265,9 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 		)
 	}
 
+	if err := check(configCtx); err != nil {
+		return err
+	}
 	logger.Info("Removing read-replica Raft peer before scale down", "victim", victimPodName, "node_id", decision.ServerID)
 	if err := client.RemoveRaftPeer(configCtx, decision.ServerID); err != nil {
 		return m.wrapScaleDownPermissionError(
@@ -354,7 +368,10 @@ func (m *Manager) ConfigureAutopilot(ctx context.Context, logger logr.Logger, cl
 	return nil
 }
 
-func (m *Manager) configureAutopilotWithClient(ctx context.Context, logger logr.Logger, client Client, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) configureAutopilotWithClient(
+	ctx context.Context, logger logr.Logger, client Client, cluster *openbaov1alpha1.OpenBaoCluster,
+	check func(context.Context) error,
+) error {
 	if client == nil {
 		return fmt.Errorf("OpenBao client is required")
 	}
@@ -386,6 +403,11 @@ func (m *Manager) configureAutopilotWithClient(ctx context.Context, logger logr.
 	}
 	if desiredConfig.Matches(*currentConfig) {
 		return nil
+	}
+	if check != nil {
+		if err := check(autopilotCtx); err != nil {
+			return err
+		}
 	}
 
 	if err := client.ConfigureRaftAutopilot(autopilotCtx, desiredConfig); err != nil {

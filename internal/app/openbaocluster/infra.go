@@ -136,8 +136,6 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 
 	spec := r.computeStatefulSetSpec(logger, cluster, resolvedImages.mainImage, resolvedImages.initImage)
 	readSpec := r.computeReadReplicaStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
-	stagedScaleDown := false
-	stagedReadReplicaScaleDown := false
 	stagedRestartOrdering := false
 	applyOperationalReadReplicaStageDown(cluster, &readSpec)
 
@@ -154,15 +152,6 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	switch {
 	case err == nil:
 		currentSTSFound = true
-		if r.handleInterruptedScaleDown(ctx, logger, cluster, currentSTS, spec.Replicas, false) {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
-		appliedReplicas, err := r.handleScaleDownSafety(ctx, cluster, spec.Replicas, currentSTS)
-		if err != nil {
-			return scaleDownWaitResult(logger, err, false), nil
-		}
-		spec.Replicas = appliedReplicas
-		stagedScaleDown = cluster.Status.Initialized && spec.Replicas > cluster.Spec.Replicas
 	case apierrors.IsNotFound(err):
 		// No StatefulSet exists yet; scale-down safety only applies once the workload is created.
 	default:
@@ -175,20 +164,16 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	switch {
 	case err == nil:
 		readCurrentSTSFound = true
-		declaredReadReplicas := readSpec.Replicas
-		if r.handleInterruptedScaleDown(ctx, logger, cluster, readCurrentSTS, declaredReadReplicas, true) {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
-		appliedReplicas, err := r.handleReadReplicaScaleDownSafety(ctx, cluster, declaredReadReplicas, readCurrentSTS)
-		if err != nil {
-			return scaleDownWaitResult(logger, err, true), nil
-		}
-		readSpec.Replicas = appliedReplicas
-		stagedReadReplicaScaleDown = cluster.Status.Initialized && readSpec.Replicas > declaredReadReplicas
 	case apierrors.IsNotFound(err):
 		// No read-replica StatefulSet exists yet.
 	default:
 		return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(err)
+	}
+
+	voters := guardedStatefulSet{found: currentSTSFound, sts: currentSTS, spec: spec}
+	readers := guardedStatefulSet{found: readCurrentSTSFound, sts: readCurrentSTS, spec: readSpec}
+	if voters.shrinking() || readers.shrinking() {
+		return r.reconcileReduction(ctx, logger, cluster, voters, readers)
 	}
 
 	stagedRestartOrdering = r.applyReadFirstRestartOrdering(cluster, &spec, &readSpec, currentSTS, currentSTSFound, readCurrentSTS, readCurrentSTSFound)
@@ -216,7 +201,7 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, configContent, spec); err != nil {
+	if err := r.newWorkloadManager().WithObservedPool(currentSTS).Reconcile(ctx, logger, cluster, configContent, spec); err != nil {
 		return r.handleVoterWorkloadError(logger, cluster, err)
 	}
 	if readSpec.SkipReconciliation {
@@ -232,25 +217,9 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 		if err != nil {
 			return recon.Result{}, err
 		}
-		if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, readConfigContent, readSpec); err != nil {
+		if err := r.newWorkloadManager().WithObservedPool(readCurrentSTS).Reconcile(ctx, logger, cluster, readConfigContent, readSpec); err != nil {
 			return recon.Result{}, r.mapManagerReconcileError(err)
 		}
-	}
-	if stagedScaleDown {
-		logger.Info(
-			"Staged scale down step applied; requeueing to continue safe replica reduction",
-			"appliedStatefulSetReplicas", spec.Replicas,
-			"desiredReplicas", cluster.Spec.Replicas,
-		)
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if stagedReadReplicaScaleDown {
-		logger.Info(
-			"Staged read-replica scale down step applied; requeueing to continue safe replica reduction",
-			"appliedStatefulSetReplicas", readSpec.Replicas,
-			"desiredReplicas", readCurrentDesiredReplicas(cluster),
-		)
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if stagedRestartOrdering {
 		logger.Info("Read-pool restart ordering is still in progress; requeueing before voter restart rollout continues")
@@ -290,13 +259,6 @@ func (r *infraReconciler) guardAzureWorkloadIdentityStatefulSets(
 		}
 	}
 	return errors.Join(held...)
-}
-
-func readCurrentDesiredReplicas(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil {
-		return 0
-	}
-	return cluster.Spec.ReadReplicas.Replicas
 }
 
 func bootstrapReadReplicaRenderOptions(cluster *openbaov1alpha1.OpenBaoCluster, voterSpec workloadsvc.StatefulSetSpec) bootstrapmanager.RenderOptions {

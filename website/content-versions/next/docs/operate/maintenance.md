@@ -12,8 +12,15 @@ verifiedBy:
   - internal/controller/openbaocluster/status_pause_profile.go
   - internal/service/workload/maintenance.go
   - internal/service/workload/pdb.go
+  - internal/adapter/raft/autopilot.go
+  - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_reduction.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/app/openbaocluster/infra_scale_down_resume_decision.go
+  - internal/service/restore/manager_effects.go
+  - test/integration/scale_down_interruption_test.go
+  - test/integration/scale_down_restore_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
 
@@ -53,14 +60,18 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 
 ## Scale with the parent resource
 
-Change `spec.replicas`, not the StatefulSet. During a voter scale-down, the operator removes the highest ordinal one
-step at a time, steps it down if it is the leader, removes its Raft peer, and waits for the StatefulSet to settle before
-the next decrement.
+Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`.
+During a voter scale-down, the operator selects the highest ordinal, steps it down if it is the leader,
+removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
 
-If peer removal succeeds but the replica update is interrupted, the removed process can remain Ready. If a
-separate disruption leaves the removed Pod terminating, the operator can finish that decrement after authenticated
-Raft observations confirm that the selected peer is absent and every retained member has the expected role,
-address, health, and ready Pod.
+Finish scaling before you [restore a snapshot](../restore/#before-you-begin). When the operator observes
+a restore lock, it stops new peer removals. A restore can fail before Job creation if the StatefulSet
+still requests the old count.
+
+If peer removal succeeds but the replica update is interrupted, the removed process can remain Ready.
+The operator can also recover when the removed Pod is terminating. In that case, the retained voters
+must meet the majority requirement below. Authenticated Raft observations must confirm that the selected
+peer is absent and every retained member has the expected role, address, health, and ready Pod.
 
 Recovery changes only the replica count, then requeues before applying other workload changes. Unavailable or
 ambiguous observations keep the workload unchanged. For a terminating victim, recovery requires the same
@@ -77,12 +88,29 @@ change that is reverted between reads.
 [Raft permits one uncommitted membership change at a
 time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160). Interrupted voter recovery
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
-from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
-recovery. Read-replica recovery retains every voter and requires the voter workload to be settled and healthy.
+from three voters to two. Read-replica recovery retains every voter and requires the voter workload to be
+settled and healthy.
 
-This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
-it. The operator checks the scale decision and operation identity again before changing the replica count. A
-changed operation, active restore hold, or break-glass state blocks recovery.
+For a reduction from two voters to one, the operator can finish the replica update in the same reconciliation
+after OpenBao confirms removal. If the lock was free or a backup held it, a new backup or restore reservation
+alone does not block this update. The operator checks that the same reduction still applies. A pause, a
+restore hold, or active break-glass access blocks the update.
+
+If the response is lost or the controller stops before the update, it cannot reuse that removal on a
+later reconciliation. When both Pods are Ready and both voters remain in Raft, the operator can retry
+the removal after the normal checks. If only one voter appears, the operator keeps two replicas even
+when both Pods are Ready. A single voter cannot prove that the removal committed.
+
+If the reduction remains blocked, preserve both volumes. Check the cluster and StatefulSet identities, the
+leader, the surviving member's health and the result of the original removal. An absent peer or a client
+timeout alone cannot establish the result. If you cannot confirm the committed state, stop further membership
+changes and use your recovery procedure. If the cluster has no leader, follow
+[Recover a cluster without a leader](../recover-no-leader/).
+
+When resuming an interrupted reduction in a later reconciliation, the operator checks the scale decision
+and operation identity again before changing the replica count. A changed operation, restore lock, pause,
+restore hold, or active break-glass access blocks recovery. Status observations and lock renewals alone
+do not block recovery.
 
 {{< command label="apply" title="Set the voter count" >}}
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{

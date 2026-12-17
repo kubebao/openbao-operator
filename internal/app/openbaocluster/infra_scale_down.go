@@ -14,16 +14,18 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
-func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
+func (r *infraReconciler) handleScaleDownSafety(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet,
+) (int32, bool, error) {
 	if currentSTS.Spec.Replicas == nil {
-		return desiredReplicas, nil
+		return desiredReplicas, false, nil
 	}
 	currentReplicas := *currentSTS.Spec.Replicas
 	if desiredReplicas >= currentReplicas {
-		return desiredReplicas, nil
+		return desiredReplicas, false, nil
 	}
 	if !statefulSetSettledAtReplicas(currentSTS, currentReplicas) {
-		return currentReplicas, fmt.Errorf(
+		return currentReplicas, false, fmt.Errorf(
 			"waiting for StatefulSet %s/%s to settle at %d replicas before next scale-down step",
 			currentSTS.Namespace,
 			currentSTS.Name,
@@ -32,7 +34,7 @@ func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *op
 	}
 
 	if r.deps.ScaleDown.Runtime == nil {
-		return currentReplicas, fmt.Errorf("scale-down runtime is not configured")
+		return currentReplicas, false, fmt.Errorf("scale-down runtime is not configured")
 	}
 
 	nextReplicas := currentReplicas - 1
@@ -51,12 +53,16 @@ func (r *infraReconciler) handleScaleDownSafety(ctx context.Context, cluster *op
 	)
 	logger.Info("Detected scale down operation; preparing safe replica decrement")
 
-	if err := r.deps.ScaleDown.Runtime.PrepareScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas); err != nil {
-		return currentReplicas, err
+	removed, err := r.deps.ScaleDown.Runtime.PrepareScaleDown(
+		ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
+		func(ctx context.Context) error { return r.validateReduction(ctx, cluster, currentSTS) },
+	)
+	if err != nil {
+		return currentReplicas, false, err
 	}
 
 	logger.Info("Safe scale down step prepared")
-	return nextReplicas, nil
+	return nextReplicas, removed, nil
 }
 
 func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
@@ -99,7 +105,9 @@ func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, 
 	)
 	logger.Info("Detected read-replica scale down operation; preparing safe replica decrement")
 
-	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas); err != nil {
+	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
+		func(ctx context.Context) error { return r.validateReduction(ctx, cluster, currentSTS) },
+	); err != nil {
 		return currentReplicas, err
 	}
 

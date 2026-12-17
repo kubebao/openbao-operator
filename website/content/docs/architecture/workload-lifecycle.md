@@ -8,6 +8,10 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_reduction.go
+  - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/adapter/raft/autopilot.go
+  - test/integration/scale_down_restore_test.go
   - internal/app/openbaocluster/infra_operational_ordering_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
@@ -107,8 +111,13 @@ Initialization makes an initial attempt to configure Raft Autopilot. A separate 
 later Autopilot changes after initialization. It yields while an upgrade owns the relevant lifecycle state.
 
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
-replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
-StatefulSets are applied.
+replica pods join through the rendered Raft configuration.
+
+During [scale-down](../../operate/maintenance/#scale-with-the-parent-resource), the infrastructure reconciler
+handles one replica decrement at a time and defers pending template changes. It checks the current cluster
+and StatefulSet before changing membership and again before patching the count. Raft removal and the
+Kubernetes update are separate operations. For the last step from two voters to one, only a successful
+removal response in the same reconciliation permits the count change.
 
 ## Reconcile approved policies
 

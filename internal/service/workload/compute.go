@@ -136,6 +136,11 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		existingFound = false
 	}
 
+	if observed := m.observedPool; observed != nil && (observed.UID != existingSTS.UID ||
+		existingFound && (existingSTS.Spec.Replicas == nil || *existingSTS.Spec.Replicas > spec.Replicas)) {
+		return fmt.Errorf("workload changed before replica reconciliation")
+	}
+
 	// Checked before the ConfigMap is written: a Pod restarted with a workload identity
 	// configuration but without the token, or the reverse, could not unseal.
 	if existingFound {

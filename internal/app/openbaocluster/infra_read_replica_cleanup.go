@@ -15,10 +15,8 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(ctx context.Context, log
 
 	if readCurrentSTSFound {
 		if readSpec.Replicas != 0 || !statefulSetSettledAtReplicas(readCurrentSTS, 0) {
-			if err := workloadManager.ScaleStatefulSetIfExists(ctx, logger, cluster, readSpec, readSpec.Replicas); err != nil {
-				return false, err
-			}
-
+			// reducePool owns every decrement. Never repeat a count change
+			// from a stale observation while waiting for the reader drain.
 			logger.Info(
 				"Read replicas are disabled; waiting for read StatefulSet to drain before cleanup",
 				"statefulset", readSpec.Name,
