@@ -3,6 +3,7 @@
 package rolling
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,11 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -205,41 +208,108 @@ func TestRollingSnapshotPublication(t *testing.T) {
 
 func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 	t.Helper()
-	ctx, logger := t.Context(), logr.Discard()
-	workload := workloadsvc.NewManager(live, live.Scheme(), "")
-	cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin", 1)
-	key := client.ObjectKeyFromObject(sts)
-	original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
-	target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name      string
+		voters    int32
+		interrupt bool
+	}{
+		{name: "single", voters: 1},
+		{name: "multi", voters: 3},
+		{name: "lock", voters: 3, interrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, logger := t.Context(), logr.Discard()
+			_, _, _, observer := rollingRaftFixture(t, 3)
+			workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+			cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin-"+tc.name, tc.voters)
+			key := client.ObjectKeyFromObject(sts)
+			original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+			target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
 
+			publishLegacyVoterDigest(t, live, cluster, sts, original)
+			cluster.Spec.Image = ""
+			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+			cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+			cluster.Spec.Backup.Schedule = "0 0 * * *"
+			require.NoError(t, live.Update(ctx, cluster))
+			spec := workloadsvc.StatefulSetSpec{
+				Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tc.voters, Image: target,
+			}
+			if tc.interrupt {
+				writer := losePartitionResponse(live, sts)
+				first := workloadsvc.NewManager(writer, live.Scheme(), "")
+				require.ErrorIs(t, first.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), context.Canceled)
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.True(t, portworkload.HasVoterPrefixHold(sts))
+				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+				require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Empty(t, sts.Annotations[constants.AnnotationVoterDigestSource])
+			} else {
+				require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+				sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = updatedRaftRevision, 0
+			}
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, live.Status().Update(ctx, sts))
+
+			// Pin the target before AdminOps has recorded the upgrade.
+			cluster.Spec.Image = target
+			require.NoError(t, live.Update(ctx, cluster))
+			require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, target, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+			require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), sts.Annotations[constants.AnnotationClusterGeneration])
+			require.Equal(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
+			require.NoError(t, live.Status().Update(ctx, sts))
+			confirmPinnedSnapshot(t, live, workload, cluster, sts)
+		})
+	}
+}
+
+func publishLegacyVoterDigest(t *testing.T, live client.Client, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, original string) {
+	t.Helper()
+	ctx := t.Context()
 	// The previous controller recorded the digest but not the original tag.
 	delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
 	sts.Annotations[constants.AnnotationResolvedMainImage] = original
 	sts.Spec.Template.Spec.Containers[0].Image = original
 	require.NoError(t, live.Update(ctx, sts))
-	createRollingVoter(t, live, cluster, sts, 0, oldRaftRevision)
-	pod := &corev1.Pod{}
-	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: sts.Name + "-0"}, pod))
-	pod.Spec.Containers[0].Image = original
-	require.NoError(t, live.Update(ctx, pod))
-
-	cluster.Spec.Image = ""
-	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
-	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
-	cluster.Spec.Backup.Schedule = "0 0 * * *"
-	require.NoError(t, live.Update(ctx, cluster))
-	require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", workloadsvc.StatefulSetSpec{
-		Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1, Image: target,
-	}))
-	require.NoError(t, live.Get(ctx, key, sts))
-	require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
-	sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
+	sts.Status.ObservedGeneration = sts.Generation
 	require.NoError(t, live.Status().Update(ctx, sts))
+	for ordinal := range int(cluster.Spec.Replicas) {
+		createRollingVoter(t, live, cluster, sts, ordinal, oldRaftRevision)
+		pod := &corev1.Pod{}
+		name := sts.Name + "-" + strconv.Itoa(ordinal)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
+		pod.Spec.Containers[0].Image = original
+		require.NoError(t, live.Update(ctx, pod))
+	}
+}
 
-	// Pin the published digest before AdminOps has recorded the upgrade.
-	cluster.Spec.Image = target
-	require.NoError(t, live.Update(ctx, cluster))
-	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+// Commit the partition but lose the response before the template write.
+func losePartitionResponse(live client.WithWatch, sts *appsv1.StatefulSet) client.WithWatch {
+	return interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if obj.GetUID() == sts.UID {
+				return context.Canceled
+			}
+			return nil
+		},
+	})
+}
+
+func confirmPinnedSnapshot(
+	t *testing.T, live client.WithWatch, workload *workloadsvc.Manager, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
+) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	key := client.ObjectKeyFromObject(sts)
 	manager := newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	_, err := manager.Reconcile(ctx, logger, cluster)
@@ -247,7 +317,7 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Get(ctx, key, cluster))
 	require.Nil(t, cluster.Status.Upgrade)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, cluster.Spec.Replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	job := &batchv1.Job{}
 	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, job))
 	completeRollingSnapshot(t, live, job)
