@@ -62,7 +62,10 @@ controller from starting against an older schema.</p><h2 id=verify-the-upgrade>V
 </span></span><span class=line><span class=cl>kubectl -n &lt;namespace&gt; describe openbaocluster &lt;name&gt;
 </span></span></code></pre></div></li></ol><h2 id=recover-from-a-failed-operator-upgrade>Recover from a failed operator upgrade</h2><p>If adding or removing the leading <code>v</code> in <code>spec.version</code> changes the OpenBao image, keep the current operator
 in place until the rolling upgrade finishes. An older controller might not recognize the pending image change
-or resume a rollout while the voter partition is held.</p><p>If the upgrade has not started, you can <a href=../upgrades/#withdraw-an-interrupted-prefix-edit>withdraw the prefix edit</a>
+or resume a rollout while the voter partition is held.</p><p>The same precaution applies when the image digest changes on a multi-voter cluster and <code>spec.version</code>
+stays the same. Wait for <code>status.upgrade</code> to clear before you switch controllers. If an older controller
+stalls during this rollout, restore the operator version that started it. Leave the voter partition and
+upgrade checkpoint intact so that the controller can verify the pending template and resume the rollout.</p><p>If the upgrade has not started, you can <a href=../upgrades/#withdraw-an-interrupted-prefix-edit>withdraw the prefix edit</a>
 with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
 and their Pods use the intended image and that all requested replicas are ready. The reported OpenBao version
 alone cannot distinguish the two image tags.</p><p>Prefer a forward fix on a newer stable release. If that is not possible, validate the exact older controller and CRD

@@ -16,7 +16,7 @@
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 <a href=/contribute/architecture/>Architecture</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-<span aria-current=page>Workload lifecycle</span></nav><nav class=section-nav aria-label="Architecture sections"><a href=/contribute/architecture/>Overview</a><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/ aria-current=page>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></nav><article class=doc-article><header class=article-header><h1>Workload lifecycle</h1><p class=article-lede>How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.</p><p class=page-meta>Updated 17 December 2026 · 21 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#reconcile-in-dependency-order>Reconcile in dependency order</a></li><li><a href=#identify-the-source-and-serving-voters>Identify the source and serving voters</a></li><li><a href=#keep-service-write-surfaces-narrow>Keep service write surfaces narrow</a></li><li><a href=#apply-the-tls-ownership-model>Apply the TLS ownership model</a></li><li><a href=#initialize-one-pod-then-scale>Initialize one pod, then scale</a><ul><li><a href=#self-initialization>Self-initialization</a></li><li><a href=#legacy-operator-initialization>Legacy operator initialization</a></li><li><a href=#autopilot-and-scale-out>Autopilot and scale-out</a></li><li><a href=#change-the-version-prefix-during-a-rolling-update>Change the version prefix during a rolling update</a></li><li><a href=#scale-down-during-a-voter-rollout>Scale down during a voter rollout</a></li><li><a href=#coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</a></li></ul></li><li><a href=#reconcile-approved-policies>Reconcile approved policies</a></li><li><a href=#preserve-the-handoff>Preserve the handoff</a></li></ul></nav></details><div class=article-content><p>The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
+<span aria-current=page>Workload lifecycle</span></nav><nav class=section-nav aria-label="Architecture sections"><a href=/contribute/architecture/>Overview</a><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/ aria-current=page>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></nav><article class=doc-article><header class=article-header><h1>Workload lifecycle</h1><p class=article-lede>How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.</p><p class=page-meta>Updated 17 December 2026 · 22 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#reconcile-in-dependency-order>Reconcile in dependency order</a></li><li><a href=#identify-the-source-and-serving-voters>Identify the source and serving voters</a></li><li><a href=#keep-service-write-surfaces-narrow>Keep service write surfaces narrow</a></li><li><a href=#apply-the-tls-ownership-model>Apply the TLS ownership model</a></li><li><a href=#initialize-one-pod-then-scale>Initialize one pod, then scale</a><ul><li><a href=#self-initialization>Self-initialization</a></li><li><a href=#legacy-operator-initialization>Legacy operator initialization</a></li><li><a href=#autopilot-and-scale-out>Autopilot and scale-out</a></li><li><a href=#change-the-version-prefix-during-a-rolling-update>Change the version prefix during a rolling update</a></li><li><a href=#scale-down-during-a-voter-rollout>Scale down during a voter rollout</a></li><li><a href=#coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</a></li></ul></li><li><a href=#reconcile-approved-policies>Reconcile approved policies</a></li><li><a href=#preserve-the-handoff>Preserve the handoff</a></li></ul></nav></details><div class=article-content><p>The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
 state: the operator starts one pod, confirms initialization, and only then applies the requested replica count.</p><h2 id=reconcile-in-dependency-order>Reconcile in dependency order</h2><p>The application layer runs the workload reconcilers in this order:</p><ol><li>Delete terminal pods so their StatefulSet can replace them.</li><li>Reconcile certificate material or verify its readiness.</li><li>Reconcile infrastructure. This step validates the version and image, computes safe StatefulSet intent, renders
 bootstrap configuration, and then reconciles networking, identity, and voter and read-replica workloads.</li><li>Request volume expansion.</li><li>Reconcile initialization while the cluster is uninitialized.</li><li>Reconcile Day 2 Autopilot settings after initialization, when no upgrade blocks the change.</li><li>Check whether a Pod must restart to finish filesystem expansion. A restart can depend on updated Autopilot
 thresholds. If Autopilot requests a retry without returning an error, independent resize checks still run.</li><li>Advance the ordinary voter rollout under the <code>openbao-voter-rollout</code> field owner once neither Autopilot nor
@@ -128,17 +128,34 @@ owned voter Pod. If the images match, an ordinary configuration rollout can cont
 single voter even when its image matches, except when BlueGreen still retains a different revision.</p><p>For a prefix change, AdminOps records the successful snapshot Job name in
 <code>status.upgrade.preUpgradeSnapshotJobName</code> when it starts the rolling upgrade. A resumed upgrade without
 that field must save the observed success against the same checkpoint before it can advance. A retry of
-the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.</p><p>For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
+the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.</p><p>When Workload or AdminOps switches a failed same-version rollout to <code>OnDelete</code>, the same patch records
+whether the previous partition held all voters in <code>openbao.org/voter-retry-partition</code>. The record identifies
+the StatefulSet and upgrade attempt. If the partition had released a voter or a legacy retry hold has no
+record, AdminOps skips a newly requested snapshot. It waits if the record belongs to another attempt.</p><p>For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
+success. The update revision alone proves replacement only when it differs from the current revision.
+For each voter in the same attempt&rsquo;s reset plan, AdminOps verifies the live Pod&rsquo;s owner and revision label
+and compares its UID with the recorded UID. A different UID confirms a replacement even if the Pod runs
+the original revision. AdminOps waits for missing or terminating voters before replacing the plan.
+It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.</p><p>For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.</p><p>For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
 cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
 The manager checks ownership and uses a resource version precondition to set the older Job&rsquo;s active
 deadline to one second. It preserves any existing cleanup delay after completion. A late success from
 the older Job cannot satisfy the new generation&rsquo;s snapshot requirement.
 If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
-after one minute or at the next earlier reconciliation.</p><p>Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
-template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
-upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
-before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+after one minute or at the next earlier reconciliation.</p><p>Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
+version tag, Workload saves the source digest in the same patch, including when it defers a promoted
+BlueGreen revision. Before the upgrade starts, pinning the pending image preserves the snapshot
+requirement if the partition holds all voters and <code>openbao.org/voter-digest-source</code> records the original
+image. To recover a missing source after pinning, Workload checks that <code>openbao.org/voter-prefix-hold</code> matches
+the StatefulSet UID and that the partition holds all voters. The template must lack its version annotation,
+the requested and reported versions must match exactly, and the recorded digest image must match
+the OpenBao container template. A partition retained from BlueGreen alone is insufficient.
+Before clearing the source on a matching deferred template, Workload rechecks the live upgrade status.
+If the StatefulSet changes before the apply, Workload retries with the new partition and template.</p><p>For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
+configured snapshot. AdminOps binds the upgrade to the published fingerprint and checks Raft health before
+each replacement. If the request changes before the first replacement, Workload checks the retained voters
+before it replaces the deferred template.
 A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.</p><p>When a prefix edit raises a rolling partition from zero, including during conversion of a converged
 <code>OnDelete</code> StatefulSet, Workload records the StatefulSet UID in
 <code>openbao.org/voter-prefix-hold</code>. This distinguishes the new hold from a partition that a BlueGreen handoff
@@ -163,13 +180,16 @@ replica count and StatefulSet identity before it restores <code>RollingUpdate</c
 controls Pod resets and releases the retry hold after the Raft checks pass.</p><p>Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
 controls when the version rollout starts.</p><h3 id=coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</h3><p>Before preparing a new Raft peer removal, <code>planReadPool</code> compares the live StatefulSets with the replica
-counts selected for this reconciliation.</p><p>For a version prefix change, <code>VoterPublicationReplicas</code> checks whether the voter template has a deferred
-fingerprint and its version differs from <code>status.currentVersion</code> only by a leading <code>v</code>. When the request
-restores the original version before the upgrade starts, that deferred template holds the read pool.
+counts selected for this reconciliation.</p><p>For a deferred voter template, <code>VoterPublicationReplicas</code> compares the recorded template version with
+<code>status.currentVersion</code>. If both identify the same server version, Workload holds the read pool during
+withdrawal when the prefixes differ or <code>openbao.org/voter-digest-source</code> records the original image.
+With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
+version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
+same edit blocks withdrawal.
 A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
 does not prevent Infrastructure from creating a read pool after it publishes the original voter template.</p><ul><li><strong>Hold both replica counts.</strong> A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-read-replica decrement waits. During withdrawal of a deferred prefix change, Workload confirms that all frozen
-voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+read-replica decrement waits. During withdrawal of a deferred prefix or digest change, Workload confirms that all
+frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
 reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
 version. It restores the reader image, its annotation and the current profile labels in one patch.
 Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
