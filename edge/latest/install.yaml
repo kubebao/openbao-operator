@@ -7620,6 +7620,11 @@ spec:
                       was performed.
                     format: date-time
                     type: string
+                  preUpgradeSnapshotJobName:
+                    description: |-
+                      PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
+                      rolling upgrade. The controller can resume after Kubernetes removes the Job.
+                    type: string
                   startedAt:
                     description: StartedAt is when the upgrade began.
                     format: date-time
@@ -10557,10 +10562,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-aa9c856ed0ca
+          value: edge-02c4f20730ad
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:bba0a122c97a4dc6956553bb5189a80ad30d2cfe31637feef8ed9ae56fe079fd
+        image: ghcr.io/kubebao/openbao-operator@sha256:9a0398ae726f5cffcd59b1dee1057fbfa24c0d266d315f3321c5c2fc834eddb8
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10683,8 +10688,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-aa9c856ed0ca
-        image: ghcr.io/kubebao/openbao-operator@sha256:bba0a122c97a4dc6956553bb5189a80ad30d2cfe31637feef8ed9ae56fe079fd
+          value: edge-02c4f20730ad
+        image: ghcr.io/kubebao/openbao-operator@sha256:9a0398ae726f5cffcd59b1dee1057fbfa24c0d266d315f3321c5c2fc834eddb8
         livenessProbe:
           httpGet:
             path: /healthz
