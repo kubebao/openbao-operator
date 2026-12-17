@@ -1548,7 +1548,8 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 		{name: "replacement survives replanning", replan: true},
 		{name: "correction during recreation", interrupted: true},
 		{name: "replan during recreation", interrupted: true, replan: true},
-		{name: "template restored during recreation", interrupted: true, replan: true, reverted: true},
+		{name: "restored template before another correction", interrupted: true, reverted: true},
+		{name: "restored template observed before replanning", interrupted: true, replan: true, reverted: true},
 		{name: "unselected voter", invalidate: func(p *retryResetPlan) { p.Pods = p.Pods[1:] }},
 		{name: "original UID", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = newUID }},
 		{name: "another cluster", invalidate: func(p *retryResetPlan) { p.Context.Cluster = "different-cluster" }},
@@ -1563,6 +1564,10 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 			cluster.Generation = 2
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = false
 			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			if tc.reverted {
+				// A probe correction can restore the original template without changing the image.
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+			}
 			cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "correct-probe"}
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
@@ -1585,6 +1590,9 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Len(t, plan.Pods, 3)
+			held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+			require.NoError(t, err)
+			require.True(t, held, "a plan alone cannot confirm a replacement")
 
 			// Replace one Pod, then publish another correction before the
 			// retry can reset the remaining voters.
@@ -1651,7 +1659,7 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 					break
 				}
 				require.NoError(t, err)
-				require.True(t, ready)
+				require.True(t, ready, "a retry must not start a snapshot after replacing a voter")
 				retry()
 			}
 			jobs := &batchv1.JobList{}
