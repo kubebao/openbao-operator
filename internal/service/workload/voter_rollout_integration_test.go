@@ -231,12 +231,13 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	require.NoError(t, live.Create(ctx, pod))
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	require.NoError(t, live.Status().Update(ctx, pod))
+	retained := !tc.rolling && !tc.settled
+	if retained {
+		cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
+		cluster.Generation++
+		publish(rolloutNewRevision)
+	}
 	if !tc.rolling {
-		if !tc.settled {
-			cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
-			cluster.Generation++
-			publish(rolloutNewRevision)
-		}
 		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 		cluster.Generation++
@@ -330,7 +331,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	}
 	if tc.withdrawImage || tc.withdrawPrefix {
 		spec.Image = ""
-		if !tc.rolling && !tc.settled {
+		if retained {
 			partition = 1
 		}
 		cluster.Generation++
@@ -347,10 +348,10 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
 		require.Equal(t, tc.name, sts.Spec.Template.Annotations["example.org/change"])
 		require.Equal(t, expectedImage, sts.Spec.Template.Spec.Containers[0].Image)
-		require.Equal(t, tc.rolling || tc.settled, sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID))
+		require.Equal(t, !retained, sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID))
 		fingerprint := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.NotEmpty(t, fingerprint)
-		deferred := (!tc.rolling && !tc.settled) || spec.Image != ""
+		deferred := retained || spec.Image != ""
 		require.Equal(t, deferred, strings.HasPrefix(fingerprint, deferredVoterTemplate))
 		result, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
 		require.NoError(t, err)
@@ -412,7 +413,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// can prepare peer removal. Revalidate at the live count first.
 	cluster.Generation++
 	cluster.Spec.Replicas = 3
-	count, refresh := VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+	count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	require.True(t, refresh)
 	require.EqualValues(t, 5, count)
 	publish("superseded")
@@ -425,7 +426,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// each staged write after Workload reconciles the partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
-	count, refresh = VoterPublicationReplicas(cluster, sts, cluster.Spec.Replicas)
+	count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	require.True(t, refresh)
 	require.EqualValues(t, 5, count)
 	spec.Replicas = count

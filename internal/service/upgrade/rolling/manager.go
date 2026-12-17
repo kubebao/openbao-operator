@@ -144,7 +144,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 
 	decision := decideUpgrade(cluster)
 	acknowledgements.Merge(decision.acknowledgements)
-	if cluster.Status.Upgrade == nil && portworkload.VersionPrefixDiffers(cluster) {
+	if cluster.Status.Upgrade == nil && portworkload.SameServerVersion(cluster) {
 		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
 		if err != nil {
 			return recon.Result{}, fmt.Errorf("observe voters before rolling upgrade: %w", err)
