@@ -7,16 +7,15 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -56,35 +55,11 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 		return false, fmt.Errorf("legacy rolling upgrade has no start time; set %s to a new value to retry", upgrade.RequestRetryFieldPath)
 	}
 
-	stableRevision := upgrade.StableVoterRevision(cluster)
-	jobName := rollingStepDownJobName(cluster, podName)
-	jobKey := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
-
-	var stepDownJob *batchv1.Job
-	jobExists := true
-	stepDownJob, err := opslifecycle.ReadManagedJob(
-		ctx,
-		m.jobReader(),
-		jobKey,
-		cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		"observe rolling step-down",
-	)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			jobExists = false
-		} else {
-			return false, fmt.Errorf("failed to get step-down Job %s/%s: %w", cluster.Namespace, jobName, err)
-		}
+	stepDownJob, settled, err := m.observeStepDown(ctx, cluster, podName, metrics)
+	if err != nil || !settled {
+		return false, err
 	}
-	if jobExists {
-		if err := upgrade.ValidateRollingStepDownJob(cluster, stepDownJob, upgrade.RollingStepDownRunID(cluster, podName)); err != nil {
-			return false, err
-		}
-	}
-
-	// Record step-down attempt only once per pod by keying off Job existence.
-	if !jobExists {
+	if stepDownJob == nil {
 		targetIsLeader, err := m.isTargetPodLeader(ctx, cluster, podName)
 		if err != nil {
 			logger.V(1).Info("Unable to confirm target pod leadership before step-down; will retry", "pod", podName, "error", err)
@@ -104,42 +79,19 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 			"target_version":    cluster.Status.Upgrade.TargetVersion,
 			"from_version":      cluster.Status.Upgrade.FromVersion,
 		})
-	}
-
-	result, err := upgrade.EnsureExecutorJob(
-		ctx,
-		m.client,
-		m.jobReader(),
-		m.scheme,
-		logger,
-		cluster,
-		upgrade.ExecutorActionRollingStepDownLeader,
-		upgrade.RollingStepDownRunID(cluster, podName),
-		stableRevision,
-		"",
-		m.clientConfig,
-		m.operatorImageVerifier,
-		m.Platform,
-	)
-	if err != nil {
-		return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
-	}
-	if result.Failed {
-		metrics.IncrementStepDownFailures()
-		return false, fmt.Errorf("step-down Job %s failed", result.Name)
-	}
-	if result.Running {
-		// Time out only while the step-down Job is actively running.
-		// A completed Job may still be observed on subsequent reconciles while
-		// pod labels/API leadership settle; that must not be treated as timeout.
-		if jobExists && !stepDownJob.CreationTimestamp.IsZero() {
-			if err := failUpgradeIfTimestampTimeout(cluster, &stepDownJob.CreationTimestamp, stepDownTimeout(podName)); err != nil {
-				metrics.IncrementStepDownFailures()
-				return false, err
-			}
+		_, err = upgrade.EnsureExecutorJob(
+			ctx, m.client, m.jobReader(), m.scheme, logger, cluster,
+			upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
+			upgrade.StableVoterRevision(cluster), "", m.clientConfig, m.operatorImageVerifier, m.Platform,
+		)
+		if err != nil {
+			return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
 		}
-		logger.V(1).Info("Step-down job still running", "pod", podName)
-		return false, nil // Requeue
+		return false, nil
+	}
+	if kube.JobTerminalCondition(stepDownJob) == batchv1.JobFailed {
+		metrics.IncrementStepDownFailures()
+		return false, fmt.Errorf("step-down Job %s failed", stepDownJob.Name)
 	}
 
 	// Job succeeded - check if the pod we're about to restart is no longer leader.
@@ -205,7 +157,7 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 	// not be retried forever. If the target remains leader beyond the timeout
 	// window, fail the upgrade and require an explicit retry after operator/user
 	// intervention.
-	if jobExists && !stepDownJob.CreationTimestamp.IsZero() {
+	if !stepDownJob.CreationTimestamp.IsZero() {
 		if err := failUpgradeIfTimestampTimeout(cluster, &stepDownJob.CreationTimestamp, stepDownTimeout(podName)); err != nil {
 			metrics.IncrementStepDownFailures()
 			return false, err

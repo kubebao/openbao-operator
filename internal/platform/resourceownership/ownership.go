@@ -49,6 +49,15 @@ func HasManagedControllerOwnerProof(
 	owner client.Object,
 	ownerGVK schema.GroupVersionKind,
 ) bool {
+	return HasExactControllerOwnerReference(obj, owner, ownerGVK) && HasOwnerUIDAnnotation(obj, owner)
+}
+
+// HasExactControllerOwnerReference matches the controller's type, name, UID, and namespace.
+func HasExactControllerOwnerReference(
+	obj client.Object,
+	owner client.Object,
+	ownerGVK schema.GroupVersionKind,
+) bool {
 	if obj == nil || owner == nil || owner.GetUID() == "" || ownerGVK.Empty() {
 		return false
 	}
@@ -57,15 +66,11 @@ func HasManagedControllerOwnerProof(
 	}
 
 	ref := metav1.GetControllerOfNoCopy(obj)
-	if ref == nil ||
-		ref.APIVersion != ownerGVK.GroupVersion().String() ||
-		ref.Kind != ownerGVK.Kind ||
-		ref.Name != owner.GetName() ||
-		ref.UID != owner.GetUID() {
-		return false
-	}
-
-	return HasOwnerUIDAnnotation(obj, owner)
+	return ref != nil &&
+		ref.APIVersion == ownerGVK.GroupVersion().String() &&
+		ref.Kind == ownerGVK.Kind &&
+		ref.Name == owner.GetName() &&
+		ref.UID == owner.GetUID()
 }
 
 // HasOwnerUIDAnnotation reports whether obj carries the retained-resource

@@ -431,8 +431,9 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 }
 
 func TestVersionPrefixReviseHeldImage(t *testing.T) {
+	const editHeldDigest = "edit held digest"
 	for _, change := range []string{
-		"restore", "retarget", "scale again", "withdraw prefix only", "missing voter",
+		"restore", "retarget", editHeldDigest, "scale again", "withdraw prefix only", "missing voter",
 		"foreign voter", "different revision", "mixed images", staleImageAnnotation,
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -454,6 +455,12 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			held := desired.Annotations[constants.AnnotationVoterRolloutTemplate]
 			require.Contains(t, held, deferredVoterTemplate)
 			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = held
+			if change == editHeldDigest {
+				cluster.Spec.Image = ""
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+				sts.Annotations[constants.AnnotationVoterDigestSource] = fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+			}
 			sts.Spec.Template = desired.Spec.Template
 			sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
 			if change == staleImageAnnotation {
@@ -471,6 +478,9 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			desired = sts.DeepCopy()
 			desired.Spec.Template.Spec.Containers[0].Image = original
 			switch change {
+			case editHeldDigest:
+				desired.Spec.Template = *sts.Spec.Template.DeepCopy()
+				desired.Spec.Template.Spec.Containers[0].Args = []string{"server"}
 			case "retarget", "withdraw prefix only":
 				desired.Spec.Template.Spec.Containers[0].Image = "replacement"
 				if change == "withdraw prefix only" {
@@ -498,7 +508,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 				require.NoError(t, err)
 				require.NotContains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate,
 					"an earlier BlueGreen upgrade does not own this rolling partition")
-			case "retarget", "scale again":
+			case "retarget", "scale again", editHeldDigest:
 				require.NoError(t, err)
 				partition = cluster.Spec.Replicas
 				require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
@@ -552,6 +562,376 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 				want = 0
 			}
 			require.Equal(t, want, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
+	}
+}
+
+func TestFailedPrefixRetryKeepsOriginalPartition(t *testing.T) {
+	for _, partition := range []int32{3, 2} {
+		t.Run(fmt.Sprintf("partition %d", partition), func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
+				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "StepDownTimeout"},
+			}
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Annotations = map[string]string{"config": "corrected"}
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			if partition == 3 {
+				require.EqualValues(t, 3, voterPartition(sts))
+				require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			} else {
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+				require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
+			}
+		})
+	}
+}
+
+func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.CurrentVersion = requestedVoterVersion
+	cluster.Spec.Image = ""
+	cluster.Spec.Version = requestedVoterVersion
+	cluster.Spec.Replicas = 1
+	sts.Spec.Replicas = ptr.To(int32(1))
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.ReadyReplicas, sts.Status.Replicas = 1, 1
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	declared := "v" + requestedVoterVersion
+	old := constants.GetOpenBaoImage(declared)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = declared
+	sts.Annotations[constants.AnnotationResolvedMainImage] = old
+	sts.Spec.Template.Spec.Containers[0].Image = old
+	settled := sts.Status
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	sts.Status = settled
+	require.NoError(t, m.client.Status().Update(t.Context(), sts))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	for _, state := range []string{"observing configuration", "replacing voter", "default partition", "converting OnDelete", "waiting for readiness", "settled", "legacy default image"} {
+		t.Run(state, func(t *testing.T) {
+			live := sts.DeepCopy()
+			switch state {
+			case "legacy default image":
+				delete(live.Annotations, constants.AnnotationVoterTemplateVersion)
+			case "observing configuration":
+				live.Status.ObservedGeneration--
+			case "replacing voter":
+				live.Status.UpdateRevision = "config-change"
+			case "default partition":
+				live.Status.UpdateRevision = "config-change"
+				live.Spec.UpdateStrategy.RollingUpdate = nil
+			case "converting OnDelete":
+				live.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				live.Status.ObservedGeneration--
+			case "waiting for readiness":
+				live.Status.ReadyReplicas = 0
+			}
+			require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, live, desired.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
+			require.Zero(t, voterPartition(live))
+			require.Equal(t, old, portworkload.OpenBaoContainerImage(&live.Spec.Template.Spec))
+			// A configuration repair that keeps the original image can proceed.
+			repair := live.DeepCopy()
+			repair.Spec.Template.Annotations = map[string]string{"config": "repaired"}
+			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, live, repair))
+		})
+	}
+	// Once Status has recovered the old spelling, the normal upgrade path
+	// must still lock the voter before publishing the new tag.
+	cluster.Status.CurrentVersion = declared
+	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, voterPartition(sts))
+	require.Equal(t, old, sts.Spec.Template.Spec.Containers[0].Image)
+}
+
+func TestVersionPrefixRemovalDuringPartitionedConfiguration(t *testing.T) {
+	for _, state := range []string{"before first replacement", "during replacement", "during repair"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, observer := voterTemplateFixture(t)
+			cluster.Status.CurrentVersion = requestedVoterVersion
+			cluster.Spec.Version, cluster.Spec.Replicas = requestedVoterVersion, 3
+			cluster.Generation++
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = "v" + cluster.Spec.Version
+			sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
+			switch state {
+			case "before first replacement":
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
+			case "during repair":
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = sts.Annotations[constants.AnnotationVoterRolloutTemplate]
+			}
+			require.NoError(t, m.client.Update(ctx, sts))
+			pod := &corev1.Pod{}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-2"}, pod))
+			if state == "before first replacement" {
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				require.NoError(t, m.client.Update(ctx, pod))
+			}
+			pod.Status.Conditions[0].Status = corev1.ConditionFalse
+			require.NoError(t, m.client.Status().Update(ctx, pod))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			before := sts.DeepCopy()
+			require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, before.Spec.UpdateStrategy, sts.Spec.UpdateStrategy)
+			require.Equal(t, before.Annotations, sts.Annotations)
+			if state == "during replacement" {
+				// The pending edit must not take ownership away from the previous rollout.
+				pod.Status.Conditions[0].Status = corev1.ConditionTrue
+				require.NoError(t, m.client.Status().Update(ctx, pod))
+				_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				peer := observer.state.Servers[pod.Name]
+				peer.LastContact = freshVoterContact
+				observer.state.Servers[pod.Name] = peer
+				_, err = m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+				require.EqualValues(t, 1, voterPartition(sts))
+				require.Equal(t, before.Spec.Template, sts.Spec.Template)
+			}
+		})
+	}
+}
+
+func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.CurrentVersion = requestedVoterVersion
+	original := "v" + requestedVoterVersion
+	cluster.Spec.Version, cluster.Spec.Replicas = original, 3
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	sts.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(original)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = original
+	sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
+	require.NoError(t, m.client.Update(ctx, sts))
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Status().Update(ctx, pod))
+
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	correction := sts.DeepCopy()
+	correction.Spec.Template.Annotations = map[string]string{"example.com/config": "corrected"}
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, correction))
+	repair := correction.Annotations[constants.AnnotationVoterRolloutTemplate]
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, repair, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.NotEqual(t, repair, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+
+	// Stop after the OnDelete hold, before publishing the repaired template.
+	cluster.Spec.Version = requestedVoterVersion
+	cluster.Generation++
+	request := correction.DeepCopy()
+	request.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	request.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(cluster.Spec.Version)
+	request.Spec.Template.Spec.Containers[0].Image = request.Annotations[constants.AnnotationResolvedMainImage]
+	require.True(t, portworkload.PrefixCorrectionPending(cluster, sts))
+	t.Run("finish repair before switching from tags to Hardened", func(t *testing.T) {
+		hardened := cluster.DeepCopy()
+		hardened.Spec.Profile = openbaov1alpha1.ProfileHardened
+		pinned := request.DeepCopy()
+		pinned.Labels = map[string]string{constants.LabelOpenBaoDigestEnforcement: constants.LabelValueDigestEnforcementRequired}
+		pinned.Spec.Template.Spec.Containers[0].Image = fmt.Sprintf("example.test/bao@sha256:%064x", 1)
+		pinned.Annotations[constants.AnnotationResolvedMainImage] = pinned.Spec.Template.Spec.Containers[0].Image
+		before := pinned.DeepCopy()
+		require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, hardened, spec, sts.DeepCopy(), pinned), portworkload.ErrVoterTemplateRolloutPending)
+		require.Equal(t, before, pinned)
+		accepted := sts.DeepCopy()
+		accepted.Labels = pinned.Labels
+		_, err := preparePrefixCorrection(hardened, accepted, pinned)
+		require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+		require.Equal(t, before, pinned)
+		image := fmt.Sprintf("example.test/bao@sha256:%064x", 2)
+		accepted.Annotations[constants.AnnotationResolvedMainImage] = image
+		accepted.Spec.Template.Spec.Containers[0].Image = image
+		// The old digest might have passed a different signing policy.
+		for _, tc := range []struct {
+			name    string
+			profile openbaov1alpha1.Profile
+			config  *openbaov1alpha1.ImageVerificationConfig
+		}{
+			{"default Hardened verification", openbaov1alpha1.ProfileHardened, nil},
+			{"changed signing policy", openbaov1alpha1.ProfileHardened, &openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: "Block", Subject: "current-signer"}},
+			{"blocking Development verification", openbaov1alpha1.ProfileDevelopment, &openbaov1alpha1.ImageVerificationConfig{Enabled: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := cluster.DeepCopy()
+				c.Spec.Profile, c.Spec.ImageVerification = tc.profile, tc.config
+				next := pinned.DeepCopy()
+				_, err := preparePrefixCorrection(c, accepted, next)
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+				require.Equal(t, before, next)
+				// Re-requesting the image verified for this repair needs no substitution.
+				same := accepted.DeepCopy()
+				changed, err := preparePrefixCorrection(c, accepted, same)
+				require.NoError(t, err)
+				require.False(t, changed)
+				require.Equal(t, accepted, same)
+			})
+		}
+		warn := cluster.DeepCopy()
+		warn.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: "Warn"}
+		held, err := preparePrefixCorrection(warn, accepted, pinned)
+		require.NoError(t, err)
+		require.True(t, held)
+		require.Equal(t, image, pinned.Spec.Template.Spec.Containers[0].Image)
+		require.Equal(t, image, pinned.Annotations[constants.AnnotationResolvedMainImage])
+		require.Equal(t, original, pinned.Annotations[constants.AnnotationVoterTemplateVersion])
+	})
+	resumed := request.DeepCopy()
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, resumed))
+	require.Equal(t, correction.Spec.Template, resumed.Spec.Template)
+	require.Equal(t, original, resumed.Annotations[constants.AnnotationVoterTemplateVersion])
+	require.Equal(t, sts.Annotations[constants.AnnotationResolvedMainImage], resumed.Annotations[constants.AnnotationResolvedMainImage])
+	require.Equal(t, repair, resumed.Annotations[constants.AnnotationVoterRolloutTemplate])
+	// Replaying the same request waits. An unready voter can need another
+	// configuration edit before the original image can settle.
+	sts.Spec.Template = resumed.Spec.Template
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = repair
+	require.NoError(t, m.client.Update(ctx, sts))
+	require.ErrorIs(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, request.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
+	cluster.Generation++
+	second := request.DeepCopy()
+	second.Spec.Template.Annotations["example.com/config"] = "corrected-again"
+	require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, second))
+	require.Equal(t, correction.Spec.Template.Spec, second.Spec.Template.Spec)
+	require.Equal(t, original, second.Annotations[constants.AnnotationVoterTemplateVersion])
+	next := second.Annotations[constants.AnnotationVoterRolloutTemplate]
+	require.NotEmpty(t, next)
+	require.NotEqual(t, repair, next)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, next, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	sts.Spec.Template = second.Spec.Template
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = next
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.Replicas, sts.Status.ReadyReplicas = 3, 3
+	sts.Status.ObservedGeneration = sts.Generation
+	cluster.Status.CurrentVersion = portworkload.SettledVoterVersion(cluster, sts, cluster.Status.CurrentVersion)
+	require.Equal(t, original, cluster.Status.CurrentVersion)
+	require.True(t, portworkload.PrefixChangesImage(cluster, sts, request))
+}
+
+func TestLegacyVoterDigestHandoff(t *testing.T) {
+	old := fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 1)
+	target := fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 2)
+	for _, tc := range []struct {
+		name                      string
+		voters                    int32
+		version, image, requested string
+		hold, retained            bool
+	}{
+		{name: "unknown spelling", voters: 1, requested: target, hold: true},
+		{name: "multiple voters", voters: 3, requested: target, hold: true},
+		{name: "retained voter", voters: 1, requested: target, hold: true, retained: true},
+		{name: "retained voters", voters: 3, requested: target, hold: true, retained: true},
+		{name: "unchanged digest", voters: 1, requested: old},
+		{name: "known spelling", voters: 1, version: requestedVoterVersion, requested: target},
+		{name: "explicit image", voters: 1, image: target, requested: target},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Image = tc.image
+			cluster.Spec.Version, cluster.Status.CurrentVersion = requestedVoterVersion, requestedVoterVersion
+			cluster.Spec.Replicas = tc.voters
+			sts.Spec.Replicas = ptr.To(tc.voters)
+			sts.Status.ReadyReplicas, sts.Status.Replicas = tc.voters, tc.voters
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+			if tc.retained {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.voters)
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "prior"
+				for i := range tc.voters {
+					pod := &corev1.Pod{}
+					require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: fmt.Sprintf("bao-%d", i)}, pod))
+					pod.Spec.Containers[0].Image = old
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+					require.NoError(t, m.client.Update(ctx, pod))
+				}
+			} else {
+				sts.Status.CurrentRevision = sts.Status.UpdateRevision
+			}
+			sts.Annotations[constants.AnnotationResolvedMainImage] = old
+			if tc.version != "" {
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = tc.version
+			}
+			sts.Spec.Template.Spec.Containers[0].Image = old
+			settled := sts.Status
+			require.NoError(t, m.client.Update(ctx, sts))
+			sts.Status = settled
+			require.NoError(t, m.client.Status().Update(ctx, sts))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = tc.requested
+			desired.Annotations[constants.AnnotationResolvedMainImage] = tc.requested
+			desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired))
+			require.NoError(t, m.reconcileStatefulSetUpdateStrategy(ctx, logr.Discard(), cluster, spec.Pool, sts))
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, old, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+			require.Equal(t, tc.hold && !tc.retained, portworkload.HasVoterPrefixHold(sts))
+			require.Equal(t, tc.retained, portworkload.RetainedBlueVoter(cluster, sts))
+			if tc.hold {
+				require.Equal(t, old, desired.Annotations[constants.AnnotationVoterDigestSource])
+				require.Equal(t, tc.voters, voterPartition(sts))
+				if tc.voters > 1 {
+					require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+				}
+			} else {
+				require.Empty(t, desired.Annotations[constants.AnnotationVoterDigestSource])
+				require.Zero(t, voterPartition(sts))
+			}
+		})
+	}
+}
+
+func TestPendingLegacyVoterDigest(t *testing.T) {
+	original := fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+	target := fmt.Sprintf("openbao/openbao@sha256:%064x", 2)
+	for _, tc := range []struct {
+		name, pin, wantSource string
+		partition             int32
+		started               bool
+	}{
+		{name: "pin pending image", pin: target, partition: 3, wantSource: original},
+		{name: "pin another image", pin: fmt.Sprintf("openbao/openbao@sha256:%064x", 3), partition: 3, wantSource: original},
+		{name: "restore original", pin: original, partition: 3},
+		{name: "upgrade checkpoint", pin: target, partition: 3, started: true},
+		{name: "voter already released", pin: target, partition: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.partition)
+			sts.Spec.Template.Spec.Containers[0].Image = target
+			sts.Annotations[constants.AnnotationResolvedMainImage] = target
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			sts.Annotations[constants.AnnotationVoterDigestSource] = original
+
+			cluster.Spec.Image = tc.pin
+			if tc.started {
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{TargetVersion: cluster.Spec.Version}
+			}
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = tc.pin
+			desired.Annotations[constants.AnnotationResolvedMainImage] = tc.pin
+			require.NoError(t, prepareLegacyVoterDigest(cluster, sts, desired))
+			require.Equal(t, tc.wantSource, desired.Annotations[constants.AnnotationVoterDigestSource])
 		})
 	}
 }

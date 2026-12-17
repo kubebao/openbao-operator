@@ -28,6 +28,10 @@ type UpgradeProgress struct {
 	// Older in-flight upgrades can omit it until an explicit retry is accepted.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
+	// PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
+	// rolling upgrade. The controller can resume after Kubernetes removes the Job.
+	// +optional
+	PreUpgradeSnapshotJobName string `json:"preUpgradeSnapshotJobName,omitempty"`
 	// TargetVersion is the version being upgraded to.
 	TargetVersion string `json:"targetVersion"`
 	// FromVersion is the version being upgraded from.
@@ -35,6 +39,10 @@ type UpgradeProgress struct {
 	// StartedAt is when the upgrade began.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// CompletedAt records when the target workload passed the final rollout checks.
+	// AdminOps retains this checkpoint until the status controller publishes the target version.
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 	// CurrentPartition is the current StatefulSet partition value.
 	CurrentPartition int32 `json:"currentPartition"`
 	// CompletedPods lists ordinals of pods that have been successfully upgraded.

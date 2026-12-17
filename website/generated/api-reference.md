@@ -2749,9 +2749,11 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `executionID` _string_ | ExecutionID identifies the current rolling upgrade attempt.<br />It remains stable across controller restarts and changes when a retry is accepted.<br />Older in-flight upgrades can omit it until an explicit retry is accepted. |  | Optional: \{\} <br /> |
+| `preUpgradeSnapshotJobName` _string_ | PreUpgradeSnapshotJobName identifies the successful snapshot Job for this<br />rolling upgrade. The controller can resume after Kubernetes removes the Job. |  | Optional: \{\} <br /> |
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
+| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />AdminOps retains this checkpoint until the status controller publishes the target version. |  | Optional: \{\} <br /> |
 | `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the last leader step-down was performed. |  | Optional: \{\} <br /> |
@@ -2771,7 +2773,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests a retry of the current failed rolling upgrade when changed<br />to a new non-empty value.<br />The operator compares this value against status.upgradeRequests.lastHandledRetry<br />and acts only when the value changes. Recommended value is an RFC3339<br />timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt at a failed rolling upgrade.<br />For an older attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `promote` _string_ | Promote requests promotion of a held blue/green upgrade when changed to a<br />new non-empty value while spec.upgrade.blueGreen.autoPromote=false.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledPromote and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 

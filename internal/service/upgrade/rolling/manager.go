@@ -106,11 +106,16 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 //  2. Pre-upgrade Validation: Validate version, check cluster health
 //  3. Initialize Upgrade: Set up upgrade state, lock StatefulSet partition
 //  4. Pod-by-Pod Update: Step down leader if needed, update each pod in reverse ordinal order
-//  5. Finalization: Clear upgrade state, update current version
+//  5. Finalization: Record completion, wait for version publication, then clear progress
 //
 // Returns the reconcile result for follow-up scheduling along with any error.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
 	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
+	// Cleanup must not gate the current upgrade, idle lock release or a regular backup.
+	if cleanupErr := m.scheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
+		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
+		outcome.SnapshotCleanupPending = true
+	}
 	return outcome, err
 }
 
@@ -126,6 +131,9 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if result, done := m.shouldSkipUpgradeReconcile(logger, cluster); done {
 		return result, nil
 	}
+	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
+		return m.finishPublishedUpgrade(ctx, logger, cluster, metrics, strategy)
+	}
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}
@@ -134,7 +142,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	}
 
 	decision := decideUpgrade(cluster)
-	if cluster.Status.Upgrade == nil && portworkload.VersionPrefixDiffers(cluster) {
+	if cluster.Status.Upgrade == nil && portworkload.SameServerVersion(cluster) {
 		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
 		if err != nil {
 			return recon.Result{}, err

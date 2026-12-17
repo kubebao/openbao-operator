@@ -37,3 +37,22 @@ func JobFailed(job *batchv1.Job) bool {
 	// be set or are not yet observed.
 	return job.Status.Failed > 0 && job.Status.Active == 0 && job.Status.Succeeded == 0
 }
+
+// JobTerminalCondition returns the unambiguous terminal result after all Pods stop.
+// Counters and interim conditions alone cannot establish that the executor stopped.
+func JobTerminalCondition(job *batchv1.Job) batchv1.JobConditionType {
+	if job == nil || job.Status.Active != 0 || (job.Status.Terminating != nil && *job.Status.Terminating != 0) {
+		return ""
+	}
+	var outcome batchv1.JobConditionType
+	for _, condition := range job.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue || (condition.Type != batchv1.JobComplete && condition.Type != batchv1.JobFailed) {
+			continue
+		}
+		if outcome != "" && outcome != condition.Type {
+			return ""
+		}
+		outcome = condition.Type
+	}
+	return outcome
+}

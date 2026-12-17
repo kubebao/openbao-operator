@@ -5,10 +5,137 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
+
+// A snapshot protects the start of the rollout. After the first replacement a
+// second Job would capture a different cluster. Retargeting clears the entire
+// upgrade checkpoint before this check, while a retry keeps the original backup.
+func (m *Manager) prepareRollingSnapshot(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+) (string, bool, error) {
+	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot {
+		return "", true, nil
+	}
+	if progress := cluster.Status.Upgrade; progress != nil && progress.PreUpgradeSnapshotJobName != "" {
+		if progress.TargetVersion != cluster.Spec.Version {
+			return "", false, rollingAttemptChanged()
+		}
+		if _, ok := snapshotGeneration(cluster, progress.PreUpgradeSnapshotJobName); !ok {
+			return "", false, fmt.Errorf("invalid pre-upgrade snapshot Job name in the rolling upgrade checkpoint")
+		}
+		return progress.PreUpgradeSnapshotJobName, true, nil
+	}
+	if cluster.Status.Upgrade != nil && portworkload.SameServerVersion(cluster) {
+		// An opt-in after release cannot capture the original cluster.
+		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+		if err != nil || !held {
+			return "", err == nil, err
+		}
+	}
+	ready, err := m.handlePreUpgradeSnapshot(ctx, logger, cluster)
+	if err != nil || !ready || !portworkload.SameServerVersion(cluster) {
+		return "", ready, err
+	}
+	return m.backupJobName(cluster), true, nil
+}
+
+// An older checkpoint or an upgrade that enabled snapshots after start can
+// lack a receipt. Keep the Job until the same attempt has saved its result.
+func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
+	progress := cluster.Status.Upgrade
+	if name == "" || progress.PreUpgradeSnapshotJobName == name {
+		return nil
+	}
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
+	beforeFirstRelease, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if !beforeFirstRelease {
+		return rollingAttemptChanged()
+	}
+	// Only a legacy step-down Job needs the original start time to prove
+	// which attempt created it. A sole voter never steps down.
+	refreshDeadline := true
+	if progress.ExecutionID == "" && progress.CurrentPartition > 1 {
+		pod := portworkload.StableVoterPodName(cluster, progress.CurrentPartition-1)
+		job, err := m.readStepDownJob(ctx, cluster, pod)
+		if err != nil {
+			return err
+		}
+		refreshDeadline = job == nil
+	}
+	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || obj.Spec.Version != progress.TargetVersion ||
+			obj.DeletionTimestamp != nil || progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" ||
+			!equality.Semantic.DeepEqual(obj.Status.Upgrade, progress) {
+			return rollingAttemptChanged()
+		}
+		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
+		if refreshDeadline {
+			now := metav1.Now()
+			obj.Status.Upgrade.StartedAt = &now
+		}
+		return nil
+	}, adminops.ForceOwnershipOnConflict); err != nil {
+		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
+	}
+	current := cluster.Status.Upgrade
+	if current == nil || current.ExecutionID != progress.ExecutionID || current.TargetVersion != progress.TargetVersion {
+		return rollingAttemptChanged()
+	}
+	return confirmSnapshotCheckpoint(current, name)
+}
+
+// Both the checkpoint and the live StatefulSet must still hold every voter.
+func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	progress := cluster.Status.Upgrade
+	if progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0 {
+		return false, nil
+	}
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	if sts.DeletionTimestamp != nil ||
+		!resourceownership.HasExactControllerOwnerReference(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
+		progress.CurrentPartition < 0 || progress.CurrentPartition > replicas {
+		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
+	}
+	strategy := sts.Spec.UpdateStrategy
+	// OnDelete allows a replacement to use the new image. A retry can
+	// already be at this point while it waits for the StatefulSet controller
+	// to observe the strategy change, before a reset plan exists.
+	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
+		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
+		return false, nil
+	}
+	update := strategy.RollingUpdate
+	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
+		update.Partition == nil || *update.Partition < 0 || *update.Partition > replicas {
+		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
+	}
+	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil
+}
+
+func confirmSnapshotCheckpoint(progress *openbaov1alpha1.UpgradeProgress, name string) error {
+	if progress.PreUpgradeSnapshotJobName != name {
+		return fmt.Errorf("rolling snapshot checkpoint was not persisted; install the matching OpenBaoCluster CRD")
+	}
+	return nil
+}
 
 // handlePreUpgradeSnapshot checks if preUpgradeSnapshot is enabled and triggers a backup if needed.
 // Returns true if the snapshot is complete (or disabled), false if it is in progress (created or running).
@@ -23,12 +150,12 @@ func (m *Manager) handlePreUpgradeSnapshot(ctx context.Context, logger logr.Logg
 		return false, err
 	}
 
-	existingJobName, existingJobStatus, err := m.findExistingPreUpgradeBackupJob(ctx, cluster)
+	job, err := m.findExistingPreUpgradeBackupJob(ctx, cluster)
 	if err != nil {
 		return false, fmt.Errorf("failed to check for existing pre-upgrade backup job: %w", err)
 	}
-	if existingJobName != "" {
-		return m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, existingJobName, existingJobStatus)
+	if job != nil {
+		return m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
 	}
 
 	return m.createPreUpgradeBackupJob(ctx, logger, cluster)

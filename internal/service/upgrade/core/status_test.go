@@ -152,46 +152,6 @@ func TestSetStepDownPerformed(t *testing.T) {
 	})
 }
 
-func TestSetUpgradeComplete(t *testing.T) {
-	tests := []struct {
-		name    string
-		version string
-		fromVer string
-	}{
-		{
-			name:    "basic completion",
-			version: "2.5.0",
-			fromVer: "2.4.0",
-		},
-		{
-			name:    "major version upgrade",
-			version: "3.0.0",
-			fromVer: "2.9.0",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			status := &openbaov1alpha1.OpenBaoClusterStatus{
-				Phase: openbaov1alpha1.ClusterPhaseUpgrading,
-				Upgrade: &openbaov1alpha1.UpgradeProgress{
-					TargetVersion: tt.version,
-					FromVersion:   tt.fromVer,
-				},
-			}
-
-			core.SetUpgradeComplete(status, tt.version)
-
-			if status.Upgrade != nil {
-				t.Error("expected Upgrade to be nil")
-			}
-			if status.CurrentVersion != tt.version {
-				t.Errorf("CurrentVersion = %q, want %q", status.CurrentVersion, tt.version)
-			}
-		})
-	}
-}
-
 func TestSetUpgradeFailed(t *testing.T) {
 	tests := []struct {
 		name    string

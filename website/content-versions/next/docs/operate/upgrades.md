@@ -7,14 +7,23 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - internal/adapter/kube/job.go
   - internal/adapter/kube/rolling_prefix.go
+  - internal/app/openbaocluster/adminops/reconcile.go
   - internal/port/workload/rolling_prefix.go
+  - internal/service/backup/manager_jobs.go
+  - internal/service/backup/manager_preconditions.go
   - internal/service/workload/voter_rollout.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
+  - internal/service/upgrade/rolling_job_identity.go
+  - internal/platform/semver/version.go
+  - test/integration/rolling_execution_retirement_test.go
   - internal/service/upgrade/bluegreen
-  - internal/service/upgrade/bluegreen/version_compatibility_test.go
+  - internal/service/upgrade/bluegreen/manager_orchestration_test.go
+  - internal/service/upgrade/version_compatibility_test.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -67,6 +76,23 @@ spec:
 This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
 perform conflicting long-running work.
 
+### Avoid spec edits during a rolling snapshot
+
+For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
+The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
+a new generation and can interrupt the snapshot even if the target version stays the same.
+Changing only a cluster label leaves the generation unchanged.
+
+After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
+Jobs it owns from earlier generations.
+Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
+which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
+
+If the upgrade still requires a snapshot, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job
+for the new `metadata.generation`. The operator waits for that Job to succeed before it starts replacing
+voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
+have no new recovery point.
+
 ## Change strategies on an existing cluster
 
 Change only the strategy, then wait for the operator to accept it. Do not combine the strategy transition with a
@@ -116,8 +142,55 @@ already use the image in the published template. If you omit `spec.image`, the o
 the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
 An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
 
+On clusters created by an older operator, the voter StatefulSet might lack the original version string.
+The operator can recover the leading `v` from the default image tag when the recorded image matches the
+OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
+operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
+matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
+If you set `spec.image`, check the running images before changing the version.
+
 If a previous operator locked a single voter before it recorded the upgrade, the rolling manager resumes the upgrade
 even when the images match. Wait for the operator to release the partition.
+
+If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
+the original image before it starts the image change. If a voter stays unready, you can correct the configuration
+again. Finish the repair with the original profile before switching from Development to Hardened.
+If image verification blocks unverified images, request the original version and image for the repair.
+The original image must pass the current signing policy. Wait for the voters to become ready before
+requesting the new image again.
+
+If a prefix edit changes the OpenBao image, keep the current operator in place until the rolling upgrade
+finishes. An older controller might not resume the pending image change. To withdraw an unstarted edit,
+restore both the original version and image. Before switching controllers, check that the voter and reader
+StatefulSet templates and Pods use the intended image and that all requested replicas are ready. Both
+image tags can report the same OpenBao version.
+
+Apply the matching `OpenBaoCluster` CRD before upgrading the controller. An older CRD can reject or drop
+the snapshot record and prevent a voter replacement. Leave the successful Job in place until the CRD is current.
+
+For a prefix change, the operator records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
+If you enable snapshots when retrying a failed prefix change, the operator checks both the upgrade checkpoint
+and the StatefulSet partition. If both still hold every voter, the operator records the snapshot before
+resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
+recovery point for that rollout.
+
+When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
+If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
+keeps the original start time to identify that Job. The original timeout still applies in this case.
+
+If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
+updated cluster. Changing the target version starts a separate upgrade.
+
+If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
+while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
+[start a new generation](#avoid-spec-edits-during-a-rolling-snapshot). The operator schedules the failed
+Job for cleanup and retries cleanup separately if necessary.
+
+If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
+deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
+submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
+retry the same generation by deleting the failed Job.
 
 ## Wait for Raft catch-up between voter replacements
 
@@ -207,12 +280,25 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-The operator records each rolling attempt in `status.upgrade.executionID`. Controller restarts preserve this value.
-A new upgrade or accepted retry uses a new value, so retained leader step-down Jobs cannot satisfy a later attempt.
-Before accepting a retry or changing the target version, the operator waits for the previous step-down Job and its Pods
-to terminate. Progress created by an older operator can resume with its existing Jobs only when their ownership,
-action, and creation time identify the current attempt. If that evidence is missing, the operator holds the upgrade;
-inspect `status.upgrade.failure`, resolve the cause, and submit a new retry request.
+The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
+Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
+so a retained leader step-down Job cannot satisfy a later attempt.
+If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
+If the voter is already a follower and has no step-down Job, the operator skips this step.
+
+After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
+`status.upgrade.completedPods`. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
+Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
+a retry, changes the upgrade target, or clears a completed attempt. If a forced restore takes the lock during
+completion, the operator waits to reacquire it before deleting an unfinished Job.
+
+For an older attempt without an execution ID, the operator compares the Job's creation time with
+`status.upgrade.startedAt`. If either timestamp is missing or the Job predates the attempt, inspect the Job
+and `status.adminOps.lastError` before requesting a retry. A new retry request permits cleanup without
+the timestamp check. The cluster owner, step-down action, and run ID must still match.
+
+During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
+request when it clears the old checkpoint.
 
 Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
 [Recover a failed rollback](../recover-failed-rollback/) instead of retrying blindly.
@@ -232,11 +318,18 @@ stops cleanup and preserves the StatefulSet. For an unrevisioned Blue workload, 
 
 ## Verify the result
 
+After the final rolling checks pass, the operator records `status.upgrade.completedAt`. It keeps the target
+version in `status.upgrade` until the status controller publishes that version in `status.currentVersion`.
+This step can span a controller restart. If the checkpoint cannot be saved, verify that the
+[installed CRD matches the controller](../../reference/operator-upgrades/#upgrade-a-helm-installation).
+
 {{< command label="verify" title="Watch upgrade state" >}}
 kubectl -n <namespace> get openbaocluster <name> -w
 kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`, `Available=True`, all declared
+Verify that `status.currentVersion` matches `spec.version`. For a rolling update, disregard a single leading `v`
+only after confirming that all voters use the requested image. Build metadata must match.
+Confirm that `status.phase=Running`, `Available=True`, all declared
 replicas are Ready, and Raft membership matches the intended topology.

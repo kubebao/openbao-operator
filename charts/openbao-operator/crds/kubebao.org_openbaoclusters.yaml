@@ -6583,12 +6583,13 @@ spec:
                         type: string
                       retry:
                         description: |-
-                          Retry requests a retry of the current failed rolling upgrade when changed
-                          to a new non-empty value.
+                          Retry requests another attempt at a failed rolling upgrade.
+                          For an older attempt without an execution ID, a new value also permits
+                          deletion of a matching step-down Job without checking its creation time.
+                          During a target change or completion, the request only authorizes cleanup.
 
-                          The operator compares this value against status.upgradeRequests.lastHandledRetry
-                          and acts only when the value changes. Recommended value is an RFC3339
-                          timestamp string.
+                          Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
+                          such as an RFC3339 timestamp.
                         minLength: 1
                         type: string
                       rollback:
@@ -7564,6 +7565,12 @@ spec:
                   When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
                   the pod-by-pod rolling update with leader step-down.
                 properties:
+                  completedAt:
+                    description: |-
+                      CompletedAt records when the target workload passed the final rollout checks.
+                      AdminOps retains this checkpoint until the status controller publishes the target version.
+                    format: date-time
+                    type: string
                   completedPods:
                     description: CompletedPods lists ordinals of pods that have been
                       successfully upgraded.
@@ -7607,6 +7614,11 @@ spec:
                     description: LastStepDownTime records when the last leader step-down
                       was performed.
                     format: date-time
+                    type: string
+                  preUpgradeSnapshotJobName:
+                    description: |-
+                      PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
+                      rolling upgrade. The controller can resume after Kubernetes removes the Job.
                     type: string
                   startedAt:
                     description: StartedAt is when the upgrade began.

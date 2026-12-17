@@ -34,12 +34,18 @@ const (
 type rollingMembershipStub struct {
 	configuration *portopenbao.RaftConfigurationResponse
 	state         *portopenbao.RaftAutopilotStateResponse
+	observations  int
+	afterRead     func()
 }
 
 func (s *rollingMembershipStub) ReadRaftConfiguration(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
 	return s.configuration, nil
 }
 func (s *rollingMembershipStub) ReadRaftAutopilotState(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
+	s.observations++
+	if s.afterRead != nil {
+		s.afterRead()
+	}
 	return s.state, nil
 }
 
@@ -59,7 +65,7 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}},
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: cluster.Spec.Image}}}}},
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: updatedRaftRevision, UpdateRevision: updatedRaftRevision, ReadyReplicas: 3, UpdatedReplicas: 3}}
-	objects := []client.Object{cluster, sts, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
+	objects := []client.Object{withoutUpgradeStatus(cluster), sts, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
 	observer := &rollingMembershipStub{configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}}, state: &portopenbao.RaftAutopilotStateResponse{Leader: "bao-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}}}
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		name := fmt.Sprintf("bao-%d", ordinal)
@@ -73,10 +79,13 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 		observer.state.Voters = append(observer.state.Voters, name)
 		observer.state.Servers[name] = portopenbao.RaftAutopilotServerState{ID: name, Healthy: true, NodeStatus: "alive", LastContact: "1ms", LastTerm: 3, LastIndex: 2000}
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
+	seedUpgradeStatus(t, c, cluster)
 	m := newManagerWithClientFactory(c, scheme, nil, func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{IsHealthyFunc: func(context.Context) (bool, error) { return true, nil }}, nil
-	}, nil).WithVoterRolloutGuard(workloadsvc.NewManager(c, scheme, "").WithRaftMembershipReader(observer))
+	}, nil).WithVoterRolloutGuard(workloadsvc.NewManager(c, scheme, "").WithRaftMembershipReader(observer)).
+		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	return m, cluster, sts, observer
 }
@@ -105,7 +114,7 @@ func TestRollingStartKeepsExistingTemplateRolloutUnownedUntilNewTemplateIsPublis
 	m, cluster, sts, _ := rollingRaftFixture(t, 2)
 	cluster.Status.Upgrade = nil
 	cluster.Generation++
-	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling")
+	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", "")
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.Nil(t, cluster.Status.Upgrade, "the outer AdminOps status writer must not persist an unstarted upgrade and stop the existing template rollout")
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -127,4 +136,49 @@ func TestRollingResumeRequiresRaftCatchupEvenWhenTargetIsAlreadyReady(t *testing
 	jobs := &batchv1.JobList{}
 	require.NoError(t, m.client.List(t.Context(), jobs))
 	require.Empty(t, jobs.Items)
+}
+
+func TestRollingRechecksRaftAfterReleasingTheLastPartition(t *testing.T) {
+	m, cluster, sts, observer := rollingRaftFixture(t, 1)
+	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+	reconcile := func(contact string) {
+		t.Helper()
+		for name, peer := range observer.state.Servers {
+			peer.LastContact = contact
+			observer.state.Servers[name] = peer
+		}
+		result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+		require.NoError(t, err)
+		require.Positive(t, result.RequeueAfter)
+		require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+		require.Equal(t, cluster.Status.Upgrade.FromVersion, cluster.Status.CurrentVersion)
+	}
+	// The first observation establishes a baseline for the last target.
+	reconcile("1ms")
+	require.EqualValues(t, 1, cluster.Status.Upgrade.CurrentPartition)
+
+	healthy := observer.state.Servers["bao-2"]
+	observer.afterRead = func() {
+		if cluster.Status.Upgrade.CurrentPartition == 0 {
+			// A peer falls behind after the target check but before final confirmation.
+			lagging := healthy
+			lagging.Healthy = false
+			lagging.LastIndex = 10
+			observer.state.Servers["bao-2"] = lagging
+		}
+	}
+	reconcile(refreshedRaftContact)
+	require.False(t, observer.state.Servers["bao-2"].Healthy)
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Zero(t, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Zero(t, cluster.Status.Upgrade.CurrentPartition)
+	require.Equal(t, []int32{2, 1, 0}, cluster.Status.Upgrade.CompletedPods)
+	require.Nil(t, cluster.Status.Upgrade.CompletedAt)
+
+	observer.afterRead = nil
+	observer.state.Servers["bao-2"] = healthy
+	reconcile("250us")
+	require.Nil(t, cluster.Status.Upgrade.CompletedAt)
+	reconcile("125us")
+	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
 }

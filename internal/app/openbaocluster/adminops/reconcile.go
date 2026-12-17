@@ -160,10 +160,12 @@ func (a *Application) Reconcile(
 	ensureAdminOpsStatus(cluster)
 	var acknowledgements upgrademanager.RequestAcknowledgements
 	var policyError error
+	var snapshotCleanupPending bool
 
 	for _, rec := range a.plan.orderedFor(cluster) {
 		result, err := rec.Reconcile(ctx, logger, cluster)
 		acknowledgements.Merge(result.Acknowledgements)
+		snapshotCleanupPending = snapshotCleanupPending || result.SnapshotCleanupPending
 		if reason, _ := operatorerrors.Reason(err); reason == constants.ReasonPoliciesNotReady {
 			// A blocked upgrade must not suppress an independently approved backup.
 			if policyError == nil {
@@ -200,7 +202,7 @@ func (a *Application) Reconcile(
 		}
 
 		if result.RequeueAfter > 0 {
-			if policyError != nil {
+			if policyError != nil || snapshotCleanupPending {
 				result.RequeueAfter = min(result.RequeueAfter, time.Minute)
 			}
 			// A requeue without an error is a successful observation. Clear any
@@ -225,7 +227,7 @@ func (a *Application) Reconcile(
 		}
 	}
 
-	if policyError != nil {
+	if policyError != nil || snapshotCleanupPending {
 		return recon.Result{RequeueAfter: time.Minute}, nil
 	}
 	return recon.Result{}, nil

@@ -259,13 +259,10 @@ func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget
 	}
 
 	targetPod := "test-cluster-1"
-	jobName := upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, targetPod, "", "")
-	staleJob := managedRollingJob(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-	}, cluster)
+	cluster.Status.OperationLock = heldUpgradeLock()
+	staleJob := runningStepDown(cluster, targetPod)
+	// A requested retry can retire a managed legacy Job without a reliable start time.
+	staleJob.CreationTimestamp = metav1.Time{}
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name,
@@ -617,12 +614,8 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 			}
 
 			jobName := upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, targetPod, "", "")
-			staleJob := managedRollingJob(&batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      jobName,
-					Namespace: cluster.Namespace,
-				},
-			}, cluster)
+			cluster.Status.OperationLock = heldUpgradeLock()
+			staleJob := runningStepDown(cluster, targetPod)
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      cluster.Name,

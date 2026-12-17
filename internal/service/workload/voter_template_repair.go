@@ -28,7 +28,7 @@ func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *o
 		if err != nil {
 			return err
 		}
-		if published == portworkload.PrefixUpgrade {
+		if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
 			return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 		}
 	}

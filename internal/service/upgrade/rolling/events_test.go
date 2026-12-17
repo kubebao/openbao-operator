@@ -105,7 +105,7 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 		adminOpsMutator: testAdminOpsMutator(k8sClient),
 	}
 
-	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling"); err != nil {
+	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling", ""); err != nil {
 		t.Fatalf("startUpgradeExecutionIfNeeded() error = %v", err)
 	}
 
@@ -149,12 +149,8 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 	}
 
 	targetPod := fmt.Sprintf("%s-%d", cluster.Name, cluster.Status.Upgrade.CurrentPartition-1)
-	staleJob := managedRollingJob(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, targetPod, "", ""),
-			Namespace: cluster.Namespace,
-		},
-	}, cluster)
+	cluster.Status.OperationLock = heldUpgradeLock()
+	staleJob := runningStepDown(cluster, targetPod)
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Annotations: map[string]string{

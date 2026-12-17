@@ -52,7 +52,7 @@ func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
 		return err
 	}})
 	m := &Manager{client: cached, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling"))
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""))
 	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), sts))

@@ -45,8 +45,9 @@ func (m *Manager) hasPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1
 		); err != nil {
 			return false, err
 		}
-		// If job hasn't succeeded or failed, it's still running or pending.
-		if !kube.JobSucceeded(job) && !kube.JobFailed(job) {
+		// A superseded snapshot can still have a running Pod after the
+		// deadline is set. A failed Pod can also be awaiting a retry.
+		if kube.JobTerminalCondition(job) == "" {
 			return true, nil
 		}
 	}
