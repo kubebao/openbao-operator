@@ -55,9 +55,7 @@ func (r *byteReader) Read(buf []byte) (n int, err error) {
 
 func (r *byteReader) Seek(offset int64, whence int) (pos int64, err error) {
 	pos, err = r.r.Seek(offset, whence)
-	if err == nil {
-		r.pos = int(pos)
-	}
+	r.pos = int(pos)
 	return
 }
 
@@ -88,7 +86,7 @@ func (r *byteReader) Discard(n int) (int, error) {
 		newPos = r.pos + n
 	)
 
-	if newPos > len(r.buf) {
+	if newPos >= len(r.buf) {
 		newPos = len(r.buf)
 		n = newPos - r.pos
 		err = io.EOF
@@ -138,7 +136,6 @@ func (b *bufferedReader) Reset(rd Reader) {
 	b.resetBuffer()
 	b.rd = rd
 	b.r, b.w = 0, 0
-	b.err = nil
 }
 
 func (b *bufferedReader) resetBuffer() {
@@ -225,7 +222,7 @@ func (b *bufferedReader) Peek(n int) ([]byte, error) {
 		b.fill() // b.w-b.r < len(b.buf) => buffer is not full
 	}
 
-	return b.buf[b.r : b.r+min(n, b.w-b.r)], b.readErr()
+	return b.buf[b.r : b.r+n], b.readErr()
 }
 
 // Discard skips the next n bytes either by advancing the internal buffer

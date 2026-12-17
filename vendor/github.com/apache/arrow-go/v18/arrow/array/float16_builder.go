@@ -80,15 +80,9 @@ func (b *Float16Builder) AppendNull() {
 }
 
 func (b *Float16Builder) AppendNulls(n int) {
-	if n <= 0 {
-		return
-	}
-	if n == 1 {
+	for i := 0; i < n; i++ {
 		b.AppendNull()
-		return
 	}
-	b.Reserve(n)
-	b.unsafeAppendNulls(n)
 }
 
 func (b *Float16Builder) AppendEmptyValue() {
@@ -97,15 +91,9 @@ func (b *Float16Builder) AppendEmptyValue() {
 }
 
 func (b *Float16Builder) AppendEmptyValues(n int) {
-	if n <= 0 {
-		return
-	}
-	if n == 1 {
+	for i := 0; i < n; i++ {
 		b.AppendEmptyValue()
-		return
 	}
-	b.Reserve(n)
-	b.unsafeAppendEmptyValues(b.data.Bytes(), arrow.Float16Traits.BytesRequired(1), n)
 }
 
 func (b *Float16Builder) UnsafeAppendBoolToBitmap(isValid bool) {

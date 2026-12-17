@@ -22,7 +22,6 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
-	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 )
@@ -527,41 +526,13 @@ func (n Num) FitsInPrecision(prec int32) bool {
 }
 
 func (n Num) ToString(scale int32) string {
-	if scale < -MaxScale || scale > MaxScale {
-		panic("arrow/decimal128: scale out of range")
-	}
-
-	value := n.BigInt().String()
-	digits := len(value)
-	if value[0] == '-' {
-		digits--
-	}
-	if digits > MaxPrecision {
-		return n.ToBigFloat(scale).Text('f', int(scale))
-	}
-	if scale <= 0 {
-		if scale < 0 && value != "0" {
-			value += strings.Repeat("0", int(-scale))
-		}
-		return value
-	}
-
-	negative := value[0] == '-'
-	if negative {
-		value = value[1:]
-	}
-	places := int(scale)
-	var result string
-	if len(value) <= places {
-		result = "0." + strings.Repeat("0", places-len(value)) + value
+	f := (&big.Float{}).SetInt(n.BigInt())
+	if scale < 0 {
+		f.SetPrec(128).Mul(f, (&big.Float{}).SetInt(scaleMultipliers[-scale].BigInt()))
 	} else {
-		at := len(value) - places
-		result = value[:at] + "." + value[at:]
+		f.SetPrec(128).Quo(f, (&big.Float{}).SetInt(scaleMultipliers[scale].BigInt()))
 	}
-	if negative {
-		return "-" + result
-	}
-	return result
+	return f.Text('f', int(scale))
 }
 
 func GetScaleMultiplier(pow int) Num { return scaleMultipliers[pow] }

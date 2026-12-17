@@ -32,7 +32,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/dictutils"
 	"github.com/apache/arrow-go/v18/arrow/internal/flatbuf"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 type readerImpl interface {
@@ -74,9 +73,6 @@ func validateFileBlock(offset int64, meta int32, body, fileSize, maxMetadataSize
 	}
 	if body < 0 {
 		return fmt.Errorf("arrow/ipc: invalid file block body length %d", body)
-	}
-	if body%8 != 0 {
-		return fmt.Errorf("arrow/ipc: file block body length %d is not a multiple of 8", body)
 	}
 	if maxMetadataSize > 0 && int64(meta) > maxMetadataSize {
 		return fmt.Errorf("arrow/ipc: file block metadata length %d exceeds limit %d", meta, maxMetadataSize)
@@ -242,7 +238,6 @@ func NewMappedFileReader(data []byte, opts ...Option) (*FileReader, error) {
 	)
 
 	if err := f.init(cfg); err != nil {
-		_ = f.Close()
 		return nil, err
 	}
 	return &f, nil
@@ -264,7 +259,6 @@ func NewFileReader(r ReadAtSeeker, opts ...Option) (*FileReader, error) {
 	)
 
 	if err := f.init(cfg); err != nil {
-		_ = f.Close()
 		return nil, err
 	}
 	return &f, nil
@@ -335,10 +329,8 @@ func (f *FileReader) readSchema(ensureNativeEndian bool) error {
 		if err != nil {
 			return err
 		}
-		kind, err = func() (dictutils.Kind, error) {
-			defer msg.Release()
-			return readDictionary(&f.memo, msg.meta, msg.body, f.swapEndianness, f.mem)
-		}()
+
+		kind, err = readDictionary(&f.memo, msg.meta, msg.body, f.swapEndianness, f.mem)
 		if err != nil {
 			return err
 		}
@@ -415,7 +407,6 @@ func (f *FileReader) Close() error {
 		f.record.Release()
 		f.record = nil
 	}
-	f.memo.Clear()
 	return nil
 }
 
@@ -450,7 +441,7 @@ func (f *FileReader) Record(i int) (arrow.Record, error) {
 // call concurrently.
 func (f *FileReader) RecordBatchAt(i int) (arrow.RecordBatch, error) {
 	if i < 0 || i >= f.NumRecords() {
-		return nil, fmt.Errorf("%w: record index %d out of bounds", arrow.ErrIndex, i)
+		panic("arrow/ipc: record index out of bounds")
 	}
 
 	blk, err := f.r.block(f.mem, &f.footer, i)
@@ -476,17 +467,7 @@ func (f *FileReader) RecordBatchAt(i int) (arrow.RecordBatch, error) {
 		return nil, fmt.Errorf("arrow/ipc: message %d is not a RecordBatch", i)
 	}
 
-	return loadRecordBatch(f.schema, &f.memo, msg.meta, msg.body, f.swapEndianness, f.mem)
-}
-
-func loadRecordBatch(schema *arrow.Schema, memo *dictutils.Memo, meta, body *memory.Buffer, swapEndianness bool, mem memory.Allocator) (rec arrow.RecordBatch, err error) {
-	defer func() {
-		if pErr := recover(); pErr != nil {
-			rec = nil
-			err = utils.FormatRecoveredError("arrow/ipc: error reading record batch", pErr)
-		}
-	}()
-	return newRecordBatch(schema, memo, meta, body, swapEndianness, mem), nil
+	return newRecordBatch(f.schema, &f.memo, msg.meta, msg.body, f.swapEndianness, f.mem), nil
 }
 
 // RecordAt returns the i-th record from the file. Ownership is transferred to the
@@ -514,9 +495,6 @@ func (f *FileReader) Read() (rec arrow.RecordBatch, err error) {
 
 // ReadAt reads the i-th record batch from the underlying stream and an error, if any.
 func (f *FileReader) ReadAt(i int64) (arrow.RecordBatch, error) {
-	if i < 0 || i >= int64(f.NumRecords()) {
-		return nil, fmt.Errorf("%w: record index %d out of bounds", arrow.ErrIndex, i)
-	}
 	return f.RecordBatch(int(i))
 }
 
@@ -985,18 +963,21 @@ func (blk mappedFileBlock) NewMessage() (*Message, error) {
 
 	metaBytes := buf[:blk.meta]
 
-	prefix, err := validateFileBlockMetadata(metaBytes, blk.meta)
-	if err != nil {
-		return nil, err
+	prefix := 0
+	switch binary.LittleEndian.Uint32(metaBytes) {
+	case 0:
+	case kIPCContToken:
+		prefix = 8
+	default:
+		// ARROW-6314: backwards compatibility for reading old IPC
+		// messages produced prior to version 0.15.0
+		prefix = 4
+	}
+	if int(blk.meta)-prefix < 4 {
+		return nil, fmt.Errorf("arrow/ipc: invalid file block metadata length %d for prefix length %d", blk.meta, prefix)
 	}
 
 	meta = memory.NewBufferBytes(metaBytes[prefix:])
 	body = memory.NewBufferBytes(buf[blk.meta : int64(blk.meta)+blk.body])
-	msg := NewMessage(meta, body)
-	messageBodyLen := msg.BodyLen()
-	if messageBodyLen != blk.body {
-		msg.Release()
-		return nil, fmt.Errorf("arrow/ipc: file block body length %d does not match message body length %d", blk.body, messageBodyLen)
-	}
-	return msg, nil
+	return NewMessage(meta, body), nil
 }

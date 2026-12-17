@@ -25,7 +25,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/json"
 )
 
@@ -89,21 +88,22 @@ func (a *FixedSizeList) setData(data *Data) {
 }
 
 func arrayEqualFixedSizeList(left, right *FixedSizeList) bool {
-	listSize := int64(left.n)
-	validBits := left.NullBitmapBytes()
-	if len(validBits) == 0 {
-		validBits = nil
+	for i := 0; i < left.Len(); i++ {
+		if left.IsNull(i) {
+			continue
+		}
+		o := func() bool {
+			l := left.newListValue(i)
+			defer l.Release()
+			r := right.newListValue(i)
+			defer r.Release()
+			return Equal(l, r)
+		}()
+		if !o {
+			return false
+		}
 	}
-	return bitutils.VisitSetBitRuns(validBits, int64(left.Offset()), int64(left.Len()),
-		func(pos, length int64) error {
-			leftStart := (int64(left.Offset()) + pos) * listSize
-			rightStart := (int64(right.Offset()) + pos) * listSize
-			if !SliceEqual(left.values, leftStart, leftStart+length*listSize,
-				right.values, rightStart, rightStart+length*listSize) {
-				return arrow.ErrInvalid
-			}
-			return nil
-		}) == nil
+	return true
 }
 
 // Len returns the number of elements in the array.
@@ -138,10 +138,6 @@ func (a *FixedSizeList) GetOneForMarshal(i int) interface{} {
 	}
 
 	return json.RawMessage(v)
-}
-
-func (a *FixedSizeList) ValueAsAny(i int) any {
-	return valueAsAnyFromListLike(a, i)
 }
 
 func (a *FixedSizeList) MarshalJSON() ([]byte, error) {
@@ -241,19 +237,9 @@ func (b *FixedSizeListBuilder) AppendNull() {
 
 // AppendNulls will append n null values to the underlying values by itself
 func (b *FixedSizeListBuilder) AppendNulls(n int) {
-	if n <= 0 {
-		return
+	for i := 0; i < n; i++ {
+		b.AppendNull()
 	}
-
-	b.Reserve(n)
-	if n == 1 {
-		b.unsafeAppendBoolToBitmap(false)
-	} else {
-		bitutil.SetBitsTo(b.nullBitmap.Bytes(), int64(b.length), int64(n), false)
-		b.length += n
-		b.nulls += n
-	}
-	b.values.AppendNulls(n * int(b.n))
 }
 
 func (b *FixedSizeListBuilder) AppendEmptyValue() {
@@ -264,17 +250,9 @@ func (b *FixedSizeListBuilder) AppendEmptyValue() {
 }
 
 func (b *FixedSizeListBuilder) AppendEmptyValues(n int) {
-	if n <= 0 {
-		return
+	for i := 0; i < n; i++ {
+		b.AppendEmptyValue()
 	}
-
-	b.Reserve(n)
-	if n == 1 {
-		b.unsafeAppendBoolToBitmap(true)
-	} else {
-		b.unsafeAppendBoolsToBitmap(nil, n)
-	}
-	b.values.AppendEmptyValues(n * int(b.n))
 }
 
 func (b *FixedSizeListBuilder) AppendValues(valid []bool) {
@@ -335,11 +313,6 @@ func (b *FixedSizeListBuilder) NewListArray() (a *FixedSizeList) {
 }
 
 func (b *FixedSizeListBuilder) newData() (data *Data) {
-	want := int64(b.length) * int64(b.n)
-	if int64(b.values.Len()) != want {
-		panic(fmt.Errorf("%w: arrow/array: fixed-size list value count must equal list length times list size (values=%d, want=%d)",
-			arrow.ErrInvalid, b.values.Len(), want))
-	}
 	values := b.values.NewArray()
 	defer values.Release()
 

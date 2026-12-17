@@ -246,8 +246,6 @@ type FileWriter struct {
 
 	headerStarted bool
 	footerWritten bool
-	closed        bool
-	closeErr      error
 
 	pw PayloadWriter
 
@@ -256,7 +254,6 @@ type FileWriter struct {
 	codec           flatbuf.CompressionType
 	compressNP      int
 	compressors     []compressor
-	encoder         *recordEncoder
 	minSpaceSavings float64
 
 	// map of the last written dictionaries by id
@@ -287,35 +284,10 @@ func NewFileWriter(w io.Writer, opts ...Option) (*FileWriter, error) {
 	return &f, err
 }
 
-func (f *FileWriter) getRecordEncoder() *recordEncoder {
-	if f.encoder == nil {
-		f.encoder = newRecordEncoder(
-			f.mem,
-			0,
-			kMaxNestingDepth,
-			true,
-			f.codec,
-			f.compressNP,
-			f.minSpaceSavings,
-			f.compressors,
-		)
-	}
-	return f.encoder
-}
-
 func (f *FileWriter) Close() error {
-	defer func() { f.encoder = nil }()
-
-	if f.closed {
-		return f.closeErr
-	}
-	f.closed = true
-	defer f.releaseDictionaries()
-
 	err := f.checkStarted()
 	if err != nil {
-		f.closeErr = fmt.Errorf("arrow/ipc: could not write empty file: %w", err)
-		return f.closeErr
+		return fmt.Errorf("arrow/ipc: could not write empty file: %w", err)
 	}
 
 	if f.footerWritten {
@@ -324,26 +296,14 @@ func (f *FileWriter) Close() error {
 
 	err = f.pw.Close()
 	if err != nil {
-		f.closeErr = fmt.Errorf("arrow/ipc: could not close payload writer: %w", err)
-		return f.closeErr
+		return fmt.Errorf("arrow/ipc: could not close payload writer: %w", err)
 	}
 	f.footerWritten = true
 
 	return nil
 }
 
-func (f *FileWriter) releaseDictionaries() {
-	for _, d := range f.lastWrittenDicts {
-		d.Release()
-	}
-	f.lastWrittenDicts = nil
-}
-
 func (f *FileWriter) Write(rec arrow.RecordBatch) error {
-	if f.closed {
-		return errFileWriterClosed
-	}
-
 	schema := rec.Schema()
 	if schema == nil || !schema.Equal(f.schema) {
 		return errInconsistentSchema
@@ -353,8 +313,13 @@ func (f *FileWriter) Write(rec arrow.RecordBatch) error {
 		return fmt.Errorf("arrow/ipc: could not write header: %w", err)
 	}
 
-	data := Payload{msg: MessageRecordBatch}
-	enc := f.getRecordEncoder()
+	const allow64b = true
+	var (
+		data = Payload{msg: MessageRecordBatch}
+		enc  = newRecordEncoder(
+			f.mem, 0, kMaxNestingDepth, allow64b, f.codec, f.compressNP, f.minSpaceSavings, f.compressors,
+		)
+	)
 	defer data.Release()
 
 	err := writeDictionaryPayloads(f.mem, rec, true, false, &f.mapper, f.lastWrittenDicts, f.pw, enc)

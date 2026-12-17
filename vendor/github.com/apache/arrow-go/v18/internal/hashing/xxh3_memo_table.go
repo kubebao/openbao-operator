@@ -42,8 +42,6 @@ type MemoTable interface {
 	TypeTraits() TypeTraits
 	// Reset drops everything in the table allowing it to be reused
 	Reset()
-	// Truncate removes values with an index greater than or equal to size.
-	Truncate(size int)
 	// Size returns the current number of unique values stored in
 	// the table, including whether or not a null value has been
 	// inserted via GetOrInsertNull.
@@ -167,35 +165,6 @@ func (s *BinaryMemoTable) Reset() {
 	s.builder.Reserve(int(32))
 	s.builder.ReserveData(int(32) * 4)
 	s.nullIdx = KeyNotFound
-}
-
-func (s *BinaryMemoTable) Truncate(size int) {
-	if size < 0 {
-		panic("cannot truncate a memo table to a negative size")
-	}
-	if size >= s.Size() {
-		return
-	}
-
-	dataLen := 0
-	for i := 0; i < size; i++ {
-		dataLen += len(s.builder.Value(i))
-	}
-	s.builder.Resize(size)
-	s.builder.ResizeData(dataLen)
-
-	truncated := NewHashTable[int32](uint64(size))
-	s.tbl.VisitEntries(func(e *entry[int32]) {
-		if e.payload.val < 0 || uint64(e.payload.val) >= uint64(size) {
-			return
-		}
-		entry, _ := truncated.Lookup(e.h, func(int32) bool { return false })
-		truncated.Insert(entry, e.h, e.payload.val, -1)
-	})
-	s.tbl = truncated
-	if s.nullIdx >= size {
-		s.nullIdx = KeyNotFound
-	}
 }
 
 // GetNull returns the index of a null that has been inserted into the table or
@@ -380,14 +349,15 @@ func (b *BinaryMemoTable) CopyOffsetsSubset(start int, out []int32) {
 		return
 	}
 
+	first := b.findOffset(0)
+	delta := b.findOffset(start)
 	sz := b.Size()
-	offset := 0
 	for i := start; i < sz; i++ {
-		out[i-start] = int32(offset)
-		offset += len(b.builder.Value(i))
+		offset := int32(b.findOffset(i) - delta)
+		out[i-start] = offset
 	}
 
-	out[sz-start] = int32(offset)
+	out[sz-start] = int32(b.builder.DataLen() - (int(delta) - int(first)))
 }
 
 // CopyLargeOffsets copies the list of offsets into the passed in slice, the offsets
@@ -404,14 +374,15 @@ func (b *BinaryMemoTable) CopyLargeOffsetsSubset(start int, out []int64) {
 		return
 	}
 
+	first := b.findOffset(0)
+	delta := b.findOffset(start)
 	sz := b.Size()
-	offset := 0
 	for i := start; i < sz; i++ {
-		out[i-start] = int64(offset)
-		offset += len(b.builder.Value(i))
+		offset := int64(b.findOffset(i) - delta)
+		out[i-start] = offset
 	}
 
-	out[sz-start] = int64(offset)
+	out[sz-start] = int64(b.builder.DataLen() - (int(delta) - int(first)))
 }
 
 // CopyValues copies the raw binary data bytes out, out should be a []byte

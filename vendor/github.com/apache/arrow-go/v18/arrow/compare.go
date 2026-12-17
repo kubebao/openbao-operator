@@ -74,34 +74,33 @@ func TypeEqual(left, right DataType, opts ...TypeEqualOption) bool {
 		}
 		return l.n == right.(*FixedSizeListType).n && l.elem.Nullable == right.(*FixedSizeListType).elem.Nullable
 	case *MapType:
-		r := right.(*MapType)
-		if !TypeEqual(l.KeyType(), r.KeyType(), opts...) {
+		if !TypeEqual(l.KeyType(), right.(*MapType).KeyType(), opts...) {
 			return false
 		}
-		if !TypeEqual(l.ItemType(), r.ItemType(), opts...) {
+		if !TypeEqual(l.ItemType(), right.(*MapType).ItemType(), opts...) {
 			return false
 		}
-		if l.KeysSorted != r.KeysSorted {
+		if l.KeyField().Nullable != right.(*MapType).KeyField().Nullable {
 			return false
 		}
-		if l.KeyField().Nullable != r.KeyField().Nullable {
-			return false
-		}
-		if l.ItemField().Nullable != r.ItemField().Nullable {
+		if l.ItemField().Nullable != right.(*MapType).ItemField().Nullable {
 			return false
 		}
 		if cfg.metadata {
-			if !l.KeyField().Metadata.Equal(r.KeyField().Metadata) {
+			if !l.KeyField().Metadata.Equal(right.(*MapType).KeyField().Metadata) {
 				return false
 			}
-			if !l.ItemField().Metadata.Equal(r.ItemField().Metadata) {
+			if !l.ItemField().Metadata.Equal(right.(*MapType).ItemField().Metadata) {
 				return false
 			}
 		}
 		return true
 	case *StructType:
 		r := right.(*StructType)
-		if len(l.fields) != len(r.fields) {
+		switch {
+		case len(l.fields) != len(r.fields):
+			return false
+		case !reflect.DeepEqual(l.index, r.index):
 			return false
 		}
 		for i := range l.fields {
@@ -150,8 +149,7 @@ func TypeEqual(left, right DataType, opts ...TypeEqualOption) bool {
 	case *RunEndEncodedType:
 		r := right.(*RunEndEncodedType)
 		return TypeEqual(l.Encoded(), r.Encoded(), opts...) &&
-			TypeEqual(l.runEnds, r.runEnds, opts...) &&
-			l.ValueNullable == r.ValueNullable
+			TypeEqual(l.runEnds, r.runEnds, opts...)
 	case *ListViewType:
 		return l.elem.Equal(right.(*ListViewType).elem)
 	default:

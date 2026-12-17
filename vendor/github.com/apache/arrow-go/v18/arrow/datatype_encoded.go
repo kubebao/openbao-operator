@@ -45,11 +45,7 @@ func (t *RunEndEncodedType) String() string {
 }
 
 func (t *RunEndEncodedType) Fingerprint() string {
-	nullability := "N"
-	if t.ValueNullable {
-		nullability = "n"
-	}
-	return typeFingerprint(t) + "{" + t.runEnds.Fingerprint() + ";" + t.values.Fingerprint() + ";" + nullability + ";}"
+	return typeFingerprint(t) + "{" + t.runEnds.Fingerprint() + ";" + t.values.Fingerprint() + ";}"
 }
 
 func (t *RunEndEncodedType) RunEnds() DataType { return t.runEnds }

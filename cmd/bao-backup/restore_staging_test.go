@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"syscall"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kubebao/openbao-operator/internal/adapter/storage"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
@@ -52,6 +55,56 @@ func TestDownloadRestoreSnapshot(t *testing.T) {
 	require.Equal(t, data, body, "the same descriptor is rewound before submission")
 	require.NoError(t, staged.Close())
 	assertRestoreScratchEmpty(t, dir)
+}
+
+func TestDownloadRestoreSnapshotWithLegacyAzureKey(t *testing.T) {
+	t.Parallel()
+	// Use a blob name written by 0.7.0. Uploading with the client under test
+	// would hide changes to how it escapes the recorded snapshot key.
+	const (
+		key      = "archive__0x41%/team/bao/2026-01-01T00-00-00Z-01234567.snap"
+		blobPath = "/snapshots/archive__0x41__0x25__/team/bao/2026-01-01T00-00-00Z-01234567.snap"
+		payload  = "snapshot data"
+	)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != blobPath {
+			t.Errorf("%s requested %q, want %q", r.Method, r.URL.Path, blobPath)
+			w.Header().Set("x-ms-error-code", "BlobNotFound")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		const modified = "Thu, 01 Jan 2026 00:00:00 GMT"
+		w.Header().Set("Last-Modified", modified)
+		w.Header().Set("x-ms-creation-time", modified)
+		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			_, _ = io.WriteString(w, payload)
+		default:
+			t.Errorf("unexpected Azure request %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	store, err := storage.OpenAzureContainer(t.Context(), storage.AzureClientConfig{
+		StorageAccount:     "testaccount",
+		AccountKey:         "U29tZUtleQ==",
+		Container:          "snapshots",
+		Endpoint:           server.URL,
+		InsecureSkipVerify: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	staged, err := downloadRestoreSnapshot(t.Context(), store, key, t.TempDir(), int64(len(payload)))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, staged.Close()) })
+	body, err := io.ReadAll(staged.file)
+	require.NoError(t, err)
+	require.Equal(t, payload, string(body))
 }
 
 func TestDownloadRestoreSnapshotRejectsInvalidSizeBeforeDownload(t *testing.T) {
