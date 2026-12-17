@@ -7,9 +7,9 @@ const (
 	tlsVolumeName            = constants.VolumeTLS
 	configVolumeName         = constants.VolumeConfig
 	pluginVolumeName         = constants.VolumePlugins
-	configInitVolumeName     = "config-init"
+	configInitVolumeName     = constants.VolumeConfigInit
 	configRenderedVolumeName = "config-rendered"
-	unsealVolumeName         = "unseal"
+	unsealVolumeName         = constants.VolumeUnseal
 	tmpVolumeName            = "tmp"
 	utilsVolumeName          = "utils"
 	acmeCacheVolumeName      = "acme-cache"

@@ -40,34 +40,80 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		}
 		return nil
 	}
-	image := desired.Annotations[constants.AnnotationResolvedMainImage]
-	if !readPoolOnOriginalImage(cluster, reads, image) {
+	requested := desired.Annotations[constants.AnnotationResolvedMainImage]
+	published := reads.Annotations[constants.AnnotationResolvedMainImage]
+	if requested == "" || published == "" || published != portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) ||
+		reads.DeletionTimestamp != nil ||
+		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 		return held
+	}
+	// At zero replicas no Pod can report an image. If the user has
+	// re-enabled the drained pool, restore its template before scaling up.
+	if reads.Spec.Replicas != nil && *reads.Spec.Replicas == 0 {
+		if !readPoolDrained(cluster, reads) {
+			return held
+		}
+		if published == requested || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+			return nil
+		}
+	} else if published == requested || published != template.image {
+		// The voters can have a second target while the readers still have
+		// the first one. Require a matching server registration on every
+		// reader before restoring an image other than the held voter target.
+		confirmed, err := m.readersOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return held
+		}
+		if published == requested {
+			return nil
+		}
+	}
+	if err := m.restoreReaderImage(ctx, cluster, template, desired, reads); err != nil {
+		return err
+	}
+	return held
+}
+
+// readPoolDrained requires the observed removal of every reader. Retained
+// storage alone cannot run an OpenBao process.
+func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.StatefulSet) bool {
+	if status := cluster.Status.ReadReplicas; status != nil &&
+		(status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.HealthyReplicas > 0) {
+		return false
+	}
+	s := &reads.Status
+	return s.ObservedGeneration >= reads.Generation && s.Replicas == 0 &&
+		s.ReadyReplicas == 0 && s.AvailableReplicas == 0 && s.CurrentReplicas == 0 && s.UpdatedReplicas == 0
+}
+
+func (m *Manager) readersOnImage(
+	ctx context.Context, reads *appsv1.StatefulSet, image, version string, requireRegistration bool,
+) (bool, error) {
+	if reads.Spec.Replicas == nil || *reads.Spec.Replicas <= 0 ||
+		reads.Status.ObservedGeneration < reads.Generation || reads.Status.CurrentRevision == "" ||
+		reads.Status.CurrentRevision != reads.Status.UpdateRevision ||
+		reads.Status.Replicas != *reads.Spec.Replicas || !allReplicasCurrentAndReady(reads) {
+		return false, nil
 	}
 	for ordinal := range *reads.Spec.Replicas {
 		pod := &corev1.Pod{}
-		key.Name = fmt.Sprintf("%s-%d", reads.Name, ordinal)
+		key := client.ObjectKey{Namespace: reads.Namespace, Name: fmt.Sprintf("%s-%d", reads.Name, ordinal)}
 		if err := m.reader.Get(ctx, key, pod); err != nil {
 			if apierrors.IsNotFound(err) {
-				return held
+				return false, nil
 			}
-			return fmt.Errorf("check reader %s before upgrade withdrawal: %w", key.Name, err)
+			return false, fmt.Errorf("check reader %s before upgrade withdrawal: %w", key.Name, err)
 		}
-		actual, _ := observedPodImage(reads, pod, cluster.Status.CurrentVersion)
-		if actual != image || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision {
-			return held
+		actual, registered := observedPodImage(reads, pod, version)
+		if actual != image || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision ||
+			(requireRegistration && !registered) {
+			return false, nil
 		}
 	}
-	return nil
-}
-
-func readPoolOnOriginalImage(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.StatefulSet, image string) bool {
-	return image != "" && reads.Annotations[constants.AnnotationResolvedMainImage] == image &&
-		openBaoContainerImage(reads.Spec.Template.Spec.Containers) == image &&
-		resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) &&
-		reads.DeletionTimestamp == nil && reads.Spec.Replicas != nil && reads.Status.ObservedGeneration >= reads.Generation &&
-		reads.Status.CurrentRevision != "" && reads.Status.CurrentRevision == reads.Status.UpdateRevision &&
-		reads.Status.Replicas == *reads.Spec.Replicas && allReplicasCurrentAndReady(reads)
+	return true, nil
 }
 
 // A new repair needs an unavailable voter. Keep any existing repair or
@@ -103,6 +149,17 @@ func (m *Manager) reconcileVoterTemplateRepair(
 		}
 		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	return m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
+}
+
+func (m *Manager) finishVoterTemplateRepair(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+) (recon.Result, error) {
+	// The requested reduction must not change the voter count for the final Raft check.
+	if cluster.Spec.Replicas != *sts.Spec.Replicas {
+		cluster = cluster.DeepCopy()
+		cluster.Spec.Replicas = *sts.Spec.Replicas
 	}
 	if err := m.CheckVoterRollout(ctx, logger, cluster, sts, "", false); err != nil {
 		return m.voterRolloutHeld(logger, cluster, "", err)

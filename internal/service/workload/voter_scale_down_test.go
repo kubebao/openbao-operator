@@ -1,17 +1,21 @@
 package workload
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -120,6 +124,99 @@ func TestPlanVoterScaleDown(t *testing.T) {
 	}
 }
 
+func TestVoterRevisionsConverged(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	sts.Status.ReadyReplicas = 2
+	require.True(t, VoterRevisionsConverged(cluster, sts), "readiness is a separate scale-down check")
+	require.False(t, VoterRevisionsConverged(cluster, nil))
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet)
+	}{
+		{"unobserved generation", func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{"no revisions", func(s *appsv1.StatefulSet) { s.Status.CurrentRevision, s.Status.UpdateRevision = "", "" }},
+		{"mixed revisions", func(s *appsv1.StatefulSet) { s.Status.CurrentRevision = "old" }},
+		{"repair", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
+		}},
+		{"retry", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
+		{"previous owner", func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "previous-cluster" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := sts.DeepCopy()
+			tc.change(changed)
+			require.False(t, VoterRevisionsConverged(cluster, changed))
+		})
+	}
+}
+
+func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
+	const published = "published"
+	for _, tc := range []struct {
+		name                                              string
+		rolling, oldRevision, unready, foreign, finishing bool
+	}{
+		{name: "all repaired", finishing: true},
+		{name: "partition release", rolling: true},
+		{name: "stale updated count", oldRevision: true},
+		{name: "still starting", unready: true},
+		{name: "different owner", foreign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "ns")
+			cluster.Generation = 1
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			sts, err := buildStatefulSet(cluster, published, true, "", "", "")
+			require.NoError(t, err)
+			require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
+			sts.UID = "repairing-voters"
+			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "repair"
+			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+			sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+			if !tc.rolling {
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "repair"
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+			}
+			sts.Status = appsv1.StatefulSetStatus{
+				Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "next",
+			}
+			cluster.Spec.Replicas = 2
+			cluster.Generation++
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 2}
+			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
+			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			objects := make([]client.Object, 0, 2+*sts.Spec.Replicas)
+			objects = append(objects, sts, cm)
+			for i := range *sts.Spec.Replicas {
+				pod := newRevisionInferencePod(sts, i, i != 1 || !tc.unready)
+				pod.UID = types.UID(pod.Name)
+				pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+				if i == 1 && tc.oldRevision {
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				}
+				if i == 1 && tc.foreign {
+					pod.OwnerReferences[0].UID = "another-set"
+				}
+				objects = append(objects, pod)
+			}
+			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
+			changed := errors.New("scale-down decision changed")
+			check := func(content string, finishingRepair bool) (bool, error) {
+				require.Equal(t, published, content)
+				require.Equal(t, tc.finishing, finishingRepair)
+				return false, changed
+			}
+			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
+			require.ErrorIs(t, err, changed, "even a completed repair must check the scale-down decision")
+			require.Equal(t, VoterScaleDownWaitForRollout, result)
+		})
+	}
+}
+
 func TestVoterReplicasDuringRetry(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -163,6 +260,47 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			count, refresh = VoterPublicationReplicas(cluster, sts, 5)
 			require.EqualValues(t, 5, count)
 			require.False(t, refresh)
+		})
+	}
+}
+
+func TestPrefixUpgradePublicationRequiresMatchingEvidence(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+	sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+	fingerprint := strings.Repeat("a", 64)
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	publication, ok := m.ObserveVoterUpgrade(cluster, sts)
+	require.True(t, ok)
+	require.Equal(t, fingerprint, publication.Fingerprint)
+
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet)
+	}{
+		{"unobserved write", func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{"replaced owner", func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = otherVoterOwner }},
+		{"another image", func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image + "-changed"
+		}},
+		{"withdrawn prefix", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Status.CurrentVersion
+		}},
+		{"repair", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterTemplateRepair] = fingerprint }},
+		{"retry", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
+		{"invalid fingerprint", func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + strings.Repeat("x", 64)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := sts.DeepCopy()
+			tc.change(changed)
+			_, accepted := m.ObserveVoterUpgrade(cluster, changed)
+			require.False(t, accepted)
 		})
 	}
 }

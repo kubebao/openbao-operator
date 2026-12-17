@@ -6,6 +6,24 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - internal/adapter/kube/job.go
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_read_replica_cleanup.go
+  - internal/app/openbaocluster/infra_scale_down.go
+  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/service/backup/manager_jobs.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
@@ -14,9 +32,8 @@ verifiedBy:
   - test/integration/rolling_execution_retirement_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
-  - internal/service/upgrade/bluegreen/version_compatibility_test.go
+  - internal/service/upgrade/version_compatibility_test.go
   - internal/service/upgrade/raftops/pod_client.go
-  - internal/app/openbaocluster/statusops/versioning.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -69,6 +86,23 @@ spec:
 This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
 perform conflicting long-running work.
 
+### Avoid spec edits during a rolling snapshot
+
+For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
+The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
+a new generation and can interrupt the snapshot even if the target version stays the same.
+Changing only a cluster label leaves the generation unchanged.
+
+After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
+Jobs it owns from earlier generations.
+Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
+which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
+
+If the upgrade still requires a snapshot, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job
+for the new `metadata.generation`. The operator waits for that Job to succeed before it starts replacing
+voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
+have no new recovery point.
+
 ## Change strategies on an existing cluster
 
 Change only the strategy, then wait for the operator to accept it. Do not combine the strategy transition with a
@@ -110,9 +144,111 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 }'
 {{< /command >}}
 
-The version must be semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set
-`spec.image`, keep a semantic tag aligned with `spec.version`; digest-pinned images still use `spec.version` as the
-upgrade intent.
+Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`. If you set `spec.image`,
+keep its tag aligned with `spec.version`. For digest-pinned images, `spec.version` still declares the upgrade target.
+
+### Change a version prefix during a rolling update
+
+Compare `spec.version` with `status.currentVersion`. An earlier edit can leave a leading `v` on only one
+of these values. If you omit `spec.image`, the operator uses the literal version as the image tag.
+Changing `2.7.2` to `v2.7.2` or removing the prefix can therefore request a different image. Verify that the tag
+exists. OpenBao can report `2.7.2` for both tags. When the voter StatefulSet has converged, the operator uses the
+version spelling recorded on that StatefulSet to distinguish the two tags.
+If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
+the original image before it starts the image change. If a voter stays unready, you can correct the configuration
+again. Finish the repair with the original profile before switching from Development to Hardened.
+If image verification blocks unverified images, request the original version and image for the repair.
+The original image must pass the current signing policy. Wait for the voters to become ready before
+requesting the new image again.
+
+When the versions differ only by a leading `v`, the operator checks the published template and the voter Pods.
+
+- If all voters use the published image, an ordinary configuration rollout can continue.
+- If the image changes, the operator follows the rolling upgrade procedure. It takes the configured pre-upgrade
+  snapshot before it replaces a voter. Regular backups wait while the upgrade is pending or in progress.
+- If a previous operator locked the only voter before it recorded the upgrade, the rolling manager resumes
+  the upgrade even if the images match. A voter retained by a BlueGreen handoff stays on its current revision
+  when only the configuration differs.
+
+For a prefix change, the operator records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
+If an earlier checkpoint lacks the Job name, the operator can record the result and restart the first voter's
+readiness deadline while both the checkpoint and the StatefulSet still hold every voter. Enabling snapshots
+after the first voter is released does not create a pre-upgrade recovery point for that rollout.
+If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
+updated cluster. Changing the target version starts a separate upgrade.
+
+If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
+while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
+[start a new generation](#avoid-spec-edits-during-a-rolling-snapshot). The operator schedules the failed
+Job for cleanup and retries cleanup separately if necessary.
+
+If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
+deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
+submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
+retry the same generation by deleting the failed Job.
+
+If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
+StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the
+StatefulSet accepts four replicas. A failed write leaves the partition in place.
+
+### Withdraw an interrupted prefix edit
+
+Keep the operator that accepted the edit in place until withdrawal finishes. If you also need to change the
+operator version, follow the [operator recovery checks](../upgrade-operator/#recover-from-a-failed-operator-upgrade).
+
+Before the upgrade starts, restore the original `spec.version`, including any leading `v`, and the original
+image. Changing only the version can leave a different image in the request. A voter retained by a
+BlueGreen handoff stays on its original revision.
+
+Check the voter StatefulSet annotations before you change the read pool. The operator has deferred a
+prefix change when both conditions hold.
+
+- `openbao.org/voter-rollout-template` starts with `deferred:`.
+- `openbao.org/voter-template-version` differs from the cluster's `status.currentVersion` only by a leading `v`.
+
+A cluster that keeps one voter throughout the edit can hold partition 1 without deferring the template.
+In that case, if the read StatefulSet is absent, you can request a new read pool in the same update
+that restores the original version and image.
+
+For a deferred prefix change, the operator checks the retained voters and the read pool before restoring
+the voter template. If all voters still run the original image, the operator can restore the reader image
+first. If you changed the target again, the readers might still use the first target image. The operator
+waits for every reader to be ready on that image and report the original server version before restoring it.
+
+When you return to Hardened, the operator restores the digest-pinned configuration init image with the
+server image. It holds both replica counts until the reader Pods are ready on the original image.
+If a reader has already moved to a newer server version, use the recovery procedure for that upgrade.
+
+After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
+image in that template before scaling up.
+
+If the read StatefulSet is absent and the voter template has a deferred prefix change, requesting
+readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
+when you add readers for the first time or re-enable a pool after cleanup.
+
+1. Leave `spec.readReplicas` unset when you restore the original version and image. If you already
+   combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
+   are absent before removing the newly added `spec.readReplicas` field.
+2. Verify that the voter StatefulSet template uses the original image and that every voter Pod is
+   Ready on that image.
+3. Add `spec.readReplicas` to [configure the read pool](../../configure/read-replicas/).
+
+### Add voters after a BlueGreen handoff
+
+After a switch from `BlueGreen` to `RollingUpdate`, a single voter can still use an older revision of the
+StatefulSet template. If the requested and reported versions differ only by a leading `v`, the operator
+compares the requested image with the original Pod before it increases the replica count. This check also
+applies while the StatefulSet still uses `OnDelete`.
+
+- If the images match, partition 1 keeps the original voter in place while the new voters join.
+- If the images differ, the operator sets the partition to the requested voter count. It waits for the voters
+  to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
+
+If `spec.version` exactly matches `status.currentVersion`, including any leading `v`, an image digest change
+during this expansion keeps partition 1. The original voter keeps its image and new voters use the requested
+image. If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
+request an upgrade before continuing.
 
 ## Wait for Raft catch-up between voter replacements
 
@@ -286,5 +422,5 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` equals `spec.version`, `status.phase=Running`, `Available=True`, all declared
-replicas are Ready, and Raft membership matches the intended topology.
+Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`,
+`Available=True`, all declared replicas are Ready, and Raft membership matches the intended topology.

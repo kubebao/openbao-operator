@@ -2,6 +2,7 @@ package resourceownership
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -15,22 +16,31 @@ func CheckSelfInitCompletionMarker(action string, configMap *corev1.ConfigMap, c
 		return false, nil
 	}
 
+	err := RequirePublishedInputOwnerProof(action, configMap, cluster)
+	return err == nil, err
+}
+
+// RequirePublishedInputOwnerProof accepts legacy managed inputs for read-only
+// checks. Mutations still require the owner UID annotation.
+func RequirePublishedInputOwnerProof(action string, obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	ownerGVK := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
-	err := RequireManagedControllerOwnerProof(action, configMap, cluster, ownerGVK)
+	err := RequireManagedControllerOwnerProof(action, obj, cluster, ownerGVK)
 	if err == nil {
-		return true, nil
+		return nil
 	}
 
-	// Legacy markers lack the owner UID annotation but carry the exact
-	// controller reference and managed labels. Accept them only as read-only proof.
-	if _, annotated := configMap.Annotations[constants.AnnotationOpenBaoOwnerUID]; annotated ||
-		!HasExactControllerOwnerReference(configMap, cluster, ownerGVK) {
-		return false, err
+	// Managed-resource admission protects these labels on legacy inputs. A
+	// conflicting annotation always takes precedence over the fallback.
+	if !HasExactControllerOwnerReference(obj, cluster, ownerGVK) {
+		return err
+	}
+	if _, annotated := obj.GetAnnotations()[constants.AnnotationOpenBaoOwnerUID]; annotated {
+		return err
 	}
 	for key, value := range resourceidentity.Labels(cluster) {
-		if configMap.Labels[key] != value {
-			return false, err
+		if obj.GetLabels()[key] != value {
+			return err
 		}
 	}
-	return true, nil
+	return nil
 }

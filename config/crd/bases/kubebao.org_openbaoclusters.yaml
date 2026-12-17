@@ -7621,6 +7621,11 @@ spec:
                       was performed.
                     format: date-time
                     type: string
+                  preUpgradeSnapshotJobName:
+                    description: |-
+                      PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
+                      rolling upgrade. The controller can resume after Kubernetes removes the Job.
+                    type: string
                   startedAt:
                     description: StartedAt is when the upgrade began.
                     format: date-time

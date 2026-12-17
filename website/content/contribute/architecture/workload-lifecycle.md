@@ -3,6 +3,8 @@ title: Workload lifecycle
 description: How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.
 weight: 2
 verifiedBy:
+  - config/policy/openbao-enforce-managed-image-digests.yaml
+  - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/app/openbaocluster/deletionops/retention.go
@@ -38,6 +40,11 @@ verifiedBy:
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
+  - internal/adapter/config/published_seal.go
+  - internal/service/workload/seal_wiring.go
+  - internal/service/bootstrap/voter_inputs.go
+  - internal/adapter/cluster/rbac.go
+  - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/bootstrap/manager.go
   - test/integration/selfinit_completion_test.go
   - test/integration/selfinit_upgrade_test.go
@@ -54,6 +61,7 @@ verifiedBy:
   - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - test/integration/voter_startup_config_test.go
+  - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
@@ -66,7 +74,29 @@ verifiedBy:
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/service/upgrade/rolling/snapshot_create.go
+  - internal/service/upgrade/rolling/snapshot_job.go
+  - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - api/v1alpha1/openbaocluster_status_types.go
+  - internal/service/upgrade/rolling/manager.go
+  - internal/service/upgrade/rolling/rollout_wait.go
+  - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
+  - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
@@ -142,6 +172,24 @@ If the API rejects a repair while both revisions are live, the service removes o
 It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
+
+When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
+Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
+Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
+For a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to
+files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
+self-init marker and verify it on the next pass.
+
+Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
+template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
+hold on the replica change does not cancel the reduction. If the rollout finishes before Workload saves
+the status update, Workload clears the error when the StatefulSet reports matching revisions for its
+current generation with no repair or retry hold. Scale-down still waits for voter readiness and Raft health.
+
+Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
+published template, Workload holds replacements and retries. Restoring the previous unseal reference lets
+the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
+does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
 
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
 existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
@@ -282,6 +330,46 @@ Once initialization status is durable, the infrastructure path removes the one-p
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
 
+### Change the version prefix during a rolling update
+
+A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Status uses
+the published version spelling when the owned voter StatefulSet has converged and the resolved image matches
+the template. This preserves a leading `v` that Pod registration can omit. Workload waits before publishing a
+changed image if Status still needs to record that spelling. Regular backups also wait for this correction.
+
+When `spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
+publish the current generation. They compare the image in the StatefulSet template with the image in each
+owned voter Pod. If the images match, an ordinary configuration rollout can continue. AdminOps resumes a locked
+single voter even when its image matches, except when BlueGreen still retains a different revision.
+
+For a prefix change, AdminOps records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
+that field must save the observed success against the same checkpoint before it can advance. A retry of
+the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+
+For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
+later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
+
+For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
+cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
+The manager checks ownership and uses a resource version precondition to set the older Job's active
+deadline to one second. It preserves any existing cleanup delay after completion. A late success from
+the older Job cannot satisfy the new generation's snapshot requirement.
+If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
+after one minute or at the next earlier reconciliation.
+
+Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
+template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
+upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
+before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
+
+When a prefix edit raises a rolling partition from zero, including during conversion of a converged
+`OnDelete` StatefulSet, Workload records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition that a BlueGreen handoff
+still owns. After withdrawal, Workload checks the current generation and the original Pod image before
+releasing a single voter. A partition retained by the handoff stays in place.
+
 ### Scale down during a voter rollout
 
 If a scale-down request arrives during an ordinary rolling template change, the infrastructure step asks the workload
@@ -300,9 +388,13 @@ image. If the previous image differs, a ready voter on the update revision must 
 through service registration. While scale-down waits for the rollout, the controller keeps maintenance
 annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
-During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
-published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
-failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
+During an `OnDelete` repair, the service replaces voters only when the repair marker matches the published
+template. When the StatefulSet reports all voters updated, Workload verifies that each Pod belongs to the
+StatefulSet, is Ready, runs the corrected revision and mounts its configuration. It can then finish the repair
+without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
+replica count and StatefulSet identity before it restores `RollingUpdate`. This step cannot delete a Pod.
+
+During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
@@ -314,8 +406,20 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
-- **Hold the read pool.** A frozen voter upgrade needs a refresh or withdrawal. The operator reconciles the
-  voter template at the live replica count first. Even an interrupted read-replica decrement waits.
+For a version prefix change, `VoterPublicationReplicas` checks whether the voter template has a deferred
+fingerprint and its version differs from `status.currentVersion` only by a leading `v`. When the request
+restores the original version before the upgrade starts, that deferred template holds the read pool.
+A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
+does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
+- **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
+  read-replica decrement waits. During withdrawal of a deferred prefix change, Workload confirms that all frozen
+  voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
+  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
+  digest for the configuration init container. Workload waits for the readers to converge before it publishes
+  the voter template at the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.
