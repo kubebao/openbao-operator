@@ -27,6 +27,7 @@ const (
 	testCustomTenantTargetNS   = "tenant-openbao"
 	testBackupBucket           = "backups"
 	testTrueString             = "true"
+	testFalseString            = "false"
 	testOpenBaoVersion244      = "2.4.4"
 	testOpenBaoImage244        = "openbao/openbao:2.4.4"
 	testOpenBaoVersion250      = "2.5.0"
