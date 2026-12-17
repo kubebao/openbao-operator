@@ -114,7 +114,7 @@ func TestRollingStartKeepsExistingTemplateRolloutUnownedUntilNewTemplateIsPublis
 	m, cluster, sts, _ := rollingRaftFixture(t, 2)
 	cluster.Status.Upgrade = nil
 	cluster.Generation++
-	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling")
+	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", "")
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.Nil(t, cluster.Status.Upgrade, "the outer AdminOps status writer must not persist an unstarted upgrade and stop the existing template rollout")
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))

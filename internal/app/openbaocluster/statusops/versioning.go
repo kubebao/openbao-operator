@@ -6,9 +6,26 @@ import (
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
+
+// Registration can omit a leading v even when it selects a distinct image
+// tag. Use the running publication before initializing or correcting status.
+func rollingRegistrationVersion(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState, observed string) string {
+	if state == nil || state.RollingUpgradeInProgress || state.BlueGreenInProgress || cluster.Status.Upgrade != nil ||
+		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return observed
+	}
+	current := cluster.Status.CurrentVersion
+	if observed == "" || (portworkload.VersionPrefixDiffers(cluster) && semver.SameVersion(observed, current)) {
+		// A new template can still be locked over the old voters.
+		observed = current
+	}
+	return portworkload.SettledVoterVersion(cluster, state.StatefulSet, observed)
+}
 
 // ReconcileCurrentVersion aligns CurrentVersion with observed workload version
 // while preserving upgrade safety guards.
@@ -25,6 +42,7 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 		return
 	}
 
+	observedVersion = rollingRegistrationVersion(cluster, state, observedVersion)
 	if cluster.Status.CurrentVersion == "" && observedVersion != "" {
 		cluster.Status.CurrentVersion = observedVersion
 		logger.Info("Set initial CurrentVersion from running pod labels", "version", observedVersion)
@@ -45,6 +63,9 @@ func ReconcileCurrentVersion(logger logr.Logger, cluster *openbaov1alpha1.OpenBa
 			return
 		}
 
+		if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
+			fallbackVersion = portworkload.SettledVoterVersion(cluster, state.StatefulSet, fallbackVersion)
+		}
 		cluster.Status.CurrentVersion = fallbackVersion
 		logger.Info("Set initial CurrentVersion from cluster spec after initialization because pod version labels are unavailable", "version", fallbackVersion)
 		return

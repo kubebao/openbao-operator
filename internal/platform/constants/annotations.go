@@ -10,6 +10,8 @@ const (
 	AnnotationClusterGeneration = "openbao.org/cluster-generation"
 	// AnnotationResolvedMainImage records the main image published with the StatefulSet template.
 	AnnotationResolvedMainImage = "openbao.org/resolved-main-image"
+	// AnnotationVoterTemplateVersion records the declared OpenBao version of the published voter template.
+	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
 	// AnnotationVoterPrefixHold identifies a rolling partition acquired for a version prefix edit.

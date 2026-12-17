@@ -105,7 +105,7 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 		adminOpsMutator: testAdminOpsMutator(k8sClient),
 	}
 
-	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling"); err != nil {
+	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling", ""); err != nil {
 		t.Fatalf("startUpgradeExecutionIfNeeded() error = %v", err)
 	}
 

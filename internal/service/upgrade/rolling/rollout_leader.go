@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
@@ -88,7 +89,7 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 		}
 		return false, nil
 	}
-	if stepDownOutcome(stepDownJob) == batchv1.JobFailed {
+	if kube.JobTerminalCondition(stepDownJob) == batchv1.JobFailed {
 		metrics.IncrementStepDownFailures()
 		return false, fmt.Errorf("step-down Job %s failed", stepDownJob.Name)
 	}

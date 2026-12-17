@@ -83,8 +83,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 	}
 
 	partition := int32(0)
-	if existing.Status.CurrentRevision != "" && existing.Status.UpdateRevision != "" &&
-		existing.Status.CurrentRevision != existing.Status.UpdateRevision {
+	if portworkload.HasDistinctVoterRevisions(existing) {
 		// A promoted Blue workload can have a newer template than its healthy
 		// OnDelete pods. Keep those pods until the next orchestrated upgrade.
 		partition = fullVoterPartition(cluster, existing)

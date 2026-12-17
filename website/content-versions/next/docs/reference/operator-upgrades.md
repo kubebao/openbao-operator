@@ -11,6 +11,8 @@ verifiedBy:
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling/lifecycle.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - .github/workflows/release.yml
 ---
 
@@ -67,13 +69,16 @@ correction. Update the external issuer configuration before upgrading. Follow
      https://github.com/kubebao/openbao-operator/releases/download/X.Y.Z/crds.yaml
    ```
 
-3. When upgrading from 0.7.0 to a release that records rolling completion, verify that the API server
-   exposes `status.upgrade.completedAt`. The command must print `date-time`. If it prints nothing,
-   check the installed CRD before you upgrade the controller.
+3. When upgrading from 0.7.0, verify that the API server exposes both rolling upgrade fields.
+   The controller uses `status.upgrade.completedAt` to record completion and
+   `status.upgrade.preUpgradeSnapshotJobName` to retain the snapshot result for a version prefix change.
+   The command must print `date-time string`. If either value is missing, check the installed
+   `OpenBaoCluster` CRD before you upgrade the controller.
 
    ```bash
+   fields='.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.status.properties.upgrade.properties'
    kubectl get crd openbaoclusters.kubebao.org \
-     -o jsonpath='{.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.status.properties.upgrade.properties.completedAt.format}{"\n"}'
+     -o jsonpath="{${fields}.completedAt.format}{' '}{${fields}.preUpgradeSnapshotJobName.type}{'\\n'}"
    ```
 
 4. Upgrade the chart.

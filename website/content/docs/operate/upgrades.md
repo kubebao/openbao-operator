@@ -7,9 +7,14 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - internal/adapter/kube/job.go
   - internal/adapter/kube/rolling_prefix.go
+  - internal/app/openbaocluster/adminops/reconcile.go
   - internal/platform/constants/annotations.go
   - internal/port/workload/rolling_prefix.go
+  - internal/service/backup/manager_jobs.go
+  - internal/service/backup/manager_preconditions.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/strategy.go
   - internal/service/upgrade/strategy_transition.go
@@ -19,7 +24,8 @@ verifiedBy:
   - internal/platform/semver/version.go
   - test/integration/rolling_execution_retirement_test.go
   - internal/service/upgrade/bluegreen
-  - internal/service/upgrade/bluegreen/version_compatibility_test.go
+  - internal/service/upgrade/bluegreen/manager_orchestration_test.go
+  - internal/service/upgrade/version_compatibility_test.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -72,6 +78,23 @@ spec:
 This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
 perform conflicting long-running work.
 
+### Avoid spec edits during a rolling snapshot
+
+For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
+The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
+a new generation and can interrupt the snapshot even if the target version stays the same.
+Changing only a cluster label leaves the generation unchanged.
+
+After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
+Jobs it owns from earlier generations.
+Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
+which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
+
+If the upgrade still requires a snapshot, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job
+for the new `metadata.generation`. The operator waits for that Job to succeed before it starts replacing
+voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
+have no new recovery point.
+
 ## Change strategies on an existing cluster
 
 Change only the strategy, then wait for the operator to accept it. Do not combine the strategy transition with a
@@ -120,6 +143,40 @@ With `RollingUpdate`, a leading `v` can differ between `spec.version` and `statu
 already use the image in the published template. If you omit `spec.image`, the operator uses the literal version as
 the image tag. Changing `2.7.2` to `v2.7.2` can therefore request a different image. Verify that the tag exists.
 An image change during this edit follows the rolling upgrade procedure, including the configured pre-upgrade snapshot.
+
+If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
+the original image before it starts the image change. If a voter stays unready, you can correct the configuration
+again. Finish the repair with the original profile before switching from Development to Hardened.
+If image verification blocks unverified images, request the original version and image for the repair.
+The original image must pass the current signing policy. Wait for the voters to become ready before
+requesting the new image again.
+
+If a prefix edit changes the OpenBao image, keep the current operator in place until the rolling upgrade
+finishes. An older controller might not resume the pending image change. To withdraw an unstarted edit,
+restore both the original version and image. Before switching controllers, check that the voter and reader
+StatefulSet templates and Pods use the intended image and that all requested replicas are ready. Both
+image tags can report the same OpenBao version.
+
+Apply the matching `OpenBaoCluster` CRD before upgrading the controller. An older CRD can reject or drop
+the snapshot record and prevent a voter replacement. Leave the successful Job in place until the CRD is current.
+
+For a prefix change, the operator records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
+If an earlier checkpoint lacks the Job name, the operator can record the result and restart the first voter's
+readiness deadline while both the checkpoint and the StatefulSet still hold every voter. Enabling snapshots
+after the first voter is released does not create a pre-upgrade recovery point for that rollout.
+If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
+updated cluster. Changing the target version starts a separate upgrade.
+
+If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
+while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
+[start a new generation](#avoid-spec-edits-during-a-rolling-snapshot). The operator schedules the failed
+Job for cleanup and retries cleanup separately if necessary.
+
+If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
+deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
+submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
+retry the same generation by deleting the failed Job.
 
 If you change the target version and reduce the voter count before the upgrade starts, the partition
 protects every voter still in the StatefulSet. For example, when you scale from five voters to three,

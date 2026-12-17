@@ -151,6 +151,35 @@ func TestCheckPreconditions(t *testing.T) {
 			expectNil: true,
 		},
 		{
+			name: "passes for a retained BlueGreen voter on the same image",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				objects := prefixBackupVoters(cluster, 1, true)
+				sts := objects[0].(*appsv1.StatefulSet)
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained-blue", "configuration"
+				return objects
+			},
+			expectNil: true,
+		},
+		{
+			name:     "waits for a prefix removal before status corrects the registration spelling",
+			mutate:   prefixRemovalBeforeCorrection,
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "holds a regular backup during prefix removal while a configuration rolls out",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				objects := prefixRemovalBeforeCorrection(cluster)
+				objects[0].(*appsv1.StatefulSet).Status.UpdateRevision = "config-change"
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+				return objects
+			},
+			wantErr:  "upgrade pending with pre-upgrade snapshot enabled",
+			exactErr: true,
+		},
+		{
 			name: "waits for a prefix edit that changes the default tag",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
 				return prefixBackupVoters(cluster, 0, false)
@@ -559,6 +588,16 @@ func TestCheckPreconditions_Idempotent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func prefixRemovalBeforeCorrection(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+	objects := prefixBackupVoters(cluster, 0, true)
+	sts := objects[0].(*appsv1.StatefulSet)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Status = appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1, CurrentRevision: "old", UpdateRevision: "old"}
+	cluster.Spec.Version = cluster.Status.CurrentVersion
+	cluster.Generation++
+	return objects
 }
 
 func prefixBackupVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32, sameImage bool) []client.Object {

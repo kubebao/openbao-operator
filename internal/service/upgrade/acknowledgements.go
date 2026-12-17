@@ -12,6 +12,9 @@ import (
 type ReconcileResult struct {
 	recon.Result
 	Acknowledgements RequestAcknowledgements
+	// SnapshotCleanupPending requests another pass without stopping later
+	// AdminOps reconcilers, such as a scheduled backup.
+	SnapshotCleanupPending bool
 }
 
 // RequestAcknowledgements contains the exact request tokens handled during a

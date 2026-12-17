@@ -19,13 +19,14 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
 const (
 	backupJobNamePrefix = "backup-"
-	backupJobTTLSeconds = 3600 // 1 hour TTL for completed/failed jobs
+	backupJobTTLSeconds = portbackup.JobTTLSeconds
 )
 
 const (

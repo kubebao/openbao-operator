@@ -14,6 +14,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -101,11 +102,18 @@ func (m *Manager) buildPreUpgradeBackupJob(
 ) (*batchv1.Job, error) {
 	job, err := m.backupRuntime.BuildPreUpgradeJob(cluster, portbackup.JobBuildOptions{
 		JobName:                jobName,
+		TargetStatefulSetName:  portworkload.StableVoterStatefulSetName(cluster),
 		FilenamePrefix:         constants.BackupTypePreUpgrade,
 		VerifiedExecutorDigest: verifiedExecutorDigest,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build backup job: %w", err)
+	}
+
+	// Keep the result until the rolling checkpoint records success or a
+	// later generation supersedes the request.
+	if portworkload.VersionPrefixDiffers(cluster) {
+		job.Spec.TTLSecondsAfterFinished = nil
 	}
 
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {

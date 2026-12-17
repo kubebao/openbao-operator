@@ -6,13 +6,13 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -70,7 +70,7 @@ func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoClust
 	if err := upgrade.ValidateRollingStepDownJob(cluster, job, upgrade.RollingStepDownRunID(cluster, pod)); err != nil {
 		return nil, false, err
 	}
-	if stepDownOutcome(job) != "" {
+	if kube.JobTerminalCondition(job) != "" {
 		return job, true, nil
 	}
 	if !job.CreationTimestamp.IsZero() {
@@ -80,24 +80,6 @@ func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoClust
 		}
 	}
 	return job, false, nil
-}
-
-// Counters and interim conditions alone cannot establish that the executor stopped.
-func stepDownOutcome(job *batchv1.Job) batchv1.JobConditionType {
-	if job.Status.Active != 0 || (job.Status.Terminating != nil && *job.Status.Terminating != 0) {
-		return ""
-	}
-	var outcome batchv1.JobConditionType
-	for _, condition := range job.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue || (condition.Type != batchv1.JobComplete && condition.Type != batchv1.JobFailed) {
-			continue
-		}
-		if outcome != "" && outcome != condition.Type {
-			return ""
-		}
-		outcome = condition.Type
-	}
-	return outcome
 }
 
 func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, action upgradeAction) error {
@@ -114,7 +96,7 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 		// Keep terminal evidence unless replacing the current target on a retry
 		// or retarget, where older operators reused the same Job name.
 		replace := (action == upgradeRetry || action == upgradeRetarget) && ordinal == progress.CurrentPartition-1
-		if !replace && stepDownOutcome(job) != "" {
+		if !replace && kube.JobTerminalCondition(job) != "" {
 			continue
 		}
 		runID := upgrade.RollingStepDownRunID(cluster, pod)

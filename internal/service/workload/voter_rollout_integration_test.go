@@ -51,6 +51,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 			{name: "before-conversion", current: "v" + requestedVoterVersion, requested: requestedVoterVersion, onDelete: true},
 			{name: "both-changes", current: "v" + requestedVoterVersion, requested: requestedVoterVersion, onDelete: true, changeImage: true},
 			{name: "withdraw-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawImage: true},
+			{name: "converted-withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawPrefix: true, onDelete: true, settled: true},
 			{name: "withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawPrefix: true},
 			{name: "rolling", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, rolling: true, changeImage: true},
 			{name: "rolling-withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, rolling: true, changeImage: true, withdrawPrefix: true},
@@ -181,7 +182,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 type singleVoterHandoffCase struct {
 	name, current, requested                        string
 	onDelete, changeImage, withdrawImage, published bool
-	withdrawPrefix, rolling                         bool
+	withdrawPrefix, rolling, settled                bool
 }
 
 func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterHandoffCase) {
@@ -231,9 +232,11 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	require.NoError(t, live.Status().Update(ctx, pod))
 	if !tc.rolling {
-		cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
-		cluster.Generation++
-		publish(rolloutNewRevision)
+		if !tc.settled {
+			cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
+			cluster.Generation++
+			publish(rolloutNewRevision)
+		}
 		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 		cluster.Generation++
@@ -327,7 +330,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	}
 	if tc.withdrawImage || tc.withdrawPrefix {
 		spec.Image = ""
-		if !tc.rolling {
+		if !tc.rolling && !tc.settled {
 			partition = 1
 		}
 		cluster.Generation++
@@ -344,10 +347,10 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
 		require.Equal(t, tc.name, sts.Spec.Template.Annotations["example.org/change"])
 		require.Equal(t, expectedImage, sts.Spec.Template.Spec.Containers[0].Image)
-		require.Equal(t, tc.rolling, sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID))
+		require.Equal(t, tc.rolling || tc.settled, sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID))
 		fingerprint := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.NotEmpty(t, fingerprint)
-		deferred := !tc.rolling || spec.Image != ""
+		deferred := (!tc.rolling && !tc.settled) || spec.Image != ""
 		require.Equal(t, deferred, strings.HasPrefix(fingerprint, deferredVoterTemplate))
 		result, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
 		require.NoError(t, err)
@@ -409,6 +412,9 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// each staged write after Workload reconciles the partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.3", "openbao/openbao:2.7.3", 3
+	spec.Replicas = *sts.Spec.Replicas
+	publish("retargeted")
+	require.Equal(t, spec.Replicas, voterPartition(sts))
 	for _, next := range []int32{4, 3} {
 		spec.Replicas = next
 		before := sts.DeepCopy()

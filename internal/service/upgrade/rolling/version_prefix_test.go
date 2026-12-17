@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +32,8 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 		{name: "unlocked single voter on the same image", voters: 1},
 		{name: "single voter locked before controller replacement", voters: 1, partition: 1, wantSnapshots: 1},
 		{name: "single voter with changed default tag", voters: 1, partition: 1, changed: true, wantSnapshots: 1},
+		{name: "retained single voter on the same image", voters: 1, partition: 1, retained: true},
+		{name: "retained single voter on a different image", voters: 1, partition: 1, retained: true, changed: true, wantSnapshots: 1},
 		{name: "configuration rollout on the same image", voters: 3, partition: 3},
 		{name: "changed tag on the last voter", voters: 3, partition: 3, changed: true, wantSnapshots: 1},
 		{name: "same image after handoff", voters: 3, partition: 1, retained: true},
@@ -97,9 +100,54 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			jobs := &batchv1.JobList{}
 			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
 			require.Len(t, jobs.Items, tc.wantSnapshots)
+			for i := range jobs.Items {
+				container := jobs.Items[i].Spec.Template.Spec.Containers[0]
+				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
+			}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, tc.partition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "partition must not advance before the snapshot completes")
 			require.Nil(t, cluster.Status.Upgrade)
+			if tc.wantSnapshots != 0 {
+				resumeAfterPrefixSnapshotExpiry(t, c, cluster, &jobs.Items[0])
+			}
 		})
 	}
+}
+
+func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.OpenBaoCluster, job *batchv1.Job) {
+	t.Helper()
+	ctx := t.Context()
+	jobKey := client.ObjectKeyFromObject(job)
+	job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	require.NoError(t, c.Status().Update(ctx, job))
+	reconcile := func() {
+		t.Helper()
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		manager := newManagerWithClientFactory(c, c.Scheme(), backup.NewUpgradeStrategyRuntime(c, c.Scheme()), rollingTestClientFactory(), nil).
+			WithAdminOpsStatusMutator(testAdminOpsMutator(c))
+		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.NotNil(t, cluster.Status.Upgrade)
+		require.Equal(t, jobKey.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	}
+	reconcile()
+	if cluster.Spec.Replicas == 1 && portworkload.StableVoterRevision(cluster) != "" {
+		// Model the StatefulSet controller replacing the stale voter.
+		pod := readyRollingTestPod(cluster, 0, true)
+		pod.Name = portworkload.StableVoterPodName(cluster, 0)
+		pod.Labels[appsv1.StatefulSetPodNameLabel] = pod.Name
+		pod.Labels[appsv1.StatefulSetRevisionLabel] = "rev-b"
+		pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: constants.GetOpenBaoImage(cluster.Spec.Version)}}
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})), "expected stale voter replacement")
+		require.NoError(t, c.Create(ctx, pod))
+	}
+	require.NoError(t, c.Get(ctx, jobKey, job))
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+	require.NoError(t, c.Delete(ctx, job))
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, jobKey, &batchv1.Job{})), "Job must be absent before resume")
+	reconcile()
+	jobs := &batchv1.JobList{}
+	require.NoError(t, c.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
+	require.Empty(t, jobs.Items, "recreated snapshot after a successful Job expired")
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -31,11 +32,16 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{}, false, m.handlePreStartUpgradeFailure(ctx, logger, cluster, err)
 	}
 
-	if result, waiting, err := m.ensurePreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
-		return result, waiting, err
+	snapshotJob, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
+	if err != nil {
+		return recon.Result{}, false, err
+	}
+	if !ready {
+		logger.Info("Pre-upgrade snapshot in progress, waiting...")
+		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 	}
 
-	if err := m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy); err != nil {
+	if err := m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy, snapshotJob); err != nil {
 		return recon.Result{}, false, err
 	}
 
@@ -87,10 +93,10 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	metrics *upgrade.Metrics,
-	strategy string,
+	strategy, snapshotJob string,
 ) error {
 	if cluster.Status.Upgrade != nil {
-		return nil
+		return m.recordResumedSnapshot(ctx, cluster, snapshotJob)
 	}
 	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
@@ -101,12 +107,22 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if err := m.updateStatefulSetPartition(ctx, cluster, sts, replicas); err != nil {
 		return fmt.Errorf("failed to lock StatefulSet partition: %w", err)
 	}
-	// Do not let the outer status writer publish an upgrade checkpoint while
-	// infra is still deferring this template behind an ordinary voter rollout.
-	core.SetUpgradeStarted(&cluster.Status, fromVersion, toVersion, replicas)
 	executionID := string(uuid.NewUUID())
-	cluster.Status.Upgrade.ExecutionID = executionID
-	if err := m.patchUpgradeStatus(ctx, cluster); err != nil {
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
+	// Only expose progress to the outer status writer after the checkpoint
+	// succeeds. The request can change while the partition is being locked.
+	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || obj.Status.Upgrade != nil ||
+			obj.DeletionTimestamp != nil || obj.Status.CurrentVersion != cluster.Status.CurrentVersion {
+			return rollingAttemptChanged()
+		}
+		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
+		obj.Status.Upgrade.ExecutionID = executionID
+		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
+		return nil
+	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
 	if cluster.Status.Upgrade == nil {
@@ -117,6 +133,9 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	if cluster.Status.Upgrade.ExecutionID != executionID {
 		return rollingAttemptChanged()
+	}
+	if err := confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob); err != nil {
+		return err
 	}
 
 	if metrics != nil {
@@ -152,27 +171,6 @@ func (m *Manager) persistValidationFailure(ctx context.Context, cluster *openbao
 		return fmt.Errorf("failed to persist rolling upgrade status after validation failure: %w (validation error: %w)", err, validationErr)
 	}
 	return nil
-}
-
-func (m *Manager) ensurePreUpgradeSnapshotComplete(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (recon.Result, bool, error) {
-	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot {
-		return recon.Result{}, false, nil
-	}
-
-	snapshotComplete, err := m.handlePreUpgradeSnapshot(ctx, logger, cluster)
-	if err != nil {
-		return recon.Result{}, false, err
-	}
-	if snapshotComplete {
-		return recon.Result{}, false, nil
-	}
-
-	logger.Info("Pre-upgrade snapshot in progress, waiting...")
-	return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 }
 
 func (m *Manager) recordInProgressMetrics(metrics *upgrade.Metrics, cluster *openbaov1alpha1.OpenBaoCluster) {

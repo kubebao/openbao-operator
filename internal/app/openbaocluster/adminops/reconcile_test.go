@@ -48,14 +48,15 @@ func (f fakeMutatingSubReconciler) Reconcile(_ context.Context, _ logr.Logger, c
 }
 
 type recordingSubReconciler struct {
-	name   string
-	calls  *[]string
-	result recon.Result
+	name                   string
+	calls                  *[]string
+	result                 recon.Result
+	snapshotCleanupPending bool
 }
 
 func (f recordingSubReconciler) Reconcile(_ context.Context, _ logr.Logger, _ *openbaov1alpha1.OpenBaoCluster) (upgrademanager.ReconcileResult, error) {
 	*f.calls = append(*f.calls, f.name)
-	return upgrademanager.ReconcileResult{Result: f.result}, nil
+	return upgrademanager.ReconcileResult{Result: f.result, SnapshotCleanupPending: f.snapshotCleanupPending}, nil
 }
 
 func applicationForTest(
@@ -71,6 +72,36 @@ func applicationForTest(
 		requeueShort: 5 * time.Second,
 		patchStatus:  patchStatus,
 		errorStatus:  errorStatus,
+	}
+}
+
+func TestSnapshotCleanupRetryAllowsBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		backupDelay time.Duration
+		wantDelay   time.Duration
+	}{
+		{"idle", 0, time.Minute},
+		{"later backup", time.Hour, time.Minute},
+		{"earlier backup", 5 * time.Second, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			app := applicationForTest(reconcilerPlan{
+				upgradeReconcilers: []subReconciler{
+					recordingSubReconciler{name: "rolling", calls: &calls, snapshotCleanupPending: true},
+				},
+				backupReconciler: recordingSubReconciler{
+					name: "backup", calls: &calls, result: recon.Result{RequeueAfter: tc.backupDelay},
+				},
+			}, nil, nil)
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			result, err := app.Reconcile(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{"rolling", "backup"}, calls)
+			require.Equal(t, tc.wantDelay, result.RequeueAfter)
+			require.Nil(t, cluster.Status.AdminOps.LastError)
+		})
 	}
 }
 

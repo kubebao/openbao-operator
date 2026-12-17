@@ -28,6 +28,10 @@ type UpgradeProgress struct {
 	// Older in-flight upgrades can omit it until an explicit retry is accepted.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
+	// PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
+	// rolling upgrade. The controller can resume after Kubernetes removes the Job.
+	// +optional
+	PreUpgradeSnapshotJobName string `json:"preUpgradeSnapshotJobName,omitempty"`
 	// TargetVersion is the version being upgraded to.
 	TargetVersion string `json:"targetVersion"`
 	// FromVersion is the version being upgraded from.
