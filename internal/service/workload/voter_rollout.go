@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	deferredVoterTemplate = "deferred:"
+	deferredVoterTemplate = portworkload.DeferredVoterTemplatePrefix
 	voterRetryHoldValue   = "true"
 )
 
@@ -37,15 +38,36 @@ func (m *Manager) prepareVoterTemplateRollout(
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
 		return nil
 	}
+	if existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
+		return nil
+	}
+	if err := prepareLegacyVoterDigest(cluster, existing, desired); err != nil {
+		return err
+	}
+	repairingOriginal, err := preparePrefixCorrection(cluster, existing, desired)
+	if err != nil {
+		return err
+	}
 	template := readVoterTemplate(existing)
 	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, template, desired); err != nil {
 		return err
 	}
-	// A version change can also grow a single voter into a managed rollout.
-	// Publish its fingerprint in the same apply as the new voter count.
-	growing := pendingVersionUpgrade(cluster) && desired.Spec.Replicas != nil && *desired.Spec.Replicas > 1
-	if existing.Spec.Replicas == nil || (*existing.Spec.Replicas <= 1 && !growing) {
-		return nil
+	if *existing.Spec.Replicas == 1 {
+		if cluster.Status.Upgrade != nil {
+			return nil
+		}
+		if desired.Spec.Replicas == nil || *desired.Spec.Replicas <= 1 {
+			if portworkload.PrefixChangesImage(cluster, existing, desired) {
+				return m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
+			}
+			return nil
+		}
+		// Bind the first multi-voter publication, including an expansion
+		// interrupted after the partition changed but before the count did.
+		if !pendingVersionUpgrade(cluster) && !portworkload.NeedsVoterImageCheck(cluster, desired) &&
+			!template.expandingHeldVoter(cluster) && voterPartition(existing) == 0 {
+			return nil
+		}
 	}
 	if spec.RestartAt != nil {
 		template.preserveFrozenVoterRestart(cluster, desired)
@@ -55,6 +77,10 @@ func (m *Manager) prepareVoterTemplateRollout(
 		return err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
+	if repairingOriginal && template.repair == template.marker &&
+		(template.marker == fingerprint || apiequality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template)) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
 	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
 }
 
@@ -63,6 +89,13 @@ func (m *Manager) prepareVoterPublication(
 	desired *appsv1.StatefulSet, fingerprint string,
 ) error {
 	existing := template.sts
+	if template.expandingHeldVoter(cluster) {
+		_, requested, err := m.heldVoterImages(ctx, existing, desired)
+		if err != nil {
+			return err
+		}
+		return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
+	}
 	action := template.planPublication(cluster, desired, fingerprint)
 	if action == rebindVoterRepair {
 		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
@@ -74,6 +107,16 @@ func (m *Manager) prepareVoterPublication(
 		action = template.planMatchingTemplate(cluster, desired, fingerprint)
 	}
 
+	if template.needsHeldImageCheck(action) {
+		published, requested, err := m.heldVoterImages(ctx, existing, desired)
+		if err != nil {
+			return err
+		}
+		if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+			return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
+		}
+	}
+
 	marker := fingerprint
 	var err error
 	switch action {
@@ -81,13 +124,24 @@ func (m *Manager) prepareVoterPublication(
 		return portworkload.ErrVoterTemplateRolloutPending
 	case keepVoterTemplate:
 		marker = template.marker
+		err = m.keepBoundVoterDigest(ctx, cluster, template, desired)
 	case holdVoterRetry:
-		err = m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue)
+		// A prefix change or a new digest can select a different image of
+		// the same server version. Preserve the full partition until AdminOps
+		// checks the snapshot. OnDelete would let a recreated Pod use the new image.
+		if !portworkload.SameServerVersion(cluster) || voterPartition(existing) < *existing.Spec.Replicas {
+			err = m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue)
+		}
 	case deferVoterPromotion:
 		marker = deferredVoterTemplate + fingerprint
-		err = m.deferPromotedVoterTemplate(ctx, cluster, existing, marker)
+		err = m.deferPromotedVoterTemplate(ctx, cluster, existing, desired, marker)
 	case freezeVoterPartition:
-		err = m.lockVoterPartition(ctx, cluster, existing)
+		if portworkload.PrefixChangesImage(cluster, existing, desired) {
+			// A later edit can change the generation before the snapshot completes.
+			// Only AdminOps may release the published image.
+			marker = deferredVoterTemplate + fingerprint
+		}
+		err = m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 	case restoreVoterMarkers:
 		return m.restoreFrozenVoterPublication(ctx, cluster, template, desired, fingerprint)
 	case withdrawVoterUpgrade:
@@ -149,7 +203,9 @@ func (m *Manager) restoreFrozenVoterPublication(
 	return portworkload.ErrVoterTemplateRolloutPending
 }
 
-func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
+func (m *Manager) lockVoterPartition(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, partition int32,
+) error {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
 		return err
@@ -160,15 +216,22 @@ func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alph
 	if err := resourceownership.RequireOwnerProof("lock voter template rollout", live, cluster); err != nil {
 		return err
 	}
-	partition := frozenVoterPartition(cluster, existing)
 	locked := live.DeepCopy()
 	locked.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
 	if locked.Spec.UpdateStrategy.RollingUpdate == nil {
 		locked.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{}
 	}
 	locked.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
-	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
-	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) || live.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
+	// Converting a settled OnDelete set acquires a new lock. A divergent
+	// OnDelete set already protects a retained BlueGreen revision.
+	settled := live.Status.CurrentRevision != "" && live.Status.CurrentRevision == live.Status.UpdateRevision
+	if portworkload.NeedsVoterImageCheck(cluster, desired) && voterPartition(live) == 0 &&
+		(live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType || settled) {
+		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterPrefixHold, string(live.UID))
+	}
+	prepareLockedVoterAnnotations(locked, desired)
+	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) ||
+		!apiequality.Semantic.DeepEqual(live.Annotations, locked.Annotations) {
 		if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 			return fmt.Errorf("lock voter partition before changing template: %w", err)
 		}
@@ -181,7 +244,7 @@ func (m *Manager) lockVoterPartition(ctx context.Context, cluster *openbaov1alph
 // frozen. Keep the published voter restart and fingerprint all other changes.
 func (v voterTemplate) preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) {
 	published := v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
-	if !published && !v.needsFrozenRefresh(cluster) {
+	if !published && !v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
 		return
 	}
 	if restartAt, ok := v.sts.Spec.Template.Annotations[constants.AnnotationRestartAt]; ok {
@@ -199,7 +262,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	// A matching template can record a new generation without shrinking the
 	// set, releasing a frozen voter or discarding a retry's Raft observation.
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		(v.retryHeld(cluster) || v.needsFrozenRefresh(cluster)) {
+		(v.retryHeld(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
 		return true
 	}
 	if v.repair != "" {
@@ -210,7 +273,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	}
 	// Only the next prepared decrement can use the published version template.
 	return cluster.Spec.Replicas < current && desired.Spec.Replicas != nil && *desired.Spec.Replicas == current-1 &&
-		v.marker == fingerprint && v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
+		v.fingerprint == fingerprint && v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
 }
 
 func (v voterTemplate) isIdlePromotion(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
@@ -229,10 +292,20 @@ func (v voterTemplate) isIdlePromotion(cluster *openbaov1alpha1.OpenBaoCluster, 
 		(apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template) || settledPromotion)
 }
 
+// Save the source digest with either partition lock. A retained BlueGreen
+// revision has no prefix hold to identify the original image if publication
+// stops before the new template reaches the API server.
+func prepareLockedVoterAnnotations(locked, desired *appsv1.StatefulSet) {
+	if source := desired.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
+		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterDigestSource, source)
+	}
+	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
+}
+
 // Persist the deferred receipt with the full partition. A failed ConfigMap or
 // template publication can then resume without releasing the promoted Pods.
 func (m *Manager) deferPromotedVoterTemplate(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, marker string,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, marker string,
 ) error {
 	if err := resourceownership.RequireOwnerProof("defer promoted voter template", existing, cluster); err != nil {
 		return err
@@ -245,7 +318,7 @@ func (m *Manager) deferPromotedVoterTemplate(
 		locked.Annotations = map[string]string{}
 	}
 	locked.Annotations[constants.AnnotationVoterRolloutTemplate] = marker
-	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
+	prepareLockedVoterAnnotations(locked, desired)
 	if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return fmt.Errorf("defer promoted voter template: %w", err)
 	}
@@ -273,12 +346,16 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		held.Annotations = map[string]string{}
 	}
 	held.Annotations[annotation] = value
+	if annotation == constants.AnnotationVoterRetryHold {
+		portworkload.RecordVoterRetryPartition(cluster, live, held)
+	}
 	if annotation == constants.AnnotationVoterTemplateRepair && held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
 		// Activate the published template while a requested version or replica
 		// count waits. OnDelete avoids recreating promoted Pods at currentRevision.
 		held.Annotations[constants.AnnotationVoterRolloutTemplate] = value
 	}
 	delete(held.Annotations, constants.AnnotationVoterRolloutObservation)
+	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
 	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, held.Spec.UpdateStrategy) || !apiequality.Semantic.DeepEqual(live.Annotations, held.Annotations) {
 		if err := m.client.Patch(ctx, held, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 			return err
@@ -338,6 +415,9 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
 	template := readVoterTemplate(sts)
+	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 1 {
+		return m.reconcileSingleVoterPartition(ctx, logger, cluster, sts)
+	}
 	if !template.workloadOwnsRollout(cluster) {
 		return recon.Result{}, nil
 	}
@@ -356,6 +436,17 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	}
 	if template.repair == "" && (template.partition == nil || *template.partition == 0) {
 		return recon.Result{}, nil
+	}
+
+	// A previously published configuration can still finish while a
+	// prefix edit waits for publication. Check images once it is current.
+	if portworkload.NeedsVoterImageCheck(cluster, sts) && template.currentGeneration(cluster) {
+		state, err := portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
+			return m.voterPod(ctx, sts, name)
+		})
+		if err != nil || state != portworkload.PrefixUnchanged {
+			return wait, err
+		}
 	}
 
 	target, ordinal, err := m.nextVoterReplacement(ctx, template)
@@ -421,6 +512,9 @@ func (m *Manager) advanceVoterPartition(
 	ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, partition int32,
 ) (recon.Result, error) {
 	updated := sts.DeepCopy()
+	if partition == 0 {
+		delete(updated.Annotations, constants.AnnotationVoterPrefixHold)
+	}
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {

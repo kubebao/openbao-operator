@@ -3,9 +3,11 @@ package bootstrap
 import (
 	"path"
 	"strings"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-const sealCredsVolumeMountPath = "/etc/bao/seal-creds" // #nosec G101 -- False positive: path, not a secret
+const sealCredsVolumeMountPath = constants.PathSealCredentials
 
 func mountedSealCredentialsKey(filePath string) (string, bool) {
 	cleanPath := path.Clean(strings.TrimSpace(filePath))

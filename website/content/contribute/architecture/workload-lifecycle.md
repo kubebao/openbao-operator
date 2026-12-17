@@ -3,7 +3,11 @@ title: Workload lifecycle
 description: How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.
 weight: 2
 verifiedBy:
+  - config/policy/openbao-enforce-managed-image-digests.yaml
+  - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/applications.go
+  - internal/app/openbaocluster/deletionops/handler.go
+  - internal/app/openbaocluster/deletionops/retention.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
@@ -16,6 +20,7 @@ verifiedBy:
   - internal/service/networking/service_revision.go
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
+  - internal/adapter/raft/autopilot_runtime_test.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -29,25 +34,72 @@ verifiedBy:
   - internal/app/openbaocluster/storage_test.go
   - internal/app/openbaocluster/workload.go
   - internal/app/openbaocluster/workload_test.go
+  - internal/app/openbaocluster/patch.go
+  - test/integration/cluster_status_identity_test.go
+  - internal/platform/resourceapply/observed.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/resourceownership/self_init.go
+  - internal/service/bootstrap/config.go
+  - internal/adapter/config/published_seal.go
+  - internal/service/workload/seal_wiring.go
+  - internal/service/bootstrap/voter_inputs.go
+  - internal/adapter/cluster/rbac.go
+  - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/bootstrap/manager.go
+  - test/integration/selfinit_completion_test.go
+  - test/integration/selfinit_upgrade_test.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_status.go
   - internal/service/restore/recovery_restart.go
   - internal/service/workload/compute.go
+  - internal/service/workload/statefulset_builder_containers.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
+  - internal/service/workload/statefulset_builder_spec.go
   - internal/service/workload/voter_config.go
   - cmd/bao-config-init/render.go
+  - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - test/integration/voter_startup_config_test.go
+  - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_config_publication_integration_test.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_test.go
   - internal/service/certs/reload_test.go
+  - internal/adapter/openbao/client_health.go
+  - internal/service/init/manager_client.go
+  - internal/service/init/manager_pods.go
   - internal/service/init/manager_reconcile.go
+  - internal/service/init/manager_root_token.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
+  - internal/platform/constants/annotations.go
+  - internal/port/workload/rolling_prefix.go
+  - internal/adapter/kube/rolling_prefix.go
+  - internal/service/backup/manager_preconditions.go
+  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/service/upgrade/rolling/snapshot_create.go
+  - internal/service/upgrade/rolling/snapshot_job.go
+  - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/retry.go
+  - internal/service/upgrade/rolling/retry_reset.go
+  - internal/service/upgrade/rolling/snapshot_job_test.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - api/v1alpha1/openbaocluster_status_types.go
+  - internal/service/upgrade/rolling/manager.go
+  - internal/service/upgrade/rolling/rollout_wait.go
+  - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_rollout.go
+  - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_template_repair.go
+  - internal/service/workload/voter_withdrawal_test.go
+  - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
   - test/integration/rolling_retry_target_test.go
@@ -124,6 +176,24 @@ It first verifies the accepted template and conditions cleanup on the ConfigMap 
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
 
+When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
+Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
+Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
+For a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to
+files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
+self-init marker and verify it on the next pass.
+
+Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
+template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
+hold on the replica change does not cancel the reduction. If the rollout finishes before Workload saves
+the status update, Workload clears the error when the StatefulSet reports matching revisions for its
+current generation with no repair or retry hold. Scale-down still waits for voter readiness and Raft health.
+
+Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
+published template, Workload holds replacements and retries. Restoring the previous unseal reference lets
+the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
+does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
+
 When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
 existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
 size limit. If a StatefulSet status update causes a conflict, infrastructure checks the workload identity,
@@ -168,9 +238,74 @@ from racing to form the first Raft cluster.
 
 ### Self-initialization
 
-OpenBao performs its own initialization. The initialization service observes readiness, health, and registration state,
-then sets `status.initialized` and `status.selfInitialized`. It does not create a root-token Secret. After success, it
-makes the self-init request ConfigMap inert so a later restart cannot replay the bootstrap request.
+Bootstrap publishes active requests in `<cluster-name>-config-init`. The digest for the voter configuration
+covers the base template. It excludes this separate input. Changing just the request payload can update the
+ConfigMap without changing the Pod template.
+
+On a voter that receives `--self-init`, `bao-config-init` appends the mounted requests only for ordinal zero.
+It writes the result to an `emptyDir` shared with the OpenBao container. Updating the mounted input leaves
+that file unchanged. A replacement Pod renders the input mounted when its init container runs. The Pod UID
+identifies the replacement, but carries no record of the input it read. With an `OnDelete` StatefulSet,
+a new template revision alone also leaves existing Pods in place.
+
+OpenBao performs its own initialization. The initialization service verifies the first voter and checks its
+initialization and seal state. Both values must come from the same observation. Pod readiness can reflect an earlier
+state. It cannot confirm completion.
+
+The service checks the voter's registration labels. If both are absent or report an initialized but sealed voter,
+the service checks the voter over HTTPS. This handles a delayed seal update after unseal on both original and
+revisioned voters. Incomplete or malformed registration keeps self-init pending. New restore targets use HTTPS
+until handoff because their configuration omits service registration.
+
+For self-init health checks, the client resolves the Pod's DNS name and connects only to addresses in the
+verified Pod's status. It can use either IP family. It verifies the cluster's TLS identity and refuses redirects.
+After a positive response, the service checks the StatefulSet and Pod ownership again. It accepts the result only
+if the Pod UID and resource version still match.
+
+After OpenBao reports that it is initialized and unsealed, the service makes the existing self-init ConfigMap inert
+before setting `status.initialized` and `status.selfInitialized` for Workload to persist. It does not create a
+root-token Secret. A later render that reads the completion marker omits the requests. The marker cannot
+withdraw requests from an earlier render.
+
+If the controller stops before Workload saves status, Bootstrap preserves the owned completion marker even
+when an existing Shared cluster disables self-init. The marker retires the requests. A pending request or
+a marker from a previous cluster with the same name cannot establish completion.
+
+A user can enable self-init while standard initialization is running or after it stores its result.
+Until status identifies the initialization method, Init checks the marker and looks for a standard result
+before it loads the first voter. If the root-token Secret is missing or lacks the current cluster's owner
+UID annotation, Init continues with self-init checks. With the `Retain` deletion policy, the operator removes
+the controller reference but leaves the previous cluster's UID on the Secret. Other read errors stop the pass.
+
+If the annotation matches, Init requires the exact controller reference, a nonempty result and no deletion
+timestamp. If any check fails, recovery stops for that pass. To recover standard initialization, Init confirms
+over HTTPS that the unrevisioned first voter is initialized and unsealed. It records only `status.initialized`
+and never repeats the init request.
+
+When self-init is enabled and no standard result is available, Init checks the current voter before setting
+both status fields. An owned marker also permits this check after self-init is disabled. A later marker
+cannot change a method that Workload already recorded.
+
+Workload runs Infrastructure before Init. Bootstrap checks the ownership of any existing self-init ConfigMap
+before rendering requests. If the check fails, Bootstrap leaves the ConfigMap unchanged and returns an
+ownership error. For example, a completion marker with a conflicting owner UID stops the pass before
+request validation.
+
+With self-init enabled, Bootstrap can recreate a missing marker from published initialization status.
+An owned marker lets Bootstrap skip rendering while status is pending.
+
+If the ConfigMap is absent or passes the ownership check, Bootstrap renders pending requests when self-init
+is enabled and both completion records are missing. A validation error ends the pass before Init can
+recover a stored standard result or observe the voter. A healthy voter cannot identify which requests ran.
+A legacy StatefulSet without a creation ID also lacks the evidence that Init requires to verify the voter.
+Follow the
+[bootstrap upgrade checks for the next release](/next/docs/configure/initialize/#finish-existing-bootstrap-before-upgrading)
+before changing operators.
+
+Bootstrap uses the UID and resource version from the ConfigMap it checked to update or delete pending input.
+If the ConfigMap was absent, Bootstrap uses a create request. A conflicting write causes a fresh check.
+Legacy markers with the exact controller reference and managed labels but no owner UID annotation are
+read-only evidence.
 
 ### Legacy operator initialization
 
@@ -179,17 +314,87 @@ the initialization service waits for the first pod and required TLS material, ch
 initialized, and calls the init API only when needed. It stores the returned root token in the cluster root-token Secret
 without logging the init response, then marks the cluster initialized.
 
-Detecting an already initialized cluster is a recovery path for an operator-managed cluster. It does not turn the CRD
-into an import API for unmanaged clusters.
+The initialization API returns the result once. If Kubernetes stored the Secret before an interruption,
+a later pass can observe the initialized voter and finish publishing status. If the result was lost before
+storage, the operator waits for the missing Secret. Another health check cannot reconstruct the result.
+This recovery path applies only to operator-managed clusters.
 
 ### Autopilot and scale-out
 
 Initialization makes an initial attempt to configure Raft Autopilot. A separate Day 2 reconciler retries and applies
 later Autopilot changes after initialization. It yields while an upgrade owns the relevant lifecycle state.
 
+When Raft needs a stored standard initialization result, it checks the controller reference and owner UID
+annotation on each read. If the Secret is absent, belongs to another cluster, is being deleted or lacks a usable
+result, Autopilot skips configuration. Raft operations that require the result return an error. Other API read
+errors stop both paths.
+
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
+
+### Change the version prefix during a rolling update
+
+A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Status uses
+the published version spelling when the owned voter StatefulSet has converged and the resolved image matches
+the template. This preserves a leading `v` that Pod registration can omit. Workload waits before publishing a
+changed image if Status still needs to record that spelling. Regular backups also wait for this correction.
+
+When `spec.version` and `status.currentVersion` differ only by this prefix, AdminOps and Backup wait for Workload to
+publish the current generation. They compare the image in the StatefulSet template with the image in each
+owned voter Pod. If the images match, an ordinary configuration rollout can continue. AdminOps resumes a locked
+single voter even when its image matches, except when BlueGreen still retains a different revision.
+
+For a prefix change, AdminOps records the successful snapshot Job name in
+`status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
+that field must save the observed success against the same checkpoint before it can advance. A retry of
+the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+
+When Workload or AdminOps switches a failed same-version rollout to `OnDelete`, the same patch records
+whether the previous partition held all voters in `openbao.org/voter-retry-partition`. The record identifies
+the StatefulSet and upgrade attempt. If the partition had released a voter or a legacy retry hold has no
+record, AdminOps skips a newly requested snapshot. It waits if the record belongs to another attempt.
+
+For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
+success. The update revision alone proves replacement only when it differs from the current revision.
+For each voter in the same attempt's reset plan, AdminOps verifies the live Pod's owner and revision label
+and compares its UID with the recorded UID. A different UID confirms a replacement even if the Pod runs
+the original revision. AdminOps waits for missing or terminating voters before replacing the plan.
+It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
+
+For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
+later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
+
+For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
+cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
+The manager checks ownership and uses a resource version precondition to set the older Job's active
+deadline to one second. It preserves any existing cleanup delay after completion. A late success from
+the older Job cannot satisfy the new generation's snapshot requirement.
+If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
+after one minute or at the next earlier reconciliation.
+
+Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
+version tag, Workload saves the source digest in the same patch, including when it defers a promoted
+BlueGreen revision. Before the upgrade starts, pinning the pending image preserves the snapshot
+requirement if the partition holds all voters and `openbao.org/voter-digest-source` records the original
+image. To recover a missing source after pinning, Workload checks that `openbao.org/voter-prefix-hold` matches
+the StatefulSet UID and that the partition holds all voters. The template must lack its version annotation,
+the requested and reported versions must match exactly, and the recorded digest image must match
+the OpenBao container template. A partition retained from BlueGreen alone is insufficient.
+Before clearing the source on a matching deferred template, Workload rechecks the live upgrade status.
+If the StatefulSet changes before the apply, Workload retries with the new partition and template.
+
+For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
+configured snapshot. AdminOps binds the upgrade to the published fingerprint and checks Raft health before
+each replacement. If the request changes before the first replacement, Workload checks the retained voters
+before it replaces the deferred template.
+A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
+
+When a prefix edit raises a rolling partition from zero, including during conversion of a converged
+`OnDelete` StatefulSet, Workload records the StatefulSet UID in
+`openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition that a BlueGreen handoff
+still owns. After withdrawal, Workload checks the current generation and the original Pod image before
+releasing a single voter. A partition retained by the handoff stays in place.
 
 ### Scale down during a voter rollout
 
@@ -209,9 +414,13 @@ image. If the previous image differs, a ready voter on the update revision must 
 through service registration. While scale-down waits for the rollout, the controller keeps maintenance
 annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
 
-During an `OnDelete` repair, the service continues replacing voters only when the repair marker matches the
-published template. It verifies the repaired voters and restores `RollingUpdate` before scale-down. During a
-failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
+During an `OnDelete` repair, the service replaces voters only when the repair marker matches the published
+template. When the StatefulSet reports all voters updated, Workload verifies that each Pod belongs to the
+StatefulSet, is Ready, runs the corrected revision and mounts its configuration. It can then finish the repair
+without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
+replica count and StatefulSet identity before it restores `RollingUpdate`. This step cannot delete a Pod.
+
+During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
@@ -223,8 +432,23 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
-- **Hold the read pool.** A frozen voter upgrade needs a refresh or withdrawal. The operator reconciles the
-  voter template at the live replica count first. Even an interrupted read-replica decrement waits.
+For a deferred voter template, `VoterPublicationReplicas` compares the recorded template version with
+`status.currentVersion`. If both identify the same server version, Workload holds the read pool during
+withdrawal when the prefixes differ or `openbao.org/voter-digest-source` records the original image.
+With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
+version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
+same edit blocks withdrawal.
+A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
+does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
+- **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
+  read-replica decrement waits. During withdrawal of a deferred prefix or digest change, Workload confirms that all
+  frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
+  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
+  digest for the configuration init container. Workload waits for the readers to converge before it publishes
+  the voter template at the live replica count.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.

@@ -14,12 +14,18 @@ const (
 	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
+	// AnnotationVoterDigestSource records the previous image during a legacy digest handoff.
+	AnnotationVoterDigestSource = "openbao.org/voter-digest-source"
+	// AnnotationVoterPrefixHold identifies a rolling partition acquired for a version prefix edit.
+	AnnotationVoterPrefixHold = "openbao.org/voter-prefix-hold"
 	// AnnotationVoterRolloutObservation binds a Raft catch-up observation to the current Pods.
 	AnnotationVoterRolloutObservation = "openbao.org/voter-rollout-observation"
 	// AnnotationVoterTemplateRepair holds an ordinary template correction under OnDelete.
 	AnnotationVoterTemplateRepair = "openbao.org/voter-template-repair"
 	// AnnotationVoterRetryHold freezes automatic replacement while rolling retry repairs voters.
 	AnnotationVoterRetryHold = "openbao.org/voter-retry-hold"
+	// AnnotationVoterRetryPartition records whether the partition released a voter before a retry hold.
+	AnnotationVoterRetryPartition = "openbao.org/voter-retry-partition"
 	// AnnotationVoterRetryReset records the Pod identities selected for one retry.
 	AnnotationVoterRetryReset = "openbao.org/voter-retry-reset"
 	// AnnotationMaintenance is the annotation key used to put a cluster into maintenance mode.

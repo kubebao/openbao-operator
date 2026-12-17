@@ -64,6 +64,7 @@ func DefaultWorkloadResultPolicy() WorkloadResultPolicy {
 			constants.ReasonHelperImageConfigurationInvalid:             {},
 		},
 		UserActionReason: map[string]struct{}{
+			constants.ReasonVoterStartupInputsMissing:                        {},
 			constants.ReasonAzureWorkloadIdentityStatefulSetRecreateRequired: {},
 		},
 	}

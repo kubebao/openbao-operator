@@ -125,7 +125,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 				if completing {
 					_, err = manager.finishPublishedUpgrade(t.Context(), logr.Discard(), cluster, metrics, "rolling")
 				} else {
-					err = manager.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+					err = manager.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, metrics, "rolling", "")
 				}
 				if failure != "none" {
 					require.ErrorIs(t, err, writeErr)

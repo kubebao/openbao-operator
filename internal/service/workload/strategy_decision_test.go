@@ -180,6 +180,16 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 			want: statefulSetStrategyDecision{action: transitionStatefulSetStrategy, strategy: rolling(3)},
 		},
 		{
+			name: "post-promotion scale-down protects all published voters",
+			mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+				s.Spec.UpdateStrategy = onDelete
+				s.Spec.Replicas = ptr.To(int32(5))
+				s.Status.CurrentRevision = "blue"
+				s.Status.UpdateRevision = "promoted"
+			},
+			want: statefulSetStrategyDecision{action: transitionStatefulSetStrategy, strategy: rolling(5)},
+		},
+		{
 			name: "missing revision does not imply a pending rollout",
 			mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 				s.Spec.UpdateStrategy = onDelete

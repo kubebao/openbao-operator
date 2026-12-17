@@ -1,9 +1,9 @@
 # Pinned release-please CLI
 
-The exact-version release wrapper uses release-please 17.11.2 on Node.js 24 in CI. Its package requires Node.js 22
+The exact-version release wrapper uses release-please 17.12.1 on Node.js 24 in CI. Its package requires Node.js 22
 or newer. Install the locked dependencies with `npm ci --ignore-scripts --prefix hack/ci/release-please`.
-Run `node hack/ci/release-please/test-dependencies.cjs` to check file discovery through the real consumer with a
-local repository-tree fixture. The exact-version workflow runs this check after installation.
+Run `node hack/ci/release-please/test-dependencies.cjs` to test file discovery and release note parsing with local
+fixtures. The exact-version workflow runs these checks after installation, before it requests a GitHub App token.
 
 The scoped override selects minimatch 11.0.8 for `@google-automations/git-file-utils`. This version includes fixes for
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249),

@@ -12,8 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
@@ -94,14 +94,15 @@ func restoreRecoveryReleased(request *openbaov1alpha1.OpenBaoRestore) bool {
 	}
 }
 
-// versionChangePending reports whether spec.version asks the upgrade manager
-// for a version change. The rolling manager ignores a leading "v", so a
-// prefix-only difference never starts a rolling upgrade.
-func versionChangePending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
-		return !semver.SameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion)
+// versionChangePending uses the same published voter evidence as AdminOps
+// before allowing regular backups across a rolling version prefix change.
+func (m *Manager) versionChangePending(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if cluster.Status.Upgrade == nil && (cluster.Status.CurrentVersion == cluster.Spec.Version || portworkload.VersionPrefixDiffers(cluster)) &&
+		portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
+		state, err := kube.ObservePrefixRollout(ctx, m.reader, cluster)
+		return state != portworkload.PrefixUnchanged, err
 	}
-	return cluster.Spec.Version != cluster.Status.CurrentVersion
+	return cluster.Spec.Version != cluster.Status.CurrentVersion, nil
 }
 
 // checkPreconditions verifies that backup can proceed.
@@ -116,28 +117,19 @@ func (m *Manager) checkPreconditions(ctx context.Context, _ logr.Logger, cluster
 		return newBackupSkipError("cluster is initializing")
 	}
 
-	// Check if an upgrade is about to start or in progress.
-	// This prevents regular backups from starting when an upgrade is detected or in progress.
-	// We use the same logic as the upgrade manager to detect pending upgrades.
-	// This catches upgrades before Status.Upgrade is set and before pre-upgrade jobs are visible.
-	if cluster.Status.Initialized {
-		// Only check for pending upgrades if cluster is initialized
-		// (upgrade manager also skips if not initialized).
-		if cluster.Status.CurrentVersion != "" {
-			// CurrentVersion is set - check if it differs from spec.
-			if versionChangePending(cluster) {
-				// Upgrade is about to start - check if pre-upgrade snapshot is enabled.
-				if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
-					// Pre-upgrade snapshot is enabled - skip regular backups.
-					// The upgrade manager will handle the pre-upgrade backup.
-					return newBackupSkipError("upgrade pending with pre-upgrade snapshot enabled")
-				}
-				// Upgrade is about to start but no pre-upgrade snapshot - still skip regular backups.
-				return newBackupSkipError("upgrade pending")
-			}
+	// The upgrade manager owns pre-upgrade snapshots. Hold regular backups
+	// even before it records the first checkpoint or creates a snapshot Job.
+	if cluster.Status.CurrentVersion != "" {
+		pending, err := m.versionChangePending(ctx, cluster)
+		if err != nil {
+			return fmt.Errorf("observe voters before backup: %w", err)
 		}
-		// If CurrentVersion is empty but cluster is initialized, this is the first reconcile after init.
-		// The upgrade manager will set CurrentVersion, so no upgrade is pending yet.
+		if pending {
+			if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
+				return newBackupSkipError("upgrade pending with pre-upgrade snapshot enabled")
+			}
+			return newBackupSkipError("upgrade pending")
+		}
 	}
 
 	// Check if upgrade is in progress - skip scheduled backups during upgrades.

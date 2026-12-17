@@ -7,9 +7,17 @@ aliases:
 verifiedBy:
   - cmd/api-migration/README.md
   - website/content/docs/get-started/install.md
+  - website/content/docs/configure/initialize.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - internal/service/workload/voter_config.go
+  - internal/service/workload/voter_publication.go
+  - internal/service/workload/voter_prefix.go
+  - internal/service/workload/voter_withdrawal_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - .github/workflows/release.yml
 ---
@@ -35,8 +43,10 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
 
-Before upgrading to a release with stricter bootstrap request validation, follow the
-[self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade).
+[Finish any in-progress bootstrap](../../configure/initialize/#finish-existing-bootstrap-before-upgrading)
+on the current operator. If the cluster used self-init, follow the
+[self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade)
+before upgrading to a release with stricter request validation.
 
 Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
 with the controller. An older StatefulSet mutation policy can reject the first configuration change.
@@ -69,6 +79,11 @@ If the target release restricts audit file storage mounts, check any custom moun
    ```
 
    Confirm that all three CRDs apply successfully before upgrading the chart.
+
+   For a rolling image change caused by adding or removing the version prefix, the controller records
+   the successful pre-upgrade snapshot Job in `status.upgrade.preUpgradeSnapshotJobName`. If an older
+   `OpenBaoCluster` CRD rejects or drops this field, the controller waits before replacing a voter.
+   Apply the matching CRD and leave the successful Job in place.
 
 3. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each values file you
    use for this installation, including the CSI provisioner allowlist when required. Omit `--values` if you
@@ -108,6 +123,20 @@ controller from starting against an older schema.
    ```
 
 ## Recover from a failed operator upgrade
+
+If adding or removing the leading `v` in `spec.version` changes the OpenBao image, keep the current operator
+in place until the rolling upgrade finishes. An older controller might not recognize the pending image change
+or resume a rollout while the voter partition is held.
+
+The same precaution applies when the image digest changes on a multi-voter cluster and `spec.version`
+stays the same. Wait for `status.upgrade` to clear before you switch controllers. If an older controller
+stalls during this rollout, restore the operator version that started it. Leave the voter partition and
+upgrade checkpoint intact so that the controller can verify the pending template and resume the rollout.
+
+If the upgrade has not started, you can [withdraw the prefix edit](../upgrades/#withdraw-an-interrupted-prefix-edit)
+with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
+and their Pods use the intended image and that all requested replicas are ready. The reported OpenBao version
+alone cannot distinguish the two image tags.
 
 Prefer a forward fix on a newer stable release. If that is not possible, validate the exact older controller and CRD
 combination in staging before changing production. Use backup and restore procedures when the failure affects the

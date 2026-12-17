@@ -1,3 +1,12 @@
 ^internal/app/openbaocluster/adminops/
 ^internal/platform/statusapply/
 ^internal/service/opslifecycle/
+^internal/service/init/
+^internal/port/initmanager/
+^internal/service/bootstrap/config\.go$
+^internal/platform/resourceownership/self_init\.go$
+^internal/port/openbao/k8slabels\.go$
+^internal/adapter/openbao/client_health\.go$
+^internal/adapter/config/(builder|selfinit_[^/]*)\.go$
+^cmd/bao-config-init/render\.go$
+^hack/ci/e2e-lifecycle-paths\.txt$

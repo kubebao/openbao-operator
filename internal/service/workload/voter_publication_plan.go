@@ -4,6 +4,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type voterPublicationAction uint8
@@ -71,15 +72,26 @@ func (v voterTemplate) planTemplateChange(
 	// existing full partition without replacing a voter.
 	current := *v.sts.Spec.Replicas
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		v.withdrawalRequested(cluster) && v.canRefreshFrozenVoters(cluster) {
+		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canRefreshFrozenVoters(cluster) {
 		return withdrawVoterUpgrade
 	}
 	// Finish the published count and version before changing either.
-	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) {
+	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
 		if v.deferred {
 			return activateDeferredVoterTemplate
 		}
 		return waitForVoterRollout
 	}
 	return repairVoterTemplate
+}
+
+// Recheck the running images before revising a fully partitioned template.
+// A withheld image must never become an OnDelete repair.
+func (v voterTemplate) needsHeldImageCheck(action voterPublicationAction) bool {
+	switch action {
+	case activateDeferredVoterTemplate, repairVoterTemplate, withdrawVoterUpgrade:
+		return v.deferred && !v.hasReplacementHold() && voterPartition(v.sts) >= *v.sts.Spec.Replicas
+	default:
+		return false
+	}
 }

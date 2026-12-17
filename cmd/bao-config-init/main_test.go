@@ -173,6 +173,49 @@ initialize "audit" {
 	}
 }
 
+func TestRenderConfig_PendingSelfInitCopies(t *testing.T) {
+	dir := t.TempDir()
+	template := filepath.Join(dir, "template.hcl")
+	input := filepath.Join(dir, "self-init.hcl")
+	require.NoError(t, os.WriteFile(template, []byte(testListenerTemplate), 0o600))
+	// The voter template digest stays the same when only the self-init requests change.
+	t.Setenv(constants.EnvConfigSourceHash, fmt.Sprintf("%x", sha256.Sum256([]byte(testListenerTemplate))))
+
+	render := func(podDir string) string {
+		t.Helper()
+		output := filepath.Join(dir, podDir, "config.hcl")
+		require.NoError(t, renderConfig(template, output, "bao-0", "192.0.2.1", input))
+		return output
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	// Each directory represents a different Pod's emptyDir for the same ordinal.
+	const original = `initialize "original" {}`
+	const corrected = `initialize "corrected" {}`
+	require.NoError(t, os.WriteFile(input, []byte(original), 0o600))
+	first := render("first")
+	firstConfig := read(first)
+	require.Contains(t, firstConfig, original)
+
+	require.NoError(t, os.WriteFile(input, []byte(corrected), 0o600))
+	replacement := render("replacement")
+	replacementConfig := read(replacement)
+	require.Contains(t, replacementConfig, corrected)
+	require.NotContains(t, replacementConfig, original)
+	require.Equal(t, firstConfig, read(first))
+
+	require.NoError(t, os.WriteFile(input, []byte(constants.CompletedSelfInitConfig), 0o600))
+	after := render("after-completion")
+	require.Equal(t, strings.ReplaceAll(testListenerTemplate, "${HOSTNAME}", "bao-0"), read(after))
+	require.Equal(t, replacementConfig, read(replacement))
+	require.Equal(t, firstConfig, read(first))
+}
+
 func TestRenderConfig_SkipsSelfInitForNonPod0(t *testing.T) {
 	dir := t.TempDir()
 

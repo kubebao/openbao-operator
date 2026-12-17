@@ -9,11 +9,13 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -142,12 +144,71 @@ func TestCheckPreconditions(t *testing.T) {
 			exactErr: true,
 		},
 		{
-			name: "passes when rolling spec version differs only by a leading v",
+			name: "passes when rolling versions differ only by a leading v and the images match",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
-				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-				return nil
+				return prefixBackupVoters(cluster, 0, true)
 			},
 			expectNil: true,
+		},
+		{
+			name: "passes for a retained BlueGreen voter on the same image",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				objects := prefixBackupVoters(cluster, 1, true)
+				sts := objects[0].(*appsv1.StatefulSet)
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained-blue", "configuration"
+				return objects
+			},
+			expectNil: true,
+		},
+		{
+			name:     "waits for a prefix removal before status corrects the registration spelling",
+			mutate:   prefixRemovalBeforeCorrection,
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "holds a regular backup during prefix removal while a configuration rolls out",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				objects := prefixRemovalBeforeCorrection(cluster)
+				objects[0].(*appsv1.StatefulSet).Status.UpdateRevision = "config-change"
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+				return objects
+			},
+			wantErr:  "upgrade pending with pre-upgrade snapshot enabled",
+			exactErr: true,
+		},
+		{
+			name: "holds a regular backup during a legacy digest change at the same version",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				objects := prefixBackupVoters(cluster, 1, false)
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+				sts := objects[0].(*appsv1.StatefulSet)
+				old := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+				sts.Annotations[constants.AnnotationVoterDigestSource] = old
+				objects[1].(*corev1.Pod).Spec.Containers[0].Image = old
+				return objects
+			},
+			wantErr:  "upgrade pending with pre-upgrade snapshot enabled",
+			exactErr: true,
+		},
+		{
+			name: "waits for a prefix edit that changes the default tag",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				return prefixBackupVoters(cluster, 0, false)
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "waits for a previous single voter lock even if the images match",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				return prefixBackupVoters(cluster, 1, true)
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
 		},
 		{
 			name: "fails when rolling spec version differs in build metadata",
@@ -614,4 +675,47 @@ func TestRestoreReleaseForBackup(t *testing.T) {
 			require.Equal(t, tc.wantBlocked, blocked)
 		})
 	}
+}
+
+func prefixRemovalBeforeCorrection(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+	objects := prefixBackupVoters(cluster, 0, true)
+	sts := objects[0].(*appsv1.StatefulSet)
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Status = appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1, CurrentRevision: "old", UpdateRevision: "old"}
+	cluster.Spec.Version = cluster.Status.CurrentVersion
+	cluster.Generation++
+	return objects
+}
+
+func prefixBackupVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32, sameImage bool) []client.Object {
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	cluster.Spec.Replicas = 1
+	cluster.Generation = 2
+	target := constants.GetOpenBaoImage(cluster.Spec.Version)
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cluster.Name, Namespace: cluster.Namespace, UID: "set",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			Annotations:     map[string]string{constants.AnnotationClusterGeneration: "2", constants.AnnotationResolvedMainImage: target},
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: ptr.To(int32(1)),
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
+			},
+		},
+	}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: target}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: cluster.Name + "-0", Namespace: cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+		},
+		Spec: *sts.Spec.Template.Spec.DeepCopy(),
+	}
+	if !sameImage {
+		pod.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
+	}
+	return []client.Object{sts, pod}
 }

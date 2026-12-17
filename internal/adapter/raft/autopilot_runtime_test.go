@@ -22,6 +22,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -249,19 +250,6 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("root token secret without token is skipped", func(t *testing.T) {
-		clientset := k8sfake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"}})
-		mgr := NewManager(clientset, nil, nil)
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
-			Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
-			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
-		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
-			t.Fatalf("expected nil error when root token is empty, got %v", err)
-		}
-	})
-
 	t.Run("self-init without operator jwt bootstrap is skipped", func(t *testing.T) {
 		mgr := NewManager(k8sfake.NewClientset(), nil, nil)
 		cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -280,21 +268,77 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 	})
 
 	t.Run("missing tls secret after root token returns error", func(t *testing.T) {
-		clientset := k8sfake.NewClientset(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-			Data:       map[string][]byte{"token": []byte("root-token")},
-		})
-		mgr := NewManager(clientset, nil, nil)
 		cluster := &openbaov1alpha1.OpenBaoCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 			Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
 			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
+		mgr := NewManager(k8sfake.NewClientset(maintenanceRootTokenSecret(cluster)), nil, nil)
 		err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
 		if err == nil || !strings.Contains(err.Error(), "failed to create authenticated OpenBao client") {
 			t.Fatalf("expected authenticated client creation error, got %v", err)
 		}
 	})
+}
+
+func TestRaftRequiresCurrentInitializationResult(t *testing.T) {
+	t.Parallel()
+	const previousUID = "previous"
+	for _, tt := range []struct {
+		name   string
+		change func(*corev1.Secret)
+	}{
+		{"retained", func(s *corev1.Secret) {
+			s.OwnerReferences = nil
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID
+		}},
+		{"previous owner", func(s *corev1.Secret) { s.OwnerReferences[0].UID = previousUID }},
+		{"missing controller", func(s *corev1.Secret) { s.OwnerReferences = nil }},
+		{"missing annotation", func(s *corev1.Secret) { s.Annotations = nil }},
+		{"wrong annotation", func(s *corev1.Secret) { s.Annotations[constants.AnnotationOpenBaoOwnerUID] = previousUID }},
+		{"deleting", func(s *corev1.Secret) {
+			now := metav1.Now()
+			s.DeletionTimestamp = &now
+		}},
+		{"empty", func(s *corev1.Secret) { s.Data = nil }},
+		{"blank", func(s *corev1.Secret) { s.Data[rootTokenSecretKey] = []byte("  ") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr, cluster := newMaintenanceTestManager(&fakeScaleDownClient{})
+			cluster.Status.SelfInitialized = true
+			secret := maintenanceRootTokenSecret(cluster)
+			tt.change(secret)
+			factory := &fakeScaleDownFactory{client: &fakeScaleDownClient{}}
+			mgr.clientFactoryProvider = &fakeScaleDownFactoryProvider{factory: factory}
+
+			// A previous successful read cannot authorize a different snapshot.
+			_, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
+			require.NoError(t, err)
+			require.Equal(t, 1, factory.newWithToken)
+			_, err = mgr.clientset.CoreV1().Secrets(cluster.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster))
+			require.Equal(t, 1, factory.newWithToken)
+			client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
+			require.Error(t, err)
+			require.Nil(t, client)
+			require.Equal(t, 1, factory.newWithToken)
+		})
+	}
+}
+
+func TestRaftInitializationResultReadError(t *testing.T) {
+	t.Parallel()
+	mgr, cluster := newMaintenanceTestManager(&fakeScaleDownClient{})
+	clientset := k8sfake.NewClientset()
+	clientset.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, context.DeadlineExceeded
+	})
+	mgr.clientset = clientset
+	require.ErrorIs(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster), context.DeadlineExceeded)
+	client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, client)
 }
 
 type fakeScaleDownClient struct {
@@ -455,7 +499,7 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: "cluster-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Profile:  openbaov1alpha1.ProfileDevelopment,
 			Replicas: 3,
@@ -479,10 +523,7 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	provider := &fakeScaleDownFactoryProvider{factory: factory}
 
 	clientset := k8sfake.NewClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-			Data:       map[string][]byte{"token": []byte("root-token")},
-		},
+		maintenanceRootTokenSecret(cluster),
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster-tls-ca", Namespace: "ns"},
 			Data:       map[string][]byte{"ca.crt": []byte("pem-data")},
@@ -514,7 +555,7 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	if factory.newWithToken != 1 {
 		t.Fatalf("NewWithToken() calls = %d, want 1", factory.newWithToken)
 	}
-	if provider.clusterKey != "cluster-uid" {
+	if provider.clusterKey != maintenanceClusterUID {
 		t.Fatalf("clusterKey = %q, want cluster-uid", provider.clusterKey)
 	}
 	if string(provider.caCert) != "pem-data" {
@@ -532,7 +573,7 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Profile:  openbaov1alpha1.ProfileDevelopment,
 			Replicas: 3,
@@ -553,10 +594,7 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	}
 
 	clientset := k8sfake.NewClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-			Data:       map[string][]byte{"token": []byte("root-token")},
-		},
+		maintenanceRootTokenSecret(cluster),
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster-tls-ca", Namespace: "ns"},
 			Data:       map[string][]byte{"ca.crt": []byte("pem-data")},
@@ -587,7 +625,7 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Profile:  openbaov1alpha1.ProfileDevelopment,
 			Replicas: 3,
@@ -608,10 +646,7 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	}
 
 	clientset := k8sfake.NewClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-			Data:       map[string][]byte{"token": []byte("root-token")},
-		},
+		maintenanceRootTokenSecret(cluster),
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster-tls-ca", Namespace: "ns"},
 			Data:       map[string][]byte{"ca.crt": []byte("pem-data")},
@@ -823,19 +858,31 @@ func TestAutopilotConfiguration_InvalidConfig(t *testing.T) {
 	}
 }
 
+const maintenanceClusterUID = "cluster-uid"
+
+func maintenanceRootTokenSecret(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Secret {
+	owner := metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            cluster.Name + constants.SuffixRootToken,
+			Namespace:       cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*owner},
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		},
+		Data: map[string][]byte{rootTokenSecretKey: []byte("fixture")},
+	}
+}
+
 func newMaintenanceTestManager(client *fakeScaleDownClient) (*Manager, *openbaov1alpha1.OpenBaoCluster) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Profile: openbaov1alpha1.ProfileDevelopment, Replicas: 3,
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 	}
 	clientset := k8sfake.NewClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-			Data:       map[string][]byte{"token": []byte("root-token")},
-		},
+		maintenanceRootTokenSecret(cluster),
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster-tls-ca", Namespace: "ns"},
 			Data:       map[string][]byte{"ca.crt": []byte("pem-data")},
@@ -957,7 +1004,7 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 	t.Parallel()
 	for _, selfInit := range []*openbaov1alpha1.SelfInitConfig{nil, {Enabled: true}} {
 		cluster := &openbaov1alpha1.OpenBaoCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns", UID: maintenanceClusterUID},
 			Spec: openbaov1alpha1.OpenBaoClusterSpec{
 				ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
 				SelfInit:          selfInit, Replicas: 3, TLS: openbaov1alpha1.TLSConfig{Enabled: true},
@@ -965,8 +1012,7 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 			Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
 		clientset := k8sfake.NewClientset(
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "cluster-root-token", Namespace: "ns"},
-				Data: map[string][]byte{"token": []byte("root-token")}},
+			maintenanceRootTokenSecret(cluster),
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "cluster-tls-ca", Namespace: "ns"},
 				Data: map[string][]byte{"ca.crt": []byte("pem-data")}},
 		)

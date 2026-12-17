@@ -85,7 +85,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 	if template.hasDistinctRevisions() {
 		// A promoted Blue workload can have a newer template than its healthy
 		// OnDelete pods. Keep those pods until the next orchestrated upgrade.
-		partition = cluster.Spec.Replicas
+		partition = frozenVoterPartition(cluster, existing)
 	}
 	return statefulSetStrategyDecision{
 		action: transitionStatefulSetStrategy,
@@ -124,5 +124,6 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)
 	}
+	patched.DeepCopyInto(existing)
 	return nil
 }

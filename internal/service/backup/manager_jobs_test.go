@@ -9,12 +9,44 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
+
+func TestBackupWaitsForSupersededSnapshotTermination(t *testing.T) {
+	complete := []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	failed := []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	for _, tc := range []struct {
+		name    string
+		status  batchv1.JobStatus
+		blocked bool
+	}{
+		{"pending", batchv1.JobStatus{}, true},
+		{"retry pending", batchv1.JobStatus{Failed: 1}, true},
+		{"terminating", batchv1.JobStatus{Failed: 1, Terminating: ptr.To(int32(1)), Conditions: failed}, true},
+		{"still active", batchv1.JobStatus{Active: 1, Succeeded: 1, Conditions: complete}, true},
+		{"deadline exceeded", batchv1.JobStatus{Conditions: failed}, false},
+		{"completed", batchv1.JobStatus{Conditions: complete}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("withdrawn", "default")
+			cluster.Generation = 2
+			job := backupJobForCluster(cluster, "pre-upgrade-backup-withdrawn-gen1", true)
+			job.Spec.ActiveDeadlineSeconds = ptr.To(int64(1))
+			job.Spec.TTLSecondsAfterFinished = ptr.To(int32(3600))
+			job.Status = tc.status
+			m := newBackupManager(newTestClient(t, cluster, job))
+			blocked, err := m.hasPreUpgradeBackupJob(t.Context(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, tc.blocked, blocked)
+		})
+	}
+}
 
 func TestObserveBackupJobs_FiltersByBackupType(t *testing.T) {
 	t.Parallel()

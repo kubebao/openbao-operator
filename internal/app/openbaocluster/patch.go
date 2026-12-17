@@ -107,12 +107,25 @@ func statusForRetry(
 		// Initialization is a fact about this cluster. Carry only new
 		// confirmations and never clear flags confirmed by another pass.
 		initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &desired)
-		desired.Initialized = live.Status.Initialized || initialized
-		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
-		if live.Generation != observed.Generation && (initialized || selfInitialized) {
-			// Omitting the same manager's progress would clear it on apply.
+		if initialized && live.Status.Initialized {
+			// Another pass recorded the initialization mode first. A later
+			// self-init edit can produce an inert marker even on a cluster
+			// initialized by the operator. Keep the published result and progress.
+			desired.SelfInitialized = live.Status.SelfInitialized
 			desired.Workload = live.Status.Workload
 			return desired, nil
+		}
+		desired.Initialized = live.Status.Initialized || initialized
+		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
+		progressChanged := !reflect.DeepEqual(observed.Status.Workload, live.Status.Workload)
+		if (initialized || selfInitialized) && (live.Generation != observed.Generation || progressChanged) {
+			// Carry the confirmation across the conflict. Omitting progress owned
+			// by this field manager would clear it even on the same generation.
+			desired.Workload = live.Status.Workload
+			return desired, nil
+		}
+		if progressChanged && !reflect.DeepEqual(desired.Workload, live.Status.Workload) {
+			return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload status changed before status apply")
 		}
 	}
 	if live.Generation != observed.Generation {

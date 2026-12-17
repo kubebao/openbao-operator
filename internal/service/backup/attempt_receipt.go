@@ -68,16 +68,16 @@ func (m *Manager) recoverBackupAttempt(
 	if !backupJobReserved(cluster.Status.OperationLock, job.Name) {
 		return nil, fmt.Errorf("backup attempt Job %s/%s does not match the held operation", job.Namespace, job.Name)
 	}
-	advanced, err := m.recordBackupAttempt(ctx, cluster, receipt)
+	update, err := m.recordBackupAttempt(ctx, cluster, receipt)
 	if err != nil {
 		return nil, fmt.Errorf("record backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 	// Both a successful Create and recovery after a lost response arrive here.
 	// Emit events outside the retryable status callback on first confirmation.
-	if advanced {
-		if receipt.ManualTrigger != "" {
-			m.recordManualTriggerAccepted(logger, cluster, receipt.ManualTrigger)
-		}
+	if update.manualAccepted {
+		m.recordManualTriggerAccepted(logger, cluster, receipt.ManualTrigger)
+	}
+	if update.advanced {
 		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s",
 			receipt.ScheduledTime.UTC().Format(time.RFC3339))
 	}
