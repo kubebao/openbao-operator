@@ -160,9 +160,22 @@ The operator can recover the leading `v` from the default image tag when the rec
 OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
 operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
 matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
-If you set `spec.image`, check the running images before changing the version. Pinning the pending digest
-keeps the rolling upgrade and its configured snapshot requirement in place. To withdraw the change before
-the upgrade starts, restore the original image.
+If you set `spec.image`, check the running images before changing the version.
+
+Before you pin the pending digest in `spec.image` for this legacy upgrade, check the voter StatefulSet.
+Verify that `spec.updateStrategy.rollingUpdate.partition` is at least `spec.replicas` on that StatefulSet.
+To preserve the configured snapshot requirement, also verify one of these conditions.
+
+- `openbao.org/voter-digest-source` records the original image by digest.
+- `openbao.org/voter-prefix-hold` matches the StatefulSet's `metadata.uid`,
+  `openbao.org/voter-template-version` is absent, and the cluster's `spec.version` matches
+  `status.currentVersion` exactly.
+  The image reference in `openbao.org/resolved-main-image` must also include a digest and match the
+  OpenBao container image in the Pod template.
+
+A partition retained from BlueGreen alone is insufficient. If any required check fails, leave `spec.image`
+unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
+starts, restore the original image.
 
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
@@ -228,17 +241,19 @@ Before the upgrade starts, restore the original `spec.version`, including any le
 image. Changing only the version can leave a different image in the request. A voter retained by a
 BlueGreen handoff stays on its original revision.
 
-Check the voter StatefulSet annotations before you change the read pool. The operator has deferred a
-prefix change when both conditions hold.
+Before you change the read pool, check the voter StatefulSet annotations. For the same server version,
+the operator has deferred the change if `openbao.org/voter-rollout-template` starts with `deferred:`
+and either of these conditions applies.
 
-- `openbao.org/voter-rollout-template` starts with `deferred:`.
-- `openbao.org/voter-template-version` differs from the cluster's `status.currentVersion` only by a leading `v`.
+- `openbao.org/voter-template-version` differs from `status.currentVersion` only by a leading `v`.
+- `openbao.org/voter-digest-source` records the original image. Restoring that image withdraws the
+  change even when `spec.version` and `status.currentVersion` are identical.
 
 A cluster that keeps one voter throughout the edit can hold partition 1 without deferring the template.
 In that case, if the read StatefulSet is absent, you can request a new read pool in the same update
 that restores the original version and image.
 
-For a deferred prefix change, the operator checks the retained voters and the read pool before restoring
+For either deferred change, the operator checks the retained voters and the read pool before restoring
 the voter template. If all voters still run the original image, the operator can restore the reader image
 first. If you changed the target again, the readers might still use the first target image. The operator
 waits for every reader to be ready on that image and report the original server version before restoring it.
@@ -250,13 +265,14 @@ If a reader has already moved to a newer server version, use the recovery proced
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.
 
-If the read StatefulSet is absent and the voter template has a deferred prefix change, requesting
+If the read StatefulSet is absent and the operator has deferred either change, requesting
 readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
 when you add readers for the first time or re-enable a pool after cleanup.
 
 1. Leave `spec.readReplicas` unset when you restore the original version and image. If you already
    combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
-   are absent before removing the newly added `spec.readReplicas` field.
+   are absent before removing the newly added `spec.readReplicas` field. The operator waits while
+   `status.readReplicas` still reports registered or ready readers or bound volumes.
 2. Verify that the voter StatefulSet template uses the original image and that every voter Pod is
    Ready on that image.
 3. Add `spec.readReplicas` to [configure the read pool](../../configure/read-replicas/).
@@ -278,8 +294,9 @@ image.
 
 If the original version string is missing and a default image changes from a verified digest, the operator
 holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`
-when it raises the partition. If the controller stops before it updates the template, you can still pin the
-pending digest without losing the snapshot requirement.
+when it raises the partition. If the controller stops before it updates the template, verify the full partition
+and the [image annotations](#change-a-version-prefix-during-a-rolling-update) before you pin the pending
+digest. A partition retained from BlueGreen alone does not preserve the snapshot requirement.
 Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
 
 If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
