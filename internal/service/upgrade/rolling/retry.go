@@ -34,9 +34,8 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetry); err != nil {
 		return err
 	}
-	// Reset can switch to OnDelete and replace voters. Check for a newly
-	// requested snapshot while the original partition still proves whether
-	// the first voter has been released.
+	// A retry can span multiple reconciles. Recheck the snapshot request
+	// even after reset preparation has switched the voters to OnDelete.
 	if portworkload.SameServerVersion(cluster) {
 		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 		if err != nil {

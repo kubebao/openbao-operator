@@ -82,11 +82,12 @@ func (m *Manager) recordBackupAttempt(
 				status.NextScheduledBackup = &nextMeta
 			}
 		}
-		// Scheduled attempts preserve the last manual acknowledgement. An older
-		// receipt can acknowledge only the request that is still pending.
-		update.manualAccepted = attempt.ManualTrigger != "" && status.LastHandledManualTrigger != attempt.ManualTrigger &&
-			(!older || manualTriggerToken(obj) == attempt.ManualTrigger)
-		if update.manualAccepted {
+		// Retention can revisit a recorded Job after a sibling changed the
+		// acknowledgement. Restore it without announcing a new request.
+		changed := attempt.ManualTrigger != "" && status.LastHandledManualTrigger != attempt.ManualTrigger
+		pending := manualTriggerToken(obj) == attempt.ManualTrigger
+		update.manualAccepted = changed && (update.advanced || pending)
+		if changed && (!older || pending) {
 			status.LastHandledManualTrigger = attempt.ManualTrigger
 		}
 		return nil

@@ -290,3 +290,41 @@ func TestOlderRecoveredReceiptPreservesNewerAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestRetentionRecoveryDoesNotRepeatManualAcceptance(t *testing.T) {
+	cluster, source := newRetentionSource(t)
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Status.OperationLock = nil
+	attempt := testBackupAttempt(time.Now().UTC().Truncate(time.Second).Add(-time.Minute))
+	attempt.ManualTrigger = "source-request"
+	source.Name = backupJobName(cluster, attempt.ScheduledTime)
+	source.CreationTimestamp = metav1.NewTime(attempt.Time)
+	stampTestBackupReceipt(t, source, attempt)
+
+	// A retained sibling acknowledged its pending request after this backup
+	// succeeded. Enabling retention selects the successful Job again.
+	status := cluster.Status.Backup
+	status.LastBackupTime = ptrToTime(attempt.Time)
+	status.LastAttemptTime = ptrToTime(attempt.Time)
+	status.LastAttemptScheduledTime = ptrToTime(attempt.ScheduledTime)
+	status.LastHandledManualTrigger = "sibling-request"
+	require.True(t, backupSuccessNeedsProcessing(cluster, source))
+
+	c := newTestClient(t, cluster, source)
+	recorder := events.NewFakeRecorder(10)
+	manager := newBackupManager(c)
+	manager.recorder = recorder
+	_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, attempt.ManualTrigger, cluster.Status.Backup.LastHandledManualTrigger)
+	require.NotNil(t, cluster.Status.Backup.Retention)
+	require.NotNil(t, cluster.Status.Backup.Retention.Active)
+	require.Equal(t, source.UID, cluster.Status.Backup.Retention.Active.SourceJobUID)
+	for len(recorder.Events) > 0 {
+		event := <-recorder.Events
+		require.NotContains(t, event, ReasonBackupManualTriggerAccepted)
+		require.NotContains(t, event, ReasonBackupStarted)
+	}
+}

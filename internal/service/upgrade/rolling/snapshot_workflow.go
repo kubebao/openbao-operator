@@ -6,8 +6,10 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -99,7 +101,8 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	return confirmSnapshotCheckpoint(current, name)
 }
 
-// Both the checkpoint and the live StatefulSet must still hold every voter.
+// A full checkpoint can outlive a partition change. Check the live voters
+// when retry preparation has already replaced the partition with OnDelete.
 func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	progress := cluster.Status.Upgrade
 	if progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0 {
@@ -115,12 +118,19 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
 	}
 	strategy := sts.Spec.UpdateStrategy
-	// OnDelete allows a replacement to use the new image. A retry can
-	// already be at this point while it waits for the StatefulSet controller
-	// to observe the strategy change, before a reset plan exists.
 	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
 		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
-		return false, nil
+		if progress.CurrentPartition < replicas {
+			return false, nil
+		}
+		held, err := portworkload.VoterRetryStartedBeforeRelease(progress, sts)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+		}
+		if !held {
+			return false, nil
+		}
+		return m.retryBeforeFirstReplacement(ctx, cluster, sts, replicas)
 	}
 	update := strategy.RollingUpdate
 	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
@@ -128,6 +138,49 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
 	}
 	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil
+}
+
+// Recheck before starting a Job and again before recording its result.
+// A plan alone does not release a voter. Check the planned Pod identities
+// even when a later correction has changed the update revision.
+func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
+	plan, found, err := readRetryResetPlan(sts)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
+	sameAttempt := found && plan.sameAttempt(retryResetIdentity(cluster, sts))
+	if sameAttempt {
+		if err := validateRetryResetPlan(sts, plan); err != nil {
+			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+		}
+		if plan.PriorReplacement {
+			return false, nil
+		}
+	}
+	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
+		return false, fmt.Errorf("%w: waiting for the voter revisions before a retry snapshot", errPartitionRetry)
+	}
+	// A correction can restore the original template. If the revisions
+	// match, only the retry plan can distinguish a replacement by UID.
+	distinctUpdate := sts.Status.UpdateRevision != sts.Status.CurrentRevision
+	for ordinal := range replicas {
+		pod := &corev1.Pod{}
+		key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}
+		if err := m.jobReader().Get(ctx, key, pod); err != nil {
+			return false, fmt.Errorf("%w: observe voter before a retry snapshot: %w", errPartitionRetry, err)
+		}
+		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
+		if !retryVoterIdentified(sts, pod) {
+			return false, fmt.Errorf("%w: cannot confirm voter %s before a retry snapshot", errPartitionRetry, key.Name)
+		}
+		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(pod)) {
+			return false, nil
+		}
+		if revision != sts.Status.CurrentRevision {
+			return false, fmt.Errorf("%w: cannot confirm revision of voter %s before a retry snapshot", errPartitionRetry, key.Name)
+		}
+	}
+	return true, nil
 }
 
 func confirmSnapshotCheckpoint(progress *openbaov1alpha1.UpgradeProgress, name string) error {

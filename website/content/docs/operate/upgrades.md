@@ -153,9 +153,22 @@ The operator can recover the leading `v` from the default image tag when the rec
 OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
 operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
 matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
-If you set `spec.image`, check the running images before changing the version. Pinning the pending digest
-keeps the rolling upgrade and its configured snapshot requirement in place. To withdraw the change before
-the upgrade starts, restore the original image.
+If you set `spec.image`, check the running images before changing the version.
+
+Before you pin the pending digest in `spec.image` for this legacy upgrade, check the voter StatefulSet.
+Verify that `spec.updateStrategy.rollingUpdate.partition` is at least `spec.replicas` on that StatefulSet.
+To preserve the configured snapshot requirement, also verify one of these conditions.
+
+- `openbao.org/voter-digest-source` records the original image by digest.
+- `openbao.org/voter-prefix-hold` matches the StatefulSet's `metadata.uid`,
+  `openbao.org/voter-template-version` is absent, and the cluster's `spec.version` matches
+  `status.currentVersion` exactly.
+  The image reference in `openbao.org/resolved-main-image` must also include a digest and match the
+  OpenBao container image in the Pod template.
+
+A partition retained from BlueGreen alone is insufficient. If any required check fails, leave `spec.image`
+unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
+starts, restore the original image.
 
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
@@ -165,20 +178,34 @@ The original image must pass the current signing policy. Wait for the voters to 
 requesting the new image again.
 
 If a prefix edit changes the OpenBao image, keep the current operator in place until the rolling upgrade
-finishes. An older controller might not resume the pending image change. To withdraw an unstarted edit,
-restore both the original version and image. Before switching controllers, check that the voter and reader
-StatefulSet templates and Pods use the intended image and that all requested replicas are ready. Both
-image tags can report the same OpenBao version.
+finishes. The same precaution applies when only the image digest changes on a multi-voter cluster.
+Wait for `status.upgrade` to clear before switching controllers. If an older controller cannot resume the
+rollout, restore the operator version that started it. Leave the voter partition and upgrade checkpoint intact.
+
+To withdraw an unstarted edit, restore both the original version and image. Before switching controllers,
+check that the voter and reader StatefulSet templates and Pods use the intended image and that all
+requested replicas are ready. Two images can report the same OpenBao version.
 
 Apply the matching `OpenBaoCluster` CRD before upgrading the controller. An older CRD can reject or drop
 the snapshot record and prevent a voter replacement. Leave the successful Job in place until the CRD is current.
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If you enable snapshots when retrying a failed prefix change, the operator checks both the upgrade checkpoint
-and the StatefulSet partition. If both still hold every voter, the operator records the snapshot before
-resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
-recovery point for that rollout.
+
+If you enable snapshots during a retry, the operator checks whether the rollout has released a voter.
+When retry preparation switches the StatefulSet to `OnDelete`, the operator records whether the partition
+still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
+and before recording success. A template correction can make the current and update revisions identical.
+In that case, the operator still requires the snapshot unless it can confirm a replacement from the retry
+plan. For each voter selected for a reset, the operator keeps the original Pod UID until it can check
+the replacement. A new UID confirms replacement even when Kubernetes recreates the Pod from the original
+template. A later template edit does not change that result.
+If the operator cannot verify the Pod identity or revision, it waits.
+
+Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
+cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller
+started the `OnDelete` retry without recording the partition. Enable snapshots before starting the upgrade
+to ensure that the operator takes one before releasing a voter.
 
 When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
 If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
@@ -236,7 +263,10 @@ image digest during scale-up normally keeps partition 1. The original voter keep
 use the requested image. This also applies if the StatefulSet still uses `OnDelete`.
 
 If the original version string is missing and a default image changes from a verified digest, the operator
-holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`.
+holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`
+when it raises the partition. If the controller stops before it updates the template, verify the full partition
+and the [image annotations](#request-the-version-change) before you pin the pending digest. A partition
+retained from BlueGreen alone does not preserve the snapshot requirement.
 Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
 
 If you withdraw a prefix edit after the operator locks the expansion, restore the original image or

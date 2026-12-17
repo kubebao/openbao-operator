@@ -188,6 +188,7 @@ only the request recorded in that Job's receipt. A different request value remai
 After the controller confirms a status update, it emits `BackupManualTriggerAccepted` for a new manual
 acknowledgement and `BackupStarted` for a new attempt. If an older Job receipt matches a pending request,
 the controller can acknowledge the request without changing the latest attempt or emitting another start event.
+Reprocessing a completed Job for retention does not repeat either event when no matching request is pending.
 
 The controller can emit these events during recovery after a lost Job creation response. If Kubernetes saves
 the status update but the controller loses the response, cannot read back status, or stops before emitting

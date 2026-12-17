@@ -24,6 +24,8 @@ const (
 	AnnotationVoterTemplateRepair = "openbao.org/voter-template-repair"
 	// AnnotationVoterRetryHold freezes automatic replacement while rolling retry repairs voters.
 	AnnotationVoterRetryHold = "openbao.org/voter-retry-hold"
+	// AnnotationVoterRetryPartition records whether the partition released a voter before a retry hold.
+	AnnotationVoterRetryPartition = "openbao.org/voter-retry-partition"
 	// AnnotationVoterRetryReset records the Pod identities selected for one retry.
 	AnnotationVoterRetryReset = "openbao.org/voter-retry-reset"
 	// AnnotationMaintenance is the annotation key used to put a cluster into maintenance mode.
