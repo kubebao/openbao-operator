@@ -28,30 +28,47 @@ func SameServerVersion(cluster *api.OpenBaoCluster) bool {
 	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 }
 
-// RecordVoterRetryRelease preserves a lowered partition when either controller
-// switches voters to OnDelete before AdminOps has checkpointed the first step.
-// Both the hold and this evidence must be part of the same optimistic patch.
-func RecordVoterRetryRelease(cluster *api.OpenBaoCluster, before, held *appsv1.StatefulSet) {
+// RecordVoterRetryPartition saves the release boundary in the same patch
+// that switches the voters to OnDelete. A later template edit must keep it.
+func RecordVoterRetryPartition(cluster *api.OpenBaoCluster, before, held *appsv1.StatefulSet) {
 	strategy := before.Spec.UpdateStrategy
 	if strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && before.Annotations[constants.AnnotationVoterRetryHold] != "" {
 		return
 	}
-	delete(held.Annotations, constants.AnnotationVoterRetryReleased)
+	delete(held.Annotations, constants.AnnotationVoterRetryPartition)
 	progress := cluster.Status.Upgrade
 	if progress == nil || !SameServerVersion(cluster) || before.Spec.Replicas == nil ||
-		progress.CurrentPartition != *before.Spec.Replicas || strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+		strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return
 	}
 	rolling := strategy.RollingUpdate
-	if rolling != nil && rolling.Partition != nil && *rolling.Partition >= 0 && *rolling.Partition < progress.CurrentPartition {
-		held.Annotations[constants.AnnotationVoterRetryReleased] = retryReleaseID(progress, before)
+	if rolling == nil || rolling.Partition == nil || *rolling.Partition < 0 || *rolling.Partition > *before.Spec.Replicas {
+		return
 	}
+	state := "released/"
+	if *rolling.Partition == *before.Spec.Replicas {
+		state = "held/"
+	}
+	held.Annotations[constants.AnnotationVoterRetryPartition] = state + retryReleaseID(progress, before)
 }
 
-// VoterReleasedBeforeRetry checks the release evidence for this attempt only.
-func VoterReleasedBeforeRetry(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) bool {
-	released := sts.Annotations[constants.AnnotationVoterRetryReleased]
-	return released != "" && released == retryReleaseID(progress, sts)
+// VoterRetryStartedBeforeRelease reports whether the hold replaced a full
+// partition. Older holds lost the partition, so keep their original behavior
+// and skip a late snapshot. Never use another attempt's evidence.
+func VoterRetryStartedBeforeRelease(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) (bool, error) {
+	state, recorded := sts.Annotations[constants.AnnotationVoterRetryPartition]
+	if !recorded {
+		return false, nil
+	}
+	id := retryReleaseID(progress, sts)
+	switch state {
+	case "held/" + id:
+		return true, nil
+	case "released/" + id:
+		return false, nil
+	default:
+		return false, fmt.Errorf("voter retry partition does not match the upgrade attempt")
+	}
 }
 
 func retryReleaseID(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) string {

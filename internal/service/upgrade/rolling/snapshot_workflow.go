@@ -120,10 +120,17 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 	strategy := sts.Spec.UpdateStrategy
 	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
 		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
-		if progress.CurrentPartition < replicas || portworkload.VoterReleasedBeforeRetry(progress, sts) {
+		if progress.CurrentPartition < replicas {
 			return false, nil
 		}
-		return m.retryBeforeFirstReplacement(ctx, sts, replicas)
+		held, err := portworkload.VoterRetryStartedBeforeRelease(progress, sts)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+		}
+		if !held {
+			return false, nil
+		}
+		return m.retryBeforeFirstReplacement(ctx, cluster, sts, replicas)
 	}
 	update := strategy.RollingUpdate
 	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
@@ -133,10 +140,23 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil
 }
 
-// Neither the retry hold nor a reset plan proves that a Pod has been
-// replaced. Recheck the live revisions before starting the Job and again
-// before recording its result. OnDelete also permits independent restarts.
-func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
+// Recheck before starting a Job and again before recording its result.
+// A plan alone does not release a voter. A new Pod UID on the planned
+// revision proves replacement even after another template correction.
+func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
+	plan, found, err := readRetryResetPlan(sts)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
+	sameAttempt := found && plan.sameAttempt(retryResetIdentity(cluster, sts))
+	if sameAttempt {
+		if err := validateRetryResetPlan(sts, plan); err != nil {
+			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+		}
+		if plan.PriorReplacement {
+			return false, nil
+		}
+	}
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
 		return false, fmt.Errorf("%w: waiting for the voter revisions before a retry snapshot", errPartitionRetry)
 	}
@@ -147,10 +167,10 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, sts *appsv1.S
 			return false, fmt.Errorf("%w: observe voter before a retry snapshot: %w", errPartitionRetry, err)
 		}
 		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) || revision == "" {
+		if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) || revision == "" {
 			return false, fmt.Errorf("%w: cannot confirm voter %s before a retry snapshot", errPartitionRetry, key.Name)
 		}
-		if revision == sts.Status.UpdateRevision {
+		if revision == sts.Status.UpdateRevision || (sameAttempt && plan.observesReplacement(sts, pod)) {
 			return false, nil
 		}
 		if revision != sts.Status.CurrentRevision {
