@@ -124,7 +124,7 @@ func statusForRetry(
 			desired.Workload = live.Status.Workload
 			return desired, nil
 		}
-		if progressChanged {
+		if progressChanged && !reflect.DeepEqual(desired.Workload, live.Status.Workload) {
 			return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload status changed before status apply")
 		}
 	}

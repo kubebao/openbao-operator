@@ -315,3 +315,23 @@ func TestWorkloadProgressConflict(t *testing.T) {
 		})
 	}
 }
+
+// A stale pass can compute the same progress as the previous reconcile.
+// Repeating that result must succeed without clearing initialization.
+func TestWorkloadProgressReplay(t *testing.T) {
+	before := createMinimalCluster(t, newTestNamespace(t), "progress-replay")
+	live := before.DeepCopy()
+	live.Status.Initialized = true
+	live.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "verified"}
+	patch := func(next *api.OpenBaoCluster) error {
+		return app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, next, "test")
+	}
+	require.NoError(t, patch(live))
+	replay := before.DeepCopy()
+	replay.Status.Workload = live.Status.Workload.DeepCopy()
+	require.NoError(t, patch(replay))
+	var stored api.OpenBaoCluster
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &stored))
+	require.True(t, stored.Status.Initialized)
+	require.Equal(t, live.Status.Workload, stored.Status.Workload)
+}
