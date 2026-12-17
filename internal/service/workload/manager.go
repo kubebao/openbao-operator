@@ -181,6 +181,12 @@ func (m *Manager) applyStatefulSet(
 	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, sts); err != nil {
 		return err
 	}
+	// The ownership check reads the StatefulSet again. A newer version
+	// can already carry a different partition and digest source.
+	if !blueGreen && sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" &&
+		(existing.UID != sts.UID || existing.ResourceVersion != sts.ResourceVersion) {
+		return apierrors.NewConflict(appsv1.Resource("statefulsets"), sts.Name, fmt.Errorf("voter StatefulSet changed before template apply"))
+	}
 	if err := resourceapply.PrepareOwned(sts, resolvedCluster, m.scheme); err != nil {
 		return err
 	}

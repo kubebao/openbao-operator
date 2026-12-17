@@ -652,15 +652,24 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 				require.True(t, hold)
 				return
 			}
+			stale := cluster.DeepCopy()
+			require.Nil(t, stale.Status.Upgrade)
 			manager := confirmPinnedSnapshot(t, live, workload, cluster, sts)
 			if tc.voters > 1 {
 				require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
-				for _, partition := range []int32{tc.voters, tc.voters - 1} {
+				for _, partition := range []int32{tc.voters, tc.voters - 1, 0} {
 					if partition != tc.voters {
 						sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(partition)
 						require.NoError(t, live.Update(ctx, sts))
-						sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, partition, 1
+						sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, partition, tc.voters-partition
 						require.NoError(t, live.Status().Update(ctx, sts))
+						// Replay the Workload pass that read the cluster before
+						// AdminOps bound the publication and lowered the partition.
+						require.Equal(t, stale.Generation, cluster.Generation)
+						require.NoError(t, publishAcceptedVoters(t, workload, stale))
+						require.NoError(t, live.Get(ctx, key, sts))
+						require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource], "a stale status must preserve the bound digest")
+						require.True(t, manager.executionTemplateObserved(sts, cluster))
 					}
 					require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 					require.NoError(t, live.Get(ctx, key, sts))
@@ -668,6 +677,14 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 					require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
 					require.True(t, manager.executionTemplateObserved(sts, cluster))
 				}
+
+				// Once AdminOps retires the checkpoint, a fresh pass must
+				// release the source so it cannot authorize a future upgrade.
+				cluster.Status.Upgrade = nil
+				require.NoError(t, live.Status().Update(ctx, cluster))
+				require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.NotContains(t, sts.Annotations, constants.AnnotationVoterDigestSource)
 			}
 		})
 	}

@@ -357,9 +357,11 @@ record, AdminOps skips a newly requested snapshot. It waits if the record belong
 
 For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
 success. The update revision alone proves replacement only when it differs from the current revision.
-AdminOps also recognizes a new Pod UID on the revision in the reset plan for the same attempt, even if
-the current and update revisions match. It preserves that evidence across template edits and reset plans.
-Each remaining reset still requires a fresh Raft check.
+For each Pod selected by the same attempt, AdminOps compares the live Pod UID with the recorded UID.
+A different UID proves replacement on the planned revision, the latest update revision, or an intermediate
+revision that differs from the current revision. AdminOps waits for missing or terminating voters before
+replacing the plan.
+It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
 
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
@@ -375,6 +377,8 @@ after one minute or at the next earlier reconciliation.
 Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
 version tag, Workload saves the source digest in the same patch, including when it defers a promoted
 BlueGreen revision. Pinning the pending image after an interruption cannot remove the snapshot requirement.
+Before clearing the source on a matching deferred template, Workload rechecks the live upgrade status.
+If the StatefulSet changes before the apply, Workload retries with the new partition and template.
 
 For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
 configured snapshot. AdminOps binds the upgrade to the published fingerprint and checks Raft health before

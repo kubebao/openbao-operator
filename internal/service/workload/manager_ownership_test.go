@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
@@ -137,4 +138,27 @@ func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
 			require.False(t, mgr.needsScaleDownCheck(live, 4))
 		})
 	}
+}
+
+func TestVoterApplyRejectsConcurrentDigestPublication(t *testing.T) {
+	ctx := t.Context()
+	cluster := workloadOwnershipCluster()
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	sts := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
+	sts.UID = "voter-set"
+	mgr := workloadOwnershipManager(cluster, sts)
+	key := client.ObjectKeyFromObject(sts)
+	require.NoError(t, mgr.client.Get(ctx, key, sts))
+	desired := sts.DeepCopy()
+	desired.Annotations = map[string]string{constants.AnnotationVoterTemplateVersion: "2.7.3"}
+
+	// A partition write can save the digest between template planning and
+	// the ownership check. Workload must replan against that new version.
+	published := sts.DeepCopy()
+	published.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "original"}
+	require.NoError(t, mgr.client.Update(ctx, published))
+	err := mgr.applyStatefulSet(ctx, cluster, sts, desired)
+	require.True(t, apierrors.IsConflict(err), "expected a conflict, got %v", err)
+	require.NoError(t, mgr.client.Get(ctx, key, sts))
+	require.Equal(t, "original", sts.Annotations[constants.AnnotationVoterDigestSource])
 }

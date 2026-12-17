@@ -124,11 +124,7 @@ func (m *Manager) prepareVoterPublication(
 		return portworkload.ErrVoterTemplateRolloutPending
 	case keepVoterTemplate:
 		marker = template.marker
-		// AdminOps uses the source to recognize the deferred fingerprint
-		// throughout a bound upgrade, including after the first voter moves.
-		if source := existing.Annotations[constants.AnnotationVoterDigestSource]; source != "" && template.deferred && cluster.Status.Upgrade != nil {
-			desired.Annotations[constants.AnnotationVoterDigestSource] = source
-		}
+		err = m.keepBoundVoterDigest(ctx, cluster, template, desired)
 	case holdVoterRetry:
 		// A prefix change or a new digest can select a different image of
 		// the same server version. Preserve the full partition until AdminOps

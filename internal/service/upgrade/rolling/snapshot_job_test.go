@@ -1538,17 +1538,23 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 	const newUID = "replacement-voter-uid"
 	for _, tc := range []struct {
-		name       string
-		replan     bool
-		invalidate func(*retryResetPlan)
+		name        string
+		replan      bool
+		interrupted bool
+		reverted    bool
+		invalidate  func(*retryResetPlan)
 	}{
 		{name: "replacement on the first correction"},
 		{name: "replacement survives replanning", replan: true},
+		{name: "correction during recreation", interrupted: true},
+		{name: "replan during recreation", interrupted: true, replan: true},
+		{name: "template restored during recreation", interrupted: true, replan: true, reverted: true},
+		{name: "unselected voter", invalidate: func(p *retryResetPlan) { p.Pods = p.Pods[1:] }},
 		{name: "original UID", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = newUID }},
 		{name: "another cluster", invalidate: func(p *retryResetPlan) { p.Context.Cluster = "different-cluster" }},
 		{name: "another StatefulSet", invalidate: func(p *retryResetPlan) { p.Context.StatefulSet = "different-statefulset" }},
 		{name: "another attempt", invalidate: func(p *retryResetPlan) { p.Context.Attempt = "different-attempt" }},
-		{name: "another revision", invalidate: func(p *retryResetPlan) { p.Context.Revision = "different-revision" }},
+		{name: "missing plan revision", invalidate: func(p *retryResetPlan) { p.Context.Revision = "" }},
 		{name: "invalid checkpoint", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1584,7 +1590,34 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 			// retry can reset the remaining voters.
 			pod := &corev1.Pod{}
 			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: plan.Pods[0].Name}, pod))
+			if tc.interrupted && tc.replan {
+				pod.Finalizers = []string{"test.kubebao.org/hold"}
+				require.NoError(t, m.client.Update(ctx, pod))
+			}
 			require.NoError(t, m.client.Delete(ctx, pod))
+			if tc.interrupted {
+				// Workload publishes a new template while Kubernetes is recreating
+				// the voter. A replan must retain the original UID across that gap.
+				sts.Status.UpdateRevision = "intermediate"
+				if tc.reverted {
+					sts.Status.UpdateRevision = sts.Status.CurrentRevision
+				}
+				require.NoError(t, m.client.Status().Update(ctx, sts))
+				if tc.replan {
+					require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter identity")
+					require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+					require.NotNil(t, pod.DeletionTimestamp)
+					pod.Finalizers = nil
+					require.NoError(t, m.client.Update(ctx, pod))
+					pod.DeletionTimestamp = nil
+					require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter recreation")
+					require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+					saved, ok, err := readRetryResetPlan(sts)
+					require.NoError(t, err)
+					require.True(t, ok)
+					require.Equal(t, plan, saved)
+				}
+			}
 			pod.UID, pod.ResourceVersion = newUID, ""
 			pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 			pod.Spec.Containers[0].Image = image
@@ -1595,6 +1628,13 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 				require.NoError(t, err)
 				sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
 				require.NoError(t, m.client.Update(ctx, sts))
+			}
+			if tc.interrupted && tc.replan {
+				retry()
+				saved, ok, err := readRetryResetPlan(sts)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.True(t, saved.PriorReplacement)
 			}
 			sts.Status.UpdateRevision = "second-correction"
 			require.NoError(t, m.client.Status().Update(ctx, sts))

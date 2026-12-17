@@ -226,6 +226,32 @@ func workloadContainer(containers []corev1.Container, name string) *corev1.Conta
 	return nil
 }
 
+// AdminOps can start an upgrade and lower the partition after Workload
+// reads the cluster. Before retiring a matching deferred template's source,
+// check the upgrade status after observing the StatefulSet.
+func (m *Manager) keepBoundVoterDigest(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+	template voterTemplate, desired *appsv1.StatefulSet,
+) error {
+	source := template.sts.Annotations[constants.AnnotationVoterDigestSource]
+	if !template.deferred || source == "" || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return nil
+	}
+	if cluster.Status.Upgrade == nil {
+		live := &openbaov1alpha1.OpenBaoCluster{}
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+			return fmt.Errorf("check upgrade status before clearing voter digest: %w", err)
+		}
+		if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+		if live.Status.Upgrade == nil {
+			return nil
+		}
+	}
+	desired.Annotations[constants.AnnotationVoterDigestSource] = source
+	return nil
+}
+
 // A legacy digest does not identify its original tag. Save the original
 // image with the partition and template so AdminOps can check the Pods
 // even when the version strings match. This does not transfer ownership
