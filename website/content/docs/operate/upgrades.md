@@ -149,7 +149,9 @@ The operator can recover the leading `v` from the default image tag when the rec
 OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
 operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
 matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
-If you set `spec.image`, check the running images before changing the version.
+If you set `spec.image`, check the running images before changing the version. Pinning the pending digest
+keeps the rolling upgrade and its configured snapshot requirement in place. To withdraw the change before
+the upgrade starts, restore the original image.
 
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration

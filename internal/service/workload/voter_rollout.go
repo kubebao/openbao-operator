@@ -89,11 +89,17 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
 	delete(desired.Annotations, constants.AnnotationVoterDigestSource)
 	current := cluster.Status.CurrentVersion
-	if cluster.Spec.Image != "" || cluster.Status.Upgrade != nil || (current != "" && current != cluster.Spec.Version) {
+	if cluster.Status.Upgrade != nil {
 		return nil
 	}
 	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
-	if existing.Annotations[constants.AnnotationVoterTemplateVersion] == "" {
+	if previous == "" {
+		// Only a default image can start this handoff. Pinning the new
+		// digest must preserve the source until AdminOps takes over.
+		if cluster.Spec.Image != "" || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
+			(current != "" && current != cluster.Spec.Version) {
+			return nil
+		}
 		previous = existing.Annotations[constants.AnnotationResolvedMainImage]
 		if previous != portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) {
 			return nil

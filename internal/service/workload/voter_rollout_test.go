@@ -900,3 +900,38 @@ func TestLegacyVoterDigestHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingLegacyVoterDigest(t *testing.T) {
+	original := fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+	target := fmt.Sprintf("openbao/openbao@sha256:%064x", 2)
+	for _, tc := range []struct {
+		name, pin, wantSource string
+		partition             int32
+		started               bool
+	}{
+		{name: "pin pending image", pin: target, partition: 3, wantSource: original},
+		{name: "pin another image", pin: fmt.Sprintf("openbao/openbao@sha256:%064x", 3), partition: 3, wantSource: original},
+		{name: "restore original", pin: original, partition: 3},
+		{name: "upgrade checkpoint", pin: target, partition: 3, started: true},
+		{name: "voter already released", pin: target, partition: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.partition)
+			sts.Spec.Template.Spec.Containers[0].Image = target
+			sts.Annotations[constants.AnnotationResolvedMainImage] = target
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			sts.Annotations[constants.AnnotationVoterDigestSource] = original
+
+			cluster.Spec.Image = tc.pin
+			if tc.started {
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{TargetVersion: cluster.Spec.Version}
+			}
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = tc.pin
+			desired.Annotations[constants.AnnotationResolvedMainImage] = tc.pin
+			require.NoError(t, prepareLegacyVoterDigest(cluster, sts, desired))
+			require.Equal(t, tc.wantSource, desired.Annotations[constants.AnnotationVoterDigestSource])
+		})
+	}
+}
