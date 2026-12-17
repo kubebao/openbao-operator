@@ -1,6 +1,7 @@
 package init
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,35 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
+
+// hasStandardInitResult distinguishes a stored operator result from a
+// self-init marker. The value is never used to contact the voter.
+func (m *Manager) hasStandardInitResult(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	name := cluster.Name + constants.SuffixRootToken
+	secret, err := m.clientset.CoreV1().Secrets(cluster.Namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, operatorerrors.WrapTransientKubernetesAPI(
+			fmt.Errorf("check standard initialization result %s/%s: %w", cluster.Namespace, name, err),
+		)
+	}
+	// Retain can leave a previous cluster's result at the same name.
+	// Only a result marked for this cluster can affect self-init.
+	if !resourceownership.HasOwnerUIDAnnotation(secret, cluster) {
+		return false, nil
+	}
+	if err := resourceownership.RequireManagedControllerOwnerProof(
+		"recover standard initialization", secret, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
+	); err != nil {
+		return false, err
+	}
+	if !secret.DeletionTimestamp.IsZero() || len(bytes.TrimSpace(secret.Data[rootTokenSecretKey])) == 0 {
+		return false, fmt.Errorf("standard initialization result %s/%s is incomplete or deleting", cluster.Namespace, name)
+	}
+	return true, nil
+}
 
 func (m *Manager) ensureRootTokenSecretPresent(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	secretName := cluster.Name + constants.SuffixRootToken

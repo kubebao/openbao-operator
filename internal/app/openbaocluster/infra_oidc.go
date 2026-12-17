@@ -94,7 +94,19 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (strings.TrimSpace(effective.OIDCDiscoveryURL) != "" || strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0)) {
+	hasKeys := strings.TrimSpace(effective.OIDCDiscoveryURL) != "" ||
+		strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0
+	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && hasKeys) {
+		return effective, nil
+	}
+
+	// Discovery supplies the one-time requests. An outage must not block
+	// recovery after Init retires them but before Workload records status.
+	completed, err := r.newBootstrapManager(nil).SelfInitCompleted(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	if completed {
 		return effective, nil
 	}
 

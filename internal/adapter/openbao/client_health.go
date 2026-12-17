@@ -4,9 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
+	"slices"
+	"syscall"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+)
+
+// Health returns a small JSON object.
+const (
+	maxHealthResponseBytes = 64 * 1024
 )
 
 // LeaderStatusResponse represents the response from GET /v1/sys/leader.
@@ -20,32 +29,110 @@ type LeaderStatusResponse struct {
 // Health queries the OpenBao health endpoint and returns the current node state.
 // This endpoint does not require authentication by default.
 func (c *Client) Health(ctx context.Context) (*portopenbao.HealthStatus, error) {
-	req, err := c.newRequest(ctx, http.MethodGet, apiPathSysHealth, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create health request: %w", err)
-	}
-	if c.hasAuth() {
-		if err := c.authorize(req); err != nil {
-			return nil, fmt.Errorf("failed to authorize health request: %w", err)
-		}
-	}
-
-	statusCode, body, err := c.doAndReadAll(req, nil, "failed to query health endpoint")
+	_, body, err := c.readHealth(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if statusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("health check forbidden: check operator permissions: %w",
-			portopenbao.NewAPIError("health check request failed", statusCode, body),
-		)
-	}
-
 	var health portopenbao.HealthStatus
 	if err := json.Unmarshal(body, &health); err != nil {
 		return nil, fmt.Errorf("failed to parse health response: %w", err)
 	}
 
 	return &health, nil
+}
+
+// SelfInitHealth restricts the health check to the verified voter's addresses.
+// Keep DNS discovery and TLS verification. Check each resolved address just
+// before connecting so the dialer can still try the other IP family.
+func (c *Client) SelfInitHealth(ctx context.Context, podIPs []netip.Addr) (*portopenbao.HealthStatus, error) {
+	base, ok := c.httpClient.Transport.(*http.Transport)
+	if !ok || base.TLSClientConfig == nil {
+		return nil, fmt.Errorf("self-init health requires a TLS transport")
+	}
+	dialer := &net.Dialer{
+		Timeout: base.TLSHandshakeTimeout,
+		ControlContext: func(_ context.Context, _ string, address string, _ syscall.RawConn) error {
+			peer, err := netip.ParseAddrPort(address)
+			if err != nil || !slices.Contains(podIPs, peer.Addr().Unmap()) {
+				return fmt.Errorf("self-init health address does not match the bootstrap voter")
+			}
+			return nil
+		},
+	}
+
+	// A connection previously opened by the shared transport has not passed
+	// this Pod's address check.
+	local := c.withoutRedirects()
+	local.httpClient.Transport = &http.Transport{
+		DialContext:         dialer.DialContext,
+		TLSClientConfig:     base.TLSClientConfig.Clone(),
+		TLSHandshakeTimeout: base.TLSHandshakeTimeout,
+		DisableKeepAlives:   true,
+	}
+	return local.BootstrapHealth(ctx)
+}
+
+// BootstrapHealth reads the two fields needed before initialization and scale-out.
+// Missing fields must not default to an uninitialized or unsealed server.
+func (c *Client) BootstrapHealth(ctx context.Context) (*portopenbao.HealthStatus, error) {
+	code, body, err := c.readHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var state struct {
+		Initialized *bool `json:"initialized"`
+		Sealed      *bool `json:"sealed"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		return nil, fmt.Errorf("failed to parse bootstrap health response: %w", err)
+	}
+	if state.Initialized == nil || state.Sealed == nil {
+		return nil, fmt.Errorf("bootstrap health response lacks initialization or seal state")
+	}
+
+	health := &portopenbao.HealthStatus{Initialized: *state.Initialized, Sealed: *state.Sealed}
+	switch code {
+	case http.StatusOK, http.StatusTooManyRequests, 473: // Active or standby.
+		if health.Initialized && !health.Sealed {
+			return health, nil
+		}
+	case http.StatusNotImplemented:
+		if !health.Initialized && health.Sealed {
+			return health, nil
+		}
+	case http.StatusServiceUnavailable:
+		if health.Initialized && health.Sealed {
+			return health, nil
+		}
+	}
+	return nil, fmt.Errorf("unexpected bootstrap health status %d for the reported initialization and seal state", code)
+}
+
+func (c *Client) readHealth(ctx context.Context) (int, []byte, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, apiPathSysHealth, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to create health request: %w", err)
+	}
+	if c.hasAuth() {
+		if err := c.authorize(req); err != nil {
+			return 0, nil, fmt.Errorf("failed to authorize health request: %w", err)
+		}
+	}
+
+	statusCode, body, err := c.doAndReadResponse(req, nil, "failed to query health endpoint", maxHealthResponseBytes)
+	if err != nil {
+		return 0, nil, err
+	}
+	if statusCode == http.StatusForbidden {
+		return 0, nil, fmt.Errorf("health check forbidden: check operator permissions: %w",
+			portopenbao.NewAPIError("health check request failed", statusCode, body),
+		)
+	}
+	if statusCode >= 300 && statusCode < 400 {
+		return 0, nil, fmt.Errorf("health endpoint returned unexpected redirect status %d", statusCode)
+	}
+	return statusCode, body, nil
 }
 
 // IsLeader determines if the connected node is the Raft leader.

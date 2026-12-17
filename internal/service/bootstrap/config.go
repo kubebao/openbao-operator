@@ -20,6 +20,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/auth"
 	configbuilder "github.com/kubebao/openbao-operator/internal/adapter/config"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -150,61 +152,64 @@ func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov
 	return nil
 }
 
-// ensureSelfInitConfigMap creates or updates a separate ConfigMap containing only
-// self-initialization stanzas. This ConfigMap is only mounted for pod-0, since
-// only the first pod needs to execute initialization requests.
+// Check the completion marker before rendering or deleting requests. Init can
+// retire them before Workload publishes status, even if self-init is now disabled.
 func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	cmName := resourceidentity.ConfigInitMapName(cluster)
-
-	if cluster.Status.SelfInitialized || (cluster.Status.Initialized && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled) {
-		logger.V(1).Info("Self-init already completed; reconciling inert self-init ConfigMap", "configmap", cmName)
-		return m.ensureConfigMapWithName(ctx, cluster, cmName, completedSelfInitConfig)
+	observed, completed, err := m.observeSelfInitConfig(ctx, cluster)
+	if err != nil || completed {
+		return err
 	}
-
-	// If self-init is not enabled, delete the ConfigMap if it exists
-	if cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled {
-		configMap := &corev1.ConfigMap{}
-		err := m.client.Get(ctx, types.NamespacedName{
-			Namespace: cluster.Namespace,
-			Name:      cmName,
-		}, configMap)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil // Already deleted, nothing to do
-			}
-			return fmt.Errorf("failed to get self-init ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
-		}
-
-		logger.Info("Self-init disabled; deleting self-init ConfigMap", "configmap", cmName)
-		if err := resourceownership.RequireOwnerProof("delete self-init ConfigMap", configMap, cluster); err != nil {
+	if observed != nil {
+		if err := resourceownership.RequireOwnerProof("manage self-init ConfigMap", observed, cluster); err != nil {
 			return err
 		}
-		if err := m.client.Delete(ctx, configMap, client.Preconditions{UID: &configMap.UID}); err != nil {
-			return fmt.Errorf("failed to delete self-init ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
+		if observed.ResourceVersion == "" {
+			return fmt.Errorf("self-init ConfigMap %s/%s has no resource version", observed.Namespace, observed.Name)
 		}
-		return nil
 	}
 
-	// Completion is written before status. Preserve that durable witness if the
-	// controller stops before it can persist status, so restarts need no inputs.
-	if completed, err := m.selfInitConfigCompleted(ctx, cluster, cmName); err != nil {
+	content, err := m.selfInitContent(cluster)
+	if err != nil {
 		return err
-	} else if completed {
+	}
+	if content != "" {
+		return m.applySelfInitConfigMap(ctx, cluster, observed, content)
+	}
+	if observed == nil {
 		return nil
 	}
 
-	// TIGHTENED: No discovery logic here. Use the struct fields.
+	logger.Info("Deleting unused self-init configuration", "configmap", observed.Name)
+	preconditions := client.Preconditions{UID: &observed.UID, ResourceVersion: &observed.ResourceVersion}
+	if err := m.client.Delete(ctx, observed, preconditions); client.IgnoreNotFound(err) != nil {
+		wrapped := fmt.Errorf("delete self-init ConfigMap %s/%s: %w", observed.Namespace, observed.Name, err)
+		if apierrors.IsConflict(err) {
+			return operatorerrors.WrapTransientClusterState(wrapped)
+		}
+		return wrapped
+	}
+	return nil
+}
+
+func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	if selfInitCompletedInStatus(cluster) {
+		return completedSelfInitConfig, nil
+	}
+	if cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled {
+		return "", nil
+	}
+
 	var bootstrapConfig *configbuilder.OperatorBootstrapConfig
 	if shouldBootstrapJWTAuth(cluster) {
 		operatorAudience := auth.OpenBaoJWTAudience()
 		if err := validateBootstrapAudience(cluster, operatorAudience); err != nil {
-			return err
+			return "", err
 		}
 		if m.oidcIssuer == "" {
-			return fmt.Errorf("cannot configure OpenBao JWT auth: OIDC issuer could not be determined. Ensure the operator ServiceAccount can GET %q and %q on the Kubernetes API server (nonResourceURLs RBAC); optionally set spec.selfInit.oidc.issuer to override the issuer string", "/.well-known/openid-configuration", "/openid/v1/jwks")
+			return "", fmt.Errorf("cannot configure OpenBao JWT auth: OIDC issuer could not be determined. Ensure the operator ServiceAccount can GET %q and %q on the Kubernetes API server (nonResourceURLs RBAC); optionally set spec.selfInit.oidc.issuer to override the issuer string", "/.well-known/openid-configuration", "/openid/v1/jwks")
 		}
 		if strings.TrimSpace(m.oidcDiscoveryURL) == "" && strings.TrimSpace(m.oidcJWKSURL) == "" && len(m.oidcJWTKeys) == 0 {
-			return fmt.Errorf("cannot configure OpenBao JWT auth: OIDC validation material could not be determined. Ensure the operator ServiceAccount can GET %q and %q on the Kubernetes API server (nonResourceURLs RBAC)", "/.well-known/openid-configuration", "/openid/v1/jwks")
+			return "", fmt.Errorf("cannot configure OpenBao JWT auth: OIDC validation material could not be determined. Ensure the operator ServiceAccount can GET %q and %q on the Kubernetes API server (nonResourceURLs RBAC)", "/.well-known/openid-configuration", "/openid/v1/jwks")
 		}
 
 		operatorNS := m.operatorNamespace
@@ -239,77 +244,71 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 	// Render self-init stanzas
 	initConfig, err := configbuilder.RenderSelfInitHCL(cluster, bootstrapConfig)
 	if err != nil {
-		return fmt.Errorf("failed to render self-init config.hcl for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+		return "", fmt.Errorf("failed to render self-init config.hcl for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
-	initConfigContent := string(initConfig)
-	if len(initConfigContent) == 0 {
-		// No self-init requests, delete the ConfigMap if it exists
-		configMap := &corev1.ConfigMap{}
-		err := m.client.Get(ctx, types.NamespacedName{
-			Namespace: cluster.Namespace,
-			Name:      cmName,
-		}, configMap)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil // Already deleted, nothing to do
-			}
-			return fmt.Errorf("failed to get self-init ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
-		}
+	return string(initConfig), nil
+}
 
-		logger.Info("No self-init requests; deleting self-init ConfigMap", "configmap", cmName)
-		if err := resourceownership.RequireOwnerProof("delete self-init ConfigMap", configMap, cluster); err != nil {
-			return err
-		}
-		if err := m.client.Delete(ctx, configMap, client.Preconditions{UID: &configMap.UID}); err != nil {
-			return fmt.Errorf("failed to delete self-init ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
-		}
-		return nil
-	}
-
-	// Use SSA to create or update the ConfigMap
-	configMap := &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "ConfigMap",
-			APIVersion: "v1",
-		},
+func (m *Manager) applySelfInitConfigMap(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *corev1.ConfigMap, content string,
+) error {
+	desired := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cmName,
+			Name:      resourceidentity.ConfigInitMapName(cluster),
 			Namespace: cluster.Namespace,
 			Labels:    resourceidentity.Labels(cluster),
 		},
-		Data: map[string]string{
-			configFileName: initConfigContent,
-		},
+		Data: map[string]string{configFileName: content},
 	}
-
-	if err := m.applyResource(ctx, configMap, cluster); err != nil {
-		return fmt.Errorf("failed to ensure self-init ConfigMap %s/%s: %w", cluster.Namespace, cmName, err)
+	// A second ownership read could accept a newer version containing the
+	// completion marker. Keep absence create-only and bind updates to this read.
+	if observed != nil {
+		desired.UID, desired.ResourceVersion, desired.ManagedFields = observed.UID, observed.ResourceVersion, observed.ManagedFields
 	}
-
+	if err := resourceapply.PrepareOwned(desired, cluster, m.scheme); err != nil {
+		return err
+	}
+	written, err := resourceapply.ApplyObserved(ctx, m.client, desired, "")
+	if err != nil {
+		return fmt.Errorf("publish self-init ConfigMap %s/%s: %w", desired.Namespace, desired.Name, err)
+	}
+	if written.GetUID() == "" || written.GetResourceVersion() == "" || !resourceownership.HasOwnerProof(written, cluster) {
+		return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, cluster, written)
+	}
 	return nil
 }
 
-func (m *Manager) selfInitConfigCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (bool, error) {
-	completed := &corev1.ConfigMap{}
+// SelfInitCompleted reports whether bootstrap inputs are no longer needed.
+// The owned ConfigMap records completion before the cluster status update.
+func (m *Manager) SelfInitCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if selfInitCompletedInStatus(cluster) {
+		return true, nil
+	}
+	_, completed, err := m.observeSelfInitConfig(ctx, cluster)
+	return completed, err
+}
+
+func selfInitCompletedInStatus(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Status.SelfInitialized || (cluster.Status.Initialized && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled)
+}
+
+func (m *Manager) observeSelfInitConfig(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.ConfigMap, bool, error) {
 	reader := m.reader
 	if reader == nil {
 		reader = m.client
 	}
-	err := reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, completed)
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	var cm corev1.ConfigMap
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster)}
+	if err := reader.Get(ctx, key, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read self-init ConfigMap %s: %w", key, err)
 	}
-	if err != nil {
-		return false, fmt.Errorf("check self-init completion ConfigMap: %w", err)
-	}
-	if completed.Data[configFileName] != completedSelfInitConfig {
-		return false, nil
-	}
-	if err := resourceownership.RequireOwnerProof("preserve completed self-init configuration", completed, cluster); err != nil {
-		return false, err
-	}
-	return true, nil
+	completed, err := resourceownership.CheckSelfInitCompletionMarker("preserve completed self-init configuration", &cm, cluster)
+	return &cm, completed, err
 }
 
 func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
