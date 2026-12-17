@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -258,20 +259,28 @@ func TestOlderRecoveredReceiptPreservesNewerAttempt(t *testing.T) {
 			older := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 			newer := older.Add(30 * time.Minute)
 			newerNext := newer.Add(time.Hour)
-			cluster.Status.OperationLock = &api.OperationLockStatus{
-				Operation: api.ClusterOperationBackup, Holder: backupOperationLockHolder,
-				Message: backupJobLockMessage(backupJobName(cluster, older)),
-			}
+			job := newBackupJobForCluster(cluster, backupJobName(cluster, older), older)
+			attempt := testBackupAttempt(older)
+			attempt.NextScheduled = older.Add(time.Hour)
+			attempt.ManualTrigger = "older-request"
+			stampTestBackupReceipt(t, job, attempt)
+			reserveTestBackup(cluster, job.Name)
 			cluster.Status.Backup.LastAttemptTime = &metav1.Time{Time: newer}
 			cluster.Status.Backup.LastAttemptScheduledTime = &metav1.Time{Time: newer}
 			cluster.Status.Backup.NextScheduledBackup = &metav1.Time{Time: newerNext}
 			cluster.Status.Backup.LastHandledManualTrigger = "newer-request"
-			c := newTestClient(t, cluster)
-			advanced, err := newBackupManager(c).recordBackupAttempt(t.Context(), cluster, backupAttemptReceipt{
-				Time: older, ScheduledTime: older, NextScheduled: older.Add(time.Hour), ManualTrigger: "older-request",
-			})
-			require.NoError(t, err)
-			require.False(t, advanced)
+			c := newTestClient(t, cluster, job)
+			recorder := events.NewFakeRecorder(10)
+			for pass := range 2 {
+				manager := newBackupManager(c)
+				manager.recorder = recorder
+				_, err := manager.recoverBackupAttempt(t.Context(), logr.Discard(), cluster.DeepCopy(), job)
+				require.NoError(t, err)
+				if pass == 0 && pending == attempt.ManualTrigger {
+					expectEventContains(t, recorder, ReasonBackupManualTriggerAccepted, pending)
+				}
+				require.Empty(t, recorder.Events, "an older receipt must not announce a new start or repeat acceptance")
+			}
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
 			require.True(t, newer.Equal(stored.Status.Backup.LastAttemptTime.Time))

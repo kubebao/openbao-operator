@@ -132,10 +132,10 @@ func TestRecordBackupAttemptRejectsStaleSourceOrOperation(t *testing.T) {
 			}
 			c := newTestClient(t, stored)
 			manager := newBackupManager(c)
-			advanced, err := manager.recordBackupAttempt(ctx, observed, backupAttemptReceipt{
+			update, err := manager.recordBackupAttempt(ctx, observed, backupAttemptReceipt{
 				Time: now, ScheduledTime: now, NextScheduled: now.Add(time.Hour), ManualTrigger: "stale-request",
 			})
-			require.False(t, advanced)
+			require.Zero(t, update)
 			require.Error(t, err)
 			var actual api.OpenBaoCluster
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(stored), &actual))

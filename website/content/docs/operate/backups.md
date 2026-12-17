@@ -234,10 +234,14 @@ Backup Jobs become eligible for collection one hour after completion. If the Job
 acknowledgement, check backup status and object storage before requesting another backup. The controller acknowledges
 only the request recorded in that Job's receipt. A different request value remains queued until the active Job finishes.
 
-The controller emits `BackupManualTriggerAccepted` and `BackupStarted` after it confirms a new manual backup
-attempt in status. It can also emit these events when it recovers the receipt after a lost Job creation response.
-If the status write succeeds but the controller stops before it emits the events, recovery keeps the receipt
-and does not replay the events. Event delivery is best effort. Use backup status and the Job to verify the attempt.
+After the controller confirms a status update, it emits `BackupManualTriggerAccepted` for a new manual
+acknowledgement and `BackupStarted` for a new attempt. If an older Job receipt matches a pending request,
+the controller can acknowledge the request without changing the latest attempt or emitting another start event.
+
+The controller can emit these events during recovery after a lost Job creation response. If Kubernetes saves
+the status update but the controller loses the response, cannot read back status, or stops before emitting
+the events, recovery does not replay them. Event delivery is best effort. Use backup status and the Job to
+verify the attempt.
 
 If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
 when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.

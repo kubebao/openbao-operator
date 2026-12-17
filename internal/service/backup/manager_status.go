@@ -59,15 +59,20 @@ func (m *Manager) patchBackupProgress(
 	return true, nil
 }
 
-// recordBackupAttempt reports whether this write advanced the attempt.
+type backupAttemptUpdate struct {
+	advanced       bool
+	manualAccepted bool
+}
+
+// An older receipt can acknowledge a pending request without advancing time.
 // On conflict, decide again against the status that the retry updates.
 func (m *Manager) recordBackupAttempt(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	attempt backupAttemptReceipt,
-) (bool, error) {
+) (backupAttemptUpdate, error) {
 	if m.adminOpsMutator == nil {
-		return false, fmt.Errorf("adminops status mutator is required")
+		return backupAttemptUpdate{}, fmt.Errorf("adminops status mutator is required")
 	}
 	uid := cluster.UID
 	jobName := backupJobName(cluster, attempt.ScheduledTime)
@@ -76,7 +81,7 @@ func (m *Manager) recordBackupAttempt(
 	nowMeta := metav1.NewTime(attempt.Time.UTC().Truncate(time.Second))
 	scheduledMeta := metav1.NewTime(attempt.ScheduledTime.UTC().Truncate(time.Second))
 	nextMeta := metav1.NewTime(attempt.NextScheduled.UTC().Truncate(time.Second))
-	advanced := false
+	var update backupAttemptUpdate
 	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != uid {
 			return fmt.Errorf("cluster identity changed while recording backup attempt")
@@ -91,8 +96,8 @@ func (m *Manager) recordBackupAttempt(
 		older := status.LastAttemptTime != nil && nowMeta.Before(status.LastAttemptTime)
 		recorded := status.LastAttemptTime != nil && nowMeta.Equal(status.LastAttemptTime) &&
 			status.LastAttemptScheduledTime != nil && scheduledMeta.Equal(status.LastAttemptScheduledTime)
-		advanced = !older && !recorded
-		if advanced {
+		update.advanced = !older && !recorded
+		if update.advanced {
 			status.LastAttemptTime = &nowMeta
 			status.LastAttemptScheduledTime = &scheduledMeta
 			// Advance the due occurrence, but preserve a deadline already beyond
@@ -103,10 +108,15 @@ func (m *Manager) recordBackupAttempt(
 		}
 		// Scheduled attempts preserve the last manual acknowledgement. An older
 		// receipt can acknowledge only the request that is still pending.
-		if attempt.ManualTrigger != "" && (!older || manualTriggerToken(obj) == attempt.ManualTrigger) {
+		update.manualAccepted = attempt.ManualTrigger != "" && status.LastHandledManualTrigger != attempt.ManualTrigger &&
+			(!older || manualTriggerToken(obj) == attempt.ManualTrigger)
+		if update.manualAccepted {
 			status.LastHandledManualTrigger = attempt.ManualTrigger
 		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
-	return advanced && err == nil, err
+	if err != nil {
+		return backupAttemptUpdate{}, err
+	}
+	return update, nil
 }

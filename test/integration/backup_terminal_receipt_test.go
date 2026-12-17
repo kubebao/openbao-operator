@@ -12,6 +12,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -96,8 +97,10 @@ func TestTerminalSiblingReceiptRecoveryAfterNewerBackup(t *testing.T) {
 					return c.Create(callCtx, obj, opts...)
 				},
 			})
-			_, err = newIntegrationBackupManagerWithClient(t, counting).Reconcile(ctx, logr.Discard(), cluster)
+			recorder := events.NewFakeRecorder(10)
+			_, err = newIntegrationBackupManagerWithClient(t, counting, recorder).Reconcile(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
+			requireBackupReceiptEvents(t, recorder, backup.ReasonBackupManualTriggerAccepted)
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			require.Equal(t, siblingRequest, cluster.Status.Backup.LastHandledManualTrigger)
 			require.Empty(t, cluster.Annotations[constants.AnnotationTriggerBackup])
