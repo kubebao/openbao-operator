@@ -165,10 +165,13 @@ The original image must pass the current signing policy. Wait for the voters to 
 requesting the new image again.
 
 If a prefix edit changes the OpenBao image, keep the current operator in place until the rolling upgrade
-finishes. An older controller might not resume the pending image change. To withdraw an unstarted edit,
-restore both the original version and image. Before switching controllers, check that the voter and reader
-StatefulSet templates and Pods use the intended image and that all requested replicas are ready. Both
-image tags can report the same OpenBao version.
+finishes. The same precaution applies when only the image digest changes on a multi-voter cluster.
+Wait for `status.upgrade` to clear before switching controllers. If an older controller cannot resume the
+rollout, restore the operator version that started it. Leave the voter partition and upgrade checkpoint intact.
+
+To withdraw an unstarted edit, restore both the original version and image. Before switching controllers,
+check that the voter and reader StatefulSet templates and Pods use the intended image and that all
+requested replicas are ready. Two images can report the same OpenBao version.
 
 Apply the matching `OpenBaoCluster` CRD before upgrading the controller. An older CRD can reject or drop
 the snapshot record and prevent a voter replacement. Leave the successful Job in place until the CRD is current.
@@ -179,8 +182,9 @@ For a prefix change, the operator records the successful snapshot Job name in
 If you enable snapshots during a retry, the operator checks whether the rollout has released a voter.
 When retry preparation switches the StatefulSet to `OnDelete`, the operator records whether the partition
 still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
-and before recording success. It can identify a replacement from the Pod UID and the revision in the retry
-plan even after another template change. If it cannot verify a revision, it waits.
+and before recording success. A template correction can make the current and update revisions identical.
+In that case, the operator still requires the snapshot unless it can confirm a replacement from the Pod UID
+and the revision in the retry plan. If it cannot verify a revision, it waits.
 
 Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
 cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller
