@@ -216,7 +216,7 @@ func TestReconcileCurrentVersion_DoesNotFallbackToSpecVersionDuringBlueGreenUpgr
 	assert.Equal(t, "", cluster.Status.CurrentVersion)
 }
 
-func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.T) {
+func TestReconcileCurrentVersion_RecognizesLegacyBlueGreenCompletion(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.4.4",
@@ -227,6 +227,7 @@ func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			Initialized:    true,
 			CurrentVersion: "2.4.3",
 			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
 				Phase:        openbaov1alpha1.PhaseIdle,
@@ -235,8 +236,86 @@ func TestMaybeAdvanceCurrentVersionForBlueGreen_AdvancesOnCompletion(t *testing.
 		},
 	}
 
-	MaybeAdvanceCurrentVersionForBlueGreen(logr.Discard(), cluster, "2.4.4")
+	ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
 	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
+}
+
+func TestReconcileCurrentVersion_PublishesOnlyPromotedTarget(t *testing.T) {
+	const previous, promoted, requested = "2.4.3", "v2.4.4", "2.4.5"
+	for _, tt := range []struct {
+		name, observed, want string
+	}{
+		{"missing label", "", promoted},
+		{"matching label", "2.4.4", promoted},
+		{"previous label", previous, previous},
+		{"later request", requested, previous},
+		{"different build", "2.4.4+other", previous},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Version = requested
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.CurrentVersion = previous
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", GreenVersion: promoted,
+			}
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, tt.observed)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+			assert.Equal(t, promoted, cluster.Status.BlueGreen.GreenVersion)
+			if tt.want == promoted {
+				// AdminOps consumed the acknowledgement. A later Pod label must
+				// not undo the version spelling that it acknowledged.
+				cluster.Status.BlueGreen.GreenVersion = ""
+				ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
+				assert.Equal(t, promoted, cluster.Status.CurrentVersion)
+			}
+		})
+	}
+}
+
+func TestBlueGreenVersionRegistration(t *testing.T) {
+	const target = "v2.7.3+build.5"
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Spec.Version = "2.7.4"
+	cluster.Status.Initialized = true
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	cluster.Status.CurrentVersion = "2.7.2"
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", GreenVersion: target,
+	}
+	publish := func(label string) string {
+		ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, label)
+		return cluster.Status.CurrentVersion
+	}
+	assert.Equal(t, "2.7.2", publish("2.7.3-build.6"))
+	assert.Equal(t, "2.7.2", publish("2.7.3"))
+	assert.Equal(t, target, publish("2.7.3-build.5"))
+	cluster.Status.BlueGreen.GreenVersion = ""
+	assert.Equal(t, target, publish("2.7.3-build.5"))
+
+	// A later edit to only the prefix can use the requested spelling.
+	cluster.Status.CurrentVersion = "v2.7.3"
+	cluster.Spec.Version = "2.7.3"
+	assert.Equal(t, "2.7.3", publish("2.7.3"))
+}
+
+func TestVersionRegistrationAfterStrategyChange(t *testing.T) {
+	for _, tt := range []struct{ current, label, want string }{
+		{"2.7.3-rc.1+build.5", "2.7.3-rc.1-build.5", "2.7.3-rc.1+build.5"},
+		{"2.7.3-rc.1+build.5", "2.7.4", "2.7.4"},
+		{"v2.7.3", "2.7.3", "2.7.3"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.CurrentVersion = tt.current
+			cluster.Spec.Version = tt.current
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, tt.label)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+		})
+	}
 }
 
 func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {

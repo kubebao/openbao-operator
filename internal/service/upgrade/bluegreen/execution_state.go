@@ -3,16 +3,23 @@ package bluegreen
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // ensureExecutionState recovers inputs for operations started by older operators.
@@ -50,20 +57,27 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 	return fmt.Errorf("recover Blue replica count: %w", err)
 }
 
+func greenTargetRevision(status *openbaov1alpha1.BlueGreenStatus) string {
+	// Read replica restoration starts after Green has become Blue.
+	if status.Phase == openbaov1alpha1.PhaseRestoringReadReplicas {
+		return status.BlueRevision
+	}
+	return status.GreenRevision
+}
+
 func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	status := cluster.Status.BlueGreen
 	if status.GreenReplicas > 0 && status.GreenImage != "" {
 		return nil
 	}
-	revision := status.GreenRevision
-	if status.Phase == openbaov1alpha1.PhaseRestoringReadReplicas {
-		revision = status.BlueRevision
-	}
+	revision := greenTargetRevision(status)
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
 	if err != nil {
 		if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseDeployingGreen && revision == m.calculateRevision(cluster) {
 			status.GreenImage = cluster.Spec.Image
-			status.GreenVersion = cluster.Spec.Version
+			if status.GreenVersion == "" {
+				status.GreenVersion = cluster.Spec.Version
+			}
 			status.GreenReplicas = cluster.Spec.Replicas
 			return nil
 		}
@@ -79,25 +93,92 @@ func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alph
 	if status.GreenImage == "" {
 		return fmt.Errorf("recover Green target: StatefulSet %s has no OpenBao image", sts.Name)
 	}
-	// Probe labels describe the running version even when the image uses a digest.
-	pods, err := m.getPodsByRevision(ctx, cluster, revision)
-	if err != nil {
-		return err
-	}
-	for _, pod := range pods {
-		if version := pod.Labels[portopenbao.LabelVersion]; version != "" {
-			status.GreenVersion = version
-			break
-		}
-	}
 	return nil
 }
 
-func (m *Manager) readExecutionStatefulSet(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (*appsv1.StatefulSet, error) {
-	reader := m.reader
-	if reader == nil {
-		reader = m.client
+// Older controllers could store a registration label as GreenVersion. Trust
+// the saved target or current request only if it identifies the promoted set.
+func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	status := cluster.Status.BlueGreen
+	revision := greenTargetRevision(status)
+	if revision == "" {
+		return "", nil
 	}
+	if status.GreenVersion != "" {
+		// If spec.image was omitted, recovery fills GreenImage from the
+		// StatefulSet, but the revision still hashes the empty image field.
+		for _, image := range []string{status.GreenImage, ""} {
+			if revision == upgrade.OpenBaoClusterRevision(status.GreenVersion, image, status.GreenReplicas) {
+				return status.GreenVersion, nil
+			}
+		}
+	}
+	if revision == m.calculateRevision(cluster) {
+		return cluster.Spec.Version, nil
+	}
+
+	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
+	if err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	if sts.DeletionTimestamp != nil || sts.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) ||
+		sts.Spec.Template.Labels[constants.LabelOpenBaoRevision] != revision ||
+		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return "", nil
+	}
+	var pods corev1.PodList
+	selector := client.MatchingLabels(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, revision))
+	if err := m.executionReader().List(ctx, &pods, client.InNamespace(cluster.Namespace), selector); err != nil {
+		return "", fmt.Errorf("list promoted voters: %w", err)
+	}
+	return promotedVoterVersion(ctx, sts, pods.Items, func(ctx context.Context, name string) (string, error) {
+		return raftops.ReadClusterPodVersion(ctx, m.executionReader(), cluster, name)
+	})
+}
+
+func promotedVoterVersion(
+	ctx context.Context, sts *appsv1.StatefulSet, pods []corev1.Pod, readVersion func(context.Context, string) (string, error),
+) (string, error) {
+	var version string
+	for i := range pods {
+		pod := &pods[i]
+		label := pod.Labels[portopenbao.LabelVersion]
+		if label == "" || pod.DeletionTimestamp != nil || pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) {
+			continue
+		}
+		// A hyphen can introduce a prerelease or represent a build separator.
+		// Only the server can distinguish those versions from the same label.
+		reported := label
+		if strings.Contains(label, "-") {
+			// Earlier reads must not consume the next voter's timeout.
+			readCtx, cancel := context.WithTimeout(ctx, portopenbao.DefaultRequestTimeout)
+			full, err := readVersion(readCtx, pod.Name)
+			cancel()
+			if err != nil {
+				return "", err
+			}
+			if !portopenbao.MatchesVersionLabel(label, full) {
+				return "", nil
+			}
+			reported = full
+		}
+		if _, err := semver.Parse(reported); err != nil || (version != "" && !semver.SameVersion(version, reported)) {
+			return "", nil
+		}
+		version = reported
+	}
+	return version, nil
+}
+
+func (m *Manager) executionReader() client.Reader {
+	if m.reader != nil {
+		return m.reader
+	}
+	return m.client
+}
+
+func (m *Manager) readExecutionStatefulSet(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (*appsv1.StatefulSet, error) {
+	reader := m.executionReader()
 	if reader == nil {
 		return nil, fmt.Errorf("StatefulSet reader is not configured")
 	}

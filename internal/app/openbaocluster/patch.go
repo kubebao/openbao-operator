@@ -135,8 +135,8 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	// Manager-owned fields do not trigger a final patch. When application fields
 	// change, the gateway still applies the full current AdminOps plane so shared
 	// SSA ownership does not clear sibling fields by omission.
-	if original.Status.AcceptedUpgradeStrategy == cluster.Status.AcceptedUpgradeStrategy &&
-		reflect.DeepEqual(original.Status.BlueGreen, cluster.Status.BlueGreen) &&
+	transitionChanged := !sameStrategyAndBlueGreen(original, cluster)
+	if !transitionChanged &&
 		acknowledgements.IsEmpty() &&
 		reflect.DeepEqual(original.Status.BreakGlass, cluster.Status.BreakGlass) &&
 		reflect.DeepEqual(original.Status.AdminOps, cluster.Status.AdminOps) {
@@ -150,8 +150,15 @@ func PatchAdminOpsOwnedFieldsWithReader(
 
 	cluster.Status.AdminOps = adminOps
 	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
-		obj.Status.BlueGreen = cluster.Status.BlueGreen
+		// Check every fresh read, including conflict retries. A late completion
+		// must not clear a newer attempt. Preserve the live fields on other writes.
+		if transitionChanged {
+			if obj.UID != original.UID || (!sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster)) {
+				return fmt.Errorf("upgrade strategy or BlueGreen status changed during reconciliation")
+			}
+			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
+			obj.Status.BlueGreen = cluster.Status.BlueGreen
+		}
 		acknowledgements.ApplyTo(&obj.Status)
 		obj.Status.BreakGlass = cluster.Status.BreakGlass
 		obj.Status.AdminOps = adminOps
@@ -163,4 +170,9 @@ func PatchAdminOpsOwnedFieldsWithReader(
 
 	logger.V(1).Info("Patched OpenBaoCluster adminops status (SSA)", "reason", reason, "fieldOwner", constants.FieldOwnerAdminOpsStatus)
 	return nil
+}
+
+func sameStrategyAndBlueGreen(a, b *openbaov1alpha1.OpenBaoCluster) bool {
+	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
+		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
 }

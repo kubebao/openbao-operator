@@ -1,6 +1,40 @@
 package upgrade
 
-import openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+import (
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
+)
+
+// BlueGreenCompletionVersion identifies the promoted version that Status must
+// publish before AdminOps can start another upgrade or change strategy.
+func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if cluster == nil || EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
+		return ""
+	}
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle || bg.GreenRevision != "" {
+		return ""
+	}
+	if bg.BlueRevision != "" && bg.GreenVersion != "" {
+		return bg.GreenVersion
+	}
+
+	current, requested := cluster.Status.CurrentVersion, cluster.Spec.Version
+	if current == "" || current == requested {
+		return ""
+	}
+	// A prefix edit also applies to the original unrevisioned voters after
+	// switching from RollingUpdate. Let Status update the spelling first.
+	if semver.SameVersion(current, requested) {
+		return requested
+	}
+	// Older operators cleared GreenVersion at cleanup. Only the exact active
+	// revision can establish that the current request already became Blue.
+	if bg.BlueRevision != "" && bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+		return requested
+	}
+	return ""
+}
 
 // BlueGreenTargetReplicas returns the population selected for the active upgrade.
 func BlueGreenTargetReplicas(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
