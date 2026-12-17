@@ -154,6 +154,29 @@ of these values. If you omit `spec.image`, the operator uses the literal version
 Changing `2.7.2` to `v2.7.2` or removing the prefix can therefore request a different image. Verify that the tag
 exists. OpenBao can report `2.7.2` for both tags. When the voter StatefulSet has converged, the operator uses the
 version spelling recorded on that StatefulSet to distinguish the two tags.
+
+On clusters created by an older operator, the voter StatefulSet might lack the original version string.
+The operator can recover the leading `v` from the default image tag when the recorded image matches the
+OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
+operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
+matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
+If you set `spec.image`, check the running images before changing the version.
+
+Before you pin the pending digest in `spec.image` for this legacy upgrade, check the voter StatefulSet.
+Verify that `spec.updateStrategy.rollingUpdate.partition` is at least `spec.replicas` on that StatefulSet.
+To preserve the configured snapshot requirement, also verify one of these conditions.
+
+- `openbao.org/voter-digest-source` records the original image by digest.
+- `openbao.org/voter-prefix-hold` matches the StatefulSet's `metadata.uid`,
+  `openbao.org/voter-template-version` is absent, and the cluster's `spec.version` matches
+  `status.currentVersion` exactly.
+  The image reference in `openbao.org/resolved-main-image` must also include a digest and match the
+  OpenBao container image in the Pod template.
+
+A partition retained from BlueGreen alone is insufficient. If any required check fails, leave `spec.image`
+unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
+starts, restore the original image.
+
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
 again. Finish the repair with the original profile before switching from Development to Hardened.
@@ -172,9 +195,26 @@ When the versions differ only by a leading `v`, the operator checks the publishe
 
 For a prefix change, the operator records the successful snapshot Job name in
 `status.upgrade.preUpgradeSnapshotJobName` before it replaces a voter or schedules the Job for cleanup.
-If an earlier checkpoint lacks the Job name, the operator can record the result and restart the first voter's
-readiness deadline while both the checkpoint and the StatefulSet still hold every voter. Enabling snapshots
-after the first voter is released does not create a pre-upgrade recovery point for that rollout.
+
+If you enable snapshots during a retry, the operator checks whether the rollout has released a voter.
+When retry preparation switches the StatefulSet to `OnDelete`, the operator records whether the partition
+still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
+and before recording success. A template correction can make the current and update revisions identical.
+In that case, the operator still requires the snapshot unless it can confirm a replacement from the retry
+plan. For each voter selected for a reset, the operator keeps the original Pod UID until it can check
+the replacement. A new UID confirms replacement even when Kubernetes recreates the Pod from the original
+template. A later template edit does not change that result.
+If the operator cannot verify the Pod identity or revision, it waits.
+
+Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
+cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller
+started the `OnDelete` retry without recording the partition. Enable snapshots before starting the upgrade
+to ensure that the operator takes one before releasing a voter.
+
+When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
+If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
+keeps the original start time to identify that Job. The original timeout still applies in this case.
+
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 
@@ -201,17 +241,19 @@ Before the upgrade starts, restore the original `spec.version`, including any le
 image. Changing only the version can leave a different image in the request. A voter retained by a
 BlueGreen handoff stays on its original revision.
 
-Check the voter StatefulSet annotations before you change the read pool. The operator has deferred a
-prefix change when both conditions hold.
+Before you change the read pool, check the voter StatefulSet annotations. For the same server version,
+the operator has deferred the change if `openbao.org/voter-rollout-template` starts with `deferred:`
+and either of these conditions applies.
 
-- `openbao.org/voter-rollout-template` starts with `deferred:`.
-- `openbao.org/voter-template-version` differs from the cluster's `status.currentVersion` only by a leading `v`.
+- `openbao.org/voter-template-version` differs from `status.currentVersion` only by a leading `v`.
+- `openbao.org/voter-digest-source` records the original image. Restoring that image withdraws the
+  change even when `spec.version` and `status.currentVersion` are identical.
 
 A cluster that keeps one voter throughout the edit can hold partition 1 without deferring the template.
 In that case, if the read StatefulSet is absent, you can request a new read pool in the same update
 that restores the original version and image.
 
-For a deferred prefix change, the operator checks the retained voters and the read pool before restoring
+For either deferred change, the operator checks the retained voters and the read pool before restoring
 the voter template. If all voters still run the original image, the operator can restore the reader image
 first. If you changed the target again, the readers might still use the first target image. The operator
 waits for every reader to be ready on that image and report the original server version before restoring it.
@@ -223,13 +265,14 @@ If a reader has already moved to a newer server version, use the recovery proced
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.
 
-If the read StatefulSet is absent and the voter template has a deferred prefix change, requesting
+If the read StatefulSet is absent and the operator has deferred either change, requesting
 readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
 when you add readers for the first time or re-enable a pool after cleanup.
 
 1. Leave `spec.readReplicas` unset when you restore the original version and image. If you already
    combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
-   are absent before removing the newly added `spec.readReplicas` field.
+   are absent before removing the newly added `spec.readReplicas` field. The operator waits while
+   `status.readReplicas` still reports registered or ready readers or bound volumes.
 2. Verify that the voter StatefulSet template uses the original image and that every voter Pod is
    Ready on that image.
 3. Add `spec.readReplicas` to [configure the read pool](../../configure/read-replicas/).
@@ -246,8 +289,17 @@ applies while the StatefulSet still uses `OnDelete`.
   to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
 
 If `spec.version` exactly matches `status.currentVersion`, including any leading `v`, an image digest change
-during this expansion keeps partition 1. The original voter keeps its image and new voters use the requested
-image. If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
+during this expansion normally keeps partition 1. The original voter keeps its image and new voters use the requested
+image.
+
+If the original version string is missing and a default image changes from a verified digest, the operator
+holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`
+when it raises the partition. If the controller stops before it updates the template, verify the full partition
+and the [image annotations](#change-a-version-prefix-during-a-rolling-update) before you pin the pending
+digest. A partition retained from BlueGreen alone does not preserve the snapshot requirement.
+Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
+
+If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
 request an upgrade before continuing.
 
 ## Wait for Raft catch-up between voter replacements

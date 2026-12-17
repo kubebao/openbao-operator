@@ -42,10 +42,11 @@ type retryResetPod struct {
 }
 
 type retryResetPlan struct {
-	Version  int               `json:"version"`
-	Context  retryResetContext `json:"context"`
-	Pods     []retryResetPod   `json:"pods"`
-	Complete bool              `json:"complete,omitempty"`
+	Version          int               `json:"version"`
+	Context          retryResetContext `json:"context"`
+	Pods             []retryResetPod   `json:"pods"`
+	Complete         bool              `json:"complete,omitempty"`
+	PriorReplacement bool              `json:"priorReplacement,omitempty"`
 }
 
 // resetRolloutPodsForRetry persists old Pod identities before resetting any Pod.
@@ -87,7 +88,7 @@ func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logg
 		return nil // Retry acknowledgement was lost; do not repeat completed repairs.
 	}
 	if replicas > 1 {
-		if err := m.holdVotersForRetry(ctx, sts); err != nil {
+		if err := m.holdVotersForRetry(ctx, cluster, sts); err != nil {
 			return err
 		}
 		held = true
@@ -200,7 +201,7 @@ func retryTemplateCurrent(sts *appsv1.StatefulSet, cluster *openbaov1alpha1.Open
 	return statefulSetTemplateCurrent(sts, cluster) && resolved != "" && strings.TrimSpace(baoContainerImage(sts.Spec.Template.Spec.Containers)) == resolved
 }
 
-func (m *Manager) holdVotersForRetry(ctx context.Context, sts *appsv1.StatefulSet) error {
+func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
 		return nil
 	}
@@ -210,6 +211,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, sts *appsv1.StatefulSe
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+	portworkload.RecordVoterRetryPartition(cluster, sts, updated)
 	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return err
 	}
@@ -224,6 +226,36 @@ func retryResetIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Sta
 		identity.StartedAt = started.UTC().Format(time.RFC3339Nano)
 	}
 	return identity
+}
+
+// A new template or retry request changes the reset plan, but cannot undo
+// the first replacement in this upgrade attempt.
+func (p retryResetPlan) sameAttempt(id retryResetContext) bool {
+	return id.Cluster != "" && id.StatefulSet != "" && (id.Attempt != "" || id.StartedAt != "") &&
+		p.Context.Cluster == id.Cluster && p.Context.StatefulSet == id.StatefulSet &&
+		p.Context.Attempt == id.Attempt && p.Context.StartedAt == id.StartedAt
+}
+
+func (p retryResetPlan) originalUID(name string) types.UID {
+	for _, original := range p.Pods {
+		if original.Name == name {
+			return original.UID
+		}
+	}
+	return ""
+}
+
+func retryVoterIdentified(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	return pod.UID != "" && pod.DeletionTimestamp == nil && pod.Labels[appsv1.StatefulSetRevisionLabel] != "" &&
+		resourceownership.IsStatefulSetPod(pod, sts)
+}
+
+// After verifying the live voter and the upgrade attempt, compare Pod UIDs.
+// A replacement can run the original revision if Workload restored the
+// template while Kubernetes was recreating the Pod.
+func (p retryResetPlan) observesReplacement(pod *corev1.Pod) bool {
+	original := p.originalUID(pod.Name)
+	return p.Context.Revision != "" && original != "" && original != pod.UID
 }
 
 func readRetryResetPlan(sts *appsv1.StatefulSet) (retryResetPlan, bool, error) {
@@ -242,21 +274,42 @@ func retryResetWaiting(reason string) error {
 	return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("%s", reason))
 }
 
+// Keep each selected Pod's original UID until we can check its replacement.
+// The next plan can omit voters that already run the corrected template.
+func (m *Manager) readRetryResetVoter(ctx context.Context, sts *appsv1.StatefulSet, name string, planned bool) (*corev1.Pod, error) {
+	pod := &corev1.Pod{}
+	err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod)
+	if apierrors.IsNotFound(err) {
+		if planned {
+			return nil, retryResetWaiting("waiting for voter recreation before replanning")
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if planned && !retryVoterIdentified(sts, pod) {
+		return nil, retryResetWaiting("waiting for voter identity before replanning")
+	}
+	return pod, nil
+}
+
 func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, held bool) (retryResetPlan, error) {
 	identity := retryResetIdentity(cluster, sts)
 	previous, found, err := readRetryResetPlan(sts)
 	if err != nil {
 		return previous, err
 	}
-	if found {
-		if previous.Context == identity {
-			if err := validateRetryResetPlan(sts, previous); err != nil {
-				return previous, err
-			}
-			return previous, nil
+	if found && previous.Context == identity {
+		return previous, validateRetryResetPlan(sts, previous)
+	}
+	sameAttempt := found && held && portworkload.SameServerVersion(cluster) && previous.sameAttempt(identity)
+	if sameAttempt {
+		if err := validateRetryResetPlan(sts, previous); err != nil {
+			return previous, err
 		}
 	}
-	plan := retryResetPlan{Version: 1, Context: identity}
+	plan := retryResetPlan{Version: 1, Context: identity, PriorReplacement: sameAttempt && previous.PriorReplacement}
 	ordinals := retryResetOrdinals(cluster)
 	if held {
 		ordinals = nil
@@ -275,13 +328,17 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		if !held && ordinal < partition {
 			continue
 		} // Not released: normal advancement owns this replacement.
-		pod := &corev1.Pod{}
 		name := portworkload.StableVoterPodName(cluster, ordinal)
-		if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
+		planned := sameAttempt && previous.originalUID(name) != ""
+		pod, err := m.readRetryResetVoter(ctx, sts, name, planned)
+		if err != nil {
 			return plan, err
+		}
+		if pod == nil {
+			continue
+		}
+		if planned {
+			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(pod)
 		}
 		if retryPodMatchesTemplate(pod, sts) {
 			continue
@@ -347,6 +404,7 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	delete(updated.Annotations, constants.AnnotationVoterRetryHold)
+	delete(updated.Annotations, constants.AnnotationVoterRetryPartition)
 	plan.Complete = true
 	data, err := json.Marshal(plan)
 	if err != nil {

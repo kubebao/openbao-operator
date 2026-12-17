@@ -83,6 +83,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/snapshot_create.go
   - internal/service/upgrade/rolling/snapshot_job.go
   - internal/service/upgrade/rolling/snapshot_results.go
+  - internal/service/upgrade/rolling/retry.go
+  - internal/service/upgrade/rolling/retry_reset.go
+  - internal/service/upgrade/rolling/snapshot_job_test.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - internal/service/upgrade/rolling/workflow_prepare.go
   - api/v1alpha1/openbaocluster_status_types.go
@@ -347,6 +350,18 @@ For a prefix change, AdminOps records the successful snapshot Job name in
 that field must save the observed success against the same checkpoint before it can advance. A retry of
 the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
 
+When Workload or AdminOps switches a failed same-version rollout to `OnDelete`, the same patch records
+whether the previous partition held all voters in `openbao.org/voter-retry-partition`. The record identifies
+the StatefulSet and upgrade attempt. If the partition had released a voter or a legacy retry hold has no
+record, AdminOps skips a newly requested snapshot. It waits if the record belongs to another attempt.
+
+For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
+success. The update revision alone proves replacement only when it differs from the current revision.
+For each voter in the same attempt's reset plan, AdminOps verifies the live Pod's owner and revision label
+and compares its UID with the recorded UID. A different UID confirms a replacement even if the Pod runs
+the original revision. AdminOps waits for missing or terminating voters before replacing the plan.
+It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
+
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
 
@@ -358,10 +373,21 @@ the older Job cannot satisfy the new generation's snapshot requirement.
 If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
 after one minute or at the next earlier reconciliation.
 
-Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
-template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
-upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
-before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
+version tag, Workload saves the source digest in the same patch, including when it defers a promoted
+BlueGreen revision. Before the upgrade starts, pinning the pending image preserves the snapshot
+requirement if the partition holds all voters and `openbao.org/voter-digest-source` records the original
+image. To recover a missing source after pinning, Workload checks that `openbao.org/voter-prefix-hold` matches
+the StatefulSet UID and that the partition holds all voters. The template must lack its version annotation,
+the requested and reported versions must match exactly, and the recorded digest image must match
+the OpenBao container template. A partition retained from BlueGreen alone is insufficient.
+Before clearing the source on a matching deferred template, Workload rechecks the live upgrade status.
+If the StatefulSet changes before the apply, Workload retries with the new partition and template.
+
+For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
+configured snapshot. AdminOps binds the upgrade to the published fingerprint and checks Raft health before
+each replacement. If the request changes before the first replacement, Workload checks the retained voters
+before it replaces the deferred template.
 A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
 
 When a prefix edit raises a rolling partition from zero, including during conversion of a converged
@@ -406,15 +432,18 @@ controls when the version rollout starts.
 Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
 counts selected for this reconciliation.
 
-For a version prefix change, `VoterPublicationReplicas` checks whether the voter template has a deferred
-fingerprint and its version differs from `status.currentVersion` only by a leading `v`. When the request
-restores the original version before the upgrade starts, that deferred template holds the read pool.
+For a deferred voter template, `VoterPublicationReplicas` compares the recorded template version with
+`status.currentVersion`. If both identify the same server version, Workload holds the read pool during
+withdrawal when the prefixes differ or `openbao.org/voter-digest-source` records the original image.
+With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
+version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
+same edit blocks withdrawal.
 A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
 does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a deferred prefix change, Workload confirms that all frozen
-  voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  read-replica decrement waits. During withdrawal of a deferred prefix or digest change, Workload confirms that all
+  frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
   reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
   version. It restores the reader image, its annotation and the current profile labels in one patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered

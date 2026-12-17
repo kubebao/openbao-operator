@@ -181,6 +181,12 @@ func (m *Manager) applyStatefulSet(
 	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, sts); err != nil {
 		return err
 	}
+	// The ownership check reads the StatefulSet again. A newer version
+	// can already carry a different partition and digest source.
+	if !blueGreen && sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" &&
+		(existing.UID != sts.UID || existing.ResourceVersion != sts.ResourceVersion) {
+		return apierrors.NewConflict(appsv1.Resource("statefulsets"), sts.Name, fmt.Errorf("voter StatefulSet changed before template apply"))
+	}
 	if err := resourceapply.PrepareOwned(sts, resolvedCluster, m.scheme); err != nil {
 		return err
 	}
@@ -215,5 +221,33 @@ func (m *Manager) applyStatefulSet(
 	if err != nil {
 		return err
 	}
+	if err := m.clearRetiredVoterDigest(ctx, sts, response); err != nil {
+		return err
+	}
 	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
+}
+
+// A partition patch can own the source even after the workload manager
+// omits it from server-side apply. Clear it only after the template commits,
+// using the returned resource version to protect a subsequent handoff.
+func (m *Manager) clearRetiredVoterDigest(ctx context.Context, desired *appsv1.StatefulSet, applied client.Object) error {
+	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" ||
+		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return nil
+	}
+	annotations := applied.GetAnnotations()
+	if _, ok := annotations[constants.AnnotationVoterDigestSource]; !ok {
+		return nil
+	}
+	before, ok := applied.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("cannot copy applied voter StatefulSet %T", applied)
+	}
+	delete(annotations, constants.AnnotationVoterDigestSource)
+	applied.SetAnnotations(annotations)
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := m.client.Patch(ctx, applied, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+		return fmt.Errorf("clear retired voter digest: %w", err)
+	}
+	return nil
 }

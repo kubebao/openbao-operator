@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -53,7 +54,7 @@ func (m *Manager) prepareHeldVoterTemplate(
 	retained := portworkload.RetainedBlueVoter(cluster, existing)
 	// A handoff protects ordinal zero. An image-only edit can still apply to
 	// new voters unless an interrupted expansion already locked them.
-	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version
+	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired)
 	keepOriginal := retained && *existing.Spec.Replicas == 1 &&
 		(requested == portworkload.PrefixUnchanged || (sameVersion && voterPartition(existing) <= 1))
 	if requested == portworkload.PrefixUpgrade && sameVersion && !keepOriginal {
@@ -66,9 +67,9 @@ func (m *Manager) prepareHeldVoterTemplate(
 	if keepOriginal {
 		// Only ordinal zero stays on the promoted revision. Install the
 		// partition before publishing the larger count, even after a retry.
-		return m.lockVoterPartition(ctx, cluster, existing, 1)
+		return m.lockVoterPartition(ctx, cluster, existing, desired, 1)
 	}
-	return m.lockVoterPartition(ctx, cluster, existing, frozenVoterPartition(cluster, existing))
+	return m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 }
 
 func voterPartition(sts *appsv1.StatefulSet) int32 {
@@ -139,7 +140,7 @@ func (m *Manager) restoreReaderImage(
 		return fmt.Errorf("confirm reader image withdrawal: %w", err)
 	}
 	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.OperationLock != nil ||
-		!template.withdrawalRequested(live) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
+		!template.withdrawalRequested(live, image) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
 		return nil
 	}
 	voters := &appsv1.StatefulSet{}
@@ -222,5 +223,68 @@ func workloadContainer(containers []corev1.Container, name string) *corev1.Conta
 			return &containers[i]
 		}
 	}
+	return nil
+}
+
+// AdminOps can start an upgrade and lower the partition after Workload
+// reads the cluster. Before retiring a matching deferred template's source,
+// check the upgrade status after observing the StatefulSet.
+func (m *Manager) keepBoundVoterDigest(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+	template voterTemplate, desired *appsv1.StatefulSet,
+) error {
+	source := template.sts.Annotations[constants.AnnotationVoterDigestSource]
+	if !template.deferred || source == "" || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return nil
+	}
+	if cluster.Status.Upgrade == nil {
+		live := &openbaov1alpha1.OpenBaoCluster{}
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+			return fmt.Errorf("check upgrade status before clearing voter digest: %w", err)
+		}
+		if live.UID != cluster.UID || live.Generation != cluster.Generation || live.DeletionTimestamp != nil {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+		if live.Status.Upgrade == nil {
+			return nil
+		}
+	}
+	desired.Annotations[constants.AnnotationVoterDigestSource] = source
+	return nil
+}
+
+// A legacy digest does not identify its original tag. Save the original
+// image with the partition and template so AdminOps can check the Pods
+// even when the version strings match. This does not transfer ownership
+// of a partition retained from BlueGreen.
+func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
+	delete(desired.Annotations, constants.AnnotationVoterDigestSource)
+	current := cluster.Status.CurrentVersion
+	if cluster.Status.Upgrade != nil {
+		return nil
+	}
+	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
+	if previous == "" {
+		// An older controller could lock the default image before saving
+		// its source. Only a hold for this StatefulSet can recover that
+		// handoff after the user pins the target.
+		locked := portworkload.HasVoterPrefixHold(existing) && voterPartition(existing) >= *existing.Spec.Replicas
+		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
+			(current != "" && current != cluster.Spec.Version) {
+			return nil
+		}
+		previous = existing.Annotations[constants.AnnotationResolvedMainImage]
+		if previous != portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) {
+			return nil
+		}
+	} else if voterPartition(existing) < *existing.Spec.Replicas {
+		return nil
+	}
+	if !strings.Contains(previous, "@sha256:") || previous == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
+		return nil
+	}
+	if current == "" || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
 	return nil
 }
