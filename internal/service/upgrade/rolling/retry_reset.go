@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,10 +43,11 @@ type retryResetPod struct {
 }
 
 type retryResetPlan struct {
-	Version  int               `json:"version"`
-	Context  retryResetContext `json:"context"`
-	Pods     []retryResetPod   `json:"pods"`
-	Complete bool              `json:"complete,omitempty"`
+	Version          int               `json:"version"`
+	Context          retryResetContext `json:"context"`
+	Pods             []retryResetPod   `json:"pods"`
+	Complete         bool              `json:"complete,omitempty"`
+	PriorReplacement bool              `json:"priorReplacement,omitempty"`
 }
 
 // resetRolloutPodsForRetry persists old Pod identities before resetting any Pod.
@@ -210,7 +212,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alph
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
-	portworkload.RecordVoterRetryRelease(cluster, sts, updated)
+	portworkload.RecordVoterRetryPartition(cluster, sts, updated)
 	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return err
 	}
@@ -225,6 +227,24 @@ func retryResetIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Sta
 		identity.StartedAt = started.UTC().Format(time.RFC3339Nano)
 	}
 	return identity
+}
+
+// A new template or retry request changes the reset plan, but cannot undo
+// the first replacement in this upgrade attempt.
+func (p retryResetPlan) sameAttempt(id retryResetContext) bool {
+	return id.Cluster != "" && id.StatefulSet != "" && (id.Attempt != "" || id.StartedAt != "") &&
+		p.Context.Cluster == id.Cluster && p.Context.StatefulSet == id.StatefulSet &&
+		p.Context.Attempt == id.Attempt && p.Context.StartedAt == id.StartedAt
+}
+
+func (p retryResetPlan) observesReplacement(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) ||
+		p.Context.Revision == "" || pod.Labels[appsv1.StatefulSetRevisionLabel] != p.Context.Revision {
+		return false
+	}
+	return slices.ContainsFunc(p.Pods, func(original retryResetPod) bool {
+		return original.Name == pod.Name && original.UID != pod.UID
+	})
 }
 
 func readRetryResetPlan(sts *appsv1.StatefulSet) (retryResetPlan, bool, error) {
@@ -249,15 +269,16 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 	if err != nil {
 		return previous, err
 	}
-	if found {
-		if previous.Context == identity {
-			if err := validateRetryResetPlan(sts, previous); err != nil {
-				return previous, err
-			}
-			return previous, nil
+	if found && previous.Context == identity {
+		return previous, validateRetryResetPlan(sts, previous)
+	}
+	sameAttempt := found && held && portworkload.SameServerVersion(cluster) && previous.sameAttempt(identity)
+	if sameAttempt {
+		if err := validateRetryResetPlan(sts, previous); err != nil {
+			return previous, err
 		}
 	}
-	plan := retryResetPlan{Version: 1, Context: identity}
+	plan := retryResetPlan{Version: 1, Context: identity, PriorReplacement: sameAttempt && previous.PriorReplacement}
 	ordinals := retryResetOrdinals(cluster)
 	if held {
 		ordinals = nil
@@ -283,6 +304,10 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 				continue
 			}
 			return plan, err
+		}
+		// Save proof before replacing the list of original Pod UIDs.
+		if sameAttempt {
+			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(sts, pod)
 		}
 		if retryPodMatchesTemplate(pod, sts) {
 			continue
@@ -348,7 +373,7 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 	delete(updated.Annotations, constants.AnnotationVoterRetryHold)
-	delete(updated.Annotations, constants.AnnotationVoterRetryReleased)
+	delete(updated.Annotations, constants.AnnotationVoterRetryPartition)
 	plan.Complete = true
 	data, err := json.Marshal(plan)
 	if err != nil {

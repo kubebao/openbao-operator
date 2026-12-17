@@ -350,11 +350,15 @@ For a prefix change, AdminOps records the successful snapshot Job name in
 that field must save the observed success against the same checkpoint before it can advance. A retry of
 the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
 
-Switching a failed rollout to `OnDelete` removes the partition. If the partition had already released a voter
-while the checkpoint still held all voters, Workload or AdminOps records `openbao.org/voter-retry-released`
-in the same patch. The record identifies the StatefulSet and upgrade attempt. If neither source shows a release,
-AdminOps checks the live, owned voter Pods before starting a newly requested snapshot and before saving its
-result. A retry hold or a list of Pods selected for reset does not prove that a replacement occurred.
+When Workload or AdminOps switches a failed same-version rollout to `OnDelete`, the same patch records
+whether the previous partition held all voters in `openbao.org/voter-retry-partition`. The record identifies
+the StatefulSet and upgrade attempt. If the partition had released a voter or a legacy retry hold has no
+record, AdminOps skips a newly requested snapshot. It waits if the record belongs to another attempt.
+
+For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
+success. A reset plan alone cannot prove that a voter changed. When a Pod has a new UID and runs the revision
+from the plan for the same attempt, AdminOps can identify the replacement even after another template edit.
+It preserves that evidence when it writes a new plan. Each remaining reset still requires a fresh Raft check.
 
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
@@ -367,10 +371,14 @@ the older Job cannot satisfy the new generation's snapshot requirement.
 If cleanup fails, AdminOps can still release an idle lock or process a regular backup. It schedules a retry
 after one minute or at the next earlier reconciliation.
 
-Workload sets the partition before it publishes a changed image. For multiple voters, Workload defers the
-template so an ordinary rollout cannot release a voter before the configured snapshot. AdminOps binds the
-upgrade to the published fingerprint and checks Raft health before each replacement. If the request changes
-before the first replacement, Workload checks the retained voters before it replaces the deferred template.
+Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
+version tag, Workload saves the source digest in the same patch, including when it defers a promoted
+BlueGreen revision. Pinning the pending image after an interruption cannot remove the snapshot requirement.
+
+For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
+configured snapshot. AdminOps binds the upgrade to the published fingerprint and checks Raft health before
+each replacement. If the request changes before the first replacement, Workload checks the retained voters
+before it replaces the deferred template.
 A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
 
 When a prefix edit raises a rolling partition from zero, including during conversion of a converged

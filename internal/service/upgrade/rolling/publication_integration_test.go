@@ -201,12 +201,20 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 func publishAcceptedVoters(t *testing.T, workload *workloadsvc.Manager, cluster *api.OpenBaoCluster) error {
 	t.Helper()
 	return workload.EnsureStatefulSet(t.Context(), logr.Discard(), cluster, "fixture", workloadsvc.StatefulSetSpec{
-		Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
+		Name: portworkload.StableVoterStatefulSetName(cluster), Revision: portworkload.StableVoterRevision(cluster),
+		Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
 	})
 }
 
 func publishInitialVoters(
 	t *testing.T, live client.Client, workload *workloadsvc.Manager, ns string, initial int32,
+) (*api.OpenBaoCluster, *appsv1.StatefulSet) {
+	t.Helper()
+	return publishInitialVoterRevision(t, live, workload, ns, initial, "")
+}
+
+func publishInitialVoterRevision(
+	t *testing.T, live client.Client, workload *workloadsvc.Manager, ns string, initial int32, revision string,
 ) (*api.OpenBaoCluster, *appsv1.StatefulSet) {
 	t.Helper()
 	ctx := t.Context()
@@ -225,9 +233,13 @@ func publishInitialVoters(
 		}))
 	}
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
+	if revision != "" {
+		cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: revision}
+		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	}
 	require.NoError(t, live.Status().Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
-	key := client.ObjectKeyFromObject(cluster)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, sts))
 	sts.Status = appsv1.StatefulSetStatus{
@@ -294,6 +306,7 @@ func createRollingVoter(t *testing.T, live client.Client, cluster *api.OpenBaoCl
 	t.Helper()
 	ctx := t.Context()
 	pod := readyRollingTestPod(cluster, ordinal, ordinal == 0)
+	pod.Name = sts.Name + "-" + strconv.Itoa(ordinal)
 	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = revision
 	container := corev1.Container{Name: constants.ContainerBao, Image: "openbao/openbao:2.7.1"}
@@ -517,11 +530,13 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 		name                                     string
 		voters                                   int32
 		interrupt, addReader, retained, withdraw bool
+		revision                                 string
 	}{
 		{name: "single", voters: 1},
 		{name: "multi", voters: 3},
 		{name: "lock", voters: 3, interrupt: true},
 		{name: "retained", voters: 3, interrupt: true, retained: true},
+		{name: "promoted", voters: 3, interrupt: true, retained: true, revision: "blue"},
 		{name: "withdraw", voters: 3, interrupt: true, retained: true, withdraw: true},
 		{name: "readers", voters: 3, addReader: true},
 	} {
@@ -530,20 +545,24 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			_, _, _, observer := rollingRaftFixture(t, 3)
 			workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
 			initial := tc.voters
-			if tc.retained {
+			if tc.retained && tc.revision == "" {
 				initial = 1
 			}
-			cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin-"+tc.name, initial)
+			cluster, sts := publishInitialVoterRevision(t, live, workload, "rolling-legacy-pin-"+tc.name, initial, tc.revision)
 			key := client.ObjectKeyFromObject(sts)
 			original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
 			target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
 
 			publishLegacyVoterDigest(t, live, cluster, sts, original)
 			if tc.retained {
-				cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
-				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-				require.NoError(t, live.Status().Update(ctx, cluster))
-				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
+				if tc.revision != "" {
+					sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				} else {
+					cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+					cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+					require.NoError(t, live.Status().Update(ctx, cluster))
+					sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
+				}
 				require.NoError(t, live.Update(ctx, sts))
 				sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, "promoted", 0
 				require.NoError(t, live.Status().Update(ctx, sts))
@@ -555,7 +574,7 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			cluster.Spec.Backup.Schedule = "0 0 * * *"
 			require.NoError(t, live.Update(ctx, cluster))
 			spec := workloadsvc.StatefulSetSpec{
-				Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tc.voters, Image: target,
+				Name: sts.Name, Revision: tc.revision, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tc.voters, Image: target,
 			}
 			if tc.interrupt {
 				writer := losePartitionResponse(live, sts)
@@ -595,6 +614,10 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 
 			// Pin the target before AdminOps has recorded the upgrade.
 			cluster.Spec.Image = target
+			if tc.revision != "" {
+				// A second template edit must stay behind the snapshot.
+				cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 179}}
+			}
 			if tc.addReader {
 				cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 			}
@@ -605,6 +628,8 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			}
 			require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 			require.Equal(t, target, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 			require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
 			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), sts.Annotations[constants.AnnotationClusterGeneration])
@@ -717,7 +742,7 @@ func confirmPinnedSnapshot(
 		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	_, err := manager.Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)
-	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Nil(t, cluster.Status.Upgrade)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, cluster.Spec.Replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -726,7 +751,7 @@ func confirmPinnedSnapshot(
 	completeRollingSnapshot(t, live, job)
 	_, err = manager.Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)
-	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Upgrade)
 	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 	return manager

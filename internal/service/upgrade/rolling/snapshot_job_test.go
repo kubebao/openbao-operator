@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -1326,8 +1327,10 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 		partition          int32
 		enableAfterRestart bool
 		planWritten        bool
+		legacyHold         bool
 	}{
 		{name: "unreleased", partition: 3},
+		{name: "legacy hold without partition history", partition: 2, legacyHold: true},
 		{name: "released before the failed checkpoint", partition: 2},
 		{name: "enabled after retry preparation", partition: 3, enableAfterRestart: true},
 		{name: "enabled after planning before deletion", partition: 3, enableAfterRestart: true, planWritten: true},
@@ -1345,6 +1348,12 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 				CurrentPartition: 3, Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
 			}
 			sts := snapshotVoters(cluster, tc.partition)
+			if tc.legacyHold {
+				// An older controller discarded the lowered partition before
+				// it reset any voter or saved a plan.
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			}
 			sts.Generation = 1 // The StatefulSet controller has not caught up yet.
 			image := constants.GetOpenBaoImage(cluster.Spec.Version)
 			sts.Annotations[constants.AnnotationResolvedMainImage] = image
@@ -1423,7 +1432,11 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 			reload()
 			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
-			require.Equal(t, tc.partition < 3, portworkload.VoterReleasedBeforeRetry(cluster.Status.Upgrade, sts))
+			if tc.legacyHold {
+				require.NotContains(t, sts.Annotations, constants.AnnotationVoterRetryPartition)
+			} else {
+				require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryPartition])
+			}
 			if tc.enableAfterRestart {
 				require.ErrorContains(t, err, "Raft voter rollout guard")
 			} else {
@@ -1444,15 +1457,17 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 			require.ErrorContains(t, err, "Raft voter rollout guard")
 			require.True(t, apierrors.IsNotFound(m.client.Get(ctx, jobKey, job)))
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(voters[1]), &corev1.Pod{}))
-			if tc.partition < 3 {
+			if tc.partition < 3 && !tc.legacyHold {
 				// Evidence from an earlier execution or another StatefulSet
 				// cannot waive a snapshot for a new attempt.
 				stale := cluster.Status.Upgrade.DeepCopy()
 				stale.ExecutionID = "another-attempt"
-				require.False(t, portworkload.VoterReleasedBeforeRetry(stale, sts))
+				_, err = portworkload.VoterRetryStartedBeforeRelease(stale, sts)
+				require.Error(t, err)
 				replaced := sts.DeepCopy()
 				replaced.UID = "replacement-voter-set"
-				require.False(t, portworkload.VoterReleasedBeforeRetry(cluster.Status.Upgrade, replaced))
+				_, err = portworkload.VoterRetryStartedBeforeRelease(cluster.Status.Upgrade, replaced)
+				require.Error(t, err)
 
 				// OnDelete alone does not identify a retry in progress.
 				reload()
@@ -1466,6 +1481,93 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 	}
 }
 
+func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
+	const newUID = "replacement-voter-uid"
+	for _, tc := range []struct {
+		name       string
+		replan     bool
+		invalidate func(*retryResetPlan)
+	}{
+		{name: "replacement on the first correction"},
+		{name: "replacement survives replanning", replan: true},
+		{name: "original UID", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = newUID }},
+		{name: "another cluster", invalidate: func(p *retryResetPlan) { p.Context.Cluster = "different-cluster" }},
+		{name: "another StatefulSet", invalidate: func(p *retryResetPlan) { p.Context.StatefulSet = "different-statefulset" }},
+		{name: "another attempt", invalidate: func(p *retryResetPlan) { p.Context.Attempt = "different-attempt" }},
+		{name: "another revision", invalidate: func(p *retryResetPlan) { p.Context.Revision = "different-revision" }},
+		{name: "invalid checkpoint", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Upgrade.PreUpgradeSnapshot = false
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "correct-probe"}
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
+				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
+			}
+			sts := snapshotVoters(cluster, 3)
+			image := constants.GetOpenBaoImage(cluster.Spec.Version)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = image
+			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+			sts.Status.CurrentRevision, sts.Status.UpdateRevision = "old", "first-correction"
+			objects := retrySnapshotVoters(cluster, sts)
+			m := newPreUpgradeSnapshotManager(cluster, objects...)
+			retry := func() {
+				t.Helper()
+				require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "Raft voter rollout guard")
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			}
+			retry()
+			plan, found, err := readRetryResetPlan(sts)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Len(t, plan.Pods, 3)
+
+			// Replace one Pod, then publish another correction before the
+			// retry can reset the remaining voters.
+			pod := &corev1.Pod{}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: plan.Pods[0].Name}, pod))
+			require.NoError(t, m.client.Delete(ctx, pod))
+			pod.UID, pod.ResourceVersion = newUID, ""
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+			pod.Spec.Containers[0].Image = image
+			require.NoError(t, m.client.Create(ctx, pod))
+			if tc.invalidate != nil {
+				tc.invalidate(&plan)
+				data, err := json.Marshal(plan)
+				require.NoError(t, err)
+				sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
+				require.NoError(t, m.client.Update(ctx, sts))
+			}
+			sts.Status.UpdateRevision = "second-correction"
+			require.NoError(t, m.client.Status().Update(ctx, sts))
+			if tc.replan {
+				retry()
+			}
+			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+			for range 2 {
+				name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+				require.Empty(t, name)
+				if tc.invalidate != nil {
+					require.ErrorIs(t, err, errPartitionRetry)
+					require.False(t, ready)
+					break
+				}
+				require.NoError(t, err)
+				require.True(t, ready)
+				retry()
+			}
+			jobs := &batchv1.JobList{}
+			require.NoError(t, m.client.List(ctx, jobs))
+			require.Empty(t, jobs.Items)
+			require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+		})
+	}
+}
+
 func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -1473,6 +1575,9 @@ func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
 		released    bool
 		terminating bool
 	}{
+		{name: "stale hold", change: func(sts *appsv1.StatefulSet, _ *corev1.Pod) {
+			sts.Annotations[constants.AnnotationVoterRetryPartition] = "released/other-attempt"
+		}},
 		{name: "unobserved strategy", change: func(sts *appsv1.StatefulSet, _ *corev1.Pod) { sts.Generation++ }},
 		{name: "unrecognized revision", change: func(_ *appsv1.StatefulSet, pod *corev1.Pod) {
 			pod.Labels[appsv1.StatefulSetRevisionLabel] = "unknown-revision"
@@ -1495,6 +1600,7 @@ func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
 				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
 			}
 			sts := snapshotVoters(cluster, 3)
+			portworkload.RecordVoterRetryPartition(cluster, sts.DeepCopy(), sts)
 			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 			sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			sts.Status.CurrentRevision, sts.Status.UpdateRevision = "old", "new"
