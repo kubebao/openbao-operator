@@ -117,10 +117,15 @@ func statusForRetry(
 		}
 		desired.Initialized = live.Status.Initialized || initialized
 		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
-		if live.Generation != observed.Generation && (initialized || selfInitialized) {
-			// Omitting the same manager's progress would clear it on apply.
+		progressChanged := !reflect.DeepEqual(observed.Status.Workload, live.Status.Workload)
+		if (initialized || selfInitialized) && (live.Generation != observed.Generation || progressChanged) {
+			// Carry the confirmation across the conflict. Omitting progress owned
+			// by this field manager would clear it even on the same generation.
 			desired.Workload = live.Status.Workload
 			return desired, nil
+		}
+		if progressChanged {
+			return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload status changed before status apply")
 		}
 	}
 	if live.Generation != observed.Generation {
