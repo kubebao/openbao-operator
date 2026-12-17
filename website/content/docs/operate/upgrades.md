@@ -183,8 +183,11 @@ If you enable snapshots during a retry, the operator checks whether the rollout 
 When retry preparation switches the StatefulSet to `OnDelete`, the operator records whether the partition
 still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
 and before recording success. A template correction can make the current and update revisions identical.
-In that case, the operator still requires the snapshot unless it can confirm a replacement from the Pod UID
-and the revision in the retry plan. If it cannot verify a revision, it waits.
+In that case, the operator still requires the snapshot unless it can confirm a replacement from the retry
+plan. If you correct the template while Kubernetes recreates a voter, the operator keeps the original
+Pod UID until it can check the replacement. A new UID can confirm a replacement on the planned revision,
+the latest update revision, or an intermediate revision that differs from the current revision.
+If the operator cannot verify the Pod identity or revision, it waits.
 
 Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
 cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller

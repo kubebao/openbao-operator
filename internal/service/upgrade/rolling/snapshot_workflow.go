@@ -141,8 +141,8 @@ func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openb
 }
 
 // Recheck before starting a Job and again before recording its result.
-// A plan alone does not release a voter. A new Pod UID on the planned
-// revision proves replacement even after another template correction.
+// A plan alone does not release a voter. Check the planned Pod identities
+// even when a later correction has changed the update revision.
 func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
 	plan, found, err := readRetryResetPlan(sts)
 	if err != nil {
@@ -170,7 +170,7 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 			return false, fmt.Errorf("%w: observe voter before a retry snapshot: %w", errPartitionRetry, err)
 		}
 		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) || revision == "" {
+		if !retryVoterIdentified(sts, pod) {
 			return false, fmt.Errorf("%w: cannot confirm voter %s before a retry snapshot", errPartitionRetry, key.Name)
 		}
 		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(sts, pod)) {

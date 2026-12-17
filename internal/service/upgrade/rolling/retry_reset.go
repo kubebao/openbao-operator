@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -173,14 +172,31 @@ func (p retryResetPlan) sameAttempt(id retryResetContext) bool {
 		p.Context.Attempt == id.Attempt && p.Context.StartedAt == id.StartedAt
 }
 
+func (p retryResetPlan) originalUID(name string) types.UID {
+	for _, original := range p.Pods {
+		if original.Name == name {
+			return original.UID
+		}
+	}
+	return ""
+}
+
+func retryVoterIdentified(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	return pod.UID != "" && pod.DeletionTimestamp == nil && pod.Labels[appsv1.StatefulSetRevisionLabel] != "" &&
+		resourceownership.IsStatefulSetPod(pod, sts)
+}
+
+// Workload can correct the template between deletion and recreation. A
+// selected voter can rejoin on an intermediate revision. Check the original
+// UID only after confirming the live Pod's identity and ownership.
 func (p retryResetPlan) observesReplacement(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
-	if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) ||
-		p.Context.Revision == "" || pod.Labels[appsv1.StatefulSetRevisionLabel] != p.Context.Revision {
+	original := p.originalUID(pod.Name)
+	if original == "" || original == pod.UID || p.Context.Revision == "" {
 		return false
 	}
-	return slices.ContainsFunc(p.Pods, func(original retryResetPod) bool {
-		return original.Name == pod.Name && original.UID != pod.UID
-	})
+	revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
+	return revision == p.Context.Revision || revision == sts.Status.UpdateRevision ||
+		(sts.Status.CurrentRevision != "" && revision != sts.Status.CurrentRevision)
 }
 
 func readRetryResetPlan(sts *appsv1.StatefulSet) (retryResetPlan, bool, error) {
@@ -197,6 +213,26 @@ func readRetryResetPlan(sts *appsv1.StatefulSet) (retryResetPlan, bool, error) {
 
 func retryResetWaiting(reason string) error {
 	return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("%s", reason))
+}
+
+// Keep each selected Pod's original UID until we can check its replacement.
+// The next plan can omit voters that already run the corrected template.
+func (m *Manager) readRetryResetVoter(ctx context.Context, sts *appsv1.StatefulSet, name string, planned bool) (*corev1.Pod, error) {
+	pod := &corev1.Pod{}
+	err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod)
+	if apierrors.IsNotFound(err) {
+		if planned {
+			return nil, retryResetWaiting("waiting for voter recreation before replanning")
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if planned && !retryVoterIdentified(sts, pod) {
+		return nil, retryResetWaiting("waiting for voter identity before replanning")
+	}
+	return pod, nil
 }
 
 func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, held bool) (retryResetPlan, error) {
@@ -233,16 +269,16 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		if !held && ordinal < partition {
 			continue
 		} // Not released: normal advancement owns this replacement.
-		pod := &corev1.Pod{}
-		name := upgrade.StableVoterPodName(cluster, ordinal)
-		if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
+		name := portworkload.StableVoterPodName(cluster, ordinal)
+		planned := sameAttempt && previous.originalUID(name) != ""
+		pod, err := m.readRetryResetVoter(ctx, sts, name, planned)
+		if err != nil {
 			return plan, err
 		}
-		// Save proof before replacing the list of original Pod UIDs.
-		if sameAttempt {
+		if pod == nil {
+			continue
+		}
+		if planned {
 			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(sts, pod)
 		}
 		if retryPodMatchesTemplate(pod, sts) {
