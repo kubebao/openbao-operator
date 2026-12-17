@@ -250,17 +250,12 @@ func retryVoterIdentified(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 		resourceownership.IsStatefulSetPod(pod, sts)
 }
 
-// Workload can correct the template between deletion and recreation. A
-// selected voter can rejoin on an intermediate revision. Check the original
-// UID only after confirming the live Pod's identity and ownership.
-func (p retryResetPlan) observesReplacement(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+// After verifying the live voter and the upgrade attempt, compare Pod UIDs.
+// A replacement can run the original revision if Workload restored the
+// template while Kubernetes was recreating the Pod.
+func (p retryResetPlan) observesReplacement(pod *corev1.Pod) bool {
 	original := p.originalUID(pod.Name)
-	if original == "" || original == pod.UID || p.Context.Revision == "" {
-		return false
-	}
-	revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-	return revision == p.Context.Revision || revision == sts.Status.UpdateRevision ||
-		(sts.Status.CurrentRevision != "" && revision != sts.Status.CurrentRevision)
+	return p.Context.Revision != "" && original != "" && original != pod.UID
 }
 
 func readRetryResetPlan(sts *appsv1.StatefulSet) (retryResetPlan, bool, error) {
@@ -343,7 +338,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 			continue
 		}
 		if planned {
-			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(sts, pod)
+			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(pod)
 		}
 		if retryPodMatchesTemplate(pod, sts) {
 			continue

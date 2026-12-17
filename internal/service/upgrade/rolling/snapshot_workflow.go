@@ -173,7 +173,7 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 		if !retryVoterIdentified(sts, pod) {
 			return false, fmt.Errorf("%w: cannot confirm voter %s before a retry snapshot", errPartitionRetry, key.Name)
 		}
-		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(sts, pod)) {
+		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(pod)) {
 			return false, nil
 		}
 		if revision != sts.Status.CurrentRevision {

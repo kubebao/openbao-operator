@@ -357,10 +357,9 @@ record, AdminOps skips a newly requested snapshot. It waits if the record belong
 
 For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
 success. The update revision alone proves replacement only when it differs from the current revision.
-For each Pod selected by the same attempt, AdminOps compares the live Pod UID with the recorded UID.
-A different UID proves replacement on the planned revision, the latest update revision, or an intermediate
-revision that differs from the current revision. AdminOps waits for missing or terminating voters before
-replacing the plan.
+For each voter in the same attempt's reset plan, AdminOps verifies the live Pod's owner and revision label
+and compares its UID with the recorded UID. A different UID confirms a replacement even if the Pod runs
+the original revision. AdminOps waits for missing or terminating voters before replacing the plan.
 It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
 
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
