@@ -70,11 +70,12 @@ func TestSameReceiptPreservesEditedBackupDeadline(t *testing.T) {
 	const request = "same-attempt-request"
 	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: request}
 	c := newTestClient(t, cluster)
-	advanced, err := newBackupManager(c).recordBackupAttempt(t.Context(), cluster, backupAttemptReceipt{
+	update, err := newBackupManager(c).recordBackupAttempt(t.Context(), cluster, backupAttemptReceipt{
 		Time: attempt, ScheduledTime: attempt, NextScheduled: attempt.Add(30 * time.Minute), ManualTrigger: request,
 	})
 	require.NoError(t, err)
-	require.False(t, advanced)
+	require.False(t, update.advanced)
+	require.True(t, update.manualAccepted)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.True(t, liveDeadline.Equal(cluster.Status.Backup.NextScheduledBackup.Time))
 	require.Equal(t, request, cluster.Status.Backup.LastHandledManualTrigger)
