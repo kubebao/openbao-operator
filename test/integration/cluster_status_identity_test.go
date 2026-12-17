@@ -231,6 +231,9 @@ func TestWorkloadInitializationConflict(t *testing.T) {
 				require.Equal(t, revision, got.Status.Workload.PolicyRevision)
 			}
 			patch(edited, current)
+			// Observe the policy update before the competing confirmation.
+			// The next pass may then update progress if only the flags change.
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(edited), edited))
 
 			// The first apply conflicts with the edit. The confirmation must
 			// survive a temporary failure of the subsequent direct read.
@@ -266,4 +269,69 @@ func TestWorkloadInitializationConflict(t *testing.T) {
 			assertInitialized("later")
 		})
 	}
+}
+
+func TestWorkloadProgressConflict(t *testing.T) {
+	for _, confirm := range []bool{false, true} {
+		name := "stale-error"
+		if confirm {
+			name = "new-confirmation"
+		}
+		t.Run(name, func(t *testing.T) {
+			before := createMinimalCluster(t, newTestNamespace(t), name)
+			live := before.DeepCopy()
+			live.Status.Initialized = !confirm
+			live.Status.Workload = &api.WorkloadControllerStatus{
+				PolicyRevision: "verified",
+				PolicyReconciliation: &api.PolicyReconciliationStatus{
+					Revisions: map[string]string{"backup": "verified"},
+				},
+			}
+			patch := func(next *api.OpenBaoCluster) error {
+				return app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, next, "test")
+			}
+			require.NoError(t, patch(live))
+
+			// A stale pass skips policy reconciliation. Only its new
+			// initialization confirmation can survive the conflict.
+			stale := before.DeepCopy()
+			stale.Status.Initialized = confirm
+			stale.Status.SelfInitialized = confirm
+			stale.Status.Workload = &api.WorkloadControllerStatus{
+				LastError: &api.ControllerErrorStatus{Reason: "InfrastructureError"},
+			}
+			err := patch(stale)
+			var stored api.OpenBaoCluster
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &stored))
+			require.Equal(t, before.Generation, stored.Generation)
+			require.True(t, stored.Status.Initialized)
+			require.Equal(t, confirm, stored.Status.SelfInitialized)
+			require.Equal(t, live.Status.Workload, stored.Status.Workload)
+			if confirm {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "workload status changed")
+			}
+		})
+	}
+}
+
+// A stale pass can compute the same progress as the previous reconcile.
+// Repeating that result must succeed without clearing initialization.
+func TestWorkloadProgressReplay(t *testing.T) {
+	before := createMinimalCluster(t, newTestNamespace(t), "progress-replay")
+	live := before.DeepCopy()
+	live.Status.Initialized = true
+	live.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "verified"}
+	patch := func(next *api.OpenBaoCluster) error {
+		return app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, next, "test")
+	}
+	require.NoError(t, patch(live))
+	replay := before.DeepCopy()
+	replay.Status.Workload = live.Status.Workload.DeepCopy()
+	require.NoError(t, patch(replay))
+	var stored api.OpenBaoCluster
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &stored))
+	require.True(t, stored.Status.Initialized)
+	require.Equal(t, live.Status.Workload, stored.Status.Workload)
 }
