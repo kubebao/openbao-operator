@@ -65,13 +65,14 @@ func TestBackupReservationAuthority(t *testing.T) {
 			require.Equal(t, tc.observe, jobs.operationJob != nil)
 			require.Equal(t, tc.record, retentionSubmissionCurrent(current, run, now))
 
-			advanced, err := m.recordBackupAttempt(t.Context(), current, testBackupAttempt(now))
+			update, err := m.recordBackupAttempt(t.Context(), current, testBackupAttempt(now))
 			if tc.record {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, "backup operation changed")
 			}
-			require.Equal(t, tc.record, advanced)
+			require.Equal(t, tc.record, update.advanced)
+			require.False(t, update.manualAccepted)
 		})
 	}
 }

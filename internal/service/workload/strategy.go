@@ -124,5 +124,6 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)
 	}
+	patched.DeepCopyInto(existing)
 	return nil
 }

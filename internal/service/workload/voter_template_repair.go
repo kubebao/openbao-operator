@@ -23,7 +23,7 @@ import (
 func (m *Manager) guardReadPoolOnWithdrawal(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet,
 ) error {
-	if !template.withdrawalRequested(cluster) {
+	if !template.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
 		return nil
 	}
 	held := fmt.Errorf("%w: cannot confirm that the read pool is on the original OpenBao image", portworkload.ErrVoterTemplateRolloutPending)

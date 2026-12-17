@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,7 +132,9 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			interrupted := errors.New("controller stopped before attempt acknowledgement")
 			persist := adminopsstatus.NewMutator(k8sClient, k8sClient)
-			manager := newIntegrationBackupManager(t).WithAdminOpsStatusMutator(func(
+			recorder := events.NewFakeRecorder(20)
+			manager := newIntegrationBackupManagerWithClient(t, newControllerClient(t), recorder)
+			manager.WithAdminOpsStatusMutator(func(
 				callCtx context.Context, target *api.OpenBaoCluster,
 				mutate func(*api.OpenBaoCluster) error, ownership adminops.OwnershipPolicy,
 			) error {
@@ -153,6 +156,7 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			})
 			_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 			require.ErrorIs(t, err, interrupted)
+			requireBackupReceiptEvents(t, recorder)
 
 			var stored api.OpenBaoCluster
 			require.NoError(t, k8sClient.Get(ctx, key, &stored))
@@ -187,9 +191,14 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			}
 
 			// A new manager has no memory of the interrupted request.
-			manager = newIntegrationBackupManager(t)
+			manager = newIntegrationBackupManagerWithClient(t, newControllerClient(t), recorder)
 			_, err = manager.Reconcile(ctx, logr.Discard(), &stored)
 			require.NoError(t, err)
+			if testCase.applied || testCase.legacyJob {
+				requireBackupReceiptEvents(t, recorder)
+			} else {
+				requireBackupReceiptEvents(t, recorder, backup.ReasonBackupManualTriggerAccepted, backup.ReasonBackupStarted)
+			}
 			require.NoError(t, k8sClient.Get(ctx, key, &stored))
 			if testCase.legacyJob {
 				require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
@@ -237,6 +246,21 @@ func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Ignore unrelated events such as Job creation and completion.
+func requireBackupReceiptEvents(t *testing.T, recorder *events.FakeRecorder, want ...string) {
+	t.Helper()
+	var got []string
+	for len(recorder.Events) > 0 {
+		fields := strings.Fields(<-recorder.Events)
+		require.GreaterOrEqual(t, len(fields), 2)
+		switch reason := fields[1]; reason {
+		case backup.ReasonBackupManualTriggerAccepted, backup.ReasonBackupStarted:
+			got = append(got, reason)
+		}
+	}
+	require.Equal(t, want, got)
 }
 
 // Model an API server that committed Create before its response was lost.

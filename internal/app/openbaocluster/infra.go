@@ -168,7 +168,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 	var refreshOnly bool
-	voters.spec.Replicas, refreshOnly = workloadsvc.VoterPublicationReplicas(cluster, voters.sts, voterSpec.Replicas)
+	voters.spec.Replicas, refreshOnly = workloadsvc.VoterPublicationReplicas(cluster, voters.sts, voterSpec)
 	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
 	if err != nil {
 		return recon.Result{}, err

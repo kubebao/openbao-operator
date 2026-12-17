@@ -32,15 +32,17 @@ const (
 // VoterPublicationReplicas keeps the live count for retry or revalidation.
 // A frozen refresh must finish before either pool can remove a peer.
 func VoterPublicationReplicas(
-	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, requested int32,
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec,
 ) (replicas int32, refreshOnly bool) {
+	requested := spec.Replicas
 	if sts == nil || sts.Spec.Replicas == nil {
 		return requested, false
 	}
 	template := readVoterTemplate(sts)
 	// Validate the withdrawal before either pool can remove a peer, even on
 	// a single voter or while Kubernetes is observing the frozen template.
-	if template.withdrawalRequested(cluster) || template.needsFrozenRefresh(cluster) {
+	image := getContainerImage(cluster, spec.Image)
+	if template.withdrawalRequested(cluster, image) || template.needsFrozenRefresh(cluster, image) {
 		return *sts.Spec.Replicas, true
 	}
 	if requested <= *sts.Spec.Replicas && template.retryHeld(cluster) {
@@ -49,21 +51,28 @@ func VoterPublicationReplicas(
 	return requested, false
 }
 
-func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster) bool {
+func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster, image string) bool {
 	// A replica edit or a return to the target after a blocked withdrawal
 	// invalidates the source generation. Revalidate at the live count.
 	staleTarget := pendingVersionUpgrade(cluster) && !v.publishedUpgrade(cluster) &&
 		v.version != "" && semver.SameVersion(v.version, cluster.Spec.Version)
 	stalePrefix := v.heldPrefixImage(cluster) && !v.currentGeneration(cluster)
-	return (staleTarget || stalePrefix || v.withdrawalRequested(cluster)) && v.canRefreshFrozenVoters(cluster)
+	return (staleTarget || stalePrefix || v.withdrawalRequested(cluster, image)) && v.canRefreshFrozenVoters(cluster)
 }
 
-func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster) bool {
-	if v.heldPrefixImage(cluster) {
-		return !skipVoterRollout(cluster) && cluster.Spec.Version == cluster.Status.CurrentVersion
+func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image string) bool {
+	if skipVoterRollout(cluster) {
+		return false
 	}
-	return !skipVoterRollout(cluster) && v.changesVersion(cluster) &&
-		semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
+	if v.heldPrefixImage(cluster) {
+		// A legacy digest change can keep the same version spelling.
+		// Only a return to the original image withdraws that change.
+		if source := v.sts.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
+			return portworkload.SameServerVersion(cluster) && image == source
+		}
+		return cluster.Spec.Version == cluster.Status.CurrentVersion
+	}
+	return v.changesVersion(cluster) && portworkload.SameServerVersion(cluster)
 }
 
 // Refresh or withdraw a template only while the partition protects every voter.

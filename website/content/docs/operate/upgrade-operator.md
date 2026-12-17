@@ -11,6 +11,7 @@ verifiedBy:
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - internal/service/workload/voter_config.go
@@ -126,6 +127,11 @@ controller from starting against an older schema.
 If adding or removing the leading `v` in `spec.version` changes the OpenBao image, keep the current operator
 in place until the rolling upgrade finishes. An older controller might not recognize the pending image change
 or resume a rollout while the voter partition is held.
+
+The same precaution applies when the image digest changes on a multi-voter cluster and `spec.version`
+stays the same. Wait for `status.upgrade` to clear before you switch controllers. If an older controller
+stalls during this rollout, restore the operator version that started it. Leave the voter partition and
+upgrade checkpoint intact so that the controller can verify the pending template and resume the rollout.
 
 If the upgrade has not started, you can [withdraw the prefix edit](../upgrades/#withdraw-an-interrupted-prefix-edit)
 with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
