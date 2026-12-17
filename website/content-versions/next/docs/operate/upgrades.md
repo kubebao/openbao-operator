@@ -144,8 +144,10 @@ An image change during this edit follows the rolling upgrade procedure, includin
 
 On clusters created by an older operator, the voter StatefulSet might lack the original version string.
 The operator can recover the leading `v` from the default image tag when the recorded image matches the
-OpenBao container image. For custom repositories and digest references, check the running images before
-changing the version.
+OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
+operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
+matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
+If you set `spec.image`, check the running images before changing the version.
 
 If a previous operator locked a single voter before it recorded the upgrade, the rolling manager resumes the upgrade
 even when the images match. Wait for the operator to release the partition.
@@ -173,8 +175,9 @@ and the StatefulSet partition. If both still hold every voter, the operator reco
 resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
 recovery point for that rollout.
 
-When the operator records a missing snapshot result, it restarts the first voter's readiness deadline only
-if the upgrade has an execution ID. Older attempts use the original start time to identify their step-down Jobs.
+When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
+If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
+keeps the original start time to identify that Job. The original timeout still applies in this case.
 
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.

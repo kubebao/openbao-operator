@@ -1,6 +1,7 @@
 package rolling
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -27,8 +28,12 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 		partition     int32
 		changed       bool
 		retained      bool
+		legacyDigest  bool
 		wantSnapshots int
 	}{
+		{name: "legacy digest change", voters: 1, partition: 1, changed: true, legacyDigest: true, wantSnapshots: 1},
+		{name: "legacy digest withdrawal", voters: 1, partition: 1, legacyDigest: true},
+		{name: "legacy digest change with multiple voters", voters: 3, partition: 3, changed: true, legacyDigest: true, wantSnapshots: 1},
 		{name: "unlocked single voter on the same image", voters: 1},
 		{name: "single voter locked before controller replacement", voters: 1, partition: 1, wantSnapshots: 1},
 		{name: "single voter with changed default tag", voters: 1, partition: 1, changed: true, wantSnapshots: 1},
@@ -51,6 +56,12 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "rev-a"}
 			}
 			desired := constants.GetOpenBaoImage(cluster.Spec.Version)
+			original := constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
+			if tc.legacyDigest {
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				original = fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 1)
+				desired = fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 2)
+			}
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: portworkload.StableVoterStatefulSetName(cluster), Namespace: cluster.Namespace, UID: "set",
@@ -65,6 +76,10 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 					},
 				},
 				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters},
+			}
+			if tc.legacyDigest {
+				sts.Annotations[constants.AnnotationVoterDigestSource] = original
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 			}
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
 			if tc.retained || (tc.voters > 1 && tc.changed) {
@@ -86,7 +101,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 				pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
 				if tc.changed && (tc.retained || i == int(tc.voters)-1) {
-					pod.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
+					pod.Spec.Containers[0].Image = original
 				}
 				objects = append(objects, pod)
 			}
@@ -101,6 +116,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
 			require.Len(t, jobs.Items, tc.wantSnapshots)
 			for i := range jobs.Items {
+				require.Nil(t, jobs.Items[i].Spec.TTLSecondsAfterFinished)
 				container := jobs.Items[i].Spec.Template.Spec.Containers[0]
 				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
 			}
@@ -120,6 +136,12 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 	jobKey := client.ObjectKeyFromObject(job)
 	job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
 	require.NoError(t, c.Status().Update(ctx, job))
+	// Cleanup can run after a stale controller missed the lock acquisition.
+	stale := cluster.DeepCopy()
+	stale.Status.OperationLock = nil
+	require.NoError(t, (&Manager{client: c}).scheduleSnapshotCleanup(ctx, stale))
+	require.NoError(t, c.Get(ctx, jobKey, job))
+	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 	reconcile := func() {
 		t.Helper()
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))

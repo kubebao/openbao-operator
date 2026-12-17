@@ -1506,3 +1506,53 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacySnapshotRestartsReadinessWithoutStepDown(t *testing.T) {
+	for _, voters := range []int32{1, 3} {
+		t.Run(fmt.Sprintf("%d voters", voters), func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Replicas = voters
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			old := metav1.NewTime(time.Now().Truncate(time.Second).Add(-24 * time.Hour))
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
+				StartedAt: old.DeepCopy(), CurrentPartition: voters,
+			}
+			sts := snapshotVoters(cluster, voters)
+			sts.Spec.Replicas = ptr.To(voters)
+			m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts)
+			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+			seedUpgradeStatus(t, m.client, cluster)
+			pod := portworkload.StableVoterPodName(cluster, voters-1)
+			name := m.backupJobName(cluster)
+			live, ok := m.client.(client.WithWatch)
+			require.True(t, ok)
+			m.WithReader(interceptor.NewClient(live, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, job := obj.(*batchv1.Job); job {
+						require.Equal(t, rollingStepDownJobName(cluster, pod), key.Name)
+						return apierrors.NewServiceUnavailable("step-down lookup unavailable")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}))
+			if voters > 1 {
+				require.ErrorContains(t, m.recordResumedSnapshot(ctx, cluster, name), "step-down lookup unavailable")
+				require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+				require.True(t, old.Equal(cluster.Status.Upgrade.StartedAt))
+				m.WithReader(live)
+			}
+			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+			require.Empty(t, cluster.Status.Upgrade.ExecutionID)
+			// A missing update revision means wait for the first voter, not a timeout.
+			ready, err := m.podRevisionAlreadyUpdated(ctx, testLogger(), cluster, pod)
+			require.NoError(t, err)
+			require.False(t, ready)
+		})
+	}
+}

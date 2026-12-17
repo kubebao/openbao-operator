@@ -146,8 +146,10 @@ An image change during this edit follows the rolling upgrade procedure, includin
 
 On clusters created by an older operator, the voter StatefulSet might lack the original version string.
 The operator can recover the leading `v` from the default image tag when the recorded image matches the
-OpenBao container image. For custom repositories and digest references, check the running images before
-changing the version.
+OpenBao container image. A verified digest does not identify the original tag. If you omit `spec.image`, the
+operator treats a change from that digest as a rolling upgrade, even if `status.currentVersion` already
+matches `spec.version`. This can also trigger a snapshot when the same tag resolves to a new digest.
+If you set `spec.image`, check the running images before changing the version.
 
 If a configuration repair has already switched the voters to `OnDelete`, the operator finishes that repair on
 the original image before it starts the image change. If a voter stays unready, you can correct the configuration
@@ -172,8 +174,9 @@ and the StatefulSet partition. If both still hold every voter, the operator reco
 resetting any voter. Enabling snapshots after the first voter is released does not create a pre-upgrade
 recovery point for that rollout.
 
-When the operator records a missing snapshot result, it restarts the first voter's readiness deadline only
-if the upgrade has an execution ID. Older attempts use the original start time to identify their step-down Jobs.
+When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
+If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
+keeps the original start time to identify that Job. The original timeout still applies in this case.
 
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
@@ -223,8 +226,12 @@ StatefulSet still uses `OnDelete`.
   voters to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.
 
 When `spec.version` exactly matches `status.currentVersion`, including any leading `v`, a change to the
-image digest during scale-up keeps partition 1. The original voter keeps its image and the new voters
+image digest during scale-up normally keeps partition 1. The original voter keeps its image and the new voters
 use the requested image. This also applies if the StatefulSet still uses `OnDelete`.
+
+If the original version string is missing and a default image changes from a verified digest, the operator
+holds all voters for the rolling upgrade. It records the previous image in `openbao.org/voter-digest-source`.
+Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.
 
 If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
 request an upgrade before continuing.

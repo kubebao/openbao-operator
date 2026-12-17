@@ -35,7 +35,7 @@ func (m *Manager) prepareRollingSnapshot(
 		}
 		return progress.PreUpgradeSnapshotJobName, true, nil
 	}
-	if cluster.Status.Upgrade != nil && portworkload.VersionPrefixDiffers(cluster) {
+	if cluster.Status.Upgrade != nil && portworkload.SameServerVersion(cluster) {
 		// An opt-in after release cannot capture the original cluster.
 		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
 		if err != nil || !held {
@@ -43,7 +43,7 @@ func (m *Manager) prepareRollingSnapshot(
 		}
 	}
 	ready, err := m.handlePreUpgradeSnapshot(ctx, logger, cluster)
-	if err != nil || !ready || !portworkload.VersionPrefixDiffers(cluster) {
+	if err != nil || !ready || !portworkload.SameServerVersion(cluster) {
 		return "", ready, err
 	}
 	return m.backupJobName(cluster), true, nil
@@ -66,6 +66,17 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if !beforeFirstRelease {
 		return rollingAttemptChanged()
 	}
+	// Only a legacy step-down Job needs the original start time to prove
+	// which attempt created it. A sole voter never steps down.
+	refreshDeadline := true
+	if progress.ExecutionID == "" && progress.CurrentPartition > 1 {
+		pod := portworkload.StableVoterPodName(cluster, progress.CurrentPartition-1)
+		job, err := m.readStepDownJob(ctx, cluster, pod)
+		if err != nil {
+			return err
+		}
+		refreshDeadline = job == nil
+	}
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || obj.Spec.Version != progress.TargetVersion ||
 			obj.DeletionTimestamp != nil || progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" ||
@@ -73,9 +84,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
-		// A legacy step-down Job proves it belongs to this attempt by its
-		// creation time. Moving the start would invalidate that evidence.
-		if progress.ExecutionID != "" {
+		if refreshDeadline {
 			now := metav1.Now()
 			obj.Status.Upgrade.StartedAt = &now
 		}

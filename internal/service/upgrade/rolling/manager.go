@@ -142,7 +142,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	}
 
 	decision := decideUpgrade(cluster)
-	if cluster.Status.Upgrade == nil && portworkload.VersionPrefixDiffers(cluster) {
+	if cluster.Status.Upgrade == nil && portworkload.SameServerVersion(cluster) {
 		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
 		if err != nil {
 			return recon.Result{}, err

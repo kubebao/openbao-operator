@@ -28,7 +28,7 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 	}
 
 	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot &&
-		progress.PreUpgradeSnapshotJobName == "" && portworkload.VersionPrefixDiffers(cluster) {
+		progress.PreUpgradeSnapshotJobName == "" && portworkload.SameServerVersion(cluster) {
 		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
 		if err != nil {
 			return err

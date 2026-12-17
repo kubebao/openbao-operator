@@ -816,7 +816,7 @@ func TestReconcile_NoUpgradeNeeded(t *testing.T) {
 		},
 	}
 
-	m := &Manager{}
+	m := newPreUpgradeSnapshotManager(cluster)
 	_, err := m.Reconcile(context.Background(), testLogger(), cluster)
 
 	// Should return nil without doing anything

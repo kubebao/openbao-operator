@@ -180,6 +180,21 @@ func TestCheckPreconditions(t *testing.T) {
 			exactErr: true,
 		},
 		{
+			name: "holds a regular backup during a legacy digest change at the same version",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				objects := prefixBackupVoters(cluster, 1, false)
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{PreUpgradeSnapshot: true}
+				sts := objects[0].(*appsv1.StatefulSet)
+				old := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+				sts.Annotations[constants.AnnotationVoterDigestSource] = old
+				objects[1].(*corev1.Pod).Spec.Containers[0].Image = old
+				return objects
+			},
+			wantErr:  "upgrade pending with pre-upgrade snapshot enabled",
+			exactErr: true,
+		},
+		{
 			name: "waits for a prefix edit that changes the default tag",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
 				return prefixBackupVoters(cluster, 0, false)

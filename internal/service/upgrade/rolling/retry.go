@@ -37,7 +37,7 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	// Reset can switch to OnDelete and replace voters. Check for a newly
 	// requested snapshot while the original partition still proves whether
 	// the first voter has been released.
-	if portworkload.VersionPrefixDiffers(cluster) {
+	if portworkload.SameServerVersion(cluster) {
 		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 		if err != nil {
 			return err

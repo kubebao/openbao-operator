@@ -112,7 +112,7 @@ func (m *Manager) buildPreUpgradeBackupJob(
 
 	// Keep the result until the rolling checkpoint records success or a
 	// later generation supersedes the request.
-	if portworkload.VersionPrefixDiffers(cluster) {
+	if portworkload.SameServerVersion(cluster) {
 		job.Spec.TTLSecondsAfterFinished = nil
 	}
 

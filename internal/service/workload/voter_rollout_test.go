@@ -431,8 +431,9 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 }
 
 func TestVersionPrefixReviseHeldImage(t *testing.T) {
+	const editHeldDigest = "edit held digest"
 	for _, change := range []string{
-		"restore", "retarget", "scale again", "withdraw prefix only", "missing voter",
+		"restore", "retarget", editHeldDigest, "scale again", "withdraw prefix only", "missing voter",
 		"foreign voter", "different revision", "mixed images", staleImageAnnotation,
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -454,6 +455,12 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			held := desired.Annotations[constants.AnnotationVoterRolloutTemplate]
 			require.Contains(t, held, deferredVoterTemplate)
 			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = held
+			if change == editHeldDigest {
+				cluster.Spec.Image = ""
+				cluster.Spec.Version = cluster.Status.CurrentVersion
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+				sts.Annotations[constants.AnnotationVoterDigestSource] = fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+			}
 			sts.Spec.Template = desired.Spec.Template
 			sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
 			if change == staleImageAnnotation {
@@ -471,6 +478,9 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			desired = sts.DeepCopy()
 			desired.Spec.Template.Spec.Containers[0].Image = original
 			switch change {
+			case editHeldDigest:
+				desired.Spec.Template = *sts.Spec.Template.DeepCopy()
+				desired.Spec.Template.Spec.Containers[0].Args = []string{"server"}
 			case "retarget", "withdraw prefix only":
 				desired.Spec.Template.Spec.Containers[0].Image = "replacement"
 				if change == "withdraw prefix only" {
@@ -498,7 +508,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 				require.NoError(t, err)
 				require.NotContains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate,
 					"an earlier BlueGreen upgrade does not own this rolling partition")
-			case "retarget", "scale again":
+			case "retarget", "scale again", editHeldDigest:
 				require.NoError(t, err)
 				partition = cluster.Spec.Replicas
 				require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
@@ -814,4 +824,79 @@ func TestVersionPrefixRemovalResumesStagedRepair(t *testing.T) {
 	cluster.Status.CurrentVersion = portworkload.SettledVoterVersion(cluster, sts, cluster.Status.CurrentVersion)
 	require.Equal(t, original, cluster.Status.CurrentVersion)
 	require.True(t, portworkload.PrefixChangesImage(cluster, sts, request))
+}
+
+func TestLegacyVoterDigestHandoff(t *testing.T) {
+	old := fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 1)
+	target := fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 2)
+	for _, tc := range []struct {
+		name                      string
+		voters                    int32
+		version, image, requested string
+		hold, retained            bool
+	}{
+		{name: "unknown spelling", voters: 1, requested: target, hold: true},
+		{name: "multiple voters", voters: 3, requested: target, hold: true},
+		{name: "retained voter", voters: 1, requested: target, hold: true, retained: true},
+		{name: "retained voters", voters: 3, requested: target, hold: true, retained: true},
+		{name: "unchanged digest", voters: 1, requested: old},
+		{name: "known spelling", voters: 1, version: requestedVoterVersion, requested: target},
+		{name: "explicit image", voters: 1, image: target, requested: target},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Spec.Image = tc.image
+			cluster.Spec.Version, cluster.Status.CurrentVersion = requestedVoterVersion, requestedVoterVersion
+			cluster.Spec.Replicas = tc.voters
+			sts.Spec.Replicas = ptr.To(tc.voters)
+			sts.Status.ReadyReplicas, sts.Status.Replicas = tc.voters, tc.voters
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+			if tc.retained {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.voters)
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "prior"
+				for i := range tc.voters {
+					pod := &corev1.Pod{}
+					require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: fmt.Sprintf("bao-%d", i)}, pod))
+					pod.Spec.Containers[0].Image = old
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+					require.NoError(t, m.client.Update(ctx, pod))
+				}
+			} else {
+				sts.Status.CurrentRevision = sts.Status.UpdateRevision
+			}
+			sts.Annotations[constants.AnnotationResolvedMainImage] = old
+			if tc.version != "" {
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = tc.version
+			}
+			sts.Spec.Template.Spec.Containers[0].Image = old
+			settled := sts.Status
+			require.NoError(t, m.client.Update(ctx, sts))
+			sts.Status = settled
+			require.NoError(t, m.client.Status().Update(ctx, sts))
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Spec.Containers[0].Image = tc.requested
+			desired.Annotations[constants.AnnotationResolvedMainImage] = tc.requested
+			desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+			require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired))
+			require.NoError(t, m.reconcileStatefulSetUpdateStrategy(ctx, logr.Discard(), cluster, spec.Pool, sts))
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, old, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+			require.Equal(t, tc.hold && !tc.retained, portworkload.HasVoterPrefixHold(sts))
+			require.Equal(t, tc.retained, portworkload.RetainedBlueVoter(cluster, sts))
+			if tc.hold {
+				require.Equal(t, old, desired.Annotations[constants.AnnotationVoterDigestSource])
+				require.Equal(t, tc.voters, voterPartition(sts))
+				if tc.voters > 1 {
+					require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+				}
+			} else {
+				require.Empty(t, desired.Annotations[constants.AnnotationVoterDigestSource])
+				require.Zero(t, voterPartition(sts))
+			}
+		})
+	}
 }
