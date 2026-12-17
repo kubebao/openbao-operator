@@ -356,9 +356,10 @@ the StatefulSet and upgrade attempt. If the partition had released a voter or a 
 record, AdminOps skips a newly requested snapshot. It waits if the record belongs to another attempt.
 
 For a full partition, AdminOps checks the live voter Pods before starting a snapshot Job and before recording
-success. A reset plan alone cannot prove that a voter changed. When a Pod has a new UID and runs the revision
-from the plan for the same attempt, AdminOps can identify the replacement even after another template edit.
-It preserves that evidence when it writes a new plan. Each remaining reset still requires a fresh Raft check.
+success. The update revision alone proves replacement only when it differs from the current revision.
+AdminOps also recognizes a new Pod UID on the revision in the reset plan for the same attempt, even if
+the current and update revisions match. It preserves that evidence across template edits and reset plans.
+Each remaining reset still requires a fresh Raft check.
 
 For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
 later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.

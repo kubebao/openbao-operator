@@ -1481,6 +1481,60 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 	}
 }
 
+func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	cluster.Spec.Version = cluster.Status.CurrentVersion
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
+	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "repair-voter"}
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
+		Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady},
+	}
+	sts := snapshotVoters(cluster, 3)
+	image := constants.GetOpenBaoImage(cluster.Spec.Version)
+	sts.Annotations[constants.AnnotationResolvedMainImage] = image
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "shared", "shared"
+	objects := retrySnapshotVoters(cluster, sts)
+	unready := objects[1].(*corev1.Pod)
+	unready.Status.Conditions[0].Status = corev1.ConditionFalse
+	m := newPreUpgradeSnapshotManager(cluster, objects...)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, m.holdVotersForRetry(ctx, cluster, sts))
+
+	// A correction can restore the original template before any reset.
+	held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+	require.NoError(t, err)
+	assert.True(t, held, "the hold alone cannot prove a replacement")
+	require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "Raft voter rollout guard")
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	plan, found, err := readRetryResetPlan(sts)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, []retryResetPod{{Name: unready.Name, UID: unready.UID}}, plan.Pods)
+
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.RetryRequestValue(cluster))
+	require.ErrorIs(t, err, errRetrySnapshotPending)
+	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
+	require.NoError(t, m.client.Get(ctx, jobKey, &batchv1.Job{}))
+
+	// A replacement on the same revision still invalidates a late snapshot.
+	require.NoError(t, m.client.Delete(ctx, unready))
+	replacement := unready.DeepCopy()
+	replacement.UID, replacement.ResourceVersion = "replaced-voter", ""
+	require.NoError(t, m.client.Create(ctx, replacement))
+	held, err = m.snapshotBeforeFirstRelease(ctx, cluster)
+	require.NoError(t, err)
+	require.False(t, held)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	require.ErrorContains(t, m.recordResumedSnapshot(ctx, cluster, jobKey.Name), "attempt changed")
+	require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+}
+
 func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 	const newUID = "replacement-voter-uid"
 	for _, tc := range []struct {

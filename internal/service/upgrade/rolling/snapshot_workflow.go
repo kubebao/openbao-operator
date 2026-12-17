@@ -160,6 +160,9 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
 		return false, fmt.Errorf("%w: waiting for the voter revisions before a retry snapshot", errPartitionRetry)
 	}
+	// A correction can restore the original template. If the revisions
+	// match, only the retry plan can distinguish a replacement by UID.
+	distinctUpdate := sts.Status.UpdateRevision != sts.Status.CurrentRevision
 	for ordinal := range replicas {
 		pod := &corev1.Pod{}
 		key := client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, ordinal)}
@@ -170,7 +173,7 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 		if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) || revision == "" {
 			return false, fmt.Errorf("%w: cannot confirm voter %s before a retry snapshot", errPartitionRetry, key.Name)
 		}
-		if revision == sts.Status.UpdateRevision || (sameAttempt && plan.observesReplacement(sts, pod)) {
+		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(sts, pod)) {
 			return false, nil
 		}
 		if revision != sts.Status.CurrentRevision {
