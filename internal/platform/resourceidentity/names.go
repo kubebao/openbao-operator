@@ -2,6 +2,8 @@ package resourceidentity
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -120,4 +122,18 @@ func RestoreServiceAccountName(cluster *openbaov1alpha1.OpenBaoCluster, request 
 		return request.Spec.ServiceAccountName
 	}
 	return cluster.Name + constants.SuffixRestoreServiceAccount
+}
+
+// StatefulSetPodOrdinal accepts only the canonical decimal suffix. The caller
+// checks the ordinal against the range it manages.
+func StatefulSetPodOrdinal(setName, podName string) (int64, bool) {
+	suffix, ok := strings.CutPrefix(podName, setName+"-")
+	if !ok {
+		return 0, false
+	}
+	ordinal, err := strconv.ParseUint(suffix, 10, 32)
+	if err != nil || strconv.FormatUint(ordinal, 10) != suffix {
+		return 0, false
+	}
+	return int64(ordinal), true
 }
