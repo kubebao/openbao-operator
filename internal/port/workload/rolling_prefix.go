@@ -19,8 +19,13 @@ const DeferredVoterTemplatePrefix = "deferred:"
 // VersionPrefixDiffers reports the one spelling difference that can describe
 // the same server version and still select a different container tag.
 func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
-	current, requested := cluster.Status.CurrentVersion, cluster.Spec.Version
-	return current != "" && current != requested && semver.SameVersion(current, requested)
+	return cluster.Status.CurrentVersion != cluster.Spec.Version && SameServerVersion(cluster)
+}
+
+// SameServerVersion covers image changes that do not change the server
+// version, including a legacy digest whose original tag is unknown.
+func SameServerVersion(cluster *api.OpenBaoCluster) bool {
+	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 }
 
 // SettledVoterVersion restores the spelling of an equivalent server version
@@ -45,15 +50,32 @@ func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 		!resourceownership.HasControllerOwnerReference(sts, cluster) {
 		return version
 	}
-	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
-	if declared == "" || declared == version || !semver.SameVersion(declared, version) {
-		return version
-	}
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
 	if image == "" || image != sts.Annotations[constants.AnnotationResolvedMainImage] {
 		return version
 	}
+	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	if declared == "" {
+		return legacyVoterVersion(version, image)
+	}
+	if !semver.SameVersion(declared, version) {
+		return version
+	}
 	return declared
+}
+
+// Older controllers recorded the resolved image but not the version spelling.
+// Only an exact default image can establish the other spelling. A tag on a
+// custom repository or a digest does not identify the original spec.version.
+func legacyVoterVersion(version, image string) string {
+	other, prefixed := strings.CutPrefix(version, "v")
+	if !prefixed {
+		other = "v" + version
+	}
+	if image == constants.GetOpenBaoImage(other) {
+		return other
+	}
+	return version
 }
 
 // PrefixCorrectionPending covers an older controller that copied the bare
@@ -104,15 +126,21 @@ func OpenBaoContainerImage(spec *corev1.PodSpec) string {
 	return ""
 }
 
+// NeedsVoterImageCheck includes legacy digest changes where only the
+// published images can distinguish two spellings of the same version.
+func NeedsVoterImageCheck(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return VersionPrefixDiffers(cluster) || sts.Annotations[constants.AnnotationVoterDigestSource] != ""
+}
+
 // PrefixChangesImage checks the rendered image, including a verified digest,
 // before Workload publishes the new template.
 func PrefixChangesImage(cluster *api.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
-	return VersionPrefixDiffers(cluster) &&
+	return NeedsVoterImageCheck(cluster, desired) &&
 		OpenBaoContainerImage(&existing.Spec.Template.Spec) != OpenBaoContainerImage(&desired.Spec.Template.Spec)
 }
 
-// PrefixRollout describes the voter evidence for an idle rolling cluster whose
-// reported and requested versions differ only by a leading v.
+// PrefixRollout describes the voter evidence for an idle rolling cluster
+// whose requested and reported versions identify the same server version.
 type PrefixRollout uint8
 
 const (
@@ -150,7 +178,10 @@ func ComparePrefixRollout(
 	rolling := sts.Spec.UpdateStrategy.RollingUpdate
 	// A BlueGreen handoff also leaves partition one. Compare the retained
 	// voter's image before assigning this partition to the rolling manager.
-	if voters == 1 && rolling != nil && rolling.Partition != nil && *rolling.Partition >= voters && !RetainedBlueVoter(cluster, sts) {
+	// With equal version strings the hold can also be a withdrawal.
+	// Compare the actual Pod in that case, even for one voter.
+	if voters == 1 && VersionPrefixDiffers(cluster) && rolling != nil && rolling.Partition != nil &&
+		*rolling.Partition >= voters && !RetainedBlueVoter(cluster, sts) {
 		return PrefixUpgrade, nil
 	}
 	if OpenBaoContainerImage(&sts.Spec.Template.Spec) == "" {

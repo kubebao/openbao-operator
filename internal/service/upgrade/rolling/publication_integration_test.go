@@ -5,6 +5,7 @@ package rolling
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	}
 	t.Run("prefix change releases the first voter after the snapshot", func(t *testing.T) {
 		testPrefixUpgradeAfterSnapshot(t, live)
+	})
+	t.Run("pinning the published digest preserves the snapshot requirement", func(t *testing.T) {
+		testPinnedLegacyVoterSnapshot(t, live)
 	})
 	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
@@ -505,4 +509,59 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	reconcile(live)
 	err = live.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})
 	require.True(t, apierrors.IsNotFound(err), "the active upgrade recreated its successful snapshot Job: %v", err)
+}
+
+func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	workload := workloadsvc.NewManager(live, live.Scheme(), "")
+	cluster, sts := publishInitialVoters(t, live, workload, "rolling-legacy-pin", 1)
+	key := client.ObjectKeyFromObject(sts)
+	original := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+	target := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
+
+	// The previous controller recorded the digest but not the original tag.
+	delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
+	sts.Annotations[constants.AnnotationResolvedMainImage] = original
+	sts.Spec.Template.Spec.Containers[0].Image = original
+	require.NoError(t, live.Update(ctx, sts))
+	createRollingVoter(t, live, cluster, sts, 0, oldRaftRevision)
+	pod := &corev1.Pod{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: sts.Name + "-0"}, pod))
+	pod.Spec.Containers[0].Image = original
+	require.NoError(t, live.Update(ctx, pod))
+
+	cluster.Spec.Image = ""
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+	cluster.Spec.Backup.Schedule = "0 0 * * *"
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", workloadsvc.StatefulSetSpec{
+		Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1, Image: target,
+	}))
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
+	sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
+	require.NoError(t, live.Status().Update(ctx, sts))
+
+	// Pin the published digest before AdminOps has recorded the upgrade.
+	cluster.Spec.Image = target
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+	manager := newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+	_, err := manager.Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.Nil(t, cluster.Status.Upgrade)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	job := &batchv1.Job{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, job))
+	completeRollingSnapshot(t, live, job)
+	_, err = manager.Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NotNil(t, cluster.Status.Upgrade)
+	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 }

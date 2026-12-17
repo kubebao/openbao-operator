@@ -20,7 +20,7 @@ func ObservePrefixRollout(ctx context.Context, reader client.Reader, cluster *ap
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
 	err := reader.Get(ctx, key, sts)
-	if !portworkload.VersionPrefixDiffers(cluster) {
+	if !portworkload.NeedsVoterImageCheck(cluster, sts) {
 		if portworkload.PrefixCorrectionPending(cluster, sts) {
 			return portworkload.PrefixWaiting, nil
 		}

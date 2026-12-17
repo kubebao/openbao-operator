@@ -29,8 +29,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -1305,6 +1307,137 @@ func TestPrefixSnapshotCheckpointOnResume(t *testing.T) {
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 }
 
+func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		partition int32
+	}{
+		{"unreleased", 3},
+		{"released before the failed checkpoint", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-1"}
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion,
+				CurrentPartition: 3, Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
+			}
+			sts := snapshotVoters(cluster, tc.partition)
+			sts.Generation = 1 // The StatefulSet controller has not caught up yet.
+			image := constants.GetOpenBaoImage(cluster.Spec.Version)
+			sts.Annotations[constants.AnnotationResolvedMainImage] = image
+			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+			sts.Status.UpdateRevision = "new"
+			pod := readyRollingTestPod(cluster, 2, true)
+			pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: constants.GetOpenBaoImage(cluster.Status.CurrentVersion)}}
+			adoptRetryResetObjects(cluster, sts, pod)
+			m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts, pod)
+			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+			seedUpgradeStatus(t, m.client, cluster)
+			reload := func() {
+				t.Helper()
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+				require.NotNil(t, cluster.Status.Upgrade.Failure)
+				require.True(t, upgrade.RetryRequestPending(cluster))
+			}
+			jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
+			job := &batchv1.Job{}
+			if tc.partition == 3 {
+				for range 2 {
+					outcome, err := m.Reconcile(ctx, testLogger(), cluster)
+					reload()
+					require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+					require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+					require.NoError(t, err)
+					require.Equal(t, constants.RequeueShort, outcome.RequeueAfter)
+					require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+					require.NoError(t, m.client.Get(ctx, jobKey, job))
+				}
+				job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+				require.NoError(t, m.client.Status().Update(ctx, job))
+
+				// A completed Job is insufficient until its receipt persists.
+				m.WithAdminOpsStatusMutator(func(_ context.Context, obj *openbaov1alpha1.OpenBaoCluster,
+					mutate func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+					return mutate(obj.DeepCopy()) // Simulate a CRD that drops the receipt.
+				})
+				_, err := m.Reconcile(ctx, testLogger(), cluster)
+				require.ErrorContains(t, err, "snapshot checkpoint was not persisted")
+				reload()
+				require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+				require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.NoError(t, m.client.Get(ctx, jobKey, job))
+				require.Nil(t, job.Spec.TTLSecondsAfterFinished)
+				m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+			}
+			// Switching to OnDelete precedes the reset plan. A restart in
+			// between must preserve the decision about the snapshot.
+			_, err := m.Reconcile(ctx, testLogger(), cluster)
+			require.ErrorContains(t, err, "rendered retry target")
+			reload()
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryReset])
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, m.client.Status().Update(ctx, sts))
+			if tc.partition == 3 {
+				require.Equal(t, jobKey.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+				require.NoError(t, m.client.Delete(ctx, job))
+			} else {
+				require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+			}
+			// Reaching the Raft check proves the retry can resume, even
+			// when the successful snapshot Job has expired.
+			_, err = m.Reconcile(ctx, testLogger(), cluster)
+			require.ErrorContains(t, err, "Raft voter rollout guard")
+			require.True(t, apierrors.IsNotFound(m.client.Get(ctx, jobKey, job)))
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}))
+			if tc.partition < 3 {
+				// OnDelete alone does not identify a retry in progress.
+				reload()
+				delete(sts.Annotations, constants.AnnotationVoterRetryHold)
+				require.NoError(t, m.client.Update(ctx, sts))
+				_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+				require.ErrorIs(t, err, errPartitionRetry)
+				require.False(t, ready)
+			}
+		})
+	}
+}
+
+func TestLegacySnapshotKeepsStepDownProvenance(t *testing.T) {
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	start := metav1.NewTime(time.Now().Truncate(time.Second).Add(-time.Minute))
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
+		StartedAt: &start, CurrentPartition: 3,
+	}
+	pod := portworkload.StableVoterPodName(cluster, 2)
+	step := runningStepDown(cluster, pod)
+	step.CreationTimestamp = metav1.NewTime(start.Add(time.Second))
+	step.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), step, snapshotVoters(cluster, 3))
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	seedUpgradeStatus(t, m.client, cluster)
+	name := m.backupJobName(cluster)
+	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	job, settled, err := m.observeStepDown(ctx, cluster, pod, nil)
+	require.NoError(t, err)
+	require.True(t, settled)
+	require.Equal(t, step.UID, job.UID)
+	require.True(t, start.Equal(cluster.Status.Upgrade.StartedAt))
+}
+
 func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -1370,6 +1503,56 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 			require.True(t, old.Equal(cluster.Status.Upgrade.StartedAt))
 			require.ErrorContains(t, m.validateUpgrade(ctx, testLogger(), cluster), "quorum-ready replicas")
 			require.NotNil(t, cluster.Status.Upgrade.Failure)
+		})
+	}
+}
+
+func TestLegacySnapshotRestartsReadinessWithoutStepDown(t *testing.T) {
+	for _, voters := range []int32{1, 3} {
+		t.Run(fmt.Sprintf("%d voters", voters), func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Replicas = voters
+			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			old := metav1.NewTime(time.Now().Truncate(time.Second).Add(-24 * time.Hour))
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+				FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
+				StartedAt: old.DeepCopy(), CurrentPartition: voters,
+			}
+			sts := snapshotVoters(cluster, voters)
+			sts.Spec.Replicas = ptr.To(voters)
+			m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts)
+			m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+			seedUpgradeStatus(t, m.client, cluster)
+			pod := portworkload.StableVoterPodName(cluster, voters-1)
+			name := m.backupJobName(cluster)
+			live, ok := m.client.(client.WithWatch)
+			require.True(t, ok)
+			m.WithReader(interceptor.NewClient(live, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, job := obj.(*batchv1.Job); job {
+						require.Equal(t, rollingStepDownJobName(cluster, pod), key.Name)
+						return apierrors.NewServiceUnavailable("step-down lookup unavailable")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}))
+			if voters > 1 {
+				require.ErrorContains(t, m.recordResumedSnapshot(ctx, cluster, name), "step-down lookup unavailable")
+				require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+				require.True(t, old.Equal(cluster.Status.Upgrade.StartedAt))
+				m.WithReader(live)
+			}
+			require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+			require.Empty(t, cluster.Status.Upgrade.ExecutionID)
+			// A missing update revision means wait for the first voter, not a timeout.
+			ready, err := m.podRevisionAlreadyUpdated(ctx, testLogger(), cluster, pod)
+			require.NoError(t, err)
+			require.False(t, ready)
 		})
 	}
 }

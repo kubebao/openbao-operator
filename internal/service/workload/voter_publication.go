@@ -58,7 +58,8 @@ func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
 // Use the stored version so a later request cannot change who owns the hold.
 func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
 	current := cluster.Status.CurrentVersion
-	return v.deferred && current != "" && v.version != current && semver.SameVersion(v.version, current)
+	return v.deferred && current != "" && semver.SameVersion(v.version, current) &&
+		(v.version != current || v.sts.Annotations[constants.AnnotationVoterDigestSource] != "")
 }
 
 func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {

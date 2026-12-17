@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -53,7 +54,7 @@ func (m *Manager) prepareHeldVoterTemplate(
 	retained := portworkload.RetainedBlueVoter(cluster, existing)
 	// A handoff protects ordinal zero. An image-only edit can still apply to
 	// new voters unless an interrupted expansion already locked them.
-	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version
+	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired)
 	keepOriginal := retained && *existing.Spec.Replicas == 1 &&
 		(requested == portworkload.PrefixUnchanged || (sameVersion && voterPartition(existing) <= 1))
 	if requested == portworkload.PrefixUpgrade && sameVersion && !keepOriginal {
@@ -66,9 +67,9 @@ func (m *Manager) prepareHeldVoterTemplate(
 	if keepOriginal {
 		// Only ordinal zero stays on the promoted revision. Install the
 		// partition before publishing the larger count, even after a retry.
-		return m.lockVoterPartition(ctx, cluster, existing, 1)
+		return m.lockVoterPartition(ctx, cluster, existing, desired, 1)
 	}
-	return m.lockVoterPartition(ctx, cluster, existing, frozenVoterPartition(cluster, existing))
+	return m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 }
 
 func voterPartition(sts *appsv1.StatefulSet) int32 {
@@ -222,5 +223,40 @@ func workloadContainer(containers []corev1.Container, name string) *corev1.Conta
 			return &containers[i]
 		}
 	}
+	return nil
+}
+
+// A legacy digest does not identify its original tag. Publish the old
+// reference with the new template so AdminOps can check the running Pods
+// even when the version strings match. This does not transfer ownership
+// of a partition retained from BlueGreen.
+func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
+	delete(desired.Annotations, constants.AnnotationVoterDigestSource)
+	current := cluster.Status.CurrentVersion
+	if cluster.Status.Upgrade != nil {
+		return nil
+	}
+	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
+	if previous == "" {
+		// Only a default image can start this handoff. Pinning the new
+		// digest must preserve the source until AdminOps takes over.
+		if cluster.Spec.Image != "" || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
+			(current != "" && current != cluster.Spec.Version) {
+			return nil
+		}
+		previous = existing.Annotations[constants.AnnotationResolvedMainImage]
+		if previous != portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) {
+			return nil
+		}
+	} else if voterPartition(existing) < *existing.Spec.Replicas {
+		return nil
+	}
+	if !strings.Contains(previous, "@sha256:") || previous == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
+		return nil
+	}
+	if current == "" || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
 	return nil
 }
