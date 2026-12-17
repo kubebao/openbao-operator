@@ -20,6 +20,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down_resume_decision.go
   - internal/service/restore/manager_effects.go
   - test/integration/scale_down_interruption_test.go
+  - test/integration/scale_down_maintenance_test.go
   - test/integration/scale_down_restore_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -158,7 +159,9 @@ The operator writes `openbao.org/maintenance=true` to managed voter and read-rep
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
 
-Disable maintenance mode as soon as the direct action is complete.
+Disable maintenance mode as soon as the direct action is complete. During infrastructure reconciliation,
+the operator removes the annotation from verified StatefulSets and their Pods even if scale-down is
+waiting for a replica or a restore. Check that the annotation is absent before you pause reconciliation.
 
 ## Pause reconciliation for a bounded repair
 

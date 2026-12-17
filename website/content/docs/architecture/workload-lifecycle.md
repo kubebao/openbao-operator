@@ -10,6 +10,8 @@ verifiedBy:
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_reduction.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
+  - internal/service/workload/maintenance.go
+  - test/integration/scale_down_maintenance_test.go
   - internal/adapter/raft/autopilot.go
   - test/integration/scale_down_restore_test.go
   - internal/app/openbaocluster/infra_operational_ordering_test.go
@@ -112,6 +114,13 @@ later Autopilot changes after initialization. It yields while an upgrade owns th
 
 Once initialization status is durable, the infrastructure path removes the one-pod cap. Additional voter and read
 replica pods join through the rendered Raft configuration.
+
+When maintenance is disabled, the infrastructure reconciler revokes maintenance access on owned StatefulSets
+and their Pods before validating workload changes. This metadata update can proceed while scaling is blocked.
+
+For a settled legacy voter or reader StatefulSet without an owner UID annotation, scale-down first checks
+the managed labels, controller reference and current revision. The operator records the owner UID in a
+separate reconciliation before it can remove a member. It never replaces a conflicting owner UID.
 
 During [scale-down](../../operate/maintenance/#scale-with-the-parent-resource), the infrastructure reconciler
 handles one replica decrement at a time and defers pending template changes. It checks the current cluster

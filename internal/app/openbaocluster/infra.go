@@ -122,6 +122,14 @@ func NewInfraReconciler(deps InfraDependencies) SubReconciler {
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
+	// A staged reduction or a validation error can defer normal workload
+	// reconciliation indefinitely. Revocation must not wait for either.
+	if cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled {
+		if err := r.newWorkloadManager().RevokeOwnedMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, fmt.Errorf("revoke workload maintenance authorization: %w", err)
+		}
+	}
+
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}

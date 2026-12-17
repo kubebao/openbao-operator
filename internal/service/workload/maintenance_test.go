@@ -5,7 +5,10 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -16,7 +19,48 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
+
+func TestRevokeOwnedMaintenanceChecksOwnershipAndVersion(t *testing.T) {
+	ctx := t.Context()
+	cluster := newMinimalCluster("example", "default")
+	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: cluster.Name, Namespace: cluster.Namespace, UID: "voter-set",
+		Labels: resourceidentity.Labels(cluster),
+		Annotations: map[string]string{
+			constants.AnnotationMaintenance:     "true",
+			constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
+		},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+	}}
+	unverified := set.DeepCopy()
+	unverified.Name, unverified.UID = "other", "other-set"
+	delete(unverified.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "example-0", Namespace: cluster.Namespace, ResourceVersion: "1",
+		Labels: resourceidentity.Labels(cluster), Annotations: map[string]string{constants.AnnotationMaintenance: "true"},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+	}}
+	other := pod.DeepCopy()
+	other.Name = "example-1"
+	other.OwnerReferences[0].UID = "previous-set"
+	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(set, unverified, pod, other).Build()
+	stale := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(set, unverified, pod, other).Build()
+	pod.OwnerReferences[0].UID = unverified.UID
+	require.NoError(t, c.Update(ctx, pod))
+
+	manager := NewManager(c, testScheme, "").WithReader(stale)
+	err := manager.RevokeOwnedMaintenance(ctx, cluster)
+	require.True(t, apierrors.IsConflict(err), "stale Pod patch returned %v", err)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(set), set))
+	require.NotContains(t, set.Annotations, constants.AnnotationMaintenance)
+	require.NoError(t, manager.WithReader(c).RevokeOwnedMaintenance(ctx, cluster))
+	for _, obj := range []client.Object{unverified, pod, other} {
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		require.Equal(t, "true", obj.GetAnnotations()[constants.AnnotationMaintenance], obj.GetName())
+	}
+}
 
 func TestReconcileMaintenanceAnnotationsForPods(t *testing.T) {
 	scheme := runtime.NewScheme()
