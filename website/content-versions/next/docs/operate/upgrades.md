@@ -21,9 +21,13 @@ verifiedBy:
   - internal/service/upgrade/rolling_job_identity.go
   - internal/platform/semver/version.go
   - test/integration/rolling_execution_retirement_test.go
+  - internal/service/workload/revision_infer.go
   - internal/service/upgrade/bluegreen
+  - internal/service/upgrade/bluegreen_target.go
   - internal/service/upgrade/bluegreen/manager_orchestration_test.go
   - internal/service/upgrade/version_compatibility_test.go
+  - internal/service/upgrade/raftops/pod_client.go
+  - internal/app/openbaocluster/statusops/versioning.go
 ---
 
 Use `RollingUpdate` unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
@@ -309,7 +313,33 @@ From `Cleanup` onward, the operator refuses `spec.upgrade.requests.rollback` and
 after the current upgrade completes. The operator records Green's target image, version, and replica count and Blue's
 original replica count in `status.blueGreen`. Changes to `spec.replicas` do not change the active upgrade's cleanup
 checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
-replica counts from the existing StatefulSets; it stops if those inputs cannot be recovered.
+replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.
+
+An older operator might have saved a Pod label as the target version. The operator checks whether the saved
+version, image, and replica count identify the promoted revision. It also checks for an omitted `spec.image`
+because the StatefulSet records the resolved image. If the saved target does not match, the operator checks
+the current request. If neither matches, it keeps the upgrade lock in `Cleanup`
+or `RestoringReadReplicas` until it can recover the version from the promoted StatefulSet's voters.
+If a version label contains a hyphen, it can identify either a prerelease or a build. The operator reads
+`/v1/sys/health` on those voters to distinguish them. If a read fails or the versions disagree, check
+the operator's connectivity to the promoted Pods and verify that the voters run the same build.
+
+After promotion and read replica recovery, `status.blueGreen.phase` can return to `Idle` before
+`status.currentVersion` changes. The operator keeps the promoted version in `status.blueGreen.greenVersion`
+until `status.currentVersion` records it. A later edit to `spec.version` does not replace that target.
+If the observed Pod version conflicts with the promoted version, the operator waits. Check the version
+labels on the active Pods before requesting another upgrade or switching strategies. The Pod label uses `-` in place
+of `+` in build metadata. For example, `2.7.3-build.5` matches a recorded
+target of `v2.7.3+build.5`.
+
+If you add or remove a leading `v`, the operator updates the version spelling without another promotion
+when Blue already uses the requested image. A different image digest or default tag starts a blue-green
+upgrade. If you omit `spec.image`, the default tag includes the prefix exactly as specified in `spec.version`.
+
+To infer the active BlueGreen revision, the operator counts non-terminating Pods controlled by a StatefulSet
+that belongs to the current cluster. It counts Pending Pods in the total. Only Running, Ready Pods count toward
+readiness. The operator reads the revision and image from the StatefulSet's Pod template. An inferred revision
+does not confirm that an OpenBao server is running.
 
 Before deleting a retired Blue or aborted Green StatefulSet, the operator verifies its current-cluster controller
 owner reference, `openbao.org/owner-uid` annotation, and Pod-template revision. An ownership or revision mismatch

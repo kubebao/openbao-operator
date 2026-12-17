@@ -3,6 +3,8 @@ package openbao
 import (
 	"fmt"
 	"strings"
+
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
 const (
@@ -15,6 +17,12 @@ const (
 	// LabelVersion is set by OpenBao's Kubernetes service registration.
 	LabelVersion = "openbao-version"
 )
+
+// MatchesVersionLabel compares a known server version with its registration
+// label. Registration replaces + with -, so the reverse mapping is ambiguous.
+func MatchesVersionLabel(label, version string) bool {
+	return semver.SameVersion(label, version) || semver.SameVersion(label, strings.Replace(version, "+", "-", 1))
+}
 
 // ParseBoolLabel parses a boolean-like Kubernetes label value.
 func ParseBoolLabel(labels map[string]string, key string) (bool, bool, error) {

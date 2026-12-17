@@ -1895,7 +1895,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
+				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
 				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
+				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
+				g.Expect(updated.Status.BlueGreen.GreenVersion).To(BeEmpty(), "AdminOps must observe the published version")
 				g.Expect(updated.Status.BlueGreen.PreUpgradeSnapshotJobName).NotTo(BeEmpty(), "snapshot job name should be preserved")
 			}, 30*time.Minute, 30*time.Second).Should(Succeed())
 
@@ -2316,6 +2319,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
 				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
 				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
+				g.Expect(updated.Status.BlueGreen.GreenVersion).To(BeEmpty(), "AdminOps must observe the published version")
 				g.Expect(updated.Status.UpgradeRequests).NotTo(BeNil())
 				g.Expect(updated.Status.UpgradeRequests.LastHandledPromote).To(Equal(promoteToken))
 			}, 30*time.Minute, 10*time.Second).Should(Succeed())

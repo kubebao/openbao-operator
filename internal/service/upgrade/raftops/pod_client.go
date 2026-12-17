@@ -10,6 +10,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
+	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -18,6 +20,36 @@ type ClusterPodClientOptions struct {
 	ConnectionTimeout   time.Duration
 	RequestTimeout      time.Duration
 	SmartClientDisabled bool
+}
+
+// ReadClusterPodVersion reads the full version from the selected voter. A
+// redirect could return another server's version during a mixed rollout.
+func ReadClusterPodVersion(
+	ctx context.Context,
+	reader client.Reader,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	podName string,
+) (string, error) {
+	ca, err := openbaotls.LoadClusterTrustBundle(ctx, reader, cluster)
+	if err != nil {
+		return "", fmt.Errorf("load trust bundle for %s: %w", podName, err)
+	}
+	manager := openbao.NewClientManager(portopenbao.ClientConfig{
+		ConnectionTimeout:   2 * time.Second,
+		RequestTimeout:      2 * time.Second,
+		SmartClientDisabled: true,
+	})
+	defer manager.Close()
+	factory := manager.FactoryFor(string(cluster.UID), ca, portopenbao.ComputeTLSServerName(cluster))
+	pod, err := factory.NewWithoutRedirects(ClusterPodURL(cluster, podName))
+	if err != nil {
+		return "", fmt.Errorf("create health client for %s: %w", podName, err)
+	}
+	health, err := pod.Health(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read health for %s: %w", podName, err)
+	}
+	return health.Version, nil
 }
 
 // NewClusterPodClient builds an OpenBao API client targeting a specific cluster pod.

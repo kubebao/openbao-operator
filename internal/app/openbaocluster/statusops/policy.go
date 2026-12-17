@@ -30,7 +30,6 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 
 	observedVersion := ObservedVersionFromPods(input.State)
 	ReconcileCurrentVersion(logger, input.Cluster, input.State, observedVersion)
-	MaybeAdvanceCurrentVersionForBlueGreen(logger, input.Cluster, observedVersion)
 
 	return determineStatusRequeue(logger, input.State, input.Original, input.Cluster)
 }

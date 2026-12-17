@@ -579,7 +579,7 @@ _Appears in:_
 | `blueImage` _string_ | BlueImage is the container image used by the Blue cluster.<br />This ensures the Blue cluster is not actively upgraded when spec.image changes. |  |  |
 | `blueReplicas` _integer_ | BlueReplicas is the voter population captured when the upgrade starts.<br />It remains fixed until Green becomes the stable workload. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenImage` _string_ | GreenImage is the image selected for the in-flight target. |  | Optional: \{\} <br /> |
-| `greenVersion` _string_ | GreenVersion is the version selected for the in-flight target. |  | Optional: \{\} <br /> |
+| `greenVersion` _string_ | GreenVersion is the version selected for Green. After promotion it<br />remains set in Idle until status.currentVersion records that version. |  | Optional: \{\} <br /> |
 | `greenReplicas` _integer_ | GreenReplicas is the replica count selected for the in-flight target. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenRevision` _string_ | GreenRevision is the hash/name of the next cluster (if upgrade in progress). |  |  |
 | `manualPromotionRequired` _boolean_ | ManualPromotionRequired snapshots whether the current in-flight blue/green<br />upgrade requires an explicit spec.upgrade.requests.promote request before<br />promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote<br />when the upgrade starts. |  | Optional: \{\} <br /> |

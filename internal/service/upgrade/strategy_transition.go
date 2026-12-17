@@ -64,7 +64,7 @@ func (m *StrategyTransitionManager) Reconcile(
 	// Keep the previously accepted manager running until any active operation
 	// completes. EffectiveStrategy ensures the requested strategy cannot take
 	// over mid-operation.
-	if hasActiveClusterOperation(cluster) {
+	if hasActiveClusterOperation(cluster) || BlueGreenCompletionVersion(cluster) != "" {
 		logger.Info(
 			"Deferring requested upgrade strategy change until the active operation completes",
 			"acceptedStrategy", accepted,

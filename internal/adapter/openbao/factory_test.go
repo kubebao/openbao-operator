@@ -353,3 +353,36 @@ func TestClientFactory_LoginJWT_CollapsesConcurrentCacheMisses(t *testing.T) {
 		t.Fatalf("expected one JWT login for concurrent cache miss, got %d", count)
 	}
 }
+
+func TestClientFactory_VoterHealthDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	var redirected atomic.Int32
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Add(1)
+		_, _ = fmt.Fprint(w, `{"version":"2.7.2"}`)
+	}))
+	defer leader.Close()
+	voter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, leader.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer voter.Close()
+
+	factory := newTestClientFactory(ClientConfig{SmartClientDisabled: true})
+	direct, err := factory.NewWithoutRedirects(voter.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health, err := direct.Health(t.Context()); err == nil || redirected.Load() != 0 {
+		t.Fatalf("voter redirect returned health=%v error=%v leader requests=%d", health, err, redirected.Load())
+	}
+
+	// Creating a voter client must leave the shared factory's normal policy intact.
+	normal, err := factory.New(voter.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := normal.Health(t.Context())
+	if err != nil || health.Version != "2.7.2" || redirected.Load() != 1 {
+		t.Fatalf("normal client returned health=%v error=%v leader requests=%d", health, err, redirected.Load())
+	}
+}

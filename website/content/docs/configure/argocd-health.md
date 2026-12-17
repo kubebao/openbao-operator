@@ -17,6 +17,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/target.go
+  - internal/service/upgrade/bluegreen_target.go
   - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
@@ -171,7 +172,7 @@ so a cluster paused after a failed upgrade reports `Suspended`. A sync wave that
 `Available=True` means all requested voters are ready. The old voters can still be ready after you request an
 upgrade, so the check also compares `status.currentVersion` with `spec.version`. It ignores a single leading `v`.
 If you omit `spec.image`, the operator uses the literal version as the image tag. Changing the prefix can then
-trigger a rolling upgrade even when the version comparison passes.
+trigger a rolling or blue-green upgrade even when the version comparison passes.
 
 After initialization, if no upgrade is in progress and the operator cannot read the Pod version labels, it can
 set an empty `status.currentVersion` from `spec.version`. Argo CD can report `Healthy` before the operator observes
@@ -181,6 +182,11 @@ the running version. If a dependency requires a specific version, use a
 Build metadata must match exactly. For example, a Pod label can report `2.7.3-build.1` for `2.7.3+build.1`
 because Kubernetes label values cannot contain `+`. The first value is also a valid prerelease version.
 The check reports `Progressing` while the recorded version differs from the requested build.
+
+After a blue-green promotion, the operator keeps the target version in `status.blueGreen.greenVersion` until
+`status.currentVersion` records it. The saved target lets the status controller preserve `+` in the build
+metadata even when the Pod label uses `-`. A conflicting label delays publication. Argo CD keeps checking
+the recorded version after the blue-green phase returns to `Idle`.
 
 If the operator stores the root token in a Secret, `Degraded=True` with reason `RootTokenStored` adds a warning to
 an otherwise healthy result. See [Use self-init](../initialize/#use-self-init-for-new-clusters).
