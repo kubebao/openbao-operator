@@ -34,6 +34,7 @@ func TestRestoreManager_TransitionsAndCreatesJob(t *testing.T) {
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 
 	restoreObj := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{
@@ -159,6 +160,7 @@ func TestRestoreManager_GCSProvider(t *testing.T) {
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 
 	restoreObj := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{
@@ -279,6 +281,7 @@ func TestRestoreManager_AzureProvider(t *testing.T) {
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 
 	restoreObj := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{
@@ -562,6 +565,7 @@ func TestRestoreManager_FailedJob_RemainsTerminalAcrossReconcileRetries(t *testi
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 
 	restoreObj := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{

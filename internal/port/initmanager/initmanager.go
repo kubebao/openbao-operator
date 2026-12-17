@@ -20,13 +20,22 @@ type AutopilotRuntime interface {
 }
 
 // ScaleDownRuntime exposes authenticated Raft membership operations used to
-// stage safe cluster scale-downs one replica at a time.
+// stage safe cluster scale-downs one replica at a time. Call check after
+// remote reads and before each change to Autopilot or Raft. Report removed
+// only if this call received a successful peer removal response. Observing
+// a missing peer cannot establish that the removal committed.
 type ScaleDownRuntime interface {
-	PrepareScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	PrepareScaleDown(
+		ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+		statefulSetName string, currentReplicas, desiredReplicas int32, check func(context.Context) error,
+	) (removed bool, err error)
 }
 
 // ReadReplicaScaleDownRuntime exposes authenticated non-voter membership
-// operations used to stage safe steady-state read-replica scale-downs.
+// operations. Call check after reading membership and before removing a peer.
 type ReadReplicaScaleDownRuntime interface {
-	PrepareReadReplicaScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	PrepareReadReplicaScaleDown(
+		ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+		statefulSetName string, currentReplicas, desiredReplicas int32, check func(context.Context) error,
+	) error
 }

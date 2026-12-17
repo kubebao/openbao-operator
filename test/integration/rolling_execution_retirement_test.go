@@ -94,6 +94,7 @@ func TestFailedRollingUpgradeHoldsRestoreUntilStepDownRetires(t *testing.T) {
 			cluster.Finalizers = []string{api.OpenBaoClusterFinalizer}
 			cluster.Spec.Upgrade = &api.UpgradeConfig{JWTAuthRole: "upgrade", Image: "upgrade:test"}
 			require.NoError(t, k8sClient.Create(ctx, cluster))
+			createRestoreVoterPool(t, cluster)
 			updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 				s.Initialized, s.Phase, s.CurrentVersion = true, api.ClusterPhaseRunning, testPreviousOpenBaoVersion
 				s.Upgrade = &api.UpgradeProgress{

@@ -34,6 +34,10 @@ func (m *Manager) holdTarget(
 		return fmt.Errorf("restore requires the original locked target")
 	}
 
+	if request.Spec.ClusterTemplate == nil && restorePools(cluster) != restorePools(live) {
+		return fmt.Errorf("restore target pools changed while building the Job")
+	}
+
 	if value := live.Annotations[constants.AnnotationRestoreHold]; value != "" {
 		if value != marker {
 			return fmt.Errorf("target belongs to another held restore")

@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
@@ -243,6 +245,15 @@ func (m *Manager) createRestoreJob(
 	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
 	}
+	if restore.Spec.ClusterTemplate == nil {
+		failure, err := m.checkRestorePools(ctx, cluster)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if failure != "" {
+			return m.failRestore(ctx, logger, restore, failure)
+		}
+	}
 	if err := m.holdTarget(ctx, restore, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -322,4 +333,36 @@ func (m *Manager) finishFailedExecution(ctx context.Context, logger logr.Logger,
 
 	return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, request,
 		"Restore executor failed after its submission claim; inspect the target and acknowledge administrator recovery.")
+}
+
+// Only a definitive rejection can end a prepared restore. Retry transport
+// errors, throttling and temporary API failures with the same reservation.
+func restorePoolReadRejected(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsInvalid(err) ||
+		apierrors.IsBadRequest(err) || apierrors.IsMethodNotSupported(err)
+}
+
+// The hold stops scaling. Return a failure message before commitment if the
+// requested topology is unavailable to Resume. An error keeps the request retryable.
+func (m *Manager) checkRestorePools(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	for _, pool := range restorePools(cluster) {
+		sts := &appsv1.StatefulSet{}
+		err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: pool.name}, sts)
+		if err != nil && !apierrors.IsNotFound(err) {
+			if restorePoolReadRejected(err) {
+				return fmt.Sprintf("Kubernetes rejected the read of StatefulSet %s. "+
+					"Check the operator's API access, then create a new OpenBaoRestore.", pool.name), nil
+			}
+			return "", fmt.Errorf("read restore target pool %s: %w", pool.name, err)
+		}
+		// Disabled readers can still have an owned StatefulSet while they drain.
+		if pool.replicas == 0 && (apierrors.IsNotFound(err) || !metav1.IsControlledBy(sts, cluster)) {
+			continue
+		}
+		if err != nil || !pool.matches(cluster, sts) {
+			return fmt.Sprintf("Target pool %s is not ready for restore. Check StatefulSet ownership and the requested count "+
+				"(%d replicas), then create a new OpenBaoRestore.", pool.name, pool.replicas), nil
+		}
+	}
+	return "", nil
 }

@@ -10,9 +10,14 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/acknowledgement.go
+  - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/manager_status.go
   - test/integration/restore_authority_test.go
+  - test/integration/scale_down_interruption_test.go
+  - test/integration/scale_down_restore_test.go
   - internal/adapter/openbao/client_bootstrap.go
   - internal/adapter/config/selfinit_gohcl.go
   - cmd/bao-backup/restore_flow.go
@@ -64,6 +69,7 @@ a second operator before applying the request.
 
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
+- The voter and read-replica pools have [finished scaling](../maintenance/#scale-with-the-parent-resource).
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
 - Stop application traffic to all target voter and read-replica endpoints for the restore and recovery window.
@@ -76,6 +82,17 @@ a second operator before applying the request.
 
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.
+
+Before placing a restore hold on an existing cluster, the operator checks the StatefulSets that managed
+`Resume` uses. This check also applies to `force: true`. The cluster must own each required StatefulSet.
+Each must have the requested `spec.replicas` count and must not be terminating. If you disabled readers,
+any remaining reader StatefulSet owned by the cluster must request zero replicas.
+
+The operator retries temporary API errors with the same reservation. If Kubernetes denies a StatefulSet
+read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
+The operator then tries to release the operation lock and retries during cleanup if needed. Wait for the
+lock to clear. Correct any access or workload errors and let scaling finish before you create a new
+`OpenBaoRestore`.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.

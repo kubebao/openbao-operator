@@ -40,14 +40,21 @@ type scaleDownRuntimeStub struct {
 	readPrepareFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
 }
 
-func (s scaleDownRuntimeStub) PrepareScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) (bool, error) {
 	if s.prepareFunc != nil {
-		return s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		err := s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+		return err == nil, err
 	}
-	return nil
+	return false, nil
 }
 
-func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
+) error {
 	if s.readPrepareFunc != nil {
 		return s.readPrepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
@@ -199,7 +206,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -443,6 +450,7 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 			Namespace: "default",
 			UID:       types.UID("test-cluster-uid"),
 		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.7.3"},
 	}
 	currentReplicas := int32(1)
 	readSTS := &appsv1.StatefulSet{
@@ -497,7 +505,7 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, updatedSTS)
 	assert.NoError(t, err)
 	if assert.NotNil(t, updatedSTS.Spec.Replicas) {
-		assert.EqualValues(t, 0, *updatedSTS.Spec.Replicas)
+		assert.Equal(t, currentReplicas, *updatedSTS.Spec.Replicas, "cleanup must wait for the guarded reader decrement")
 	}
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readConfig.Name}, &corev1.ConfigMap{})
@@ -1037,7 +1045,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 	currentReplicas := int32(3)
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example",
+			Name: "example", UID: "reduction-cluster",
 			Namespace: "default",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -1057,7 +1065,9 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       cluster.Name,
 			Namespace:  cluster.Namespace,
-			Generation: 1,
+			Generation: 1, UID: "reduction-set",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
 		},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &currentReplicas,
@@ -1078,7 +1088,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{
-				Client: k8sClient,
+				Client: k8sClient, APIReader: k8sClient,
 				Scheme: scheme,
 			},
 			ScaleDown: InfraScaleDownRuntime{

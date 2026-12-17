@@ -8,6 +8,7 @@ import (
 
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -135,6 +136,7 @@ func TestCreateRestoreJob_WithoutPolicyReadiness(t *testing.T) {
 	t.Parallel()
 
 	scheme := newRestoreEventScheme(t)
+	require.NoError(t, appsv1.AddToScheme(scheme))
 	cluster := newRestoreEventCluster()
 	cluster.Spec.ReconcilePolicies = true // Recovery must work without policy reconciliation status.
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationRestore, Holder: "openbaorestore/test-restore"}
@@ -144,7 +146,7 @@ func TestCreateRestoreJob_WithoutPolicyReadiness(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(cluster, restore).
+		WithObjects(cluster, restore, restoreTestVoterPool(cluster)).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoRestore{}).
 		WithReturnManagedFields().
 		Build()

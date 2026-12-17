@@ -132,26 +132,43 @@ func (m *Manager) restartRecoveryPod(ctx context.Context, candidate *corev1.Pod,
 		message: fmt.Sprintf("Restarting Pod %s; %d/%d Pods replaced and ready", candidate.Name, replaced, total), cause: client.IgnoreNotFound(err)}
 }
 
-func (m *Manager) recoveryPods(ctx context.Context, cluster *api.OpenBaoCluster) ([]corev1.Pod, error) {
-	type pool struct {
-		name     string
-		replicas int32
-	}
-	pools := []pool{{restoreTargetStatefulSetName(cluster), cluster.Spec.Replicas}}
+type restorePool struct {
+	name     string
+	replicas int32
+}
 
-	if cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0 {
-		pools = append(pools, pool{resourceidentity.ReadReplicaStatefulSetName(cluster), cluster.Spec.ReadReplicas.Replicas})
+// Keep the pre-commit check and managed Resume on the same pool names and counts.
+// Resume visits voters first because membership checks use their position.
+func restorePools(cluster *api.OpenBaoCluster) [2]restorePool {
+	var readers int32
+	if cluster.Spec.ReadReplicas != nil {
+		readers = cluster.Spec.ReadReplicas.Replicas
+	}
+	return [2]restorePool{
+		{restoreTargetStatefulSetName(cluster), cluster.Spec.Replicas},
+		{resourceidentity.ReadReplicaStatefulSetName(cluster), readers},
+	}
+}
+
+func (p restorePool) matches(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return metav1.IsControlledBy(sts, cluster) && sts.DeletionTimestamp == nil &&
+		sts.Spec.Replicas != nil && *sts.Spec.Replicas == p.replicas
+}
+
+func (m *Manager) recoveryPods(ctx context.Context, cluster *api.OpenBaoCluster) ([]corev1.Pod, error) {
+	if cluster.Spec.Replicas < 1 {
+		return nil, recoveryBlocked("managed Resume requires a nonempty voter pool")
 	}
 	var pods []corev1.Pod
-	for _, pool := range pools {
+	for _, pool := range restorePools(cluster) {
 		if pool.replicas < 1 {
-			return nil, recoveryBlocked("managed Resume requires a nonempty voter pool")
+			continue
 		}
 		sts := &appsv1.StatefulSet{}
 		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: pool.name}, sts); err != nil {
 			return nil, err
 		}
-		if !metav1.IsControlledBy(sts, cluster) || sts.DeletionTimestamp != nil || sts.Spec.Replicas == nil || *sts.Spec.Replicas != pool.replicas {
+		if !pool.matches(cluster, sts) {
 			return nil, recoveryBlocked("workload %s is not the stable target pool", pool.name)
 		}
 		for i := int32(0); i < pool.replicas; i++ {

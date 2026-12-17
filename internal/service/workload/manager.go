@@ -26,6 +26,7 @@ import (
 
 // Manager reconciles workload-owned resources for an OpenBaoCluster.
 type Manager struct {
+	observedPool   *appsv1.StatefulSet
 	client         client.Client
 	reader         client.Reader
 	scheme         *runtime.Scheme
@@ -36,6 +37,13 @@ type Manager struct {
 
 func NewManager(c client.Client, scheme *runtime.Scheme, platform string) *Manager {
 	return &Manager{client: c, reader: c, scheme: scheme, platform: platform}
+}
+
+// WithObservedPool pins steady-state reconciliation to the set seen when
+// Infra decided no member removal was needed. An empty set records absence.
+func (m *Manager) WithObservedPool(pool *appsv1.StatefulSet) *Manager {
+	m.observedPool = pool
+	return m
 }
 
 func (m *Manager) WithReader(reader client.Reader) *Manager {
@@ -185,8 +193,11 @@ func (m *Manager) ensureConfigMapWithName(ctx context.Context, cluster *openbaov
 }
 
 func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if sts, ok := obj.(*appsv1.StatefulSet); ok &&
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
+	if sts, ok := obj.(*appsv1.StatefulSet); ok {
+		blueGreen := portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
+		if blueGreen && m.observedPool == nil {
+			return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
+		}
 		resolvedCluster, err := resourceapply.ResolveOwnerIdentity(ctx, m.client, cluster)
 		if err != nil {
 			return err
@@ -196,6 +207,30 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 		}
 		if err := resourceapply.PrepareOwned(obj, resolvedCluster, m.scheme); err != nil {
 			return err
+		}
+		// ApplyObserved binds this write to the ownership read's UID and resourceVersion.
+		// An intervening count increase or replacement needs a new reduction decision.
+		if m.observedPool != nil {
+			if sts.UID != m.observedPool.UID {
+				return fmt.Errorf("workload identity changed after replica planning")
+			}
+			if sts.UID != "" && sts.ResourceVersion != m.observedPool.ResourceVersion {
+				current := &appsv1.StatefulSet{}
+				if err := m.reader.Get(ctx, client.ObjectKeyFromObject(sts), current); err != nil {
+					return err
+				}
+				if current.UID != sts.UID || current.ResourceVersion != sts.ResourceVersion ||
+					current.Spec.Replicas == nil || sts.Spec.Replicas == nil || *current.Spec.Replicas > *sts.Spec.Replicas {
+					return fmt.Errorf("workload changed after replica planning")
+				}
+			}
+		}
+		if blueGreen {
+			response, err := resourceapply.ApplyObserved(ctx, m.client, sts, "")
+			if err != nil {
+				return err
+			}
+			return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
 		}
 		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(sts)
 		if err != nil {

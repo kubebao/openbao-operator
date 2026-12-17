@@ -49,8 +49,9 @@ func (*runtimeRaftStub) PrepareScaleDown(
 	string,
 	int32,
 	int32,
-) error {
-	return nil
+	func(context.Context) error,
+) (bool, error) {
+	return false, nil
 }
 
 func (*runtimeRaftStub) PrepareReadReplicaScaleDown(
@@ -60,6 +61,7 @@ func (*runtimeRaftStub) PrepareReadReplicaScaleDown(
 	string,
 	int32,
 	int32,
+	func(context.Context) error,
 ) error {
 	return nil
 }

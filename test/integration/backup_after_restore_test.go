@@ -18,6 +18,7 @@ import (
 )
 
 func TestBackupAfterRestoreRelease(t *testing.T) {
+	installRestoreExecutionPolicy(t)
 	for _, tc := range []struct {
 		name        string
 		scheduled   bool
@@ -59,6 +60,7 @@ func TestBackupAfterRestoreRelease(t *testing.T) {
 			}
 
 			cluster := createTarget()
+			controller := newControllerClient(t)
 			// Keep the pre-hold view to exercise a stale backup pass after Abandon.
 			earlier := cluster.DeepCopy()
 			request := newClaimRequest(t, ns, "retained")
@@ -85,9 +87,8 @@ func TestBackupAfterRestoreRelease(t *testing.T) {
 					cluster.Annotations = make(map[string]string)
 				}
 				cluster.Annotations[constants.AnnotationRestoreHold] = string(request.UID)
-				require.NoError(t, k8sClient.Update(ctx, cluster))
+				require.NoError(t, controller.Update(ctx, cluster))
 			}
-			controller := newControllerClient(t)
 			require.NoError(t, controller.Status().Update(ctx, request))
 			request.Annotations = map[string]string{
 				constants.AnnotationRestoreAcknowledge: string(request.UID) + "/" + string(action),

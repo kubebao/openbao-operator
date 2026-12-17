@@ -176,6 +176,7 @@ func newAcceptedRestoreAuthorityRequest(t *testing.T) (*api.OpenBaoRestore, clie
 	namespace := newTestNamespace(t)
 	waitForOpenBaoRestoreAdmissionPolicies(t, namespace)
 	cluster := createMinimalCluster(t, namespace, "authority-target")
+	createRestoreVoterPool(t, cluster)
 	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) { status.Initialized = true })
 	const username = "restore-submitter"
 	grantTenantOpenBaoWriteAccess(t, namespace, username)

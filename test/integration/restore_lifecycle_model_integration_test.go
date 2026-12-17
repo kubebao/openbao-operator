@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -425,6 +426,18 @@ func newRestoreModelNamespace(t *rapid.T) string {
 	return name
 }
 
+func createRestoreVoterPool(t rapid.TB, cluster *openbaov1alpha1.OpenBaoCluster) {
+	t.Helper()
+	sts := newScaleAdmissionStatefulSet(cluster.Namespace, cluster.Name, map[string]string{"app": cluster.Name})
+	sts.Spec.Replicas = &cluster.Spec.Replicas
+	sts.OwnerReferences = []metav1.OwnerReference{
+		*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+	}
+	if err := newRestoreModelControllerClient(t).Create(ctx, sts); err != nil {
+		t.Fatalf("create restore voter pool: %v", err)
+	}
+}
+
 func createRestoreModelCluster(t rapid.TB, namespace string) *openbaov1alpha1.OpenBaoCluster {
 	t.Helper()
 
@@ -437,6 +450,7 @@ func createRestoreModelCluster(t rapid.TB, namespace string) *openbaov1alpha1.Op
 	updateRestoreModelClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})
+	createRestoreVoterPool(t, cluster)
 	return getRestoreModelCluster(t, namespace, cluster.Name)
 }
 
@@ -601,4 +615,21 @@ func restoreLifecycleScenarioGenerator() *rapid.Generator[restoreLifecycleScenar
 			RunningPollRetries:       rapid.IntRange(0, 2).Draw(t, "running_poll_retries"),
 		}
 	})
+}
+
+func newScaleAdmissionStatefulSet(namespace, name string, selector map[string]string) *appsv1.StatefulSet {
+	return &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: appsv1.StatefulSetSpec{
+			ServiceName: name,
+
+			Selector: &metav1.LabelSelector{MatchLabels: selector},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: selector},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "pause", Image: "registry.k8s.io/pause:3.9"}},
+				},
+			},
+		},
+	}
 }
