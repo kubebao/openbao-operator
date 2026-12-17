@@ -162,7 +162,7 @@ func workloadStatusForRetry(
 	if live.Generation != observed.Generation {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
 	}
-	if progressChanged {
+	if progressChanged && !reflect.DeepEqual(desired.Workload, live.Status.Workload) {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload status changed before status apply")
 	}
 	return desired, nil
