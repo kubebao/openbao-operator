@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -40,6 +41,7 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 			bg := cluster.Status.BlueGreen
 			bg.Phase = openbaov1alpha1.PhaseIdle
+			bg.BlueImage = cluster.Spec.Image
 			bg.BlueRevision = upgrade.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 			target := cluster.Spec.Version
 			switch name {
@@ -80,6 +82,38 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 			require.Empty(t, bg.GreenRevision)
 			require.Empty(t, bg.PreUpgradeSnapshotJobName)
 			require.Equal(t, target, upgrade.BlueGreenCompletionVersion(cluster))
+		})
+	}
+}
+
+func TestBlueGreenPrefixChangeStartsUpgradeForNewImage(t *testing.T) {
+	const version = "2.7.3"
+	for _, tt := range []struct {
+		name, current, requested, blueImage, image string
+	}{
+		{"new digest", version, "v" + version, "example.com/bao@sha256:" + strings.Repeat("a", 64),
+			"example.com/bao@sha256:" + strings.Repeat("b", 64)},
+		{"new default tag", "v" + version, version, constants.GetOpenBaoImage("v" + version), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newBlueGreenCluster()
+			cluster.Status.CurrentVersion = tt.current
+			cluster.Spec.Version, cluster.Spec.Image = tt.requested, tt.image
+			bg := cluster.Status.BlueGreen
+			bg.Phase, bg.BlueImage = openbaov1alpha1.PhaseIdle, tt.blueImage
+			bg.BlueRevision = upgrade.OpenBaoClusterRevision(tt.current, tt.blueImage, cluster.Spec.Replicas)
+			sts := executionTestStatefulSet(cluster, bg.BlueRevision, cluster.Spec.Replicas, tt.blueImage)
+			scheme := newBlueGreenTestScheme(t)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, sts).Build()
+			manager := &Manager{client: c, reader: c, scheme: scheme}
+
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, openbaov1alpha1.PhaseDeployingGreen, cluster.Status.BlueGreen.Phase)
+			require.Equal(t, tt.current, cluster.Status.CurrentVersion)
+			require.Equal(t, tt.requested, cluster.Status.BlueGreen.GreenVersion)
+			require.Equal(t, tt.image, cluster.Status.BlueGreen.GreenImage)
+			require.NotNil(t, cluster.Status.OperationLock)
 		})
 	}
 }

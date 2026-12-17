@@ -293,11 +293,33 @@ func TestBlueGreenVersionRegistration(t *testing.T) {
 	assert.Equal(t, target, publish("2.7.3-build.5"))
 	cluster.Status.BlueGreen.GreenVersion = ""
 	assert.Equal(t, target, publish("2.7.3-build.5"))
+}
 
-	// A later edit to only the prefix can use the requested spelling.
-	cluster.Status.CurrentVersion = "v2.7.3"
-	cluster.Spec.Version = "2.7.3"
-	assert.Equal(t, "2.7.3", publish("2.7.3"))
+func TestBlueGreenPrefixChangeRequiresMatchingImage(t *testing.T) {
+	const current, requested = "v2.7.3", "2.7.3"
+	for _, tt := range []struct {
+		name, blueImage, image, want string
+	}{
+		{"same custom image", "example.com/bao:stable", "example.com/bao:stable", requested},
+		{"different custom image", "example.com/bao:stable", "example.com/bao:next", current},
+		{"same default image", constants.GetOpenBaoImage(requested), "", requested},
+		{"different default image", constants.GetOpenBaoImage(current), "", current},
+		{"missing image evidence", "", "", current},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Version, cluster.Spec.Image = requested, tt.image
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.CurrentVersion = current
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "blue", BlueImage: tt.blueImage,
+			}
+			// A bare registration label alone cannot confirm an image change.
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, requested)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+		})
+	}
 }
 
 func TestVersionRegistrationAfterStrategyChange(t *testing.T) {

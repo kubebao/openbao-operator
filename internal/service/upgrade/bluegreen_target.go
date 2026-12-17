@@ -1,7 +1,10 @@
 package upgrade
 
 import (
+	"strings"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
@@ -23,10 +26,16 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if current == "" || current == requested {
 		return ""
 	}
-	// A prefix edit also applies to the original unrevisioned voters after
-	// switching from RollingUpdate. Let Status update the spelling first.
+	// A leading v can select a different default tag. Only correct the
+	// spelling in place when Blue already uses the requested image.
 	if semver.SameVersion(current, requested) {
-		return requested
+		image := strings.TrimSpace(cluster.Spec.Image)
+		if image == "" {
+			image = constants.GetOpenBaoImage(requested)
+		}
+		if image == bg.BlueImage {
+			return requested
+		}
 	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active
 	// revision can establish that the current request already became Blue.

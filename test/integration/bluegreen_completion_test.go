@@ -23,6 +23,14 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
 		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade",
 	}
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		Schedule: "0 0 1 1 *", Image: "backup:dev", JWTAuthRole: "backup",
+		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://storage.example", Bucket: "snapshots"},
+		RestoreTest: &openbaov1alpha1.RestoreTest{
+			EverySuccessfulBackups: 1, Namespace: cluster.Namespace, ServiceAccountName: "reader",
+			ClusterTemplate: *newFreshRestoreRequest(cluster.Namespace, "template").Spec.ClusterTemplate,
+		},
+	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	operator := newControllerClient(t)
 	logger := logr.Discard()
@@ -57,6 +65,9 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	mutate := adminopsstatus.NewMutator(operator, operator)
 	require.NoError(t, mutate(ctx, cluster, func(c *openbaov1alpha1.OpenBaoCluster) error {
 		c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		// A restore test is due, but no compatible snapshot is available.
+		// Backup writes the waiting condition on every pass.
+		c.Status.Backup = &openbaov1alpha1.BackupStatus{SuccessfulBackups: 1}
 		c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
 			Phase: openbaov1alpha1.PhaseRestoringReadReplicas, OperationID: "promoted-attempt",
 			BlueRevision: revision, BlueImage: c.Spec.Image, BlueReplicas: c.Spec.Replicas,
@@ -89,11 +100,20 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	statusops.ReconcileCurrentVersion(logger, current, &statusops.StatusState{}, "")
 	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, current))
 	require.Equal(t, target, read().Status.CurrentVersion)
-	require.Zero(t, reconcile())
+	require.Positive(t, reconcile())
 	current = read()
 	require.Empty(t, current.Status.BlueGreen.GreenVersion)
 	require.Equal(t, revision, current.Status.BlueGreen.BlueRevision)
 	require.Nil(t, current.Status.OperationLock)
+	require.Nil(t, current.Status.Backup.RestoreTest)
+
+	// Backup can now refresh AdminOps status without restoring GreenVersion.
+	require.Positive(t, reconcile())
+	current = read()
+	require.NotNil(t, current.Status.Backup.RestoreTest)
+	require.Len(t, current.Status.Backup.RestoreTest.Conditions, 1)
+	require.Equal(t, "NoCompatibleSnapshot", current.Status.Backup.RestoreTest.Conditions[0].Reason)
+	require.Empty(t, current.Status.BlueGreen.GreenVersion)
 }
 
 func TestBlueGreenCompletionRejectsSupersededAttempt(t *testing.T) {

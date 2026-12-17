@@ -172,7 +172,7 @@ so a cluster paused after a failed upgrade reports `Suspended`. A sync wave that
 `Available=True` means all requested voters are ready. The old voters can still be ready after you request an
 upgrade, so the check also compares `status.currentVersion` with `spec.version`. It ignores a single leading `v`.
 If you omit `spec.image`, the operator uses the literal version as the image tag. Changing the prefix can then
-trigger a rolling upgrade even when the version comparison passes.
+trigger a rolling or blue-green upgrade even when the version comparison passes.
 
 After initialization, if no upgrade is in progress and the operator cannot read the Pod version labels, it can
 set an empty `status.currentVersion` from `spec.version`. Argo CD can report `Healthy` before the operator observes

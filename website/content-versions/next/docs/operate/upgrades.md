@@ -23,6 +23,7 @@ verifiedBy:
   - test/integration/rolling_execution_retirement_test.go
   - internal/service/workload/revision_infer.go
   - internal/service/upgrade/bluegreen
+  - internal/service/upgrade/bluegreen_target.go
   - internal/service/upgrade/bluegreen/manager_orchestration_test.go
   - internal/service/upgrade/version_compatibility_test.go
   - internal/service/upgrade/raftops/pod_client.go
@@ -329,7 +330,11 @@ until `status.currentVersion` records it. A later edit to `spec.version` does no
 If the observed Pod version conflicts with the promoted version, the operator waits. Check the version
 labels on the active Pods before requesting another upgrade or switching strategies. The Pod label uses `-` in place
 of `+` in build metadata. For example, `2.7.3-build.5` matches a recorded
-target of `v2.7.3+build.5`. Adding or removing only the leading `v` does not start another promotion.
+target of `v2.7.3+build.5`.
+
+If you add or remove a leading `v`, the operator updates the version spelling without another promotion
+when Blue already uses the requested image. A different image digest or default tag starts a blue-green
+upgrade. If you omit `spec.image`, the default tag includes the prefix exactly as specified in `spec.version`.
 
 To infer the active BlueGreen revision, the operator counts non-terminating Pods controlled by a StatefulSet
 that belongs to the current cluster. It counts Pending Pods in the total. Only Running, Ready Pods count toward

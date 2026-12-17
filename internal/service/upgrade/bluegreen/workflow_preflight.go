@@ -67,15 +67,12 @@ func (m *Manager) prepareBlueGreenReconcile(
 		completed = upgrade.BlueGreenCompletionVersion(cluster)
 	}
 	if completed != "" {
-		if cluster.Status.CurrentVersion != completed {
-			return requeueShort(), true, nil
+		if cluster.Status.CurrentVersion == completed {
+			cluster.Status.BlueGreen.GreenVersion = ""
 		}
-		cluster.Status.BlueGreen.GreenVersion = ""
-		// Commit the acknowledgement before handling a different request.
-		// A recovered Pod label can omit the requested version's v prefix.
-		if cluster.Spec.Version != completed || upgrade.DesiredStrategy(cluster) != upgrade.EffectiveStrategy(cluster) {
-			return requeueShort(), true, nil
-		}
+		// Let AdminOps persist the acknowledgement before a backup status
+		// write can read the previous GreenVersion back into this object.
+		return requeueShort(), true, nil
 	}
 
 	if handled, result, err := m.reconcileValidationHookOutsideSyncing(ctx, logger, cluster); handled || err != nil {
