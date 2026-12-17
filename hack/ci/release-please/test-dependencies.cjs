@@ -2,9 +2,43 @@
 
 const assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
+const {Manifest} = require('release-please');
 const {RepositoryFileCache} = require('@google-automations/git-file-utils');
 
+async function testReleaseNotes() {
+  const github = {
+    repository: {owner: 'fixture', repo: 'operator'},
+    async getFileJson(path, branch) {
+      assert.equal(branch, 'release-0.7');
+      if (path === 'release-please-config.json') {
+        return require('../../../release-please-config.json');
+      }
+      assert.equal(path, '.release-please-manifest.json');
+      return {'.': '0.7.0'};
+    },
+  };
+  const manifest = await Manifest.fromManifest(github, 'release-0.7');
+  const strategy = (await manifest.getStrategiesByPath())['.'];
+
+  // Exercise the HTML parser through the same strategy that reads release PRs.
+  const body = [
+    'Release notes', '---',
+    '<details><summary>operator: 0.7.1</summary>Fix <code>backup</code> retries.</details>',
+    '<details><summary>chart: 0.7.2</summary>Update defaults.</details>',
+    '---', 'End',
+  ].join('\n');
+  const parsed = await strategy.parsePullRequestBody(body);
+  assert.deepEqual(
+    parsed.releaseData.map(({component, version, notes}) => [component, version.toString(), notes]),
+    [['operator', '0.7.1', 'Fix backup retries.'], ['chart', '0.7.2', 'Update defaults.']]
+  );
+  const single = await strategy.parsePullRequestBody('Release notes\n---\n## [0.7.1]\n\n* Fix retries.\n---');
+  assert.equal(single.releaseData.length, 1);
+  assert.equal(single.releaseData[0].version.toString(), '0.7.1');
+}
+
 async function main() {
+  await testReleaseNotes();
   const paths = [
     'package.json',
     'charts/openbao-operator/Chart.yaml',
