@@ -193,8 +193,9 @@ specifies neither a role nor a token Secret, the restore fails before Job creati
 For a static OpenBao token with an S3, GCS, or Azure source, use the backup executor from the same
 release as the controller. If you mirror images, configure the mirror in the operator Deployment.
 Remove overrides or set the selected override to the exact image reference configured for the operator.
-A mismatch fails the restore before the operator places a hold on the target or creates a Job.
-Correct the image and create a new `OpenBaoRestore` to retry.
+A mismatch fails the restore before execution commitment or Job creation. An interrupted preparation
+can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
+and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
 
 Static-token S3 Jobs request `EXECUTOR_MODE=restore-read-only-source`. Static-token GCS and Azure Jobs
 request `EXECUTOR_MODE=restore-guarded-storage`. If the Deployment selects an older bundled executor

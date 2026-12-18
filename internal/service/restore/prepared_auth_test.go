@@ -278,3 +278,45 @@ func TestPreparedRestoreRechecksS3ExecutorBeforeHoldOrRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedRestoreReleasesInterruptedHoldAfterImageRejection(t *testing.T) {
+	t.Setenv(constants.EnvOperatorBackupImage, "registry.example/backup:current")
+	r := preparedRestoreRequest()
+	r.Spec.Image = ""
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+	f := newPreparedRestoreFixture(t, r)
+	require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+
+	// Preparation stopped after the hold write but before execution commitment.
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	require.NoError(t, manager.holdTarget(t.Context(), f.restore(t), f.cluster(t)))
+	cluster := f.cluster(t)
+	marker := cluster.Annotations[constants.AnnotationRestoreHold]
+	require.NotEmpty(t, marker)
+	cluster.Spec.Backup = &api.BackupSchedule{Image: "registry.example/backup:0.7.0"}
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+
+	// Fail the first cleanup patch so the next reconciliation must release the hold.
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*api.OpenBaoCluster); ok {
+				return apierrors.NewServiceUnavailable("target temporarily unavailable")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	require.NoError(t, f.step(t))
+	stored := f.restore(t)
+	require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+	require.Contains(t, stored.Status.Message, "require the operator's backup executor")
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	require.Equal(t, marker, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+
+	f.client = f.base
+	require.NoError(t, f.step(t))
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+}
