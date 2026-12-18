@@ -9,8 +9,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestReleaseArtifactPartialRetries(t *testing.T) {
+func checkEvidenceUpload(t *testing.T, step codeQLStep, name, condition string) {
+	t.Helper()
+	if step.Name != name || step.If != condition ||
+		step.With["overwrite"] != "" || step.With["if-no-files-found"] != "error" {
+		t.Errorf("expected a required, write-once %q upload with condition %q", name, condition)
+	}
+}
+
+func checksRetainedCandidate(step codeQLStep, permissions map[string]string) bool {
 	const readPermission = "read"
+	return step.Run == "bash hack/ci/check-release-artifact.sh release-candidate" &&
+		step.If == "" && permissions["actions"] == readPermission &&
+		step.Env["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+}
+
+func TestReleaseArtifactPartialRetries(t *testing.T) {
+	const overwriteEnabled = "true"
 	for _, name := range []string{"release-candidate.yml", "release.yml", "reusable-channel-hardening.yml"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", name))
@@ -18,50 +33,61 @@ func TestReleaseArtifactPartialRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			var workflow struct {
-				Jobs map[string]releaseApprovalJob `yaml:"jobs"`
+				Jobs map[string]struct {
+					Name        string            `yaml:"name"`
+					Permissions map[string]string `yaml:"permissions"`
+					Steps       []codeQLStep      `yaml:"steps"`
+				} `yaml:"jobs"`
 			}
 			if err := yaml.Unmarshal(data, &workflow); err != nil {
 				t.Fatal(err)
 			}
-			// Cross-workflow readers retain a run ID and a fixed artifact name.
-			// A later attempt must never replace what those readers will see.
-			protected := map[string]string{
-				"release-candidate.yml": "release-candidate",
-				"release.yml":           "release-reproducibility-report",
-			}[name]
-			uploads := 0
-			diagnostics := false
+			candidates, reports, diagnostics := 0, 0, 0
 			for job, definition := range workflow.Jobs {
-				guarded := false
+				guarded, staged := false, false
 				for _, step := range definition.Steps {
 					if step.ID == "retained" {
-						guarded = step.Run == "bash hack/ci/check-release-artifact.sh "+protected &&
-							step.If == "" && definition.Permissions["actions"] == readPermission &&
-							step.Env["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+						guarded = checksRetainedCandidate(step, definition.Permissions)
+					}
+					if job == "package" && strings.Contains(step.Run, "check-release-artifact.sh") {
+						t.Error("restaging verified assets must not require a previous report")
 					}
 					if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
 						continue
 					}
 					artifact := step.With["name"]
 					switch {
-					case protected != "" && artifact == protected:
-						uploads++
-						if !guarded || step.If != "steps.retained.outputs.upload == 'true'" ||
-							step.With["overwrite"] != "" || step.With["if-no-files-found"] != "error" {
+					case artifact == "release-candidate":
+						candidates++
+						if !guarded || definition.Name != "Verify Byte Reproducibility" {
 							t.Errorf("%s must only upload %q after checking retained evidence", job, artifact)
 						}
+						checkEvidenceUpload(t, step, "Upload qualified candidate payloads", "steps.retained.outputs.upload == 'true'")
+					case artifact == "release-byte-verified-assets":
+						staged = definition.Name == "Package Release Payloads" &&
+							step.With["overwrite"] == overwriteEnabled && step.If == ""
+					case artifact == "release-reproducibility-report-${{ github.run_attempt }}":
+						reports++
+						if !staged {
+							t.Error("upload a new report only after the verified assets are staged")
+						}
+						checkEvidenceUpload(t, step, "Upload attempt reproducibility report", "")
 					case artifact == "release-reproducibility-report-failed-${{ github.run_attempt }}":
-						diagnostics = step.If == "failure() || cancelled()" && step.With["overwrite"] == ""
-					case !strings.Contains(artifact, "github.run_attempt") && step.With["overwrite"] != "true":
+						if step.If == "failure() || cancelled()" && step.With["overwrite"] == "" {
+							diagnostics++
+						}
+					case artifact == "release-reproducibility-report":
+						t.Error("a retry can replace a report selected by an earlier release")
+					case !strings.Contains(artifact, "github.run_attempt") && step.With["overwrite"] != overwriteEnabled:
 						t.Errorf("%s artifact %q conflicts with the retained upload on a producer retry", job, artifact)
 					}
 				}
 			}
-			if protected != "" && uploads != 1 {
-				t.Errorf("expected one producer for %q, got %d", protected, uploads)
+			if name == "release-candidate.yml" && candidates != 1 {
+				t.Errorf("expected one candidate upload, got %d", candidates)
 			}
-			if name == "release.yml" && !diagnostics {
-				t.Error("record failed comparisons separately for each attempt")
+			if name == "release.yml" && (reports != 1 || diagnostics != 1) {
+				t.Error("record successful and failed comparisons separately for each attempt")
 			}
 		})
 	}
