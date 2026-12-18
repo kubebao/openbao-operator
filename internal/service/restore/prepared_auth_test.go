@@ -1,12 +1,16 @@
 package restore
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -58,13 +62,18 @@ func TestPreparedRestoreRejectsAuthChangeBeforeHold(t *testing.T) {
 
 			require.NoError(t, f.step(t))
 			f.requireCreatedIdentity(t)
+			condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, metav1.ConditionTrue, condition.Status)
 			env := f.job(t).Spec.Template.Spec.Containers[0].Env
 			if tc.enableOIDC {
+				require.Contains(t, condition.Message, "JWT role")
 				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodJWT})
 				for _, item := range env {
 					require.NotEqual(t, constants.EnvBackupTokenPath, item.Name)
 				}
 			} else {
+				require.Contains(t, condition.Message, "token Secret")
 				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodToken})
 				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupTokenPath, Value: restoreTokenMountPath + "/token"})
 			}
@@ -86,6 +95,45 @@ func TestPreparedRestoreKeepsExplicitRoleWhenBootstrapChanges(t *testing.T) {
 	f.requireCreatedIdentity(t)
 	env := f.job(t).Spec.Template.Spec.Containers[0].Env
 	require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupJWTAuthRole, Value: r.Spec.JWTAuthRole})
+}
+
+func TestPreparedRestoreRefreshesFailedReadinessOnJWTRetry(t *testing.T) {
+	r := preparedRestoreRequest()
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "missing"}
+	f := newPreparedRestoreFixture(t, r)
+	// Interrupt the terminal write after the controller records the missing Secret.
+	interrupted := apierrors.NewServiceUnavailable("failure status write interrupted")
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if req, ok := obj.(*api.OpenBaoRestore); ok && subresource == "status" && req.Status.Phase == api.RestorePhaseFailed {
+				return interrupted
+			}
+			return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	require.ErrorIs(t, f.step(t), interrupted)
+	stored := f.restore(t)
+	require.Equal(t, api.RestoreExecutionStagePrepared, stored.Status.Execution.Stage)
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	condition := meta.FindStatusCondition(stored.Status.Conditions, RestoreConfigurationConditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionFalse, condition.Status)
+	require.Equal(t, constants.ReasonTokenSecretMissing, condition.Reason)
+	f.requireLockHeld(t)
+
+	f.client = f.base
+	cluster := f.cluster(t)
+	cluster.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true}}
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	require.NoError(t, f.step(t))
+	f.requireCreatedIdentity(t)
+	require.Contains(t, f.job(t).Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodJWT})
+	condition = meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionTrue, condition.Status)
+	require.NotEqual(t, constants.ReasonTokenSecretMissing, condition.Reason)
+	require.Contains(t, condition.Message, "JWT role")
 }
 
 func TestPreparedRestoreLosesDefaultRoleWithoutToken(t *testing.T) {

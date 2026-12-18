@@ -282,7 +282,8 @@ after the executor exits. The operator waits for a terminal Job condition and ch
 Save the Job logs before cleanup removes them.
 
 `RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
-can check. Use these status fields to distinguish the stages of a restore.
+can check. If preparation retries with a different authentication method, the operator updates this condition
+before committing to create the Job. Use these status fields to distinguish the stages of a restore.
 
 | Evidence | Meaning |
 | --- | --- |
