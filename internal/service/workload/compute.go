@@ -97,14 +97,14 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 // SSA will preserve fields not specified in the desired object.
 func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
 	spec := StatefulSetSpec{
-		Name:                   statefulSetNameWithRevision(cluster, revision),
-		Pool:                   constants.LabelValueOpenBaoWorkloadPoolVoter,
-		Revision:               revision,
-		Image:                  verifiedImageDigest,
-		InitContainerImage:     verifiedInitContainerDigest,
-		Replicas:               cluster.Spec.Replicas,
-		DisableSelfInit:        disableSelfInit,
-		verifyGeneratedSecrets: true,
+		Name:               statefulSetNameWithRevision(cluster, revision),
+		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
+		Revision:           revision,
+		Image:              verifiedImageDigest,
+		InitContainerImage: verifiedInitContainerDigest,
+		Replicas:           cluster.Spec.Replicas,
+		DisableSelfInit:    disableSelfInit,
+		adminOpsGreen:      true,
 	}
 	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
 }
@@ -137,12 +137,17 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		}
 	}
 
-	staticUnsealSecret, err := m.staticUnsealSecretName(ctx, logger, cluster)
-	if err != nil {
-		return m.holdStaticUnseal(ctx, cluster, err)
+	var err error
+	spec.staticUnsealSecret, err = m.staticUnsealSecretName(ctx, logger, cluster)
+	if err == nil {
+		err = m.checkStaticUnsealMount(ctx, cluster, existingSTS, spec)
 	}
-	spec.staticUnsealSecret = staticUnsealSecret
-	if err := m.checkStaticUnsealMount(ctx, cluster, existingSTS, spec); err != nil {
+	if err != nil {
+		// Only infrastructure reconciles maintenance on the active pools.
+		// AdminOps may still see a grant that infrastructure already revoked.
+		if spec.adminOpsGreen {
+			return err
+		}
 		return m.holdStaticUnseal(ctx, cluster, err)
 	}
 

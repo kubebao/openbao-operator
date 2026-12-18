@@ -27,7 +27,7 @@ func (m *Manager) secretMetadata(ctx context.Context, namespace, name string) (*
 func (m *Manager) checkSecretPrerequisites(ctx context.Context, cluster *api.OpenBaoCluster, spec StatefulSetSpec) error {
 	// Check the selected key, including a legacy generated key that still
 	// takes precedence over a credentials reference. Never issue a new key.
-	if spec.verifyGeneratedSecrets && usesStaticSeal(cluster) &&
+	if spec.adminOpsGreen && usesStaticSeal(cluster) &&
 		(spec.staticUnsealSecret != "" || cluster.Spec.Unseal == nil || cluster.Spec.Unseal.CredentialsSecretRef == nil) {
 		if err := m.checkGeneratedSecret(ctx, cluster, resourceidentity.UnsealSecretName(cluster)); err != nil {
 			return err
@@ -37,7 +37,7 @@ func (m *Manager) checkSecretPrerequisites(ctx context.Context, cluster *api.Ope
 		return nil
 	}
 	server := resourceidentity.TLSServerSecretName(cluster)
-	if mode := cluster.Spec.TLS.Mode; spec.verifyGeneratedSecrets && (mode == "" || mode == api.TLSModeOperatorManaged) {
+	if mode := cluster.Spec.TLS.Mode; spec.adminOpsGreen && (mode == "" || mode == api.TLSModeOperatorManaged) {
 		if err := m.checkGeneratedSecret(ctx, cluster, cluster.Name+constants.SuffixTLSCA); err != nil {
 			return err
 		}

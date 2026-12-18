@@ -18,6 +18,16 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
+func greenPublicationCluster() *api.OpenBaoCluster {
+	cluster := workloadOwnershipCluster()
+	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+	cluster.Status.Initialized = true
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{
+		Phase: api.PhaseDeployingGreen, BlueRevision: "blue", GreenRevision: "green",
+	}
+	return cluster
+}
+
 func TestGreenPublicationChecksGeneratedSecrets(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -39,12 +49,7 @@ func TestGreenPublicationChecksGeneratedSecrets(t *testing.T) {
 		{name: "referenced key and external TLS", external: true, referenced: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := workloadOwnershipCluster()
-			cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
-			cluster.Status.Initialized = true
-			cluster.Status.BlueGreen = &api.BlueGreenStatus{
-				Phase: api.PhaseDeployingGreen, BlueRevision: "blue", GreenRevision: "green",
-			}
+			cluster := greenPublicationCluster()
 			if tt.external {
 				cluster.Spec.TLS.Mode = api.TLSModeExternal
 			}
@@ -103,6 +108,55 @@ func TestGreenPublicationChecksGeneratedSecrets(t *testing.T) {
 				want = cluster.Spec.Unseal.CredentialsSecretRef.Name
 			}
 			require.NoError(t, requireStaticUnsealMount(green, want))
+		})
+	}
+}
+
+func TestGreenStaticKeyHoldPreservesMaintenanceRevocation(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		incomplete bool
+		wantError  string
+	}{
+		{name: "incomplete key ownership", incomplete: true, wantError: "requires managed controller owner"},
+		{name: "conflicting voter mount", wantError: "cannot verify the selected static unseal Secret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := greenPublicationCluster()
+			cluster.Spec.Unseal = &api.UnsealConfig{
+				Type: "static", CredentialsSecretRef: &corev1.LocalObjectReference{Name: "other-key"},
+			}
+			adminOps := cluster.DeepCopy()
+			adminOps.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
+
+			blue := workloadOwnershipStatefulSet(cluster.Name+"-blue", cluster.Namespace, workloadOwnershipRef(cluster), cluster.Spec.Replicas)
+			blue.UID = "blue-uid"
+			blue.Labels = resourceidentity.Labels(cluster)
+			blue.Annotations = map[string]string{
+				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
+				constants.AnnotationMaintenance:     maintenanceAnnotationEnabledValue,
+			}
+			key := resourceidentity.UnsealSecretName(cluster)
+			blue.Spec.Template.Spec.Volumes = buildStatefulSetVolumes(cluster, StatefulSetSpec{staticUnsealSecret: key})
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Namespace: cluster.Namespace, Name: blue.Name + "-0", Labels: blue.Labels,
+				Annotations:     map[string]string{constants.AnnotationMaintenance: maintenanceAnnotationEnabledValue},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(blue, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+			}}
+			objects := []client.Object{blue, pod}
+			if tt.incomplete {
+				objects = append(objects, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+					Name: key, Namespace: cluster.Namespace, OwnerReferences: []metav1.OwnerReference{*workloadOwnershipRef(cluster)},
+				}})
+			}
+			mgr := workloadOwnershipManager(cluster, objects...)
+			// Infrastructure sees the disable request before AdminOps finishes its older pass.
+			assertMaintenanceAnnotation(t, mgr, blue, pod, true)
+			require.NoError(t, mgr.RevokeOwnedMaintenance(t.Context(), cluster))
+			assertMaintenanceAnnotation(t, mgr, blue, pod, false)
+			err := mgr.EnsureStatefulSetWithRevision(t.Context(), logr.Discard(), adminOps, "fixture", "", "", "green", true)
+			require.ErrorContains(t, err, tt.wantError)
+			assertMaintenanceAnnotation(t, mgr, blue, pod, false)
 		})
 	}
 }
