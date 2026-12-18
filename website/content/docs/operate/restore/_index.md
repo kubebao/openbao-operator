@@ -10,6 +10,9 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/job.go
+  - internal/platform/constants/images.go
+  - internal/platform/constants/env.go
+  - cmd/bao-backup/main.go
   - internal/service/backup/config_tls_auth.go
   - cmd/bao-backup/storage_config.go
   - cmd/bao-backup/restore_staging.go
@@ -91,11 +94,20 @@ For S3, grant the restore identity read access to the snapshot and its metadata.
 the object directly. If it cannot read the object, preparation fails before submission. Only backup Jobs
 can create missing S3 buckets with this executor.
 
-The 0.7.0 executor tries to create the source bucket if its `HeadBucket` request fails, even when the bucket
-exists and the identity can read objects. Do not grant `s3:CreateBucket` to work around this error.
-Before you submit a request, check `OpenBaoRestore.spec.image` first. If it is empty, the Job uses
-`OpenBaoCluster.spec.backup.image` on the target, then the operator's default backup image if neither
-override is set. Update older overrides to use the 0.7.1 executor.
+Before you submit a request, check `OpenBaoRestore.spec.image`. If it is empty, the Job inherits
+`OpenBaoCluster.spec.backup.image` from the target. If both fields are empty, the Job uses the
+operator's default backup executor.
+
+For an S3 restore with a static OpenBao token, configure the 0.7.1 backup executor in the operator
+Deployment. This includes mirrored images. Remove overrides or set the selected override to the exact
+same image reference. A mismatch fails the restore before the operator places a hold on the target or
+creates a Job. Correct the image and create a new `OpenBaoRestore` to retry.
+
+These Jobs request `EXECUTOR_MODE=restore-read-only-source`. If the Deployment still selects the
+0.7.0 executor, it rejects this mode at startup before contacting S3. JWT restores still accept older
+overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to create
+the source bucket if `HeadBucket` fails, including when S3 denies access. Do not grant
+`s3:CreateBucket` to work around this error.
 
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.

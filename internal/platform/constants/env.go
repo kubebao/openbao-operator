@@ -119,6 +119,13 @@ const (
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"
 )
 
+// Older executors must reject the read-only mode before they open the S3 source.
+const (
+	EnvExecutorMode                   = "EXECUTOR_MODE"
+	ExecutorModeRestore               = "restore"
+	ExecutorModeRestoreReadOnlySource = "restore-read-only-source"
+)
+
 // Backup authentication method values.
 const (
 	BackupAuthMethodJWT   = "jwt"

@@ -41,21 +41,39 @@ const (
 	restoreAWSIdentityAudience  = "sts.amazonaws.com"          // #nosec G101 -- audience constant, not a credential
 )
 
-func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	if restore.Spec.Image != "" {
-		return restore.Spec.Image, nil
+func restoreExecutorOverride(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if restore.Spec.Image == "" && cluster.Spec.Backup != nil {
+		return cluster.Spec.Backup.Image
 	}
-	if cluster.Spec.Backup != nil && cluster.Spec.Backup.Image != "" {
-		return cluster.Spec.Backup.Image, nil
+	return restore.Spec.Image
+}
+
+func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	override := restoreExecutorOverride(restore, cluster)
+	guarded := restoreExecutorMode(restore, cluster) != constants.ExecutorModeRestore
+	if override != "" && !guarded {
+		return override, nil
 	}
 	image, err := constants.DefaultBackupImage()
 	if err != nil {
+		if guarded {
+			return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
+				constants.ReasonHelperImageConfigurationInvalid,
+				fmt.Errorf("configure the release-matched backup executor in the operator Deployment for static-token restores: %w", err),
+			))
+		}
 		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
 			constants.ReasonHelperImageConfigurationInvalid,
 			fmt.Errorf(
 				"default restore executor image is unavailable; set spec.image on the OpenBaoRestore, set spec.backup.image on the OpenBaoCluster, or configure OPERATOR_VERSION in the operator Deployment: %w",
 				err,
 			),
+		))
+	}
+	if override != "" && override != image {
+		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
+			constants.ReasonHelperImageConfigurationInvalid,
+			fmt.Errorf("static-token restores require the operator's backup executor %q (selected image %q)", image, override),
 		))
 	}
 	return image, nil
@@ -230,12 +248,12 @@ func buildRestoreEnvVars(
 	}
 
 	destination := storageenv.ResolveDestination(restore.Spec.Source.Target)
+	mode := restoreExecutorMode(restore, cluster)
 
 	envVars := []corev1.EnvVar{
-		// Set executor mode to restore
 		{
-			Name:  "EXECUTOR_MODE",
-			Value: "restore",
+			Name:  constants.EnvExecutorMode,
+			Value: mode,
 		},
 		// Cluster info
 		{
@@ -304,7 +322,7 @@ func buildRestoreEnvVars(
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,
 			Value: portopenbao.NormalizeJWTAuthStrategyOrDefault(clientConfig.JWTAuthStrategy),
 		})
-	} else if staticTokenAuth && restore.Spec.ClusterTemplate == nil && destination.Provider == constants.StorageProviderS3 {
+	} else if mode == constants.ExecutorModeRestoreReadOnlySource {
 		// The shared executor defaults to the backup Job's token directory.
 		envVars = append(envVars, corev1.EnvVar{
 			Name:  constants.EnvBackupTokenPath,
@@ -482,4 +500,13 @@ func effectiveRestoreJWTRole(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 
 func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return restore.Spec.TokenSecretRef != nil && effectiveRestoreJWTRole(restore, cluster) == ""
+}
+
+// Request a distinct mode so a stale Deployment default cannot provision a source bucket.
+func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if restore.Spec.ClusterTemplate == nil && restoreUsesStaticTokenAuth(restore, cluster) &&
+		storageenv.ResolveDestination(restore.Spec.Source.Target).Provider == constants.StorageProviderS3 {
+		return constants.ExecutorModeRestoreReadOnlySource
+	}
+	return constants.ExecutorModeRestore
 }
