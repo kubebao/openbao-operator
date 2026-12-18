@@ -235,19 +235,29 @@ type restoreRecoveryFixture struct {
 
 func newRestoreRecoveryFixture(t *testing.T) *restoreRecoveryFixture {
 	t.Helper()
+	r := preparedRestoreRequest()
+	r.Spec.JWTAuthRole = "restore"
+	return newPreparedRestoreFixture(t, r)
+}
+
+func preparedRestoreRequest() *openbaov1alpha1.OpenBaoRestore {
+	r := newRunningRestoreForObservation()
+	r.Spec.Image = "example.com/restore:0.5.0"
+	r.Spec.Source = openbaov1alpha1.RestoreSource{
+		Key:    "snapshots/restore.snap",
+		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
+	}
+	return r
+}
+
+func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) *restoreRecoveryFixture {
+	t.Helper()
 	f := &restoreRecoveryFixture{scheme: runtime.NewScheme()}
 	require.NoError(t, openbaov1alpha1.AddToScheme(f.scheme))
 	require.NoError(t, batchv1.AddToScheme(f.scheme))
 	require.NoError(t, appsv1.AddToScheme(f.scheme))
 	require.NoError(t, corev1.AddToScheme(f.scheme))
-	r := newRunningRestoreForObservation()
 	r.Finalizers = []string{openbaov1alpha1.OpenBaoRestoreFinalizer}
-	r.Spec.Image = "example.com/restore:0.5.0"
-	r.Spec.JWTAuthRole = "restore"
-	r.Spec.Source = openbaov1alpha1.RestoreSource{
-		Key:    "snapshots/restore.snap",
-		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
-	}
 	r.Status.Execution = newRestoreExecutionStatus(r)
 	setTestResourceVersion(r)
 	cluster := newRestoreObservationCluster(r)

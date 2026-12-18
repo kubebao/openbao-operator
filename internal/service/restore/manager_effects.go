@@ -245,14 +245,12 @@ func (m *Manager) createRestoreJob(
 	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
 	}
-	if restore.Spec.ClusterTemplate == nil {
-		failure, err := m.checkRestorePools(ctx, cluster)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if failure != "" {
-			return m.failRestore(ctx, logger, restore, failure)
-		}
+	result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result != nil {
+		return *result, nil
 	}
 	if err := m.holdTarget(ctx, restore, cluster); err != nil {
 		return ctrl.Result{}, err
@@ -337,7 +335,7 @@ func (m *Manager) finishFailedExecution(ctx context.Context, logger logr.Logger,
 
 // Only a definitive rejection can end a prepared restore. Retry transport
 // errors, throttling and temporary API failures with the same reservation.
-func restorePoolReadRejected(err error) bool {
+func restoreReadRejected(err error) bool {
 	return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsInvalid(err) ||
 		apierrors.IsBadRequest(err) || apierrors.IsMethodNotSupported(err)
 }
@@ -349,7 +347,7 @@ func (m *Manager) checkRestorePools(ctx context.Context, cluster *openbaov1alpha
 		sts := &appsv1.StatefulSet{}
 		err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: pool.name}, sts)
 		if err != nil && !apierrors.IsNotFound(err) {
-			if restorePoolReadRejected(err) {
+			if restoreReadRejected(err) {
 				return fmt.Sprintf("Kubernetes rejected the read of StatefulSet %s. "+
 					"Check the operator's API access, then create a new OpenBaoRestore.", pool.name), nil
 			}

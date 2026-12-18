@@ -11,6 +11,9 @@ verifiedBy:
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/job.go
   - internal/service/backup/config_tls_auth.go
+  - cmd/bao-backup/storage_config.go
+  - cmd/bao-backup/restore_staging.go
+  - internal/adapter/storage/s3.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
@@ -84,6 +87,14 @@ a second operator before applying the request.
 - No restore from an older operator release is still in flight. Upgrade the operator and executor images together.
 {{< /checklist >}}
 
+For S3, grant the restore identity read access to the snapshot and its metadata. The 0.7.1 executor reads
+the object directly. If it cannot read the object, preparation fails before submission. Only backup Jobs
+can create missing S3 buckets with this executor.
+
+The 0.7.0 executor can still try to create a missing source bucket. Check `OpenBaoRestore.spec.image` first.
+If it is empty, the Job uses `OpenBaoCluster.spec.backup.image` on the target, then the operator's default
+backup image if neither override is set. Update older overrides before submitting the request.
+
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.
 
@@ -92,8 +103,8 @@ Before placing a restore hold on an existing cluster, the operator checks the St
 Each must have the requested `spec.replicas` count and must not be terminating. If you disabled readers,
 any remaining reader StatefulSet owned by the cluster must request zero replicas.
 
-The operator retries temporary API errors with the same reservation. If Kubernetes denies a StatefulSet
-read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
+The operator retries temporary API errors with the same reservation. If Kubernetes denies a required Secret
+or StatefulSet read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
 The operator then tries to release the operation lock and retries during cleanup if needed. Wait for the
 lock to clear. Correct any access or workload errors and let scaling finish before you create a new
 `OpenBaoRestore`.
@@ -162,7 +173,11 @@ stringData:
 {{< /command >}}
 
 Set `spec.tokenSecretRef.name` to the Secret name. The Job passes the mounted file path
-`/etc/bao/restore/token/token` to the executor in `BACKUP_TOKEN_PATH`.
+`/etc/bao/restore/token/token` to the executor in `BACKUP_TOKEN_PATH`. The operator rechecks the Secret's
+identity labels before it commits a static-token Job. If the effective JWT role changes while the operator
+prepares the Job, the operator retries with the current settings. If the default role is no longer available
+and there is no token reference, the restore fails before Job creation. Keep the Secret and authentication
+settings stable until the Job finishes.
 
 ## Create the restore request
 

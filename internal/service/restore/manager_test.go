@@ -816,7 +816,7 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 	assert.Contains(t, updated.Status.Message, "Restore will retry automatically")
 }
 
-func TestRestorePoolReadRejected(t *testing.T) {
+func TestRestoreReadRejected(t *testing.T) {
 	resource := appsv1.Resource("statefulsets")
 	for _, tc := range []struct {
 		name     string
@@ -836,7 +836,7 @@ func TestRestorePoolReadRejected(t *testing.T) {
 		{"canceled", context.Canceled, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.rejected, restorePoolReadRejected(fmt.Errorf("read restore target pool: %w", tc.err)))
+			require.Equal(t, tc.rejected, restoreReadRejected(fmt.Errorf("read restore target pool: %w", tc.err)))
 		})
 	}
 }
