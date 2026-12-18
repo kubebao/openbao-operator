@@ -4,7 +4,7 @@ description: The coordination model for backup, restore, upgrade, status persist
 eyebrow: Day 2 and recovery
 weight: 3
 verifiedBy:
-  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/adminopsstatus/mutate.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/app/openbaocluster/patch_test.go
@@ -13,7 +13,10 @@ verifiedBy:
   - internal/service/opslifecycle/lock.go
   - internal/service/opslifecycle/lock_test.go
   - internal/service/backup/manager_reconcile.go
-  - internal/service/backup/manager_retention_test.go
+  - internal/service/backup/manager_effects.go
+  - internal/service/backup/retention_lifecycle.go
+  - internal/service/backup/retention_reservation.go
+  - test/integration/retention_workload_test.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
@@ -70,12 +73,17 @@ The backup service runs from the AdminOps path:
 3. Acquire the backup operation lock.
 4. Create an executor Job. The Job authenticates to OpenBao, streams the Raft snapshot, and uploads it to object storage.
 5. Observe the terminal Job result and update backup timing, success, or failure status once.
-6. If status already records a successful backup, attempt retention after terminal processing, then release the lock.
+6. If the source Job succeeded and retention is configured, reserve cleanup for that snapshot.
 
-The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,
-status, lock, and retention decisions remain in the control plane. A later failed attempt does not clear
-`status.backup.lastBackupTime`, so the current implementation can run retention after that failure using the last
-successful backup as its guard.
+The controller never handles snapshot bytes. It checks the source Job UID and ownership before
+building the retention Job. The backup lock must still reserve that source Job. A lock recording
+submission in progress does not authorize retention, even if it names the same Job.
+
+Before planning cleanup and on each attempt to record `submittedAt`, the controller checks the
+reservation, cluster generation, deletion state, snapshot key, and deadline. It creates the Job only
+after it records submission and reads the status back successfully. After a restart, it observes
+the submitted Job without repeating the create request. A skipped cleanup preserves snapshot success
+and releases only the matching reservation.
 
 ## Restore through an explicit request
 

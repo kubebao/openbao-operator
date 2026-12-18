@@ -27,7 +27,8 @@ verifiedBy:
   - test/integration/backup_attempt_receipt_test.go
   - internal/service/backup/manager_trigger.go
   - internal/service/backup/retention_lifecycle.go
-  - cmd/bao-backup/retention_flow.go
+  - internal/service/backup/retention_submission_test.go
+  - test/integration/retention_workload_test.go
   - internal/service/workloadidentity/readiness.go
   - internal/service/backup/manager_trigger_test.go
 ---
@@ -254,7 +255,10 @@ Check `status.backup.retention.active`, `status.backup.retention.last`, and the 
 `status.backup.retention.conditions`. `Succeeded`, `Failed`, and `Skipped` refer to cleanup, independently of
 `status.backup.lastBackupName`. A failed batch can have partial effects; unknown partial deletions are not counted
 as successful deletions. The worker uses the successful backup's frozen target and configuration generation.
-A configuration change before submission skips that attempt. A submitted worker finishes with its frozen plan.
+Before each attempt to record submission, the controller checks the four-minute deadline and verifies
+that the backup lock still reserves the successful source Job. If it finds an expired deadline or a
+change to the reservation, cluster generation, or snapshot key, it skips cleanup and records
+`SubmissionCanceled`. A submitted worker uses its frozen plan.
 
 {{< callout type="warning" title="Uncertain retention execution requires inspection" >}}
 A missing or replaced submitted Job, missing Pod evidence, or a container whose termination cannot be observed

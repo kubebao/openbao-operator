@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -14,22 +15,24 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-func TestRetentionWorkload_AzureIdentityAdmissionAndTerminalEvidence(t *testing.T) {
+func createRetentionSource(t *testing.T, controllerClient, jobController client.Client) (*api.OpenBaoCluster, *batchv1.Job) {
+	t.Helper()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	namespace := newTestNamespace(t)
-	controllerClient := newControllerClient(t)
-	jobController := newImpersonatedClientWithGroups(t,
-		"system:serviceaccount:kube-system:job-controller", "system:masters")
 	cluster := newMinimalClusterObj(namespace, "retention")
 	cluster.Spec.Backup = &api.BackupSchedule{Schedule: "0 0 * * *", Image: "openbao-backup:dev", JWTAuthRole: "backup",
 		Retention: &api.BackupRetention{MaxCount: 1}, Target: api.BackupTarget{Provider: "azure", Bucket: "snapshots", PathPrefix: "backups",
@@ -54,8 +57,84 @@ func TestRetentionWorkload_AzureIdentityAdmissionAndTerminalEvidence(t *testing.
 			Operation: api.ClusterOperationBackup, Message: fmt.Sprintf("backup job %s", source.Name)}
 	})
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	return cluster, source
+}
+
+func TestRetentionSubmissionConflict(t *testing.T) {
+	controller := newControllerClient(t)
+	jobController := newImpersonatedClientWithGroups(t,
+		"system:serviceaccount:kube-system:job-controller", "system:masters")
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reservationChanged=%t", changed), func(t *testing.T) {
+			cluster, source := createRetentionSource(t, controller, jobController)
+			key := cluster.Status.Backup.LastBackupName
+			const newer = "backup job newer-backup"
+			read := func() *api.OpenBaoCluster {
+				var live api.OpenBaoCluster
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+				return &live
+			}
+			// Change the resource version after reservation, just before the
+			// first attempt to persist submittedAt. Let the API server reject it.
+			conflicted := false
+			writer := interceptor.NewClient(controller, interceptor.Funcs{
+				SubResourceApply: func(ctx context.Context, c client.Client, sub string,
+					obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption,
+				) error {
+					live := read()
+					if !conflicted && live.Status.Backup.Retention != nil && live.Status.Backup.Retention.Active != nil {
+						require.Nil(t, live.Status.Backup.Retention.Active.SubmittedAt)
+						if changed {
+							live.Status.OperationLock.Message = newer
+							require.NoError(t, k8sClient.Status().Update(ctx, live))
+						} else {
+							metav1.SetMetaDataAnnotation(&live.ObjectMeta, "example.org/note", "updated")
+							require.NoError(t, k8sClient.Update(ctx, live))
+						}
+						err := c.SubResource(sub).Apply(ctx, obj, opts...)
+						conflicted = apierrors.IsConflict(err)
+						return err
+					}
+					return c.SubResource(sub).Apply(ctx, obj, opts...)
+				},
+			})
+			manager := newIntegrationBackupManager(t).WithAdminOpsStatusMutator(adminopsstatus.NewMutator(k8sClient, writer))
+			_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+			require.True(t, conflicted)
+			run := read().Status.Backup.Retention.Active
+			require.NotNil(t, run)
+			require.Equal(t, source.UID, run.SourceJobUID)
+			worker := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
+			if changed {
+				require.ErrorContains(t, err, "retention submission authority changed")
+				require.Nil(t, run.SubmittedAt)
+				_, err = newIntegrationBackupManager(t).Reconcile(ctx, logr.Discard(), read())
+				require.NoError(t, err)
+				live := read()
+				require.Nil(t, live.Status.Backup.Retention.Active)
+				require.Equal(t, "SubmissionCanceled", live.Status.Backup.Retention.Last.Reason)
+				require.Equal(t, newer, live.Status.OperationLock.Message)
+				require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, worker, &batchv1.Job{})))
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, run.SubmittedAt)
+				require.NoError(t, k8sClient.Get(ctx, worker, &batchv1.Job{}))
+			}
+			snapshot := read().Status.Backup
+			require.Equal(t, key, snapshot.LastBackupName)
+			require.EqualValues(t, 1, snapshot.SuccessfulBackups)
+		})
+	}
+}
+
+func TestRetentionWorkload_AzureIdentityAdmissionAndTerminalEvidence(t *testing.T) {
+	controllerClient := newControllerClient(t)
+	jobController := newImpersonatedClientWithGroups(t,
+		"system:serviceaccount:kube-system:job-controller", "system:masters")
+	cluster, source := createRetentionSource(t, controllerClient, jobController)
+	namespace, key := cluster.Namespace, cluster.Status.Backup.LastBackupName
 	manager := newIntegrationBackupManager(t)
-	_, err = manager.Reconcile(ctx, testr.New(t), cluster)
+	_, err := manager.Reconcile(ctx, testr.New(t), cluster)
 	require.NoError(t, err)
 	require.NotNil(t, cluster.Status.Backup.Retention, "backup status: %+v", cluster.Status.Backup)
 	require.NotNil(t, cluster.Status.Backup.Retention.Active, "retention status: %+v", cluster.Status.Backup.Retention)
