@@ -6,14 +6,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
 
 func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
@@ -310,6 +313,11 @@ func TestPreparedRestoreSelectsS3Executor(t *testing.T) {
 			container := f.job(t).Spec.Template.Spec.Containers[0]
 			require.Equal(t, tc.wantImage, container.Image)
 			require.Contains(t, container.Env, corev1.EnvVar{Name: "EXECUTOR_MODE", Value: tc.wantMode})
+			if tc.wantMode == constants.ExecutorModeRestore {
+				for _, env := range container.Env {
+					require.NotEqual(t, constants.EnvRestoreS3AllowSDKCredentials, env.Name)
+				}
+			}
 		})
 	}
 }
@@ -366,4 +374,145 @@ func TestPreparedRestoreRechecksS3ExecutorBeforeHoldOrRejection(t *testing.T) {
 			require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: mode})
 		})
 	}
+}
+
+func TestPreparedRestoreReleasesInterruptedHoldAfterImageRejection(t *testing.T) {
+	t.Setenv(constants.EnvOperatorBackupImage, "registry.example/backup:current")
+	r := preparedRestoreRequest()
+	r.Spec.Image = ""
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+	f := newPreparedRestoreFixture(t, r)
+	require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+
+	// Preparation stopped after the hold write but before execution commitment.
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	require.NoError(t, manager.holdTarget(t.Context(), f.restore(t), f.cluster(t)))
+	cluster := f.cluster(t)
+	marker := cluster.Annotations[constants.AnnotationRestoreHold]
+	require.NotEmpty(t, marker)
+	cluster.Spec.Backup = &api.BackupSchedule{Image: "registry.example/backup:0.7.0"}
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+
+	// Fail the first cleanup patch so the next reconciliation must release the hold.
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*api.OpenBaoCluster); ok {
+				return apierrors.NewServiceUnavailable("target temporarily unavailable")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	require.NoError(t, f.step(t))
+	stored := f.restore(t)
+	require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+	require.Contains(t, stored.Status.Message, "require the operator's backup executor")
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	require.Equal(t, marker, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+
+	f.client = f.base
+	require.NoError(t, f.step(t))
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+}
+
+type restoreCredentialTestVerifier struct{}
+
+func (restoreCredentialTestVerifier) Verify(_ context.Context, image string, _ imageverify.VerifyConfig) (string, error) {
+	return image + "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
+}
+
+func TestPreparedRestoreRechecksStaticS3Credentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, secret, role, jwt string
+		ready                        bool
+	}{
+		{name: "CA only"},
+		{name: "blank access key", key: " ", secret: "test"},
+		{name: "blank secret key", key: "test", secret: "\n"},
+		{name: "key pair", key: "test", secret: "test", ready: true},
+		{name: "CA with role", role: "reader", ready: true},
+		{name: "existing JWT behavior", jwt: "restore", ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := preparedRestoreRequest()
+			r.Spec.Image = constants.DefaultBackupImageRepository + ":current"
+			t.Setenv(constants.EnvOperatorBackupImage, r.Spec.Image)
+			r.Spec.JWTAuthRole = tc.jwt
+			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+			r.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
+			r.Spec.Source.Target.RoleARN = tc.role
+			f := newPreparedRestoreFixture(t, r)
+			require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+			cluster := f.cluster(t)
+			cluster.Spec.Profile = api.ProfileHardened
+			port := intstr.FromInt32(443)
+			cluster.Spec.Network = &api.NetworkConfig{
+				EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+					To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"kubernetes.io/metadata.name": "objectstore"},
+					}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+				}},
+			}
+			require.NoError(t, f.base.Update(t.Context(), cluster))
+			source := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: "source"},
+				Data:       map[string][]byte{"accessKeyId": []byte("valid"), "secretAccessKey": []byte("valid"), "caCert": []byte("CA")},
+			}
+			require.NoError(t, f.base.Create(t.Context(), source))
+			manager := NewManager(f.client, f.scheme, nil, nil, "")
+			result, err := manager.validateExecutionReadiness(t.Context(), testLogger(), f.restore(t), cluster)
+			require.NoError(t, err)
+			require.Nil(t, result)
+
+			// Replace the credentials between initial validation and commitment.
+			source.Data = map[string][]byte{"caCert": []byte("CA")}
+			if tc.key != "" {
+				source.Data["accessKeyId"] = []byte(tc.key)
+			}
+			if tc.secret != "" {
+				source.Data["secretAccessKey"] = []byte(tc.secret)
+			}
+			require.NoError(t, f.base.Update(t.Context(), source))
+			fresh := NewManager(f.client, f.scheme, nil, restoreCredentialTestVerifier{}, "")
+			_, err = fresh.Reconcile(t.Context(), testLogger(), f.restore(t))
+			require.NoError(t, err)
+			if tc.ready {
+				f.requireCreatedIdentity(t)
+				return
+			}
+			stored := f.restore(t)
+			require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+			condition := meta.FindStatusCondition(stored.Status.Conditions, RestoreConfigurationConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, constants.ReasonCredentialsSecretInvalid, condition.Reason)
+			require.Nil(t, stored.Status.Execution.CommittedAt)
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Nil(t, f.cluster(t).Status.OperationLock)
+			require.Zero(t, f.jobCreates)
+		})
+	}
+}
+
+func TestPreparedRestoreRechecksStaticS3Profile(t *testing.T) {
+	r := preparedRestoreRequest()
+	t.Setenv(constants.EnvOperatorBackupImage, r.Spec.Image)
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+	f := newPreparedRestoreFixture(t, r)
+	require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+	initial := f.cluster(t)
+	live := initial.DeepCopy()
+	live.Spec.Profile = api.ProfileHardened
+	require.NoError(t, f.base.Update(t.Context(), live))
+
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	_, err := manager.createRestoreJob(t.Context(), testLogger(), f.restore(t), initial, r.Status.Execution.JobName)
+	require.ErrorContains(t, err, "profile changed")
+	f.requireLockHeld(t)
+	require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Zero(t, f.jobCreates)
 }

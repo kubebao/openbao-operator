@@ -37,9 +37,13 @@ func (m *Manager) readLockedTarget(
 	if effectiveRestoreJWTRole(request, live) != effectiveRestoreJWTRole(request, cluster) {
 		return nil, fmt.Errorf("restore target authentication changed during preparation")
 	}
-	if restoreExecutorMode(request, cluster) == constants.ExecutorModeRestoreReadOnlySource &&
-		restoreExecutorOverride(request, live) != restoreExecutorOverride(request, cluster) {
-		return nil, fmt.Errorf("restore target backup image changed during preparation")
+	if restoreExecutorMode(request, cluster) == constants.ExecutorModeRestoreReadOnlySource {
+		if live.Spec.Profile != cluster.Spec.Profile {
+			return nil, fmt.Errorf("restore target profile changed during preparation")
+		}
+		if restoreExecutorOverride(request, live) != restoreExecutorOverride(request, cluster) {
+			return nil, fmt.Errorf("restore target backup image changed during preparation")
+		}
 	}
 	return live, nil
 }

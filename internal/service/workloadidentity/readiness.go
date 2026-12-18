@@ -1,6 +1,7 @@
 package workloadidentity
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
 type Operation string
@@ -76,6 +78,16 @@ func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore
 		RequireEgressRules: cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,
 		EgressRules:        clusterEgressRules(cluster),
 	})
+}
+
+// StaticRestoreRequiresS3KeyPair selects the storage identity for a static-token
+// S3 restore. The same choice governs readiness and the executor's mounted files.
+func StaticRestoreRequiresS3KeyPair(
+	target openbaov1alpha1.BackupTarget, cluster *openbaov1alpha1.OpenBaoCluster,
+) bool {
+	return cluster != nil && cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
+		storageenv.ResolveDestination(target).Provider == constants.StorageProviderS3 &&
+		!hardenedcontract.HasStorageWorkloadIdentity(target)
 }
 
 func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input Input) (Readiness, error) {
@@ -146,7 +158,8 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 	}
 
 	if ref := input.Target.CredentialsSecretRef; ref != nil && strings.TrimSpace(ref.Name) != "" {
-		if err := ensureSecretExists(ctx, reader, input.Namespace, ref.Name); err != nil {
+		secret, err := getSecret(ctx, reader, input.Namespace, ref.Name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return Readiness{
 					Status:  metav1.ConditionFalse,
@@ -155,6 +168,15 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 				}, nil
 			}
 			return Readiness{}, fmt.Errorf("failed to read %s storage credentials Secret %s/%s: %w", input.Operation, input.Namespace, ref.Name, err)
+		}
+		if usesStaticTokenAuth && input.Operation == OperationRestore &&
+			StaticRestoreRequiresS3KeyPair(input.Target, input.Cluster) && !hasS3KeyPair(secret) {
+			return Readiness{
+				Status: metav1.ConditionFalse,
+				Reason: constants.ReasonCredentialsSecretInvalid,
+				Message: fmt.Sprintf("S3 restore requires accessKeyId and secretAccessKey in Secret %s/%s",
+					input.Namespace, ref.Name),
+			}, nil
 		}
 	}
 
@@ -172,6 +194,11 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 		Message:     message,
 		FailureHint: FailureHint(input.Target, input.ServiceAccountName),
 	}, nil
+}
+
+func hasS3KeyPair(secret *corev1.Secret) bool {
+	return len(bytes.TrimSpace(secret.Data[blobstore.SecretKeyAccessKeyID])) > 0 &&
+		len(bytes.TrimSpace(secret.Data[blobstore.SecretKeySecretAccessKey])) > 0
 }
 
 func clusterEgressRules(cluster *openbaov1alpha1.OpenBaoCluster) []networkingv1.NetworkPolicyEgressRule {

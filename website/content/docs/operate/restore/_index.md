@@ -100,8 +100,11 @@ operator's default backup executor.
 
 For an S3 restore with a static OpenBao token, configure the 0.7.1 backup executor in the operator
 Deployment. This includes mirrored images. Remove overrides or set the selected override to the exact
-same image reference. A mismatch fails the restore before the operator places a hold on the target or
-creates a Job. Correct the image and create a new `OpenBaoRestore` to retry.
+same image reference.
+
+A mismatch fails the restore before execution commitment or Job creation. An interrupted preparation
+can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
+and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
 
 These Jobs request `EXECUTOR_MODE=restore-read-only-source`. If the Deployment still selects the
 0.7.0 executor, it rejects this mode at startup before contacting S3. JWT restores still accept older
@@ -125,6 +128,11 @@ lock to clear. Correct any access or workload errors and let scaling finish befo
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.
+
+For a static-token S3 restore to a Hardened target, if the Secret is the only storage identity, it
+must contain both `accessKeyId` and `secretAccessKey`. The operator checks both keys before creating
+the Job. The executor checks the mounted files again. If you configure a role or workload identity,
+the Secret can contain only the CA certificate.
 
 | Requirement | Value |
 | --- | --- |
