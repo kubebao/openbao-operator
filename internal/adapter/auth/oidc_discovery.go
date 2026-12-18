@@ -67,6 +67,11 @@ func buildDiscoveredOIDCConfig(
 				return result, nil
 			}
 		}
+		// A custom path on the issuer origin selects discovery, so the keys
+		// alone cannot validate the configuration that OpenBao will receive.
+		if advertised != nil && sameOIDCOrigin(result.IssuerURL, jwksURL) && !isStandardKubernetesJWKSURL(jwksURL) {
+			return result, fmt.Errorf("cannot verify the OIDC issuer document and signing keys for the custom JWKS path")
+		}
 	}
 	if advertised != nil {
 		result.JWKSKeys = advertised.keys

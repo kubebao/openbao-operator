@@ -328,6 +328,7 @@ func TestDiscoverConfigExternalHTTPSKeys(t *testing.T) {
 
 func TestDiscoverConfigPreservesIssuerRediscovery(t *testing.T) {
 	const alternatePath = "/issuer-keys"
+	const customPath = "/custom"
 	// httptest normally gives every TLS server the same certificate. Use a
 	// separate API root to exercise the 0.7 issuer rediscovery path.
 	apiPEM, keyPEM, err := cert.GenerateSelfSignedCertKey("127.0.0.1", nil, nil)
@@ -349,11 +350,17 @@ func TestDiscoverConfigPreservesIssuerRediscovery(t *testing.T) {
 	for _, tt := range []struct {
 		name, advertised, discovered                 string
 		sharedCA, mismatch, redirect, split, dynamic bool
+		wantErr, directKeys                          bool
 	}{
 		{name: "issuer serves advertised keys", advertised: kubernetesOIDCJWKSPath, discovered: kubernetesOIDCJWKSPath, dynamic: true},
 		{name: "public endpoint redirects to a shared root", advertised: kubernetesOIDCJWKSPath, discovered: kubernetesOIDCJWKSPath, redirect: true, dynamic: true},
 		{name: "legacy path with different issuer keys URL", advertised: legacyOIDCJWKSPath, discovered: alternatePath, dynamic: true},
-		{name: "separate key host with custom path", advertised: "/custom", discovered: alternatePath, split: true, dynamic: true},
+		{name: "custom path with verified metadata", advertised: customPath, discovered: customPath, dynamic: true},
+		{name: "custom path without metadata", advertised: customPath, wantErr: true},
+		{name: "custom path with mismatched issuer", advertised: customPath, discovered: customPath, mismatch: true, wantErr: true},
+		{name: "custom path with unavailable replacement keys", advertised: customPath, discovered: "/missing", wantErr: true},
+		{name: "separate key host with custom path", advertised: customPath, discovered: alternatePath, split: true, dynamic: true},
+		{name: "separate key host without metadata", advertised: customPath, split: true, directKeys: true},
 		{name: "missing issuer metadata", advertised: kubernetesOIDCJWKSPath},
 		{name: "issuer mismatch", advertised: kubernetesOIDCJWKSPath, discovered: alternatePath, mismatch: true},
 		{name: "issuer keys unavailable", advertised: kubernetesOIDCJWKSPath, discovered: "/missing"},
@@ -419,9 +426,23 @@ func TestDiscoverConfigPreservesIssuerRediscovery(t *testing.T) {
 				})...)
 			}
 			got, err := DiscoverConfig(t.Context(), cfg, api.URL)
+			if tt.wantErr {
+				require.Error(t, err)
+				require.NotNil(t, got)
+				require.Equal(t, public.URL, got.IssuerURL)
+				require.Empty(t, got.JWKSKeys)
+				require.Empty(t, got.OIDCDiscoveryURL)
+				require.Empty(t, got.JWKSURL)
+				return
+			}
 			require.NoError(t, err)
 			require.Len(t, got.JWKSKeys, 1)
-			require.Empty(t, got.JWKSURL)
+			require.Equal(t, tt.directKeys, got.UsePublicJWKS)
+			if tt.directKeys {
+				require.Equal(t, advertised, got.JWKSURL)
+			} else {
+				require.Empty(t, got.JWKSURL)
+			}
 			require.Empty(t, got.JWKSCAPEM)
 			require.Empty(t, got.OIDCDiscoveryCAPEM)
 			if tt.dynamic {
