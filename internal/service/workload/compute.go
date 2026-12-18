@@ -16,11 +16,10 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-// ErrStatefulSetPrerequisitesMissing indicates that required prerequisites (ConfigMap or TLS Secret)
+// ErrStatefulSetPrerequisitesMissing indicates that required prerequisites (ConfigMap, Secret or PVC)
 // are missing and the StatefulSet cannot be created. Callers can use this error to set a condition
 // and requeue instead of failing reconciliation.
 var ErrStatefulSetPrerequisitesMissing = errors.New("StatefulSet prerequisites missing")
@@ -52,20 +51,8 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 		return fmt.Errorf("failed to get config ConfigMap %s/%s: %w", cluster.Namespace, configMapName, err)
 	}
 
-	// Check for TLS secret if TLS is enabled and not in ACME mode
-	// In ACME mode, OpenBao manages certificates internally, so no secret is needed
-	if cluster.Spec.TLS.Enabled && !usesACMEMode(cluster) {
-		tlsSecretName := resourceidentity.TLSServerSecretName(cluster)
-		tlsSecret := &corev1.Secret{}
-		if err := m.client.Get(ctx, types.NamespacedName{
-			Namespace: cluster.Namespace,
-			Name:      tlsSecretName,
-		}, tlsSecret); err != nil {
-			if apierrors.IsNotFound(err) {
-				return fmt.Errorf("%w: TLS server Secret %s/%s not found; cannot create StatefulSet (waiting for TLS reconciliation or external provider)", ErrStatefulSetPrerequisitesMissing, cluster.Namespace, tlsSecretName)
-			}
-			return fmt.Errorf("failed to get TLS server Secret %s/%s: %w", cluster.Namespace, tlsSecretName, err)
-		}
+	if err := m.checkSecretPrerequisites(ctx, cluster, spec); err != nil {
+		return err
 	}
 
 	if claimName := portopenbao.ACMESharedCacheClaimName(cluster); claimName != "" {
@@ -110,13 +97,14 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 // SSA will preserve fields not specified in the desired object.
 func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
 	spec := StatefulSetSpec{
-		Name:               statefulSetNameWithRevision(cluster, revision),
-		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
-		Revision:           revision,
-		Image:              verifiedImageDigest,
-		InitContainerImage: verifiedInitContainerDigest,
-		Replicas:           cluster.Spec.Replicas,
-		DisableSelfInit:    disableSelfInit,
+		Name:                   statefulSetNameWithRevision(cluster, revision),
+		Pool:                   constants.LabelValueOpenBaoWorkloadPoolVoter,
+		Revision:               revision,
+		Image:                  verifiedImageDigest,
+		InitContainerImage:     verifiedInitContainerDigest,
+		Replicas:               cluster.Spec.Replicas,
+		DisableSelfInit:        disableSelfInit,
+		verifyGeneratedSecrets: true,
 	}
 	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
 }
@@ -151,11 +139,11 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 
 	staticUnsealSecret, err := m.staticUnsealSecretName(ctx, logger, cluster)
 	if err != nil {
-		return err
+		return m.holdStaticUnseal(ctx, cluster, err)
 	}
 	spec.staticUnsealSecret = staticUnsealSecret
 	if err := m.checkStaticUnsealMount(ctx, cluster, existingSTS, spec); err != nil {
-		return err
+		return m.holdStaticUnseal(ctx, cluster, err)
 	}
 
 	initialized := cluster.Status.Initialized

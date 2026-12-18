@@ -11,6 +11,7 @@ verifiedBy:
   - internal/service/bootstrap/unseal_validation_cloud.go
   - internal/service/bootstrap/unseal_validation_secret_refs.go
   - internal/service/bootstrap/unseal_validation_transit.go
+  - internal/service/workload/maintenance.go
   - internal/service/workload/seal_wiring.go
   - internal/service/workload/static_unseal_source.go
   - internal/port/openbao/tls_contract.go
@@ -336,8 +337,13 @@ With the default static seal, the operator creates an immutable `<cluster-name>-
 
 Some older clusters have a reference but use the generated key. The operator keeps that key when both
 [ownership records](../../security/secrets/#check-generated-secret-ownership) match. If only one matches or
-the selected key conflicts with the published mount, reconciliation stops. Check the original key source
-before resuming.
+the selected key conflicts with the published mount, the operator stops the workload update. Before it
+recreates missing voters, it also checks the key mounted by any remaining reader StatefulSet, even if you
+disabled the read pool.
+
+During this hold, the operator still updates maintenance annotations on verified current StatefulSets and
+their Pods. Maintenance access does not change the key or the Pod template. Verify the original key source
+before you recreate a workload.
 
 Do not pre-create, replace, patch, or delete the operator-generated Secret. A replacement key cannot decrypt
 existing data. Back up and retain the original key according to the cluster's recovery requirements.

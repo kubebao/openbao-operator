@@ -8,7 +8,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -27,9 +26,8 @@ func (m *Manager) staticUnsealSecretName(ctx context.Context, logger logr.Logger
 	}
 
 	name := resourceidentity.UnsealSecretName(cluster)
-	metadata := &metav1.PartialObjectMetadata{}
-	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, metadata); err != nil {
+	metadata, err := m.secretMetadata(ctx, cluster.Namespace, name)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", nil
 		}
@@ -68,7 +66,23 @@ func (m *Manager) checkStaticUnsealMount(ctx context.Context, cluster *openbaov1
 	}
 	voter := statefulSetNameWithRevision(cluster, BlueGreenActiveRevision(cluster))
 	if voter == statefulSetNameForSpec(cluster, spec) {
-		return nil
+		if existing.Name != "" {
+			return nil
+		}
+		// During recovery the reader may be the last record of the original
+		// key, even after the read pool was disabled in the spec.
+		reader := &appsv1.StatefulSet{}
+		key := types.NamespacedName{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
+		if err := m.reader.Get(ctx, key, reader); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("check static unseal mount on reader StatefulSet %s: %w", key, err)
+		}
+		if !resourceownership.HasOwnerProof(reader, cluster) {
+			return nil
+		}
+		return requireStaticUnsealMount(reader, selected)
 	}
 	active := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: voter}, active); err != nil {

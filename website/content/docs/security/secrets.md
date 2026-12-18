@@ -9,6 +9,7 @@ verifiedBy:
   - internal/service/bootstrap/config.go
   - internal/service/certs/manager.go
   - internal/service/certs/manager_secrets.go
+  - internal/service/workload/revision_secrets.go
   - internal/service/workload/static_unseal_source.go
   - internal/platform/resourceownership/ownership.go
   - internal/service/init/manager_initialize.go
@@ -63,6 +64,10 @@ below. Other annotations can contain a copy of the Secret.
 - The `metadata.ownerReferences` entry with `controller: true` has `apiVersion: kubebao.org/v1alpha1`,
   `kind: OpenBaoCluster`, and the current cluster's name and UID.
 - The `openbao.org/owner-uid` annotation equals that UID.
+
+During a BlueGreen upgrade, the operator checks both records on the generated Secrets again before it
+publishes the Green StatefulSet. If a required Secret is missing or fails either check, the operator
+does not create the Green StatefulSet.
 
 If either record is missing or incorrect, stop the upgrade and verify the Secret's origin. The operator leaves
 the Secret unchanged. An ownership error on a managed TLS Secret sets `TLSReady=False` with reason `TLSSecretInvalid`.

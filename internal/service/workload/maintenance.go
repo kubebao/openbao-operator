@@ -23,6 +23,20 @@ const maintenanceAnnotationEnabledValue = "true"
 // RevokeOwnedMaintenance removes existing grants without publishing Pod
 // templates. Labels narrow the search. Controller references establish ownership.
 func (m *Manager) RevokeOwnedMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return m.syncOwnedMaintenance(ctx, cluster, false)
+}
+
+// A key mismatch can stop the voter before the reader is reconciled. Keep
+// maintenance access current on both pools without changing either template.
+func (m *Manager) holdStaticUnseal(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, cause error) error {
+	enabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
+	if err := m.syncOwnedMaintenance(ctx, cluster, enabled); err != nil {
+		return errors.Join(cause, fmt.Errorf("sync maintenance during static unseal recovery: %w", err))
+	}
+	return cause
+}
+
+func (m *Manager) syncOwnedMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, enabled bool) error {
 	if cluster.UID == "" {
 		return nil
 	}
@@ -37,18 +51,19 @@ func (m *Manager) RevokeOwnedMaintenance(ctx context.Context, cluster *openbaov1
 	owned := make(map[string]*appsv1.StatefulSet)
 	for i := range sets.Items {
 		set := &sets.Items[i]
-		if !canRevokeSetMaintenance(cluster, set) {
+		if !canSyncSetMaintenance(cluster, set, enabled) {
 			continue
 		}
-		owned[set.Name] = set
-		if _, present := set.Annotations[constants.AnnotationMaintenance]; present {
-			if err := m.revokeMaintenance(ctx, set, set.DeepCopy()); err != nil {
-				errs = append(errs, err)
+		if err := m.patchOwnedMaintenance(ctx, set, enabled); err != nil {
+			errs = append(errs, err)
+			if enabled {
+				continue
 			}
 		}
+		owned[set.Name] = set
 	}
 	if len(owned) == 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 
 	var pods corev1.PodList
@@ -58,39 +73,61 @@ func (m *Manager) RevokeOwnedMaintenance(ctx context.Context, cluster *openbaov1
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		ref := metav1.GetControllerOfNoCopy(pod)
-		if _, present := pod.Annotations[constants.AnnotationMaintenance]; !present || ref == nil {
+		if ref == nil || (enabled && !pod.DeletionTimestamp.IsZero()) {
 			continue
 		}
 		set, found := owned[ref.Name]
 		if !found || !resourceownership.HasExactControllerOwnerReference(pod, set, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
 			continue
 		}
-		if err := m.revokeMaintenance(ctx, pod, pod.DeepCopy()); err != nil {
+		if err := m.patchOwnedMaintenance(ctx, pod, enabled); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// The list already selects the cluster's managed labels. A legacy pool can
-// have a grant from the Azure recreation guard before it has an owner UID.
-// Allow only revocation on the current voter and reader in that case.
-func canRevokeSetMaintenance(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) bool {
-	if !resourceownership.HasExactControllerOwnerReference(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+// The list already selects the cluster's managed labels. A static key hold
+// grants access only to the current voter and reader, never to old revisions.
+func canSyncSetMaintenance(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, enabled bool) bool {
+	gvk := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
+	reader := set.Name == resourceidentity.ReadReplicaStatefulSetName(cluster)
+	if enabled {
+		return set.DeletionTimestamp.IsZero() && resourceownership.HasManagedControllerOwnerProof(set, cluster, gvk) &&
+			(reader || set.Name == statefulSetNameWithRevision(cluster, BlueGreenActiveRevision(cluster)))
+	}
+	if !resourceownership.HasExactControllerOwnerReference(set, cluster, gvk) {
 		return false
 	}
 	if _, stamped := set.Annotations[constants.AnnotationOpenBaoOwnerUID]; stamped {
 		return resourceownership.HasOwnerUIDAnnotation(set, cluster)
 	}
-	return set.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) ||
-		set.Name == statefulSetNameWithRevision(cluster, BlueGreenStableRevision(cluster))
+	// A legacy pool can have an Azure recreation grant before it has an owner UID.
+	return reader || set.Name == statefulSetNameWithRevision(cluster, BlueGreenStableRevision(cluster))
 }
 
-func (m *Manager) revokeMaintenance(ctx context.Context, original, desired client.Object) error {
-	delete(desired.GetAnnotations(), constants.AnnotationMaintenance)
+func (m *Manager) patchOwnedMaintenance(ctx context.Context, original client.Object, enabled bool) error {
+	value, present := original.GetAnnotations()[constants.AnnotationMaintenance]
+	if (enabled && value == maintenanceAnnotationEnabledValue) || (!enabled && !present) {
+		return nil
+	}
+	desired, ok := original.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("cannot copy %T for maintenance update", original)
+	}
+	if enabled {
+		annotations := desired.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
+		desired.SetAnnotations(annotations)
+	} else {
+		delete(desired.GetAnnotations(), constants.AnnotationMaintenance)
+	}
 	patch := client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, desired, patch); err != nil {
-		return fmt.Errorf("revoke maintenance on %T %s/%s: %w", desired, desired.GetNamespace(), desired.GetName(), err)
+		return fmt.Errorf("update maintenance on %T %s/%s: %w", desired, desired.GetNamespace(), desired.GetName(), err)
 	}
 	return nil
 }
@@ -169,17 +206,5 @@ func (m *Manager) reconcileMaintenanceAnnotationForStatefulSet(ctx context.Conte
 		return err
 	}
 
-	original := existing.DeepCopy()
-	if existing.Annotations == nil {
-		existing.Annotations = map[string]string{}
-	}
-	if enabled {
-		existing.Annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
-	} else {
-		delete(existing.Annotations, constants.AnnotationMaintenance)
-	}
-	if err := m.client.Patch(ctx, existing, client.MergeFrom(original)); err != nil {
-		return fmt.Errorf("failed to patch StatefulSet %s/%s maintenance annotation: %w", existing.Namespace, existing.Name, err)
-	}
-	return nil
+	return m.patchOwnedMaintenance(ctx, existing, enabled)
 }
