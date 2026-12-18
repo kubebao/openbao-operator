@@ -2,6 +2,7 @@ package restore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -183,8 +184,11 @@ func (m *Manager) rejectRestoreExecutorImage(
 ) (ctrl.Result, error) {
 	// A new JWT role or inherited image can invalidate an earlier rejection.
 	if restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreReadOnlySource {
-		if _, readErr := m.readLockedTarget(ctx, restore, cluster); readErr != nil {
-			return ctrl.Result{}, readErr
+		// Deletion cannot be reversed. Preserve the image error and release the
+		// reservation instead of retrying against a terminating target.
+		_, err := m.readLockedTarget(ctx, restore, cluster)
+		if err != nil && !errors.Is(err, errRestoreTargetDeleting) {
+			return ctrl.Result{}, fmt.Errorf("recheck target before rejecting restore executor image: %w", err)
 		}
 	}
 	return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", cause))
