@@ -184,15 +184,21 @@ The `Release Candidate` workflow runs the full release profile against the PR's 
 The `Qualified Release Candidate` job runs only after every qualification job passes. The run retains the qualified
 payloads and image digests as the `release-candidate` artifact for 30 days.
 
-Each push to the labeled PR, including a release-please update after the base branch moves, starts a new
-qualification and cancels the previous one. Rerun failed jobs to retry a flaky lane; the rerun qualifies the same head.
-The workflow rejects a head that is not up to date with its base branch, because the release rebuild must reproduce
+Each push to the labeled PR starts a new qualification and cancels the previous one. This includes a release-please
+update after the base branch moves. Keep the PR up to date with its base branch so the release rebuild can reproduce
 the qualified tree.
 
+After a transient failure, rerun the failed jobs on the same head. A retry can reuse successful jobs and unexpired
+artifacts from that run. If a producer runs again, it replaces the fixed-name bundle or report. Migration observations
+have a separate name for each attempt.
+
 The release PR gate requires the `release:ready` label, the release PR path rule, and a passed
-`Qualified Release Candidate` job for the current head with an environment approval from `dc-tec`. Every release PR
-also requires a current-head review from `dc-tec`; environment approval does not replace PR review. The gate uses
-scripts from the base commit. If qualification finishes after the gate runs, reapply `release:ready` to re-evaluate it.
+`Qualified Release Candidate` job for the current head. `dc-tec` must approve both the candidate environment and
+the current PR head. If qualification finishes after the gate runs, reapply `release:ready`. Label and review
+events queue a fresh evaluation without cancelling the running gate.
+
+The PR gate uses scripts from the default branch. The candidate approval job uses the PR base commit.
+After merge, the release workflow uses the tagged commit to find the qualified candidate.
 
 Candidate helpers are keyless-signed by the reusable build workflow. Only the Hardened E2E fixtures opt into the
 exact `reusable-build.yml@refs/pull/N/merge` subject and GitHub OIDC issuer. They keep verification enabled with
@@ -227,10 +233,16 @@ Before using these workflows, configure both `release-candidate` and `release-pu
 - For `release-publish`, keep **Prevent self-review** enabled and retain the existing SemVer tag rules.
   The release-tag App triggers this workflow, so the maintainer can approve it without self-review.
 
-In these workflows, a missing or unprotected environment fails the approval-history check before registry-write
-jobs start. Each new PR head needs its own approved qualification run. Failed jobs can reuse authorization for the
-same immutable run. This check assumes reviewed workflow definitions and enforced required checks; it does not
-restrict the package permissions of other workflows.
+Each protected job checks the environment's approval history before registry writes can start. A missing or
+unprotected environment fails this check. Approve the job again if you rerun it. Each new PR head needs its own
+approved qualification run. These checks rely on reviewed workflow definitions and enforced required checks.
+They do not restrict package permissions in other workflows.
+
+If GitHub returns an empty approval history after a partial retry, candidate discovery can use an earlier attempt
+of the same successful run for the same PR head. Both the `Approve Candidate Publication` job and its
+`Require release manager approval` step must have succeeded in that attempt. This evidence cannot authorize
+publication. If approval evidence is missing or the candidate bundle has expired, qualify the head again before
+merging. If the API request fails, resolve the error and retry the lookup.
 
 Keep release PRs App-authored. The maintainer can review the release-please App's PR and approve the release-tag
 App's publication run without another maintainer. CODEOWNERS review requirements do not prevent this path. Keep
