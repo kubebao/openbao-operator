@@ -11,6 +11,9 @@ verifiedBy:
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
   - internal/service/restore/job.go
+  - internal/platform/constants/images.go
+  - internal/platform/constants/env.go
+  - cmd/bao-backup/main.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/recovery_restart.go
@@ -115,10 +118,11 @@ For S3, grant the restore identity read access to the snapshot and its metadata.
 directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
 fails before the executor submits the snapshot to OpenBao.
 
-An older `openbao-backup` image can still try to create the source bucket after a controller upgrade. For S3,
-the restore Job uses `OpenBaoRestore.spec.image` if set. Otherwise, it inherits the target cluster's
-`spec.backup.image` or falls back to the operator's default backup image. Update any override that selects an
-older executor before submitting the request.
+The restore Job uses `OpenBaoRestore.spec.image` if set. Otherwise, it inherits the target cluster's
+`spec.backup.image` or falls back to the operator's default backup executor. JWT restores still accept
+older overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to
+create the source bucket if `HeadBucket` fails, including when S3 denies access. Do not grant
+`s3:CreateBucket` to work around this error.
 
 | Requirement | Value |
 | --- | --- |
@@ -186,12 +190,16 @@ restore hold, the operator compares the Job's JWT role with the role selected by
 If they differ, the operator retries preparation. If the default role is no longer available and the request
 specifies neither a role nor a token Secret, the restore fails before Job creation.
 
-For a static OpenBao token with a GCS or Azure source, use the backup executor shipped with the installed
-operator. The controller checks the effective image before it commits to creating the restore Job. If
-`spec.image` or the inherited cluster `spec.backup.image` selects a different image, the restore fails.
-Remove the override or use the same image reference configured for the operator. When mirroring images,
-configure the release-matched image in the operator Deployment. These Jobs request
-`EXECUTOR_MODE=restore-guarded-storage`, which older bundled executors reject at startup.
+For a static OpenBao token with an S3, GCS, or Azure source, use the backup executor from the same
+release as the controller. If you mirror images, configure the mirror in the operator Deployment.
+Remove overrides or set the selected override to the exact image reference configured for the operator.
+A mismatch fails the restore before execution commitment or Job creation. An interrupted preparation
+can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
+and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
+
+Static-token S3 Jobs request `EXECUTOR_MODE=restore-read-only-source`. Static-token GCS and Azure Jobs
+request `EXECUTOR_MODE=restore-guarded-storage`. If the Deployment selects an older bundled executor
+that does not support the requested mode, it exits at startup before contacting storage.
 
 ## Create the restore request
 

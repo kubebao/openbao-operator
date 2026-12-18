@@ -782,6 +782,7 @@ func TestBuildRestoreJob_LoadsStaticToken(t *testing.T) {
 		},
 	}
 
+	t.Setenv(constants.EnvOperatorBackupImage, restore.Spec.Image)
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
 	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "")
 	require.NoError(t, err)

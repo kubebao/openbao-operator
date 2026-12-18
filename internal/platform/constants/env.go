@@ -122,12 +122,13 @@ const (
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"
 )
 
-// Guarded modes require an executor that enforces cloud bearer origins.
+// Distinct modes prevent older executors from opening storage without the required safeguards.
 const (
-	EnvExecutorMode              = "EXECUTOR_MODE"
-	ExecutorModeRestore          = "restore"
-	ExecutorModeRestoreGuarded   = "restore-guarded-storage"
-	ExecutorModeRetentionGuarded = "retention-guarded-storage"
+	EnvExecutorMode                   = "EXECUTOR_MODE"
+	ExecutorModeRestore               = "restore"
+	ExecutorModeRestoreReadOnlySource = "restore-read-only-source"
+	ExecutorModeRestoreGuarded        = "restore-guarded-storage"
+	ExecutorModeRetentionGuarded      = "retention-guarded-storage"
 )
 
 // Backup authentication method values.

@@ -31,15 +31,16 @@ func main() {
 	switch mode {
 	case "retention", constants.ExecutorModeRetentionGuarded:
 		err = runRetention(ctx)
-	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreGuarded:
+	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreGuarded, constants.ExecutorModeRestoreReadOnlySource:
 		prefix = "bao-restore"
 		err = runRestore(ctx)
 	case "backup", "":
 		// Default to backup mode for backward compatibility
 		err = run(ctx)
 	default:
-		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s (expected backup, restore, %s, retention, or %s)\n",
-			mode, constants.ExecutorModeRestoreGuarded, constants.ExecutorModeRetentionGuarded)
+		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s (expected backup, restore, %s, %s, retention, or %s)\n",
+			mode, constants.ExecutorModeRestoreGuarded, constants.ExecutorModeRestoreReadOnlySource,
+			constants.ExecutorModeRetentionGuarded)
 		os.Exit(exitConfigError)
 	}
 
