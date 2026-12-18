@@ -182,12 +182,12 @@ var _ = Describe("Controller JWT lifecycle", Label("lifecycle", "controller-jwt"
 })
 
 func controllerJWTPod(ctx context.Context, c client.Client) corev1.Pod {
-	pods := &corev1.PodList{}
-	Expect(c.List(ctx, pods, client.InNamespace(operatorNamespace),
-		client.MatchingLabels{"app.kubernetes.io/component": "controller"})).To(Succeed())
-	Expect(pods.Items).To(HaveLen(1))
-	Expect(pods.Items[0].Status.ContainerStatuses).NotTo(BeEmpty())
-	return pods.Items[0]
+	// A completed rollout can still list the previous Pod during its termination grace period.
+	pods, err := listControllerPods(ctx, c, operatorNamespace)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(pods).To(HaveLen(1), "expected one non-terminating controller Pod for JWT binding")
+	Expect(pods[0].Status.ContainerStatuses).NotTo(BeEmpty())
+	return pods[0]
 }
 
 func controllerJWTFor(ctx context.Context, c kubernetes.Interface, pod corev1.Pod, audience string) string {

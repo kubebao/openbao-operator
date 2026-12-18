@@ -86,6 +86,33 @@ func TestE2EFixtureCleanupPreservationIsSharedBetweenWorkers(t *testing.T) {
 	require.False(t, cleanupPreservationRequested(otherRun), "a later run has independent cleanup state")
 }
 
+func TestE2EFixtureControllerJWTSelectsOneLivePod(t *testing.T) {
+	RegisterTestingT(t)
+	current := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: operatorNamespace, Name: "controller-current", UID: "current",
+			Labels: map[string]string{
+				"app.kubernetes.io/name":      "openbao-operator",
+				"app.kubernetes.io/component": "controller",
+			},
+		},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", Ready: true}}},
+	}
+	old := current.DeepCopy()
+	old.Name, old.UID = "controller-old", "old"
+	old.Finalizers = []string{"test.kubebao.org/hold"}
+	c := fake.NewClientBuilder().WithObjects(old, current).Build()
+
+	require.Error(t, InterceptGomegaFailure(func() {
+		controllerJWTPod(t.Context(), c)
+	}), "two live controllers must not select an arbitrary JWT identity")
+
+	require.NoError(t, c.Delete(t.Context(), old))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(old), old))
+	require.NotNil(t, old.DeletionTimestamp)
+	require.Equal(t, current.UID, controllerJWTPod(t.Context(), c).UID)
+}
+
 func TestE2EFixtureControllerJWTUsesRealIssuerExpiration(t *testing.T) {
 	RegisterTestingT(t)
 	expires := metav1.NewTime(time.Now().Add(10 * time.Minute))
