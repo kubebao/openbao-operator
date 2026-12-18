@@ -9,6 +9,7 @@ verifiedBy:
   - internal/port/openbao/client_config.go
   - internal/port/auth/operator_jwt.go
   - internal/adapter/auth/oidc_discovery.go
+  - internal/adapter/auth/oidc_jwks.go
   - internal/adapter/auth/oidc_transport.go
   - internal/adapter/openbao/auth.go
   - internal/adapter/config/builder.go
@@ -177,6 +178,10 @@ origin. Public HTTPS requests cannot redirect to HTTP.
 If Kubernetes advertises an external issuer or JSON Web Key Set (JWKS) endpoint, verify that the controller can
 reach it without Kubernetes credentials and that its system trust store accepts the certificate. For a dynamic
 JWT mount, check access from OpenBao as well. If the issuer and key server use different hosts, check both.
+
+If 0.7.0 used issuer discovery because the API server CA could not verify the key server, check the HTTPS
+issuer's discovery document. It must identify the same issuer and point to a reachable JWKS endpoint.
+For a standard Kubernetes JWKS path, the controller can still use the verified static keys if issuer discovery fails.
 
 Pending self-initialization refreshes static keys before rendering the bootstrap configuration. Fresh restore
 targets also use static keys. After self-initialization completes, the controller leaves the existing JWT mount

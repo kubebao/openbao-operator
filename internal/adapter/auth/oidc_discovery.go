@@ -53,22 +53,28 @@ func buildDiscoveredOIDCConfig(
 		return result, nil
 	}
 
-	keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
-	if err == nil {
-		result.JWKSKeys = keys
+	advertised, err := fetchJWKS(ctx, cfg, baseURL, jwksURL)
+	if err != nil || (isHTTPSOIDCURL(result.IssuerURL) && advertised.needsIssuerRediscovery(cfg, baseURL, jwksURL)) {
+		if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, result.IssuerURL); ok {
+			// Reuse the public lookup only for the exact URL confirmed by the issuer.
+			set := advertised
+			if set == nil || fallbackURL != jwksURL {
+				set, err = fetchJWKSKeysPublic(ctx, fallbackURL)
+			}
+			if err == nil {
+				result.JWKSKeys = set.keys
+				result.OIDCDiscoveryURL = result.IssuerURL
+				return result, nil
+			}
+		}
+	}
+	if advertised != nil {
+		result.JWKSKeys = advertised.keys
 		selectOIDCKeySource(result, cfg, baseURL, jwksURL)
 		return result, nil
 	}
-
-	if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, result.IssuerURL); ok {
-		keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
-		if err == nil {
-			result.JWKSKeys = keys
-			result.OIDCDiscoveryURL = result.IssuerURL
-			return result, nil
-		}
-	}
 	if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, jwksURL); ok {
+		var keys []string
 		keys, err = FetchJWKSKeys(ctx, cfg, baseURL, fallbackURL)
 		if err == nil {
 			result.JWKSKeys = keys
@@ -89,7 +95,7 @@ func selectOIDCKeySource(result *portauth.OIDCConfig, cfg *rest.Config, baseURL,
 		apiCA = clusterTransportJWKSConfig(cfg, baseURL)
 	}
 	if apiCA != "" && isStandardKubernetesJWKSURL(jwksURL) {
-		// With the API CA, 0.7 renders the fetched keys for standard Kubernetes paths.
+		// A successful lookup with API trust used static keys on 0.7.
 		if apiOrigin {
 			result.OIDCDiscoveryURL = canonicalClusterDiscoveryURL(baseURL)
 			result.OIDCDiscoveryCAPEM = apiCA

@@ -23,6 +23,47 @@ type jwksDocument struct {
 	Keys []jwkKey `json:"keys"`
 }
 
+type fetchedJWKS struct {
+	keys  []string
+	peers []jwksPeer
+}
+
+type jwksPeer struct {
+	host  string
+	chain []*x509.Certificate
+}
+
+// On 0.7 an API client trust failure prompted public issuer discovery. Check
+// each certificate chain locally after the public client accepts the keys.
+// The API CA must never grant trust to a public request.
+func (set *fetchedJWKS) needsIssuerRediscovery(cfg *rest.Config, baseURL, jwksURL string) bool {
+	if sameOIDCOrigin(baseURL, jwksURL) || len(set.peers) == 0 {
+		return false
+	}
+	if cfg == nil || cfg.Insecure || (len(cfg.CAData) == 0 && cfg.CAFile == "") {
+		return false
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(clusterTransportJWKSConfig(cfg, baseURL))) {
+		return false
+	}
+	for _, peer := range set.peers {
+		name := peer.host
+		if cfg.ServerName != "" {
+			name = cfg.ServerName
+		}
+		intermediates := x509.NewCertPool()
+		for _, certificate := range peer.chain[1:] {
+			intermediates.AddCert(certificate)
+		}
+		_, err := peer.chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, DNSName: name})
+		if err != nil {
+			return true
+		}
+	}
+	return false
+}
+
 type jwkKey struct {
 	Kty string `json:"kty"`
 
@@ -39,6 +80,14 @@ type jwkKey struct {
 // FetchJWKSKeys fetches supported public keys as PEM. It uses Kubernetes
 // authentication only for the specified API server origin.
 func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string) ([]string, error) {
+	set, err := fetchJWKS(ctx, cfg, apiServerURL, jwksURL)
+	if err != nil {
+		return nil, err
+	}
+	return set.keys, nil
+}
+
+func fetchJWKS(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string) (*fetchedJWKS, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is required")
 	}
@@ -54,7 +103,7 @@ func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL 
 	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL)
 }
 
-func fetchJWKSKeysPublic(ctx context.Context, jwksURL string) ([]string, error) {
+func fetchJWKSKeysPublic(ctx context.Context, jwksURL string) (*fetchedJWKS, error) {
 	if parseOIDCOrigin(jwksURL) == "" {
 		return nil, fmt.Errorf("%w: invalid public JWKS origin", portauth.ErrDiscoveryContentInvalid)
 	}
@@ -64,7 +113,7 @@ func fetchJWKSKeysPublic(ctx context.Context, jwksURL string) ([]string, error) 
 	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL)
 }
 
-func fetchJWKSKeysWithClient(ctx context.Context, httpClient *http.Client, jwksURL string) ([]string, error) {
+func fetchJWKSKeysWithClient(ctx context.Context, httpClient *http.Client, jwksURL string) (*fetchedJWKS, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create jwks request: %w", err)
@@ -94,7 +143,14 @@ func fetchJWKSKeysWithClient(ctx context.Context, httpClient *http.Client, jwksU
 		return nil, fmt.Errorf("%w: failed to extract public keys from jwks: %w", portauth.ErrDiscoveryContentInvalid, err)
 	}
 
-	return keys, nil
+	result := &fetchedJWKS{keys: keys}
+	// A redirect can end on a server with different trust roots.
+	for hop := resp; hop != nil && hop.Request != nil; hop = hop.Request.Response {
+		if hop.TLS != nil && len(hop.TLS.PeerCertificates) > 0 {
+			result.peers = append(result.peers, jwksPeer{host: hop.Request.URL.Hostname(), chain: hop.TLS.PeerCertificates})
+		}
+	}
+	return result, nil
 }
 
 func pemPublicKeysFromJWKS(jwks jwksDocument) ([]string, error) {

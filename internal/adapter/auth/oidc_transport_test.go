@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/util/cert"
 )
 
 func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
@@ -320,6 +321,113 @@ func TestDiscoverConfigExternalHTTPSKeys(t *testing.T) {
 				require.Equal(t, public.URL+tc.path, got.JWKSURL)
 			} else {
 				require.Empty(t, got.JWKSURL)
+			}
+		})
+	}
+}
+
+func TestDiscoverConfigPreservesIssuerRediscovery(t *testing.T) {
+	const alternatePath = "/issuer-keys"
+	// httptest normally gives every TLS server the same certificate. Use a
+	// separate API root to exercise the 0.7 issuer rediscovery path.
+	apiPEM, keyPEM, err := cert.GenerateSelfSignedCertKey("127.0.0.1", nil, nil)
+	require.NoError(t, err)
+	apiCert, err := tls.X509KeyPair(apiPEM, keyPEM)
+	require.NoError(t, err)
+	serveKeys := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.NoError(t, json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}},
+		}))
+	})
+	mirror := httptest.NewUnstartedServer(serveKeys)
+	mirror.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{apiCert}}
+	mirror.StartTLS()
+	defer mirror.Close()
+	keyServer := httptest.NewTLSServer(serveKeys)
+	defer keyServer.Close()
+	for _, tt := range []struct {
+		name, advertised, discovered                 string
+		sharedCA, mismatch, redirect, split, dynamic bool
+	}{
+		{name: "issuer serves advertised keys", advertised: kubernetesOIDCJWKSPath, discovered: kubernetesOIDCJWKSPath, dynamic: true},
+		{name: "public endpoint redirects to a shared root", advertised: kubernetesOIDCJWKSPath, discovered: kubernetesOIDCJWKSPath, redirect: true, dynamic: true},
+		{name: "legacy path with different issuer keys URL", advertised: legacyOIDCJWKSPath, discovered: alternatePath, dynamic: true},
+		{name: "separate key host with custom path", advertised: "/custom", discovered: alternatePath, split: true, dynamic: true},
+		{name: "missing issuer metadata", advertised: kubernetesOIDCJWKSPath},
+		{name: "issuer mismatch", advertised: kubernetesOIDCJWKSPath, discovered: alternatePath, mismatch: true},
+		{name: "issuer keys unavailable", advertised: kubernetesOIDCJWKSPath, discovered: "/missing"},
+		{name: "shared trust keeps static keys", advertised: kubernetesOIDCJWKSPath, discovered: alternatePath, sharedCA: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Empty(t, r.Header.Get("Authorization"))
+				switch r.URL.Path {
+				case oidcWellKnownConfigurationPath:
+					if tt.discovered == "" {
+						http.NotFound(w, r)
+						return
+					}
+					issuer := "https://" + r.Host
+					doc := oidcWellKnownDocument{Issuer: issuer, JWKSURI: issuer + tt.discovered}
+					if tt.mismatch {
+						doc.Issuer += "/other"
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(doc))
+				case tt.advertised, alternatePath:
+					if tt.redirect {
+						http.Redirect(w, r, mirror.URL+alternatePath, http.StatusFound)
+						return
+					}
+					serveKeys(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer public.Close()
+			original := http.DefaultTransport
+			transport := original.(*http.Transport).Clone()
+			roots := x509.NewCertPool()
+			roots.AddCert(public.Certificate())
+			roots.AddCert(mirror.Certificate())
+			transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+			http.DefaultTransport = transport
+			t.Cleanup(func() {
+				http.DefaultTransport = original
+				transport.CloseIdleConnections()
+			})
+
+			advertised := public.URL + tt.advertised
+			if tt.split {
+				advertised = keyServer.URL + tt.advertised
+			}
+			api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer api-only", r.Header.Get("Authorization"))
+				assert.Equal(t, oidcWellKnownConfigurationPath, r.URL.Path)
+				assert.NoError(t, json.NewEncoder(w).Encode(oidcWellKnownDocument{
+					Issuer: public.URL, JWKSURI: advertised,
+				}))
+			}))
+			api.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{apiCert}}
+			api.StartTLS()
+			defer api.Close()
+			cfg := &rest.Config{Host: api.URL, BearerToken: "api-only"}
+			cfg.CAData = append([]byte(nil), apiPEM...)
+			if tt.sharedCA {
+				cfg.CAData = append(cfg.CAData, pem.EncodeToMemory(&pem.Block{
+					Type: "CERTIFICATE", Bytes: public.Certificate().Raw,
+				})...)
+			}
+			got, err := DiscoverConfig(t.Context(), cfg, api.URL)
+			require.NoError(t, err)
+			require.Len(t, got.JWKSKeys, 1)
+			require.Empty(t, got.JWKSURL)
+			require.Empty(t, got.JWKSCAPEM)
+			require.Empty(t, got.OIDCDiscoveryCAPEM)
+			if tt.dynamic {
+				require.Equal(t, public.URL, got.OIDCDiscoveryURL)
+			} else {
+				require.Empty(t, got.OIDCDiscoveryURL)
 			}
 		})
 	}
