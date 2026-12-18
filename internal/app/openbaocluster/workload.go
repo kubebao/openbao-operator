@@ -185,6 +185,10 @@ func workloadResultForError(
 	lastError *openbaov1alpha1.ControllerErrorStatus,
 	policy WorkloadResultPolicy,
 ) (recon.Result, bool) {
+	var pending *pendingSelfInitError
+	if errors.As(err, &pending) {
+		return recon.Result{RequeueAfter: pending.retryAfter}, true
+	}
 	if lastError != nil {
 		switch lastError.Reason {
 		case policy.PrerequisitesMissingReason:

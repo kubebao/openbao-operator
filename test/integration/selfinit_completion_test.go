@@ -4,15 +4,19 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"path/filepath"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -27,6 +31,101 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
+
+func TestSelfInitCompletionDuringDiscoveryOutage(t *testing.T) {
+	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
+		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
+	})
+	cluster := newMinimalClusterObj(createNamespace(t, ctx, c), "oidc-outage")
+	require.NoError(t, c.Create(ctx, cluster))
+	typed, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+	manager, err := initmanager.NewManager(config, typed, nil, completionRaft{t})
+	require.NoError(t, err)
+	discoveryErr := errors.New("signing keys unavailable")
+	available := true
+	lookups := 0
+	denied := false
+	applications := app.NewRuntimeApplications(app.RuntimeApplicationsConfig{
+		Kubernetes: app.RuntimeKubernetesConfig{
+			Client: c, APIReader: c, Scheme: scheme, RestConfig: config, OperatorNamespace: "openbao-operator-system",
+		},
+		OpenBao: app.RuntimeOpenBaoConfig{InitManager: manager},
+		OIDC: app.RuntimeOIDCConfig{
+			Issuer: config.Host, JWTKeys: []string{"startup-key"},
+			DiscoveryStatusCode: func(error) (int, bool) { return http.StatusForbidden, denied },
+			Discover: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+				lookups++
+				if !available {
+					return nil, discoveryErr
+				}
+				return &app.OIDCConfig{IssuerURL: config.Host, JWKSKeys: []string{"published-key"}}, nil
+			},
+		},
+	})
+	key := client.ObjectKeyFromObject(cluster)
+	cmKey := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster)}
+	reconcile := func() (*api.OpenBaoCluster, *appsv1.StatefulSet, *corev1.ConfigMap) {
+		t.Helper()
+		var observed, live api.OpenBaoCluster
+		require.NoError(t, c.Get(ctx, key, &observed))
+		result, err := applications.ReconcileWorkload(ctx, discardLogger(), &observed, observed.DeepCopy(), nil)
+		require.NoError(t, err)
+		if !observed.Status.Initialized {
+			require.Positive(t, result.RequeueAfter, "Workload does not watch voter Pods")
+		}
+		var sts appsv1.StatefulSet
+		var cm corev1.ConfigMap
+		require.NoError(t, c.Get(ctx, key, &live))
+		require.NoError(t, c.Get(ctx, key, &sts))
+		require.NoError(t, c.Get(ctx, cmKey, &cm))
+		return &live, &sts, &cm
+	}
+
+	_, initial, inputs := reconcile()
+	require.EqualValues(t, 1, *initial.Spec.Replicas)
+	require.Contains(t, inputs.Data[constants.OpenBaoConfigFileName], "published-key")
+	available = false
+	pod := createRegisteredBootstrapVoter(t, c, initial)
+	pod.Labels[portopenbao.LabelInitialized] = testFalseString
+	require.NoError(t, c.Update(ctx, pod))
+	pending, _, unchanged := reconcile()
+	require.False(t, pending.Status.Initialized || pending.Status.SelfInitialized)
+	require.NotNil(t, pending.Status.Workload)
+	require.NotNil(t, pending.Status.Workload.LastError)
+	require.Contains(t, pending.Status.Workload.LastError.Message, discoveryErr.Error())
+	require.Equal(t, inputs.ResourceVersion, unchanged.ResourceVersion)
+
+	denied = true
+	blocked, _, unchanged := reconcile()
+	require.Equal(t, constants.ReasonOIDCBootstrapConfigurationInvalid, blocked.Status.Workload.LastError.Reason)
+	require.Equal(t, inputs.ResourceVersion, unchanged.ResourceVersion)
+
+	pod.Labels[portopenbao.LabelInitialized] = testTrueString
+	require.NoError(t, c.Update(ctx, pod))
+	confirmed, held, marker := reconcile()
+	require.True(t, confirmed.Status.Initialized && confirmed.Status.SelfInitialized)
+	require.EqualValues(t, 1, *held.Spec.Replicas)
+	require.Equal(t, inputs.UID, marker.UID)
+	require.Equal(t, constants.CompletedSelfInitConfig, marker.Data[constants.OpenBaoConfigFileName])
+	require.Equal(t, 4, lookups)
+
+	_, expanded, preserved := reconcile()
+	require.Equal(t, cluster.Spec.Replicas, *expanded.Spec.Replicas)
+	require.Equal(t, marker.ResourceVersion, preserved.ResourceVersion)
+	require.Equal(t, 4, lookups)
+}
+
+type completionRaft struct{ t *testing.T }
+
+func (r completionRaft) ConfigureAutopilot(context.Context, logr.Logger, *api.OpenBaoCluster, string) error {
+	r.t.Fatal("self-init must not run standard initialization")
+	return nil
+}
+
+func (completionRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *api.OpenBaoCluster) error {
+	return nil
+}
 
 func TestSelfInitCompletionAfterRestart(t *testing.T) {
 	// Only existing Shared clusters can withdraw these requests. Create the

@@ -21,7 +21,25 @@ type OIDCConfig struct {
 	OIDCDiscoveryCAPEM string
 	JWKSURL            string
 	JWKSCAPEM          string
+	UsePublicJWKS      bool
 	JWKSKeys           []string
+}
+
+// A voter can finish published requests while discovery is blocked. Preserve
+// the discovery error in status and the delay for observing the unwatched Pod.
+type pendingSelfInitError struct {
+	cause      error
+	retryAfter time.Duration
+}
+
+func (e *pendingSelfInitError) Error() string { return e.cause.Error() }
+func (e *pendingSelfInitError) Unwrap() error { return e.cause }
+
+func withSelfInitRetry(discoveryErr error, delay time.Duration) error {
+	if delay <= 0 || ReconcileErrorReason(discoveryErr) != constants.ReasonOIDCBootstrapConfigurationInvalid {
+		return discoveryErr
+	}
+	return &pendingSelfInitError{cause: discoveryErr, retryAfter: delay}
 }
 
 func (r *infraReconciler) oidcBootstrapConfigurationError(err error) error {
@@ -91,18 +109,20 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		OIDCDiscoveryCAPEM: r.deps.OIDC.OIDCDiscoveryCAPEM,
 		JWKSURL:            r.deps.OIDC.OIDCJWKSURL,
 		JWKSCAPEM:          r.deps.OIDC.OIDCJWKSCAPEM,
+		UsePublicJWKS:      r.deps.OIDC.UsePublicJWKS,
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	hasKeys := strings.TrimSpace(effective.OIDCDiscoveryURL) != "" ||
-		strings.TrimSpace(effective.JWKSURL) != "" || len(effective.JWKSKeys) > 0
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && hasKeys) {
+	if !shouldBootstrapJWTAuth(cluster) {
+		return effective, nil
+	}
+	// A URL can still render as static keys, including on fresh restore targets.
+	bootstrap := r.newBootstrapManager(effective)
+	if strings.TrimSpace(effective.IssuerURL) != "" && bootstrap.UsesDynamicJWTKeys(cluster) {
 		return effective, nil
 	}
 
-	// Discovery supplies the one-time requests. An outage must not block
-	// recovery after Init retires them but before Workload records status.
-	completed, err := r.newBootstrapManager(nil).SelfInitCompleted(ctx, cluster)
+	completed, err := bootstrap.SelfInitCompleted(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +139,8 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
 	}
 
-	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	discovered, err := discover(discoveryCtx, r.deps.OIDC.RestConfig)
+	// The discovery adapter bounds the sequence and each request separately.
+	discovered, err := discover(ctx, r.deps.OIDC.RestConfig)
 	if err != nil {
 		return nil, r.oidcDiscoveryError(err)
 	}

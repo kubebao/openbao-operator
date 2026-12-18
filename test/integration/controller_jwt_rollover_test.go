@@ -86,7 +86,7 @@ func TestControllerJWT_OpenBaoStaticSigningKeyRollover(t *testing.T) {
 			data, err := json.Marshal(map[string]any{"keys": step.keys})
 			require.NoError(t, err)
 			published.Store(data)
-			keys, err := adapterauth.FetchJWKSKeys(t.Context(), &rest.Config{Host: issuer.URL}, issuer.URL+"/jwks")
+			keys, err := adapterauth.FetchJWKSKeys(t.Context(), &rest.Config{Host: issuer.URL}, issuer.URL, issuer.URL+"/jwks")
 			require.NoError(t, err)
 			require.Len(t, keys, step.wantVerificationKeys)
 			writeJWTTestAPI(t, address, root, "auth/jwt-operator/config", map[string]any{

@@ -63,7 +63,7 @@ func TestControllerJWT_OpenBaoDynamicJWKSRolloverAndRollback(t *testing.T) {
 		t.Helper()
 		keys, err := adapterauth.FetchJWKSKeys(t.Context(), &rest.Config{
 			Host: localJWKS, TLSClientConfig: rest.TLSClientConfig{CAData: ca},
-		}, localJWKS)
+		}, localJWKS, localJWKS)
 		require.NoError(t, err)
 		require.Len(t, keys, want)
 		return keys

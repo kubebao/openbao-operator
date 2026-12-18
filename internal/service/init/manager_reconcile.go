@@ -26,6 +26,28 @@ const (
 // Reconcile verifies the first voter before observing native self-init or running
 // legacy operator initialization. Workload persists completion before scale-out.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return m.reconcile(ctx, logger, cluster, false)
+}
+
+// RecoverSelfInit observes only requests already published for this cluster.
+// It never starts operator initialization or renders new requests.
+func (m *Manager) RecoverSelfInit(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+) (recon.Result, error) {
+	if cluster.Status.Initialized || cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled {
+		return recon.Result{}, nil
+	}
+	return m.reconcile(ctx, logger, cluster, true)
+}
+
+func (m *Manager) reconcile(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	publishedOnly bool,
+) (recon.Result, error) {
 	if cluster.Status.Initialized {
 		logger.V(1).Info("OpenBao cluster is already initialized; skipping initialization")
 		return recon.Result{}, nil
@@ -42,6 +64,16 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	cm, completed, err := m.observeSelfInitConfig(ctx, cluster)
 	if err != nil {
 		return recon.Result{}, err
+	}
+	if publishedOnly {
+		if cm == nil || !cm.DeletionTimestamp.IsZero() || cm.Data[constants.OpenBaoConfigFileName] == "" {
+			return recon.Result{}, nil
+		}
+		if !completed && !resourceownership.HasManagedControllerOwnerProof(
+			cm, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
+		) {
+			return recon.Result{}, nil
+		}
 	}
 	checkSelfInit := selfInitEnabled || cluster.Status.SelfInitialized || completed
 	if !checkSelfInit && cm != nil {

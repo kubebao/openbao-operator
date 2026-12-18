@@ -13,7 +13,10 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/port/auth/operator_jwt.go
   - cmd/bao-config-init/render.go
+  - internal/adapter/openbao/client_bootstrap.go
   - internal/adapter/openbao/client_health.go
+  - internal/adapter/openbao/client_raft.go
+  - internal/adapter/openbao/transport.go
   - internal/app/openbaocluster/patch.go
   - internal/platform/resourceownership/self_init.go
   - internal/service/bootstrap/config.go
@@ -331,6 +334,11 @@ aligned:
 
 Review [operator authentication](../../get-started/operator-authentication/) and
 [operator authorization](../../get-started/operator-authorization/) before replacing any generated role.
+
+If the controller reports `response body exceeds`, check the endpoint and any proxy between the controller and
+OpenBao. The controller accepts up to 1 MiB for a JWT login response and 64 KiB for a Raft Autopilot configuration
+read or write response. These limits apply to decoded response bodies, including error responses. Check the
+response size without logging the body. A login response can contain a token.
 
 ## Create initial recovery keys
 

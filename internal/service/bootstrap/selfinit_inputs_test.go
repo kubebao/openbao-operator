@@ -6,8 +6,10 @@ import (
 
 	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -128,4 +130,29 @@ func TestSelfInitConfigWhenRequestsAreWithdrawn(t *testing.T) {
 			require.Equal(t, cm.Annotations, got.Annotations)
 		})
 	}
+}
+
+func TestSelfInitUsesVerifiedExternalJWKS(t *testing.T) {
+	cluster := newMinimalCluster("split-issuer", "default")
+	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+		Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+	}
+	m := NewManager(nil, nil, "operator")
+	config := &portauth.OIDCConfig{
+		IssuerURL: "https://issuer.example", JWKSURL: "https://keys.example/keys",
+		UsePublicJWKS: true, JWKSKeys: []string{"test-key"},
+	}
+	m.SetOIDCConfig(config)
+	content, err := m.selfInitContent(cluster)
+	require.NoError(t, err)
+	require.Contains(t, content, "jwks_url")
+	require.Contains(t, content, config.JWKSURL)
+	require.NotContains(t, content, "jwks_ca_pem")
+	require.NotContains(t, content, "jwt_validation_pubkeys")
+
+	cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "restore"}
+	content, err = m.selfInitContent(cluster)
+	require.NoError(t, err)
+	require.Contains(t, content, "jwt_validation_pubkeys")
+	require.NotContains(t, content, "jwks_url")
 }

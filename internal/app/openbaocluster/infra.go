@@ -67,6 +67,7 @@ type InfraOIDCRuntime struct {
 	OIDCDiscoveryCAPEM  string
 	OIDCJWKSURL         string
 	OIDCJWKSCAPEM       string
+	UsePublicJWKS       bool
 	OIDCJWTKeys         []string
 	DiscoverOIDCConfig  discoverOIDCConfigFunc
 	DiscoveryStatusCode oidcDiscoveryStatusCodeFunc
@@ -103,6 +104,7 @@ type InfraScaleDownRuntime struct {
 type InfraDependencies struct {
 	Kubernetes        InfraKubernetesRuntime
 	OIDC              InfraOIDCRuntime
+	InitManager       initmanagerport.Manager
 	ImageVerification InfraImageVerificationRuntime
 	Events            InfraEventRuntime
 	Pods              InfraPodRuntime
@@ -195,7 +197,19 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 
 	effectiveOIDC, err := r.resolveOIDC(ctx, cluster)
 	if err != nil {
-		return recon.Result{}, err
+		// Native self-init can finish between publication and the next key
+		// refresh. Persist completion before allowing any workload changes.
+		if !currentSTSFound || r.deps.InitManager == nil {
+			return recon.Result{}, err
+		}
+		result, recoveryErr := r.deps.InitManager.RecoverSelfInit(ctx, logger, cluster)
+		if recoveryErr != nil {
+			return recon.Result{}, recoveryErr
+		}
+		if cluster.Status.Initialized {
+			return result, nil
+		}
+		return recon.Result{}, withSelfInitRetry(err, result.RequeueAfter)
 	}
 
 	manager := r.newBootstrapManager(effectiveOIDC)

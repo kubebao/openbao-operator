@@ -182,6 +182,9 @@ func (c *Client) BaseURL() string {
 	return c.baseURL
 }
 
+// JWT login returns token and policy metadata, not a stream.
+const maxJWTLoginResponseBytes = 1024 * 1024
+
 // LoginJWT authenticates to OpenBao using JWT authentication.
 func (c *Client) LoginJWT(ctx context.Context, role, jwtToken string) (string, int, error) {
 	if role == "" || jwtToken == "" {
@@ -203,7 +206,7 @@ func (c *Client) LoginJWT(ctx context.Context, role, jwtToken string) (string, i
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	statusCode, respBody, err := c.doAndReadAll(req, nil, "failed to execute JWT auth request")
+	statusCode, respBody, err := c.doAndReadResponse(req, nil, "failed to execute JWT auth request", maxJWTLoginResponseBytes)
 	if err != nil {
 		recordAuthLoginError("request_error")
 		return "", 0, err
