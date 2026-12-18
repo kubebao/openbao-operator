@@ -1,0 +1,111 @@
+package restore
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+)
+
+func restoreTokenForTest(r *api.OpenBaoRestore) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: r.Spec.TokenSecretRef.Name, Namespace: r.Namespace,
+			Labels: map[string]string{
+				constants.LabelOpenBaoCluster:           r.Spec.Cluster,
+				constants.LabelOpenBaoCredentialPurpose: constants.LabelValueCredentialPurposeRestoreToken,
+			},
+		},
+		Data: map[string][]byte{"token": []byte("fixture-token")},
+	}
+}
+
+func TestPreparedRestoreRejectsAuthChangeBeforeHold(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		enableOIDC, omitSecret bool
+	}{
+		{"switch to JWT", true, false},
+		{"switch to JWT while the old Secret is missing", true, true},
+		{"switch to a static token", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := preparedRestoreRequest()
+			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+			f := newPreparedRestoreFixture(t, r)
+			if !tc.omitSecret {
+				require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+			}
+			original := f.cluster(t)
+			original.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: !tc.enableOIDC}}
+			live := original.DeepCopy()
+			live.Spec.SelfInit.OIDC.Enabled = tc.enableOIDC
+			require.NoError(t, f.base.Update(t.Context(), live))
+
+			// The rendered Job still uses the configuration from the earlier read.
+			manager := NewManager(f.client, f.scheme, nil, nil, "")
+			_, err := manager.createRestoreJob(t.Context(), testLogger(), f.restore(t), original, r.Status.Execution.JobName)
+			require.ErrorContains(t, err, "authentication changed")
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Zero(t, f.jobCreates)
+			require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+			f.requireLockHeld(t)
+
+			require.NoError(t, f.step(t))
+			f.requireCreatedIdentity(t)
+			env := f.job(t).Spec.Template.Spec.Containers[0].Env
+			if tc.enableOIDC {
+				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodJWT})
+				for _, item := range env {
+					require.NotEqual(t, constants.EnvBackupTokenPath, item.Name)
+				}
+			} else {
+				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodToken})
+				require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupTokenPath, Value: restoreTokenMountPath + "/token"})
+			}
+		})
+	}
+}
+
+func TestPreparedRestoreKeepsExplicitRoleWhenBootstrapChanges(t *testing.T) {
+	r := preparedRestoreRequest()
+	r.Spec.JWTAuthRole = "custom-restore"
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "unused"}
+	f := newPreparedRestoreFixture(t, r)
+	original := f.cluster(t)
+	original.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true}}
+
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	_, err := manager.createRestoreJob(t.Context(), testLogger(), f.restore(t), original, r.Status.Execution.JobName)
+	require.NoError(t, err)
+	f.requireCreatedIdentity(t)
+	env := f.job(t).Spec.Template.Spec.Containers[0].Env
+	require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupJWTAuthRole, Value: r.Spec.JWTAuthRole})
+}
+
+func TestPreparedRestoreLosesDefaultRoleWithoutToken(t *testing.T) {
+	r := preparedRestoreRequest()
+	f := newPreparedRestoreFixture(t, r)
+	initial := f.cluster(t)
+	initial.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true}}
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	result, err := manager.validateExecutionReadiness(t.Context(), testLogger(), f.restore(t), initial)
+	require.NoError(t, err)
+	require.Nil(t, result)
+
+	require.NoError(t, f.step(t))
+	stored := f.restore(t)
+	require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+	condition := meta.FindStatusCondition(stored.Status.Conditions, RestoreConfigurationConditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, constants.ReasonAuthenticationRequired, condition.Reason)
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+}

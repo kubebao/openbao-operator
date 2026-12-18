@@ -19,7 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-// readLockedTarget checks the profile used for both the readiness decision
+// readLockedTarget checks the profile and authentication used for readiness
 // and the Job. The hold patch uses this object's resource version.
 func (m *Manager) readLockedTarget(
 	ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
@@ -36,6 +36,9 @@ func (m *Manager) readLockedTarget(
 	}
 	if live.Spec.Profile != cluster.Spec.Profile {
 		return nil, fmt.Errorf("restore target profile changed during preparation")
+	}
+	if effectiveRestoreJWTRole(request, live) != effectiveRestoreJWTRole(request, cluster) {
+		return nil, fmt.Errorf("restore target authentication changed during preparation")
 	}
 	return live, nil
 }

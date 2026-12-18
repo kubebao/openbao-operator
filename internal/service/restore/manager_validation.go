@@ -191,8 +191,9 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*ctrl.Result, error) {
-	// Check the Secrets required by the rendered Job again before commitment.
-	if restoreUsesStaticTokenAuth(restore, cluster) || workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
+	// The default JWT role can disappear after validation. Check for a usable
+	// fallback before committing a Job without that role.
+	if effectiveRestoreJWTRole(restore, cluster) == "" || workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
 		result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
 		if result != nil || err != nil {
 			return result, err
