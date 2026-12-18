@@ -209,7 +209,7 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 		if cluster.Status.Initialized {
 			return result, nil
 		}
-		return result, err
+		return recon.Result{}, withSelfInitRetry(err, result.RequeueAfter)
 	}
 
 	manager := r.newBootstrapManager(effectiveOIDC)

@@ -43,25 +43,29 @@ func TestServiceIPFamilyChangeWaitsForConfigurationCorrection(t *testing.T) {
 
 func TestWorkloadRetriesOIDCConfigurationErrorsOnlyForPendingVoters(t *testing.T) {
 	for _, tt := range []struct {
-		name            string
-		reason          string
-		requested, want time.Duration
+		name                        string
+		reason                      string
+		stepDelay, voterDelay, want time.Duration
 	}{
 		{name: "before publication", reason: constants.ReasonOIDCBootstrapConfigurationInvalid},
+		{name: "unrelated result on discovery failure", reason: constants.ReasonOIDCBootstrapConfigurationInvalid, stepDelay: constants.RequeueShort},
 		{name: "waiting for voter", reason: constants.ReasonOIDCBootstrapConfigurationInvalid,
-			requested: constants.RequeueShort, want: constants.RequeueShort},
-		{name: "other permanent error", reason: constants.ReasonInvalidVersion, requested: constants.RequeueShort},
+			voterDelay: 3 * time.Second, want: 3 * time.Second},
+		{name: "other permanent error", reason: constants.ReasonInvalidVersion, voterDelay: constants.RequeueShort},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{}
 			cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
+			cause := operatorerrors.WithReason(tt.reason, errors.New("invalid input"))
 			step := workloadStepFunc(func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-				return recon.Result{RequeueAfter: tt.requested}, operatorerrors.WithReason(tt.reason, errors.New("invalid input"))
+				return recon.Result{RequeueAfter: tt.stepDelay}, withSelfInitRetry(cause, tt.voterDelay)
 			})
 			result, err := runWorkloadSteps(t.Context(), logr.Discard(), cluster, []SubReconciler{step}, nil, DefaultWorkloadResultPolicy())
 			require.NoError(t, err)
 			require.Equal(t, tt.want, result.RequeueAfter)
+			require.NotNil(t, cluster.Status.Workload.LastError)
 			require.Equal(t, tt.reason, cluster.Status.Workload.LastError.Reason)
+			require.Equal(t, cause.Error(), cluster.Status.Workload.LastError.Message)
 		})
 	}
 }

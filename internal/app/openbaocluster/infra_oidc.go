@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -22,6 +23,23 @@ type OIDCConfig struct {
 	JWKSCAPEM          string
 	UsePublicJWKS      bool
 	JWKSKeys           []string
+}
+
+// A voter can finish published requests while discovery is blocked. Preserve
+// the discovery error in status and the delay for observing the unwatched Pod.
+type pendingSelfInitError struct {
+	cause      error
+	retryAfter time.Duration
+}
+
+func (e *pendingSelfInitError) Error() string { return e.cause.Error() }
+func (e *pendingSelfInitError) Unwrap() error { return e.cause }
+
+func withSelfInitRetry(discoveryErr error, delay time.Duration) error {
+	if delay <= 0 || ReconcileErrorReason(discoveryErr) != constants.ReasonOIDCBootstrapConfigurationInvalid {
+		return discoveryErr
+	}
+	return &pendingSelfInitError{cause: discoveryErr, retryAfter: delay}
 }
 
 func (r *infraReconciler) oidcBootstrapConfigurationError(err error) error {
