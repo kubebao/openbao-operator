@@ -100,6 +100,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Reloader: config.OpenBao.TLSReload,
 		}),
 		NewInfraReconciler(InfraDependencies{
+			InitManager: config.OpenBao.InitManager,
 			Kubernetes: InfraKubernetesRuntime{
 				Client:            config.Kubernetes.Client,
 				APIReader:         config.Kubernetes.APIReader,

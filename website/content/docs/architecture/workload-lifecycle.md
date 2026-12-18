@@ -122,6 +122,10 @@ Bootstrap preserves the marker even if the administrator disabled self-init. The
 requests and removes the need for bootstrap OIDC discovery. The initialization service still checks the
 voter before it records completion. Self-init does not create a root token Secret.
 
+If signing key discovery fails after Bootstrap publishes the requests, Workload can still confirm
+completion using the same voter checks. Until the voter passes those checks, Workload preserves the
+published requests and reports the discovery error. It records completion before scaling out.
+
 If a status write conflicts, Workload checks the cluster UID and reads the latest progress. When the
 generation or `status.workload` changed, Workload can still record a new initialization confirmation.
 It preserves the latest policy observations and error status. Other progress updates require a fresh

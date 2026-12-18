@@ -12,6 +12,9 @@ import (
 // Manager handles OpenBao cluster initialization.
 type Manager interface {
 	Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	// RecoverSelfInit checks published requests without starting initialization.
+	// A pending voter needs another observation even if key discovery failed.
+	RecoverSelfInit(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
 }
 
 // AutopilotRuntime exposes day-2 autopilot reconciliation capabilities used by workload orchestration.

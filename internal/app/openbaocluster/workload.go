@@ -166,6 +166,11 @@ func runWorkloadSteps(
 				recordError(err)
 			}
 			cluster.Status.Workload.LastError = controllerErrorStatus(err)
+			// A voter can finish published self-init requests even during an RBAC
+			// denial. Keep the error visible and recheck the Pod, which is not watched.
+			if result.RequeueAfter > 0 && cluster.Status.Workload.LastError.Reason == constants.ReasonOIDCBootstrapConfigurationInvalid {
+				return result, nil
+			}
 			if handled, ok := workloadResultForError(err, cluster.Status.Workload.LastError, policy); ok {
 				return handled, nil
 			}

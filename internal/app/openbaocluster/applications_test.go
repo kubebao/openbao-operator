@@ -32,6 +32,10 @@ func (runtimeInitManagerStub) Reconcile(
 	return recon.Result{}, nil
 }
 
+func (runtimeInitManagerStub) RecoverSelfInit(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return recon.Result{}, nil
+}
+
 type runtimeRaftStub struct{}
 
 func (*runtimeRaftStub) ReconcileAutopilotConfig(
