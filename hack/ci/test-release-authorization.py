@@ -28,6 +28,192 @@ def step(workflow, name):
 
 
 class ReleaseAuthorization(unittest.TestCase):
+    def test_candidate_bundle_is_write_once(self):
+        cases = {
+            "first": "upload=true", "not_uploaded": "upload=true", "job_skipped": "upload=true",
+            "identical": "upload=false",
+            "changed": None, "expired": None, "duplicate": None, "deleted": None,
+            "bad_listing": None, "list_error": None, "download_error": None,
+            "missing_history": None, "history_error": None, "missing_steps": None,
+            "failed_upload": None, "cancelled_upload": None, "unknown_upload": None,
+            "earlier_upload": None, "missing_attempt": None, "incomplete": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dist/candidate/payloads").mkdir(parents=True)
+            (root / "dist/candidate/image-digests.env").write_bytes(b"digests")
+            (root / "dist/candidate/payloads/chart.tgz").write_bytes(b"chart")
+            output = root / "output"
+            binary = root / "gh"
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+case = os.environ["CASE"]
+run = "repos/kubebao/openbao-operator/actions/runs/101"
+assert case != "first"
+if sys.argv[1:] == ["api", run + "/artifacts?name=release-candidate"]:
+    if case == "list_error":
+        sys.exit(1)
+    if case == "bad_listing":
+        print("{}")
+        sys.exit(0)
+    artifacts = []
+    if case in ("identical", "changed", "expired", "duplicate", "download_error"):
+        artifacts.append({"name": "release-candidate", "expired": case == "expired"})
+    if case == "duplicate":
+        artifacts *= 2
+    print(json.dumps({"total_count": len(artifacts), "artifacts": artifacts}))
+elif sys.argv[1:] == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
+    if case == "history_error":
+        sys.exit(1)
+    if case == "missing_history":
+        print(json.dumps({"jobs": []}))
+        sys.exit(0)
+    job = "Verify Byte Reproducibility"
+    step = "Upload qualified candidate payloads"
+    current = {"name": job, "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+               "status": "in_progress", "steps": [{"name": step, "conclusion": None}]}
+    print(json.dumps({"jobs": [current]}))
+    outcome = {"deleted": "success", "failed_upload": "failure", "cancelled_upload": "cancelled",
+               "unknown_upload": None, "earlier_upload": "success"}.get(case, "skipped")
+    prior = {"name": job, "run_attempt": 1, "status": "completed", "conclusion": "failure",
+             "steps": [{"name": step, "conclusion": outcome}]}
+    if case == "missing_steps":
+        prior.pop("steps")
+        prior["conclusion"] = "success"
+    if case == "job_skipped":
+        prior.update(conclusion="skipped", steps=[])
+    if case == "incomplete":
+        prior["steps"] = [{"name": "Checkout", "conclusion": "success"}]
+    if case == "earlier_upload":
+        print(json.dumps({"jobs": [dict(prior, run_attempt=2, conclusion="skipped", steps=[])]}))
+    print(json.dumps({"jobs": [prior]}))
+elif sys.argv[1:-1] == ["run", "download", "101", "--repo", "kubebao/openbao-operator",
+                        "--name", "release-candidate", "--dir"]:
+    if case == "download_error":
+        sys.exit(1)
+    out = Path(sys.argv[-1])
+    (out / "image-digests.env").write_bytes(b"digests")
+    (out / "payloads").mkdir()
+    (out / "payloads/chart.tgz").write_bytes(b"old" if case == "changed" else b"chart")
+else:
+    raise SystemExit(f"unexpected call: {sys.argv}")
+''')
+            binary.chmod(0o700)
+            for case, expected in cases.items():
+                with self.subTest(case=case):
+                    output.write_text("")
+                    attempt = {"first": "1", "earlier_upload": "3", "missing_attempt": "3"}.get(case, "2")
+                    result = subprocess.run(
+                        ["bash", ROOT / "hack/ci/check-release-artifact.sh", "release-candidate"], cwd=root,
+                        env=dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case,
+                                 GITHUB_RUN_ATTEMPT=attempt, GITHUB_RUN_ID="101",
+                                 GITHUB_REPOSITORY="kubebao/openbao-operator", GITHUB_OUTPUT=str(output)),
+                        capture_output=True, text=True, check=False)
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), expected or "")
+
+    def test_release_report_uses_the_package_selected_by_the_successful_attempt(self):
+        resolve = step("reproducibility.yml", "Resolve successful release run")
+        download = step("reproducibility.yml", "Download reproducibility report artifact")
+        cases = {
+            "manual": "release-reproducibility-report-2",
+            "repackaged": "release-reproducibility-report-2",
+            "promotion_only": "release-reproducibility-report-1",
+            "delayed": "release-reproducibility-report-2",
+            "legacy": "release-reproducibility-report",
+            "legacy_retry": None, "expired": None, "missing_artifact": None, "duplicate": None,
+            "missing_job": None, "unknown_attempt": None, "missing_step": None, "failed": None,
+            "jobs_error": None, "other_tag": None, "stale_jobs": None, "ambiguous_step": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "gh"
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+case = os.environ["CASE"]
+repo = "repos/kubebao/openbao-operator"
+run = repo + "/actions/runs/101"
+args = sys.argv[1:]
+if args == ["api", repo + "/git/ref/tags/0.7.1"]:
+    data = {"object": {"type": "commit", "sha": "a" * 40}}
+elif args[0] == "api" and args[1].startswith(repo + "/actions/workflows/release.yml/runs?"):
+    selected = {"id": 101, "run_attempt": 2, "conclusion": "success", "head_branch": "0.7.1"}
+    runs = [dict(selected, id=102, head_branch="0.7.1-rc.1"), dict(selected, id=103, conclusion="failure")]
+    if case != "other_tag":
+        runs.append(selected)
+    data = {"workflow_runs": runs}
+elif args == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
+    if case == "jobs_error":
+        sys.exit(1)
+    upload = "Upload attempt reproducibility report"
+    if case.startswith("legacy"):
+        upload = "Upload reproducibility report"
+    job = {"name": "Package Release Payloads", "run_attempt": 1, "status": "completed", "conclusion": "success",
+           "steps": [{"name": upload, "conclusion": "success"}]}
+    jobs = [job]
+    if case not in ("promotion_only", "stale_jobs"):
+        jobs.append(dict(job, run_attempt=2))
+    if case == "duplicate":
+        jobs.append(jobs[-1])
+    if case == "missing_job":
+        jobs = []
+    if case == "missing_step":
+        jobs[-1]["steps"] = []
+    if case == "ambiguous_step":
+        jobs[-1]["steps"].append({"name": "Upload reproducibility report", "conclusion": "success"})
+    if case == "failed":
+        jobs[-1]["conclusion"] = "failure"
+    if case == "unknown_attempt":
+        jobs[-1].pop("run_attempt")
+    if case == "delayed":
+        jobs.append(dict(job, run_attempt=3))
+    if case != "stale_jobs":
+        print(json.dumps({"jobs": [{"name": "Promote + Publish Release", "run_attempt": 2}]}))
+    data = {"jobs": jobs}
+elif args[0] == "api" and args[1].startswith(run + "/artifacts?name="):
+    report = args[1].split("name=")[1]
+    artifacts = [{"name": report, "expired": case == "expired"}]
+    if case == "missing_artifact":
+        artifacts = []
+    data = {"total_count": len(artifacts), "artifacts": artifacts}
+elif args[:4] == ["run", "download", "101", "-n"] and args[5:] == ["-D", "dist/report"]:
+    report = Path("dist/report/reproducibility-report.md")
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(args[4])
+    sys.exit(0)
+elif args == ["api", run]:
+    data = {"run_attempt": 3 if case == "legacy_retry" else 2, "status": "completed", "conclusion": "success"}
+else:
+    raise SystemExit(f"unexpected call: {sys.argv}")
+print(json.dumps(data))
+''')
+            binary.chmod(0o700)
+            for case, expected in cases.items():
+                with self.subTest(case=case):
+                    output = root / "output"
+                    output.write_text("")
+                    event = "workflow_dispatch" if case in ("manual", "other_tag") else "workflow_run"
+                    env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case, EVENT_NAME=event,
+                               WORKFLOW_RUN_ID="101", WORKFLOW_RUN_ATTEMPT="2", WORKFLOW_RUN_HEAD_BRANCH="0.7.1",
+                               INPUT_TAG="0.7.1", REPO="kubebao/openbao-operator", GH_REPO="kubebao/openbao-operator",
+                               GITHUB_OUTPUT=str(output))
+                    result = subprocess.run(["bash", "-c", resolve], cwd=root, env=env, capture_output=True, text=True)
+                    if case == "other_tag":
+                        self.assertNotEqual(result.returncode, 0)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    resolved = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(resolved, {"run_id": "101", "run_attempt": "2", "tag": "0.7.1"})
+                    report = root / "dist/report/reproducibility-report.md"
+                    report.unlink(missing_ok=True)
+                    env.update(RUN_ID=resolved["run_id"], RUN_ATTEMPT=resolved["run_attempt"])
+                    result = subprocess.run(["bash", "-c", download], cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    if expected:
+                        self.assertEqual(report.read_text(), expected)
+
     def test_release_pr_requires_review_and_qualification(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -55,6 +241,8 @@ elif '/jobs?' in endpoint:
 elif endpoint.endswith('/approvals'):
     print(json.dumps([] if case == 'no_approval' else [{'state': 'approved',
         'user': {'login': 'dc-tec', 'type': 'User'}, 'environments': [{'name': 'release-candidate'}]}]))
+elif endpoint.endswith('/runs/101'):
+    print(json.dumps({'id': 101, 'run_attempt': 1}))
 else:
     raise SystemExit('unexpected endpoint: ' + endpoint)
 ''')
@@ -103,6 +291,56 @@ else:
                         result = subprocess.run(["bash", "hack/ci/check-release-approval.sh"],
                                                 cwd=ROOT, env=env, capture_output=True)
                         self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_partial_retry_retains_only_verified_same_run_approval(self):
+        """GitHub can omit approval history when only downstream jobs are retried."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "gh"
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+endpoint = next(arg for arg in sys.argv[1:] if arg.startswith('repos/'))
+case = os.environ['CASE']
+if endpoint.endswith('/approvals'):
+    if case == 'api_error':
+        raise SystemExit(1)
+    print(json.dumps([{'state': 'rejected', 'user': {'login': 'dc-tec', 'type': 'User'},
+                      'environments': [{'name': 'release-candidate'}]}] if case == 'rejected' else []))
+elif '/attempts/' in endpoint:
+    if case == 'jobs_api_error':
+        raise SystemExit(1)
+    if case == 'repeated_retry':
+        assert '--paginate' in sys.argv
+        print(json.dumps({'jobs': []}))
+        if '/attempts/2/' in endpoint:
+            raise SystemExit(0)
+    print(json.dumps({'jobs': [{'name': 'Approve Candidate Publication',
+        'conclusion': 'failure' if case == 'failed_gate' else 'success',
+        'steps': [{'name': 'Require release manager approval',
+                   'conclusion': 'skipped' if case == 'skipped_check' else 'success'}]}]}))
+else:
+    print(json.dumps({'id': 102 if case == 'other_run' else 101, 'status': 'completed', 'conclusion': 'success',
+        'run_attempt': {'first_attempt': 1, 'repeated_retry': 3}.get(case, 2),
+        'path': '.github/workflows/ci.yml' if case == 'wrong_workflow' else '.github/workflows/release-candidate.yml',
+        'head_sha': 'b' * 40 if case == 'changed_head' else os.environ['HEAD_SHA'],
+        'event': 'pull_request', 'head_repository': {'full_name': 'fork/repo' if case == 'fork' else os.environ['REPO']}}))
+''')
+            binary.chmod(0o755)
+            for case in ['retained', 'repeated_retry', 'jobs_api_error', 'other_run',
+                         'disabled', 'first_attempt', 'wrong_workflow', 'changed_head',
+                         'fork', 'failed_gate', 'skipped_check', 'rejected', 'api_error', 'publish', 'other_approver']:
+                with self.subTest(case=case):
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                               REPO='kubebao/openbao-operator', RUN_ID='101', HEAD_SHA=SHA,
+                               ENVIRONMENT_NAME='release-publish' if case == 'publish' else 'release-candidate', CASE=case,
+                               REQUIRED_APPROVER='other' if case == 'other_approver' else 'dc-tec',
+                               ALLOW_PRIOR_ATTEMPT_APPROVAL='false' if case == 'disabled' else 'true')
+                    result = subprocess.run(['bash', 'hack/ci/check-release-approval.sh'], cwd=ROOT,
+                                            env=env, text=True, capture_output=True)
+                    expected = case in ('retained', 'repeated_retry')
+                    self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+                    if expected:
+                        self.assertIn('verified approval in attempt 1', result.stdout)
 
 
 class RegistryPublication(unittest.TestCase):

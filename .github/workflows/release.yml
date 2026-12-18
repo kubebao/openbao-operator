@@ -387,19 +387,11 @@ jobs:
           compare_file "cbom-openbao-operator-linux-amd64.cdx.json"
           compare_file "cbom-openbao-operator-linux-arm64.cdx.json"
 
-      - name: Upload reproducibility report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-reproducibility-report
-          path: dist/reproducibility-report.md
-          if-no-files-found: ignore
-          retention-days: 30
-
       - name: Upload byte-verified release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-byte-verified-assets
+          overwrite: true
           path: |
             dist/release/install.yaml
             dist/release/crds.yaml
@@ -417,6 +409,23 @@ jobs:
             dist/release/cbom-openbao-operator-linux-amd64.cdx.json
             dist/release/cbom-openbao-operator-linux-arm64.cdx.json
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload attempt reproducibility report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-reproducibility-report-${{ github.run_attempt }}
+          path: dist/reproducibility-report.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload failed attempt diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-reproducibility-report-failed-${{ github.run_attempt }}
+          path: dist/reproducibility-report.md
+          if-no-files-found: ignore
           retention-days: 30
 
   promote:
