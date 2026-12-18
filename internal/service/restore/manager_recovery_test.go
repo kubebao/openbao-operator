@@ -628,6 +628,7 @@ func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := preparedRestoreRequest()
+			t.Setenv(constants.EnvOperatorBackupImage, r.Spec.Image)
 			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
 			f := newPreparedRestoreFixture(t, r)
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -659,6 +660,7 @@ func TestPreparedRestoreRechecksStaticToken(t *testing.T) {
 
 func TestPreparedRestoreReleasesLockWhenReadinessDeadlineExpires(t *testing.T) {
 	r := preparedRestoreRequest()
+	t.Setenv(constants.EnvOperatorBackupImage, r.Spec.Image)
 	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
 	f := newPreparedRestoreFixture(t, r)
 	readErr := errors.New("restore Secret read forbidden")
@@ -706,7 +708,6 @@ func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 		{name: "Azure inherits approved digest", provider: "azure", backupImage: approved, wantMode: constants.ExecutorModeRestoreGuarded},
 		{name: "explicit approved image wins", provider: "gcs", restoreImage: approved, backupImage: older, wantMode: constants.ExecutorModeRestoreGuarded},
 		{name: "JWT takes precedence", provider: "gcs", backupImage: older, jwtRole: "restore", wantMode: constants.ExecutorModeRestore},
-		{name: "S3 static auth", provider: "s3", backupImage: older, wantMode: constants.ExecutorModeRestore},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := preparedRestoreRequest()

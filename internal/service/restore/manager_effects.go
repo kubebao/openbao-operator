@@ -177,6 +177,19 @@ func (m *Manager) renewRunningRestoreLock(
 	return false, nil
 }
 
+func (m *Manager) rejectRestoreExecutorImage(
+	ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore,
+	cluster *openbaov1alpha1.OpenBaoCluster, cause error,
+) (ctrl.Result, error) {
+	// A new JWT role or inherited image can invalidate an earlier rejection.
+	if restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreReadOnlySource {
+		if _, readErr := m.readLockedTarget(ctx, restore, cluster); readErr != nil {
+			return ctrl.Result{}, readErr
+		}
+	}
+	return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", cause))
+}
+
 func (m *Manager) createRestoreJob(
 	ctx context.Context,
 	logger logr.Logger,
@@ -193,7 +206,7 @@ func (m *Manager) createRestoreJob(
 
 	executorImage, err := getRestoreExecutorImage(restore, cluster)
 	if err != nil {
-		return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", err))
+		return m.rejectRestoreExecutorImage(ctx, logger, restore, cluster, err)
 	}
 
 	verifiedExecutorDigest := ""

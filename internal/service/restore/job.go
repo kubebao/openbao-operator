@@ -41,20 +41,26 @@ const (
 	restoreAWSIdentityAudience  = "sts.amazonaws.com"          // #nosec G101 -- audience constant, not a credential
 )
 
-func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	override := restore.Spec.Image
-	if override == "" && cluster.Spec.Backup != nil {
-		override = cluster.Spec.Backup.Image
+func restoreExecutorOverride(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if restore.Spec.Image == "" && cluster.Spec.Backup != nil {
+		return cluster.Spec.Backup.Image
 	}
-	guarded := restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreGuarded
+	return restore.Spec.Image
+}
+
+func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	override := restoreExecutorOverride(restore, cluster)
+	guarded := restoreExecutorMode(restore, cluster) != constants.ExecutorModeRestore
 	if override != "" && !guarded {
 		return override, nil
 	}
 	image, err := constants.DefaultBackupImage()
 	if err != nil {
 		if guarded {
-			return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(constants.ReasonHelperImageConfigurationInvalid,
-				fmt.Errorf("configure the release-matched backup executor in the operator Deployment for static-token GCS and Azure restores: %w", err)))
+			return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
+				constants.ReasonHelperImageConfigurationInvalid,
+				fmt.Errorf("configure the release-matched backup executor in the operator Deployment for static-token restores: %w", err),
+			))
 		}
 		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
 			constants.ReasonHelperImageConfigurationInvalid,
@@ -65,8 +71,10 @@ func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 		))
 	}
 	if override != "" && override != image {
-		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(constants.ReasonHelperImageConfigurationInvalid,
-			fmt.Errorf("static-token GCS and Azure restores require the operator's backup executor %q (selected image %q)", image, override)))
+		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
+			constants.ReasonHelperImageConfigurationInvalid,
+			fmt.Errorf("static-token restores require the operator's backup executor %q (selected image %q)", image, override),
+		))
 	}
 	return image, nil
 }
@@ -498,8 +506,15 @@ func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster
 
 // Older bundled executors reject the guarded mode before loading storage credentials.
 func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
-	provider := storageenv.ResolveDestination(restore.Spec.Source.Target).Provider
-	if (provider == constants.StorageProviderGCS || provider == constants.StorageProviderAzure) && restoreUsesStaticTokenAuth(restore, cluster) {
+	if !restoreUsesStaticTokenAuth(restore, cluster) {
+		return constants.ExecutorModeRestore
+	}
+	switch storageenv.ResolveDestination(restore.Spec.Source.Target).Provider {
+	case constants.StorageProviderS3:
+		if restore.Spec.ClusterTemplate == nil {
+			return constants.ExecutorModeRestoreReadOnlySource
+		}
+	case constants.StorageProviderGCS, constants.StorageProviderAzure:
 		return constants.ExecutorModeRestoreGuarded
 	}
 	return constants.ExecutorModeRestore
