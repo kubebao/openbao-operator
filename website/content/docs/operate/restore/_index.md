@@ -9,6 +9,8 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
+  - internal/service/restore/job.go
+  - internal/service/backup/config_tls_auth.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
@@ -75,6 +77,8 @@ a second operator before applying the request.
 - Stop application traffic to all target voter and read-replica endpoints for the restore and recovery window.
 - A restore JWT role or labeled static-token Secret grants update on `sys/storage/raft/snapshot`. Grant update on
   `sys/storage/raft/snapshot-force` only when the identity must support `force: true`.
+- The operator can [authenticate after the restore](authentication/) and read Raft membership. A static token
+  authenticates only the restore Job. If the operator cannot read membership, `Resume` keeps the cluster on hold.
 - The storage identity is bound to the generated `<cluster>-restore-serviceaccount` or supplied explicitly.
 - Prevent an upgrade or backup from running concurrently.
 - No restore from an older operator release is still in flight. Upgrade the operator and executor images together.
@@ -134,10 +138,15 @@ membership, accepts a real login, and returns representative data. Cut over traf
 
 ## Choose restore authentication
 
-Prefer JWT auth. When self-init OIDC bootstrap is enabled, an empty restore role resolves to
-`openbao-operator-restore`, which is bound to the generated restore ServiceAccount during initial bootstrap.
+Prefer JWT authentication. If you omit `spec.jwtAuthRole` and self-init OIDC bootstrap is enabled, the restore
+Job uses `openbao-operator-restore`. If the cluster bootstrapped a custom role with `spec.restore.jwtAuthRole`,
+set `spec.jwtAuthRole` on the restore request to that role. Verify that the role accepts the
+[restore ServiceAccount](authentication/). With either a configured or a default JWT role, the Job ignores
+`spec.tokenSecretRef` and does not mount the static token.
 
-If you use a static token, the same-namespace Secret must have both identity labels:
+For an S3 restore to an existing cluster without a JWT role, you can use a static token. Create the Secret in
+the restore namespace with both identity labels and a `token` key. Use JWT for other storage providers.
+[New clusters](new-cluster/) use a generated JWT role.
 
 {{< command label="configure" title="Create a scoped restore-token Secret" >}}
 apiVersion: v1
@@ -152,7 +161,8 @@ stringData:
   token: <openbao-token>
 {{< /command >}}
 
-Reference it as `spec.tokenSecretRef.name`. A configured `jwtAuthRole` takes precedence.
+Set `spec.tokenSecretRef.name` to the Secret name. The Job passes the mounted file path
+`/etc/bao/restore/token/token` to the executor in `BACKUP_TOKEN_PATH`.
 
 ## Create the restore request
 

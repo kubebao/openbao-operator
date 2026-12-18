@@ -2,6 +2,9 @@ package restore
 
 import (
 	"math"
+	"os"
+	"path"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
 func TestBuildRestoreJob_RetainsExecutionReceipt(t *testing.T) {
@@ -679,7 +683,7 @@ func TestBuildRestoreEnvVars_JWTAuth(t *testing.T) {
 	assert.Equal(t, constants.BackupAuthMethodJWT, envMap[constants.EnvBackupAuthMethod])
 }
 
-func TestBuildRestoreEnvVars_TokenAuth(t *testing.T) {
+func TestBuildRestoreJob_LoadsS3StaticToken(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-restore",
@@ -707,18 +711,100 @@ func TestBuildRestoreEnvVars_TokenAuth(t *testing.T) {
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Replicas: 1,
+			Backup:   &openbaov1alpha1.BackupSchedule{Image: "example.com/backup:v1"},
 		},
 	}
 
-	envVars := buildRestoreEnvVars(restore, cluster)
+	restore.Status.Execution = newRestoreExecutionStatus(restore)
+	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "")
+	require.NoError(t, err)
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	assert.Equal(t, cluster.Spec.Backup.Image, container.Image)
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodToken})
 
-	envMap := make(map[string]string)
-	for _, env := range envVars {
-		envMap[env.Name] = env.Value
+	// Project the referenced Secret's token key under a temporary container root.
+	var tokenVolume string
+	for _, volume := range pod.Volumes {
+		if volume.Secret != nil && volume.Secret.SecretName == restore.Spec.TokenSecretRef.Name {
+			require.Empty(t, volume.Secret.Items)
+			tokenVolume = volume.Name
+		}
+	}
+	require.NotEmpty(t, tokenVolume)
+	root := t.TempDir()
+	const token = "test-restore-token"
+	for _, mount := range container.VolumeMounts {
+		if mount.Name == tokenVolume {
+			require.True(t, mount.ReadOnly)
+			dir := filepath.Join(root, mount.MountPath)
+			require.NoError(t, os.MkdirAll(dir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte(token), 0600))
+		}
+	}
+	t.Setenv(constants.EnvBackupCredentialsPath, t.TempDir())
+	t.Setenv(constants.EnvBackupTokenPath, filepath.Join(root, constants.PathBackupToken))
+	t.Setenv(constants.EnvJWTTokenPath, filepath.Join(root, "no-jwt"))
+	for _, env := range container.Env {
+		value := env.Value
+		if env.Name == constants.EnvBackupTokenPath {
+			require.True(t, path.IsAbs(value), "the executor token path must be absolute")
+			value = filepath.Join(root, value)
+		}
+		t.Setenv(env.Name, value)
 	}
 
-	assert.Empty(t, envMap[constants.EnvBackupJWTAuthRole])
-	assert.Equal(t, constants.BackupAuthMethodToken, envMap[constants.EnvBackupAuthMethod])
+	t.Setenv(constants.EnvTLSCAPath, "")
+	cfg, err := backup.LoadExecutorConfig()
+	require.NoError(t, err)
+	assert.Equal(t, constants.BackupAuthMethodToken, cfg.AuthMethod)
+	assert.Equal(t, token, cfg.OpenBaoToken)
+}
+
+func TestBuildRestoreEnvVars_StaticTokenPathScope(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider string
+		fresh    bool
+		oidc     bool
+		wantPath bool
+	}{
+		{name: "explicit S3", provider: constants.StorageProviderS3, wantPath: true},
+		{name: "default S3", wantPath: true},
+		{name: "default JWT role", oidc: true},
+		{name: "fresh target", fresh: true},
+		{name: "GCS", provider: constants.StorageProviderGCS},
+		{name: "Azure", provider: constants.StorageProviderAzure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &openbaov1alpha1.OpenBaoRestore{}
+			request.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+			request.Spec.Source.Target.Provider = tc.provider
+			if tc.fresh {
+				request.Spec.ClusterTemplate = &openbaov1alpha1.RestoreClusterTemplate{}
+			}
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			if tc.oidc {
+				cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+					Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				}
+			}
+			env := make(map[string]string)
+			for _, item := range buildRestoreEnvVars(request, cluster) {
+				env[item.Name] = item.Value
+			}
+			if tc.wantPath {
+				require.Equal(t, restoreTokenMountPath+"/token", env[constants.EnvBackupTokenPath])
+				require.Equal(t, constants.BackupAuthMethodToken, env[constants.EnvBackupAuthMethod])
+				require.Empty(t, env[constants.EnvBackupJWTAuthRole])
+			} else {
+				require.NotContains(t, env, constants.EnvBackupTokenPath)
+			}
+			if tc.oidc {
+				require.Equal(t, constants.BackupAuthMethodJWT, env[constants.EnvBackupAuthMethod])
+			}
+		})
+	}
 }
 
 func TestBuildRestoreJob_IgnoresTokenSecretRefWhenJWTAuthConfigured(t *testing.T) {
@@ -764,6 +850,7 @@ func TestBuildRestoreJob_IgnoresTokenSecretRefWhenJWTAuthConfigured(t *testing.T
 	}
 	assert.Equal(t, "restore-role", envMap[constants.EnvBackupJWTAuthRole])
 	assert.Equal(t, constants.BackupAuthMethodJWT, envMap[constants.EnvBackupAuthMethod])
+	assert.NotContains(t, envMap, constants.EnvBackupTokenPath)
 
 	volumeNames := make([]string, 0, len(job.Spec.Template.Spec.Volumes))
 	for _, volume := range job.Spec.Template.Spec.Volumes {

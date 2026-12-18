@@ -296,13 +296,19 @@ func buildRestoreEnvVars(
 		)
 	}
 
-	// JWT auth configuration
 	jwtRole := effectiveRestoreJWTRole(restore, cluster)
-	envVars = storageenv.AppendAuthEnvVars(envVars, jwtRole, restoreUsesStaticTokenAuth(restore, cluster))
+	staticTokenAuth := restoreUsesStaticTokenAuth(restore, cluster)
+	envVars = storageenv.AppendAuthEnvVars(envVars, jwtRole, staticTokenAuth)
 	if jwtRole != "" {
 		envVars = append(envVars, corev1.EnvVar{
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,
 			Value: portopenbao.NormalizeJWTAuthStrategyOrDefault(clientConfig.JWTAuthStrategy),
+		})
+	} else if staticTokenAuth && restore.Spec.ClusterTemplate == nil && destination.Provider == constants.StorageProviderS3 {
+		// The shared executor defaults to the backup Job's token directory.
+		envVars = append(envVars, corev1.EnvVar{
+			Name:  constants.EnvBackupTokenPath,
+			Value: restoreTokenMountPath + "/token",
 		})
 	}
 
