@@ -151,7 +151,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ReadBackContract(t *testing.
 				})}
 				mutations := 0
 				updated, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
-					context.Background(), reader, c, client.ObjectKeyFromObject(cluster),
+					context.Background(), reader, c, cluster,
 					func(obj *openbaov1alpha1.OpenBaoCluster) error {
 						mutations++
 						obj.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: persistMe}
@@ -204,8 +204,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_UsesLatestStateAndPreservesS
 	stale := stored.DeepCopy()
 	stale.Status.Backup = nil
 
-	key := types.NamespacedName{Name: stale.Name, Namespace: stale.Namespace}
-	updated, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, key, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	updated, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, stale, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		obj.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{Active: true, Nonce: "nonce-1"}
 		return nil
 	}, OpenBaoClusterAdminOpsStatusApplyOptions{})
@@ -263,7 +262,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatusWithReader_UsesProvidedReader
 		then: k8sClient,
 	}
 
-	updated, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), reader, k8sClient, key, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	updated, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), reader, k8sClient, cached, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		obj.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{
 			Active: true,
 			Nonce:  "nonce-1",
@@ -311,7 +310,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_PropagatesMutatorError(t *te
 		context.Background(),
 		nil,
 		k8sClient,
-		types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
+		cluster,
 		func(obj *openbaov1alpha1.OpenBaoCluster) error {
 			return wantErr
 		},
@@ -340,14 +339,13 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ConcurrentWritersPreserveSib
 		Build()
 	k8sClient, conflictCount := newConcurrentApplyTestClient(baseClient, 3)
 
-	key := types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}
 	errCh := make(chan error, 64)
 	var wg sync.WaitGroup
 
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, key, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 			obj.Status.Backup = &openbaov1alpha1.BackupStatus{
 				LastFailureReason: "backup-writer",
 			}
@@ -360,7 +358,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ConcurrentWritersPreserveSib
 
 	go func() {
 		defer wg.Done()
-		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, key, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 			obj.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				TargetVersion:    concurrentTargetVersion,
 				FromVersion:      concurrentFromVersion,
@@ -378,7 +376,7 @@ func TestMutateAndApplyOpenBaoClusterAdminOpsStatus_ConcurrentWritersPreserveSib
 
 	go func() {
 		defer wg.Done()
-		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, key, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		_, err := MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(context.Background(), nil, k8sClient, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 			obj.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{
 				Active: true,
 				Nonce:  "nonce-concurrent",

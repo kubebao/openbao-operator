@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -48,9 +47,8 @@ func MutateWithReader(
 		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
 	}
 
-	key := types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}
 	applyAdminOps := func(forceOwnership bool) (*openbaov1alpha1.OpenBaoCluster, error) {
-		return statusapply.MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(ctx, reader, c, key, mutate, statusapply.OpenBaoClusterAdminOpsStatusApplyOptions{
+		return statusapply.MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(ctx, reader, c, cluster, mutate, statusapply.OpenBaoClusterAdminOpsStatusApplyOptions{
 			ForceOwnership: forceOwnership,
 		})
 	}

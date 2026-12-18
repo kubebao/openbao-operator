@@ -70,6 +70,19 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 	}
 }
 
+func TestPatchAdminOpsRejectsMixedObservations(t *testing.T) {
+	t.Parallel()
+
+	original := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "reused", Namespace: "default", UID: "original"},
+	}
+	next := original.DeepCopy()
+	next.UID = "successor"
+	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).Build()
+	require.ErrorContains(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, next,
+		upgrade.RequestAcknowledgements{}, "test"), "UID changed")
+}
+
 func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.T) {
 	t.Parallel()
 

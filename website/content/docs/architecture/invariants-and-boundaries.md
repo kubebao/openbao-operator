@@ -11,8 +11,10 @@ verifiedBy:
   - internal/app/openbaocluster/applications.go
   - internal/app/openbaocluster/applications_test.go
   - internal/app/openbaocluster/patch_test.go
+  - internal/platform/statusapply/openbaocluster_mutate_apply.go
   - internal/platform/statusapply/openbaocluster_test.go
   - internal/app/openbaocluster/patch.go
+  - test/integration/cluster_status_identity_test.go
   - test/integration/selfinit_status_test.go
 ---
 
@@ -84,9 +86,14 @@ The `OpenBaoCluster` status is divided among server-side apply field managers.
 | AdminOps status | Backup, upgrade, blue-green, requests, break-glass, and AdminOps state |
 | Operation lock | `status.operationLock` only |
 
-A writer applies only its plane. Within the shared AdminOps plane, a writer must read the latest object, mutate its
-concern, and apply the complete plane; omitting a sibling field with the same field manager can clear it. Read directly
-from the API after a write when the next decision depends on the committed value because the controller cache can lag.
+A writer applies only its plane. AdminOps reads the latest cluster, changes the fields it owns for the
+operation, and applies the complete AdminOps plane with the resource version from that read. Omitting
+a sibling field with the same field manager can clear it.
+
+The AdminOps status writer checks the original cluster UID on every read, including conflict retries
+and the read after a successful write. If a new cluster has the same name, the writer stops without
+copying its status to the caller. Read directly from the API when the next decision depends on the
+committed value. A failed read after a write does not mean that Kubernetes rejected the write.
 
 Workload includes the observed resource version in status writes. After a conflict it reads the cluster
 again and rejects a different UID. A new initialization confirmation can survive a generation change
