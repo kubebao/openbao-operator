@@ -23,6 +23,7 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 
 	cluster := createMinimalCluster(t, namespace, "infra-full-reconcile")
 	createTLSSecret(t, namespace, cluster.Name)
+	bootstrapBeforeInitialization(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 	})

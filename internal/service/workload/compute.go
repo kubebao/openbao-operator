@@ -154,6 +154,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		return err
 	}
 	spec.staticUnsealSecret = staticUnsealSecret
+	if err := m.checkStaticUnsealMount(ctx, cluster, existingSTS, spec); err != nil {
+		return err
+	}
 
 	initialized := cluster.Status.Initialized
 	desiredReplicas := desiredStatefulSetReplicas(cluster, initialized, spec)

@@ -3,11 +3,11 @@ package certs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -18,19 +18,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
-// applySecret creates a missing Secret or applies to its observed identity.
-func (m *Manager) applySecret(ctx context.Context, secret *corev1.Secret) error {
-	secret.TypeMeta = metav1.TypeMeta{
-		APIVersion: "v1",
-		Kind:       "Secret",
-	}
-
-	_, err := resourceapply.ApplyObserved(ctx, m.client, secret, "openbao-cert-manager")
-	return err
-}
+var tlsSecretOwnerGVK = openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
 
 func (m *Manager) ensureManagedSecretMetadata(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, secret *corev1.Secret) error {
-	if err := resourceownership.RequireOwnerProof("use operator-managed TLS Secret", secret, cluster); err != nil {
+	if err := resourceownership.RequireManagedControllerOwnerProof("use operator-managed TLS Secret", secret, cluster, tlsSecretOwnerGVK); err != nil {
 		return err
 	}
 	before := secret.DeepCopy()
@@ -77,19 +68,52 @@ func (m *Manager) getSecret(ctx context.Context, namespace, name, description st
 	return nil, false, fmt.Errorf("failed to get %s %s/%s: %w", description, namespace, name, err)
 }
 
-func (m *Manager) applyOwnedSecret(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, secret *corev1.Secret, description string) error {
+func (m *Manager) writeOwnedSecret(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+	secret, observed *corev1.Secret, description string,
+) error {
 	resolvedCluster, err := resourceapply.ResolveOwnerIdentity(ctx, m.client, cluster)
 	if err != nil {
 		return err
 	}
-	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, secret); err != nil {
-		return fmt.Errorf("failed to verify %s %s/%s owner proof: %w", description, secret.Namespace, secret.Name, err)
+	// A missing Secret must be created. A rotation must update the same version
+	// of the Secret that was checked, without looking up a replacement by name.
+	const fieldOwner = "openbao-cert-manager"
+	if observed == nil {
+		if err := resourceapply.PrepareOwned(secret, resolvedCluster, m.scheme); err != nil {
+			return err
+		}
+		if err := m.client.Create(ctx, secret, client.FieldOwner(fieldOwner)); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				err = operatorerrors.WrapTransientClusterState(err)
+			}
+			return fmt.Errorf("failed to create %s %s/%s: %w", description, secret.Namespace, secret.Name, err)
+		}
+	} else {
+		if client.ObjectKeyFromObject(secret) != client.ObjectKeyFromObject(observed) {
+			return fmt.Errorf("observed %s does not match %s/%s", description, secret.Namespace, secret.Name)
+		}
+		if err := resourceownership.RequireManagedControllerOwnerProof(
+			"update "+description, observed, resolvedCluster, tlsSecretOwnerGVK,
+		); err != nil {
+			return err
+		}
+		if observed.ResourceVersion == "" {
+			return fmt.Errorf("observed %s %s/%s has no resource version", description, observed.Namespace, observed.Name)
+		}
+		updated := observed.DeepCopy()
+		updated.Type = secret.Type
+		if updated.Data == nil {
+			updated.Data = make(map[string][]byte, len(secret.Data))
+		}
+		maps.Copy(updated.Data, secret.Data)
+		// Update is not an upsert. A deleted or replaced Secret must be observed again.
+		if err := m.client.Update(ctx, updated, client.FieldOwner(fieldOwner)); err != nil {
+			if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || operatorerrors.IsTransientKubernetesAPI(err) {
+				err = operatorerrors.WrapTransientKubernetesAPI(err)
+			}
+			return fmt.Errorf("failed to update %s %s/%s: %w", description, secret.Namespace, secret.Name, err)
+		}
+		secret = updated
 	}
-	if err := resourceapply.PrepareOwned(secret, resolvedCluster, m.scheme); err != nil {
-		return err
-	}
-	if err := m.applySecret(ctx, secret); err != nil {
-		return fmt.Errorf("failed to apply %s %s/%s: %w", description, secret.Namespace, secret.Name, err)
-	}
-	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, secret)
+	return resourceownership.RequireManagedControllerOwnerProof("verify written "+description, secret, resolvedCluster, tlsSecretOwnerGVK)
 }

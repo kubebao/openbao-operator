@@ -15,6 +15,8 @@ verifiedBy:
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - .github/workflows/release.yml
   - internal/service/init/manager_reconcile.go
+  - internal/service/bootstrap/config.go
+  - internal/service/workload/static_unseal_source.go
   - test/integration/selfinit_upgrade_test.go
 ---
 
@@ -47,6 +49,13 @@ insufficient. If initialization is pending, follow the
 [bootstrap checks](../../configure/initialize/#check-bootstrap-before-an-operator-upgrade)
 before replacing the controller. An updated ConfigMap does not prove that the current Pod uses
 the corrected requests.
+
+## Check ownership before upgrading from 0.7.0
+
+Check the [generated Secret metadata](../../security/secrets/#check-generated-secret-ownership) on each cluster.
+Version 0.7.1 requires both a matching controller reference and the current cluster UID annotation before it
+reuses a generated static key or operator-managed TLS Secret. If a static key reference and the mounted key
+differ, verify the original key before changing any workload.
 
 ## Check External TLS before upgrading from 0.7.0
 

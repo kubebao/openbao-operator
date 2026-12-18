@@ -14,6 +14,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
@@ -44,6 +45,8 @@ func EvaluateTLSReadiness(
 			Message: "TLS is managed by OpenBao via ACME; the operator does not evaluate certificate readiness",
 		}
 	}
+	operatorManaged := tlsMode != openbaov1alpha1.TLSModeExternal
+	ownerGVK := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
 
 	// Check the CA TLS Secret first. Day-2 workflows depend on the cluster trust
 	// bundle, not only the leaf certificate.
@@ -64,6 +67,9 @@ func EvaluateTLSReadiness(
 			Reason:  reasonUnknown,
 			Message: "Failed to get CA TLS secret",
 		}
+	}
+	if operatorManaged && !resourceownership.HasManagedControllerOwnerProof(caSecret, cluster, ownerGVK) {
+		return managedTLSSecretOwnerProofFailure(caSecret.Name)
 	}
 	if err := openbaotls.ValidateCABundle(caSecret.Data["ca.crt"]); err != nil {
 		return ConditionResult{
@@ -117,6 +123,9 @@ func EvaluateTLSReadiness(
 		}
 	}
 
+	if !resourceownership.HasManagedControllerOwnerProof(serverSecret, cluster, ownerGVK) {
+		return managedTLSSecretOwnerProofFailure(serverSecret.Name)
+	}
 	if _, err := openbaotls.ValidateServerSecret(serverSecret); err != nil {
 		return ConditionResult{
 			Status:  metav1.ConditionFalse,
@@ -128,6 +137,15 @@ func EvaluateTLSReadiness(
 		Status:  metav1.ConditionTrue,
 		Reason:  reasonReady,
 		Message: "TLS assets are provisioned",
+	}
+}
+
+func managedTLSSecretOwnerProofFailure(name string) ConditionResult {
+	return ConditionResult{
+		Status: metav1.ConditionFalse,
+		Reason: reasonTLSSecretInvalid,
+		Message: fmt.Sprintf("Operator-managed TLS Secret %s requires a matching OpenBaoCluster controller reference "+
+			"and openbao.org/owner-uid annotation", name),
 	}
 }
 

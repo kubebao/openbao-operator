@@ -42,9 +42,8 @@ func usesStaticSeal(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 }
 
 // ensureUnsealSecret manages the static auto-unseal Secret for the OpenBaoCluster.
-// This function implements a "blind create" pattern: it generates the key in
-// memory and attempts to create the Secret without reading Secret data. If a
-// Secret already exists, only metadata ownership proof is accepted.
+// Bootstrap uses create-only writes and checks existing Secrets through metadata.
+// After initialization, a new key cannot unseal the existing data.
 func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Referenced keys are administrator-managed. Kubernetes mounts the Secret;
 	// the operator neither reads its key bytes nor adopts it.
@@ -53,6 +52,9 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 	}
 
 	secretName := resourceidentity.UnsealSecretName(cluster)
+	if cluster.Status.Initialized || cluster.Status.SelfInitialized {
+		return m.requireExistingSecretOwnerProof(ctx, cluster, secretName, "use existing unseal Secret")
+	}
 
 	// Generate key in memory
 	key, genErr := generateUnsealKey()
@@ -101,10 +103,11 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 func (m *Manager) requireExistingSecretOwnerProof(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, secretName, action string) error {
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := m.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: secretName}, metadata); err != nil {
+	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: secretName}, metadata); err != nil {
 		return fmt.Errorf("failed to verify existing Secret %s/%s owner proof: %w", cluster.Namespace, secretName, err)
 	}
-	return resourceownership.RequireOwnerProof(action, metadata, cluster)
+	return resourceownership.RequireManagedControllerOwnerProof(action, metadata, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 // generateUnsealKey generates a 32-byte random key for the static unseal Secret.

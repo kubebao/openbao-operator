@@ -9,6 +9,7 @@ verifiedBy:
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/config_test.go
   - internal/service/bootstrap/unseal_validation.go
+  - internal/service/workload/static_unseal_source.go
   - internal/service/workloadidentity/cloud_unseal.go
   - internal/controller/openbaocluster/status_cloud_unseal_identity.go
 ---
@@ -33,7 +34,7 @@ cluster is unsealed but has no leader, switch to [Recover from no leader](../rec
 
 | Seal | Check first |
 | --- | --- |
-| `static` or omitted | Exact generated `<cluster>-unseal-key` Secret, its ownership, and its `key` data |
+| `static` or omitted | The Secret mounted as `unseal`, the original key, and ownership of any generated Secret |
 | `transit` | Credentials Secret, transit policy and key, HTTPS trust and SNI, DNS, and egress |
 | `awskms`, `gcpckms`, `azurekeyvault`, `ocikms` | `CloudUnsealIdentityReady`, workload ServiceAccount binding, decrypt permission, DNS, and egress |
 | `kmip` | Client certificate, key and CA files, server name, and endpoint reachability |
@@ -44,23 +45,26 @@ Look for `permission denied`, `x509`, `AccessDenied`, and timeout errors before 
 
 ## Recover the static-seal Secret
 
-The default static seal uses an operator-generated immutable Secret named `<cluster>-unseal-key`. Its `key` contains
-32 random bytes mounted at the configured static-seal path.
+First [identify the mounted Secret and check ownership](../../security/secrets/#check-generated-secret-ownership).
+If the workload mounts an administrator-provided Secret, restore its original key through the system that manages
+that Secret. Do not add operator ownership metadata to it.
+
+The default static seal uses an immutable Secret named `<cluster>-unseal-key`. The operator generates 32 random
+bytes for its `key` entry. After the operator records initialization, it requires the original Secret.
 
 {{< callout type="danger" title="Do not replace the static-seal key" >}}
 A newly generated value cannot decrypt state sealed by the original value. The Secret is immutable by design. Restore
 the exact original Secret bytes from your protected recovery copy; do not run `kubectl create secret` with a new key.
 {{< /callout >}}
 
-Inspect metadata and presence without printing Secret data into terminal history:
+If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
+ownership, leave the original key in place while you verify its origin. Recovery in the same `OpenBaoCluster` requires
+the original key bytes, an exact controller reference to that cluster, and a matching `openbao.org/owner-uid`
+annotation. Use a platform recovery process authorized to restore the reserved metadata. The `maintenance` verb and
+Secret write permission do not authorize changing that annotation when managed-resource admission is enabled.
 
-{{< command label="inspect" title="Check the static-seal Secret" >}}
-kubectl -n <namespace> get secret <name>-unseal-key -o json | \
-  jq '{name: .metadata.name, immutable: .immutable, keys: (.data | keys)}'
-{{< /command >}}
-
-If the Secret is missing, pause the cluster and restore the original Secret with the ownership metadata required by
-the target `OpenBaoCluster`. If that material is lost, a Raft snapshot alone does not recreate the missing seal key.
+If no authorized in-place path exists, [restore the snapshot into a new cluster](../restore/) with the original
+unseal material. If the key is lost, a Raft snapshot alone does not recreate it.
 
 ## Verify recovery
 

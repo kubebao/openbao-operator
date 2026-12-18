@@ -283,6 +283,26 @@ func newTestStatefulSetSpec(cluster *openbaov1alpha1.OpenBaoCluster) workloadsvc
 	}
 }
 
+func integrationBootstrapManager(kubeClient client.Client, scheme *runtime.Scheme) *bootstrapmanager.Manager {
+	return bootstrapmanager.NewManagerWithReaderAndOIDCConfig(
+		kubeClient,
+		kubeClient,
+		scheme,
+		"openbao-operator-system",
+		&portauth.OIDCConfig{IssuerURL: cfg.Host, OIDCDiscoveryURL: cfg.Host,
+			OIDCDiscoveryCAPEM: string(cfg.CAData)},
+	)
+}
+
+// Create the original static key before simulating an initialized cluster.
+func bootstrapBeforeInitialization(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster) {
+	t.Helper()
+	manager := integrationBootstrapManager(newControllerClient(t), k8sScheme)
+	if _, err := manager.PrepareWorkload(ctx, logr.Discard(), cluster); err != nil {
+		t.Fatalf("bootstrap before initialization: %v", err)
+	}
+}
+
 func reconcileClusterResources(
 	ctx context.Context,
 	logger logr.Logger,
@@ -297,14 +317,7 @@ func reconcileClusterResources(
 	}
 	cluster = liveCluster
 
-	configContent, err := bootstrapmanager.NewManagerWithReaderAndOIDCConfig(
-		kubeClient,
-		kubeClient,
-		scheme,
-		"openbao-operator-system",
-		&portauth.OIDCConfig{IssuerURL: cfg.Host, OIDCDiscoveryURL: cfg.Host,
-			OIDCDiscoveryCAPEM: string(cfg.CAData)},
-	).PrepareWorkload(ctx, logger, cluster)
+	configContent, err := integrationBootstrapManager(kubeClient, scheme).PrepareWorkload(ctx, logger, cluster)
 	if err != nil {
 		return err
 	}
