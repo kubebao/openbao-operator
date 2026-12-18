@@ -128,6 +128,79 @@ func TestBootstrapResponsesAreBounded(t *testing.T) {
 	}
 }
 
+func TestJWTAndAutopilotResponseLimits(t *testing.T) {
+	for _, op := range []struct {
+		name  string
+		limit int
+		reply string
+		call  func(*testing.T, *Client) error
+	}{
+		{
+			name: "JWT login", limit: 1 << 20, reply: `{"auth":{"client_token":"test","ttl":60}}`,
+			call: func(t *testing.T, c *Client) error {
+				t.Helper()
+				token, ttl, err := c.LoginJWT(t.Context(), "test-role", "test-jwt")
+				if err == nil {
+					require.Equal(t, "test", token)
+					require.Equal(t, 60, ttl)
+				}
+				return err
+			},
+		},
+		{
+			name: "Autopilot read", limit: 64 << 10, reply: `{"data":{"cleanup_dead_servers":true}}`,
+			call: func(t *testing.T, c *Client) error {
+				t.Helper()
+				got, err := c.ReadRaftAutopilotConfig(t.Context())
+				if err == nil {
+					require.True(t, got.CleanupDeadServers)
+				}
+				return err
+			},
+		},
+		{
+			name: "Autopilot write", limit: 64 << 10, reply: `{}`,
+			call: func(t *testing.T, c *Client) error {
+				t.Helper()
+				return c.ConfigureRaftAutopilot(t.Context(), portopenbao.AutopilotConfig{})
+			},
+		},
+	} {
+		for _, tc := range []struct {
+			name         string
+			size, status int
+		}{
+			{"normal", len(op.reply), http.StatusOK},
+			{"at limit", op.limit, http.StatusOK},
+			{"one byte over", op.limit + 1, http.StatusOK},
+			{"forbidden", op.limit, http.StatusForbidden},
+			{"oversized error", op.limit + 100, http.StatusForbidden},
+		} {
+			t.Run(op.name+"/"+tc.name, func(t *testing.T) {
+				reader := strings.NewReader(op.reply + strings.Repeat(" ", tc.size-len(op.reply)))
+				body := &bootstrapTestBody{Reader: reader}
+				c := &Client{
+					baseURL: "https://bootstrap.example", auth: newTokenAuthorizer("test-bootstrap-token"),
+					httpClient: &http.Client{Transport: bootstrapTestTransport{
+						response: &http.Response{StatusCode: tc.status, Body: body, ContentLength: -1},
+					}},
+				}
+				err := op.call(t, c)
+				require.True(t, body.closed)
+				require.Equal(t, max(0, tc.size-op.limit-1), reader.Len())
+				switch {
+				case tc.size > op.limit:
+					require.ErrorContains(t, err, "response body exceeds")
+				case tc.status != http.StatusOK:
+					require.True(t, portopenbao.IsStatus(err, tc.status))
+				default:
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
 type bootstrapTestBody struct {
 	io.Reader
 	closed bool
