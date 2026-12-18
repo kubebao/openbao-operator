@@ -28,6 +28,82 @@ def step(workflow, name):
 
 
 class ReleaseAuthorization(unittest.TestCase):
+    def test_artifacts_read_by_other_workflows_are_write_once(self):
+        cases = {
+            "first": "upload=true",
+            "not_uploaded": "upload=true",
+            "identical": "upload=false",
+            "changed": None, "expired": None, "duplicate": None, "deleted": None,
+            "bad_listing": None, "list_error": None, "download_error": None,
+            "missing_history": None, "history_error": None, "missing_steps": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dist/candidate/payloads").mkdir(parents=True)
+            (root / "dist/candidate/image-digests.env").write_bytes(b"digests")
+            (root / "dist/candidate/payloads/chart.tgz").write_bytes(b"chart")
+            (root / "dist/reproducibility-report.md").write_bytes(b"report")
+            output = root / "output"
+            binary = root / "gh"
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name, case = os.environ["NAME"], os.environ["CASE"]
+run = "repos/kubebao/openbao-operator/actions/runs/101"
+assert case != "first"
+if sys.argv[1:] == ["api", run + "/artifacts?name=" + name]:
+    if case == "list_error":
+        sys.exit(1)
+    if case == "bad_listing":
+        print("{}")
+        sys.exit(0)
+    artifacts = [{"name": name, "expired": case == "expired"}]
+    if case in ("not_uploaded", "deleted", "history_error", "missing_history", "missing_steps"):
+        artifacts = []
+    if case == "duplicate":
+        artifacts *= 2
+    print(json.dumps({"total_count": len(artifacts), "artifacts": artifacts}))
+elif sys.argv[1:] == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
+    if case == "history_error":
+        sys.exit(1)
+    if case == "missing_history":
+        print(json.dumps({"jobs": []}))
+        sys.exit(0)
+    print(json.dumps({"jobs": [{"name": "Build", "steps": [{"name": "Checkout", "conclusion": "success"}]}]}))
+    job = "Verify Byte Reproducibility" if name == "release-candidate" else "Package Release Payloads"
+    if case == "missing_steps":
+        print(json.dumps({"jobs": [{"name": job, "conclusion": "success"}]}))
+        sys.exit(0)
+    step = "Upload qualified candidate payloads" if name == "release-candidate" else "Upload reproducibility report"
+    steps = [{"name": step, "conclusion": "success" if case == "deleted" else "skipped"}]
+    print(json.dumps({"jobs": [{"name": job, "conclusion": "failure", "steps": steps}]}))
+elif sys.argv[1:-1] == ["run", "download", "101", "--repo", "kubebao/openbao-operator", "--name", name, "--dir"]:
+    if case == "download_error":
+        sys.exit(1)
+    out = Path(sys.argv[-1])
+    if name == "release-candidate":
+        (out / "image-digests.env").write_bytes(b"digests")
+        (out / "payloads").mkdir()
+        (out / "payloads/chart.tgz").write_bytes(b"old" if case == "changed" else b"chart")
+    else:
+        (out / "reproducibility-report.md").write_bytes(b"old" if case == "changed" else b"report")
+else:
+    raise SystemExit(f"unexpected call: {sys.argv}")
+''')
+            binary.chmod(0o700)
+            for name in ("release-candidate", "release-reproducibility-report"):
+                for case, expected in cases.items():
+                    with self.subTest(name=name, case=case):
+                        output.write_text("")
+                        result = subprocess.run(
+                            ["bash", ROOT / "hack/ci/check-release-artifact.sh", name], cwd=root,
+                            env=dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case, NAME=name,
+                                     GITHUB_RUN_ATTEMPT="1" if case == "first" else "2", GITHUB_RUN_ID="101",
+                                     GITHUB_REPOSITORY="kubebao/openbao-operator", GITHUB_OUTPUT=str(output)),
+                            capture_output=True, text=True, check=False)
+                        self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                        self.assertEqual(output.read_text().strip(), expected or "")
+
     def test_release_pr_requires_review_and_qualification(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

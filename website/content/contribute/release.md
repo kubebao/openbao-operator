@@ -9,8 +9,10 @@ verifiedBy:
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
+  - .github/workflows/reproducibility.yml
   - .github/workflows/post-release-verification.yml
   - hack/ci/check-release-pr-files.sh
+  - hack/ci/check-release-artifact.sh
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
   - hack/ci/create-release-tag-and-draft.sh
@@ -120,6 +122,10 @@ A rerun of failed jobs reuses the run's successful jobs and unexpired binary bun
 run when its final qualification job succeeded and its approval step succeeded, on this or an earlier attempt of the
 same run at the same head. Rerunning the protected approval job requires another approval.
 
+If the candidate packaging job runs again, it compares the new files with the retained `release-candidate`
+bundle. It reuses the bundle only if every file matches. If the bundle differs or a previous upload is unavailable,
+investigate and start a new qualification run before merging.
+
 The gate runs its scripts from the default branch, not from the release PR or its base branch. A patch PR against
 `release-X.Y` is therefore checked by `main`'s gate scripts.
 
@@ -145,6 +151,11 @@ deployment evidence.
 Inspect a failure before you rerun it. A byte or provenance mismatch stops publication even after approval. For a
 transient infrastructure failure, rerun the failed jobs. Promotion accepts existing version tags and chart packages
 only when they match the verified digests and bytes, and a rerun replaces partial draft assets.
+
+The Reproducibility Report workflow reads `release-reproducibility-report` from the successful Release run.
+Packaging retries reuse this report only if its bytes match. A failed comparison records diagnostics under
+`release-reproducibility-report-failed-<attempt>`. If a previous report differs or is unavailable, stop and
+investigate before retrying publication.
 
 To fix an unpublished release:
 
