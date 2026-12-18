@@ -9,8 +9,10 @@ verifiedBy:
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
+  - .github/workflows/reproducibility.yml
   - .github/workflows/post-release-verification.yml
   - hack/ci/check-release-pr-files.sh
+  - hack/ci/check-release-artifact.sh
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
   - hack/ci/create-release-tag-and-draft.sh
@@ -120,6 +122,11 @@ A rerun of failed jobs reuses the run's successful jobs and unexpired binary bun
 run when its final qualification job succeeded and its approval step succeeded, on this or an earlier attempt of the
 same run at the same head. Rerunning the protected approval job requires another approval.
 
+If the candidate packaging job runs again, it reuses the retained `release-candidate` bundle only if every file
+matches. If no bundle is available, a retry can upload one only when earlier attempts skipped the upload or did
+not run the packaging job. A failed or cancelled upload can leave a bundle behind. If the bytes differ or the
+upload history is inconclusive, investigate and start a new qualification run before merging.
+
 The gate runs its scripts from the default branch, not from the release PR or its base branch. A patch PR against
 `release-X.Y` is therefore checked by `main`'s gate scripts.
 
@@ -145,6 +152,15 @@ deployment evidence.
 Inspect a failure before you rerun it. A byte or provenance mismatch stops publication even after approval. For a
 transient infrastructure failure, rerun the failed jobs. Promotion accepts existing version tags and chart packages
 only when they match the verified digests and bytes, and a rerun replaces partial draft assets.
+
+If promotion has started and its staged assets are missing, rerun **Package Release Payloads** and its dependent
+jobs. Packaging verifies the candidate digests and payload bytes again before it stages the assets. It does not
+need a previous report. All publication and verification checks still apply.
+
+Each successful packaging attempt stores `release-reproducibility-report-<attempt>`. Failed comparisons use
+`release-reproducibility-report-failed-<attempt>`. The Reproducibility Report workflow selects the package used
+by the successful release attempt. A promotion-only retry can reuse an earlier package. If its report is missing,
+the reporting workflow stops. It never substitutes a report from another packaging attempt.
 
 To fix an unpublished release:
 

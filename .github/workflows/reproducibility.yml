@@ -34,6 +34,7 @@ jobs:
       actions: read
     outputs:
       run_id: ${{ steps.resolve.outputs.run_id }}
+      run_attempt: ${{ steps.resolve.outputs.run_attempt }}
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - name: Resolve successful release run
@@ -42,14 +43,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ "${EVENT_NAME}" == "workflow_run" ]]; then
-            echo "run_id=${WORKFLOW_RUN_ID}" >> "${GITHUB_OUTPUT}"
-            echo "tag=${WORKFLOW_RUN_HEAD_BRANCH}" >> "${GITHUB_OUTPUT}"
+            {
+              echo "run_id=${WORKFLOW_RUN_ID}"
+              echo "run_attempt=${WORKFLOW_RUN_ATTEMPT}"
+              echo "tag=${WORKFLOW_RUN_HEAD_BRANCH}"
+            } >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
@@ -68,15 +73,14 @@ jobs:
           fi
 
           runs_json="$(gh api "repos/${REPO}/actions/workflows/release.yml/runs?event=push&status=completed&head_sha=${head_sha}&per_page=100")"
-          run_id="$(RUNS_JSON="${runs_json}" python3 -c 'import json, os; runs=json.loads(os.environ["RUNS_JSON"]).get("workflow_runs", []); print(next((str(run["id"]) for run in runs if run.get("conclusion")=="success"), ""))')"
-
-          if [[ -z "${run_id}" ]]; then
+          if ! selected="$(jq -ec --arg tag "${INPUT_TAG}" '
+            first(.workflow_runs[] | select(.conclusion == "success" and .head_branch == $tag))
+          ' <<<"${runs_json}")"; then
             echo "No successful Release workflow run found for tag ${INPUT_TAG}" >&2
             exit 1
           fi
 
-          echo "run_id=${run_id}" >> "${GITHUB_OUTPUT}"
-          echo "tag=${INPUT_TAG}" >> "${GITHUB_OUTPUT}"
+          jq -er '"run_id=\(.id)\nrun_attempt=\(.run_attempt)\ntag=\(.head_branch)"' <<<"${selected}" >> "${GITHUB_OUTPUT}"
 
   report:
     name: Publish Reproducibility Report
@@ -91,32 +95,44 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ needs.resolve-run.outputs.run_id }}
+          RUN_ATTEMPT: ${{ needs.resolve-run.outputs.run_attempt }}
         run: |
           set -euo pipefail
-          mkdir -p dist/upstream dist/report
-          # Filter by name so unrelated artifacts cannot hide the report on a later API page.
-          artifacts_json="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/artifacts?name=release-reproducibility-report")"
-          ARTIFACTS_JSON="${artifacts_json}" ARTIFACT_NAME="release-reproducibility-report" python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          data = json.loads(os.environ["ARTIFACTS_JSON"])
-          names = [artifact["name"] for artifact in data.get("artifacts", [])]
-          wanted = os.environ["ARTIFACT_NAME"]
-          if wanted in names:
-              sys.exit(0)
-          available = ", ".join(names) if names else "<none>"
-          print(f"expected upstream artifact '{wanted}' not found; available artifacts: {available}", file=sys.stderr)
-          sys.exit(1)
-          PY
-          gh run download "${RUN_ID}" -n release-reproducibility-report -D dist/upstream
-          artifact_dir="$(dirname "$(find dist/upstream -type f -name 'reproducibility-report.md' -print -quit)")"
-          if [[ -z "${artifact_dir}" || ! -f "${artifact_dir}/reproducibility-report.md" ]]; then
-            echo "release reproducibility report artifact not found for run ${RUN_ID}" >&2
-            exit 1
+          [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ && "${RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
+          run="repos/${GH_REPO}/actions/runs/${RUN_ID}"
+          # A promotion-only retry reuses an earlier package. Never read a
+          # package produced after the successful attempt that triggered us.
+          report="$(
+            gh api --paginate "${run}/jobs?filter=all&per_page=100" |
+              jq -ser --argjson attempt "${RUN_ATTEMPT}" '
+                [.[].jobs[]] |
+                if any(.[]; (.run_attempt | type != "number" or . < 1 or . != floor)) or
+                  ([.[].run_attempt | select(. <= $attempt)] | unique) != [range(1; $attempt+1)]
+                then error("Incomplete release job history") else . end |
+                map(select(.name == "Package Release Payloads" and .run_attempt <= $attempt)) |
+                group_by(.run_attempt) | last |
+                if length != 1 or .[0].status != "completed" or .[0].conclusion != "success"
+                then error("No unique successful package for this release") else .[0] end |
+                [.steps[] | select(.conclusion == "success") | .name |
+                  select(. == "Upload attempt reproducibility report" or . == "Upload reproducibility report")] as $uploads |
+                if $uploads == ["Upload attempt reproducibility report"] then
+                  "release-reproducibility-report-\(.run_attempt)"
+                elif $uploads == ["Upload reproducibility report"] then
+                  "release-reproducibility-report"
+                else error("No unique successful report upload") end'
+          )"
+          gh api "${run}/artifacts?name=${report}" |
+            jq -e --arg report "${report}" '
+              .total_count == 1 and (.artifacts | length) == 1 and
+              .artifacts[0].name == $report and .artifacts[0].expired == false' >/dev/null
+          gh run download "${RUN_ID}" -n "${report}" -D dist/report
+          test -s dist/report/reproducibility-report.md
+          # Older releases reused the same name. Reject a concurrent rerun
+          # even if it started while the old artifact was downloading.
+          if [[ "${report}" == release-reproducibility-report ]]; then
+            gh api "${run}" | jq -e --argjson attempt "${RUN_ATTEMPT}" '
+              .run_attempt == $attempt and .status == "completed" and .conclusion == "success"' >/dev/null
           fi
-          cp "${artifact_dir}/reproducibility-report.md" dist/report/reproducibility-report.md
 
       - name: Append report to job summary
         run: cat dist/report/reproducibility-report.md >> "${GITHUB_STEP_SUMMARY}"
