@@ -175,7 +175,16 @@ stringData:
   token: <openbao-token>
 {{< /command >}}
 
-Reference it as `spec.tokenSecretRef.name`. A configured `jwtAuthRole` takes precedence.
+Reference the Secret in `spec.tokenSecretRef.name`. An explicit `spec.jwtAuthRole` or the default bootstrap
+role takes precedence. With JWT, the Job ignores `spec.tokenSecretRef` and omits the `restore-token` volume.
+
+Keep the static token in a separate Secret. The Job mounts every key in the Secret referenced by
+`spec.source.target.credentialsSecretRef`, including any static token stored there.
+
+Keep the target's authentication settings and the Secret stable until the Job finishes. Before placing the
+restore hold, the operator compares the Job's JWT role with the role selected by the current target settings.
+If they differ, the operator retries preparation. If the default role is no longer available and the request
+specifies neither a role nor a token Secret, the restore fails before Job creation.
 
 For a static OpenBao token with a GCS or Azure source, use the backup executor shipped with the installed
 operator. The controller checks the effective image before it commits to creating the restore Job. If
@@ -276,7 +285,8 @@ after the executor exits. The operator waits for a terminal Job condition and ch
 Save the Job logs before cleanup removes them.
 
 `RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
-can check. Use these status fields to distinguish the stages of a restore.
+can check. If preparation retries with a different authentication method, the operator updates this condition
+before committing to create the Job. Use these status fields to distinguish the stages of a restore.
 
 | Evidence | Meaning |
 | --- | --- |

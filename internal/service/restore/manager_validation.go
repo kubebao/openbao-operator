@@ -191,12 +191,10 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*ctrl.Result, error) {
-	// Check the Secrets required by the rendered Job again before commitment.
-	if restoreUsesStaticTokenAuth(restore, cluster) || workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
-		result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
-		if result != nil || err != nil {
-			return result, err
-		}
+	// A retry can select a different authentication method. Refresh the
+	// readiness condition for the Job we are about to commit.
+	if result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
+		return result, err
 	}
 	if restore.Spec.ClusterTemplate == nil {
 		pool, err := m.mismatchedRestorePool(ctx, cluster)
