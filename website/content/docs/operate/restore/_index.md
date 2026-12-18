@@ -91,9 +91,11 @@ For S3, grant the restore identity read access to the snapshot and its metadata.
 the object directly. If it cannot read the object, preparation fails before submission. Only backup Jobs
 can create missing S3 buckets with this executor.
 
-The 0.7.0 executor can still try to create a missing source bucket. Check `OpenBaoRestore.spec.image` first.
-If it is empty, the Job uses `OpenBaoCluster.spec.backup.image` on the target, then the operator's default
-backup image if neither override is set. Update older overrides before submitting the request.
+The 0.7.0 executor tries to create the source bucket if its `HeadBucket` request fails, even when the bucket
+exists and the identity can read objects. Do not grant `s3:CreateBucket` to work around this error.
+Before you submit a request, check `OpenBaoRestore.spec.image` first. If it is empty, the Job uses
+`OpenBaoCluster.spec.backup.image` on the target, then the operator's default backup image if neither
+override is set. Update older overrides to use the 0.7.1 executor.
 
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.
@@ -260,7 +262,10 @@ kubectl -n <namespace> get openbaocluster <cluster> -o yaml
 | `Failed` | Validation or the executor failed before submitting the snapshot. The hold is released. | Fix the cause and create a new request. |
 | `Unknown` | The snapshot was submitted, or the outcome cannot be determined. The cluster stays held until recovery is released. | [Recover an uncertain restore](recover-uncertain/). |
 
-`RestoreConfigurationReady` reports the auth, storage, Secret, and egress prerequisites the operator can check.
+`RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
+can check. If preparation retries with a different authentication method, the operator updates this condition
+before committing to create the Job.
+
 `status.execution` records the operation ID and Job identity, and `status.submissionClaim` records the executor that
 submitted. The operator retains the Job for inspection.
 

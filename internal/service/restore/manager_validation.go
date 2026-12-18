@@ -212,12 +212,9 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 			return &result, err
 		}
 	}
-	// The default JWT role can disappear after validation. Check for a usable
-	// fallback before committing a Job without that role.
-	if effectiveRestoreJWTRole(restore, cluster) == "" {
-		return m.validateExecutionReadiness(ctx, logger, restore, cluster)
-	}
-	return nil, nil
+	// A retry can select a different authentication method. Refresh the
+	// readiness condition for the Job we are about to commit.
+	return m.validateExecutionReadiness(ctx, logger, restore, cluster)
 }
 
 // ensureRestoreResources ensures the ServiceAccount and RBAC resources exist for the restore operation.
