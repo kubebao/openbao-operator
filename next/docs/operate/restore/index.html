@@ -49,10 +49,11 @@ files again. With a role or workload identity, the Secret can contain only the C
 When the executor needs the AWS SDK credential chain, use a matching controller and executor. A Job from an
 older controller lacks the setting that permits the new executor to use that chain.</p><p>For S3, grant the restore identity read access to the snapshot and its metadata. The executor reads the object
 directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
-fails before the executor submits the snapshot to OpenBao.</p><p>An older <code>openbao-backup</code> image can still try to create the source bucket after a controller upgrade. For S3,
-the restore Job uses <code>OpenBaoRestore.spec.image</code> if set. Otherwise, it inherits the target cluster&rsquo;s
-<code>spec.backup.image</code> or falls back to the operator&rsquo;s default backup image. Update any override that selects an
-older executor before submitting the request.</p><table><thead><tr><th>Requirement</th><th>Value</th></tr></thead><tbody><tr><td>Snapshot size</td><td>Up to 8 GiB by default; set <code>spec.source.maxSnapshotSizeBytes</code> for a different limit</td></tr><tr><td>Restore Pod ephemeral storage</td><td>Snapshot budget plus 10%, rounded up to MiB, plus 128 MiB; requested and limited</td></tr><tr><td>Preparation (scheduling, download, leader discovery)</td><td>About 30 minutes</td></tr><tr><td>Restore Job deadline</td><td>About 40 minutes, including image pulls</td></tr></tbody></table><h3 id=restore-larger-snapshots>Restore larger snapshots</h3><p>Set <code>spec.source.maxSnapshotSizeBytes</code> on each restore request. For example, <code>17179869184</code> permits a snapshot
+fails before the executor submits the snapshot to OpenBao.</p><p>The restore Job uses <code>OpenBaoRestore.spec.image</code> if set. Otherwise, it inherits the target cluster&rsquo;s
+<code>spec.backup.image</code> or falls back to the operator&rsquo;s default backup executor. JWT restores still accept
+older overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to
+create the source bucket if <code>HeadBucket</code> fails, including when S3 denies access. Do not grant
+<code>s3:CreateBucket</code> to work around this error.</p><table><thead><tr><th>Requirement</th><th>Value</th></tr></thead><tbody><tr><td>Snapshot size</td><td>Up to 8 GiB by default; set <code>spec.source.maxSnapshotSizeBytes</code> for a different limit</td></tr><tr><td>Restore Pod ephemeral storage</td><td>Snapshot budget plus 10%, rounded up to MiB, plus 128 MiB; requested and limited</td></tr><tr><td>Preparation (scheduling, download, leader discovery)</td><td>About 30 minutes</td></tr><tr><td>Restore Job deadline</td><td>About 40 minutes, including image pulls</td></tr></tbody></table><h3 id=restore-larger-snapshots>Restore larger snapshots</h3><p>Set <code>spec.source.maxSnapshotSizeBytes</code> on each restore request. For example, <code>17179869184</code> permits a snapshot
 object up to 16 GiB. This setting applies to existing and fresh targets. An omitted setting retains the 8 GiB limit.
 The request is immutable, so choose the budget before you create it.</p><p>If you provide <code>spec.source.expectedSize</code>, it must not exceed <code>spec.source.maxSnapshotSizeBytes</code>.
 When the budget is omitted, <code>expectedSize</code> must not exceed the 8 GiB default.</p><p>The limit measures the downloaded snapshot object, not the original database or the target&rsquo;s required PVC capacity.
@@ -79,12 +80,14 @@ role takes precedence. With JWT, the Job ignores <code>spec.tokenSecretRef</code
 <code>spec.source.target.credentialsSecretRef</code>, including any static token stored there.</p><p>Keep the target&rsquo;s authentication settings and the Secret stable until the Job finishes. Before placing the
 restore hold, the operator compares the Job&rsquo;s JWT role with the role selected by the current target settings.
 If they differ, the operator retries preparation. If the default role is no longer available and the request
-specifies neither a role nor a token Secret, the restore fails before Job creation.</p><p>For a static OpenBao token with a GCS or Azure source, use the backup executor shipped with the installed
-operator. The controller checks the effective image before it commits to creating the restore Job. If
-<code>spec.image</code> or the inherited cluster <code>spec.backup.image</code> selects a different image, the restore fails.
-Remove the override or use the same image reference configured for the operator. When mirroring images,
-configure the release-matched image in the operator Deployment. These Jobs request
-<code>EXECUTOR_MODE=restore-guarded-storage</code>, which older bundled executors reject at startup.</p><h2 id=create-the-restore-request>Create the restore request</h2><div class=command-block><div class=command-head><div><span>configure</span><p>Restore an S3 snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>apiVersion: kubebao.org/v1alpha1
+specifies neither a role nor a token Secret, the restore fails before Job creation.</p><p>For a static OpenBao token with an S3, GCS, or Azure source, use the backup executor from the same
+release as the controller. If you mirror images, configure the mirror in the operator Deployment.
+Remove overrides or set the selected override to the exact image reference configured for the operator.
+A mismatch fails the restore before execution commitment or Job creation. An interrupted preparation
+can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
+and operation lock. Wait for both to clear, correct the image and create a new <code>OpenBaoRestore</code>.</p><p>Static-token S3 Jobs request <code>EXECUTOR_MODE=restore-read-only-source</code>. Static-token GCS and Azure Jobs
+request <code>EXECUTOR_MODE=restore-guarded-storage</code>. If the Deployment selects an older bundled executor
+that does not support the requested mode, it exits at startup before contacting storage.</p><h2 id=create-the-restore-request>Create the restore request</h2><div class=command-block><div class=command-head><div><span>configure</span><p>Restore an S3 snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoRestore
 metadata:
   name: prod-restore-001
