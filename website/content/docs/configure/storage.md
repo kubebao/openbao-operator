@@ -9,6 +9,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/storage_pvc.go
+  - internal/app/openbaocluster/storage_resize_restart.go
   - internal/controller/openbaocluster/status_audit_file_storage.go
   - internal/controller/openbaocluster/status_condition_builders.go
   - internal/service/bootstrap/audit_file_storage.go
@@ -115,6 +116,21 @@ Some CSI drivers finish filesystem expansion only after the mounted Pod restarts
 kubectl -n <namespace> patch openbaocluster <name> --type merge \
   -p '{"spec":{"maintenance":{"enabled":true}}}'
 {{< /command >}}
+
+If the restart stalls, check the voter or reader Pod that mounts the pending claim.
+
+- The OpenBao container mounts the claim as its `data` volume.
+- The Pod has the labels `app.kubernetes.io/managed-by=openbao-operator` and `openbao.org/cluster=<cluster>`.
+- The Pod's controller reference identifies the live StatefulSet by name and UID.
+- The StatefulSet's controller reference and `openbao.org/owner-uid` annotation identify the current
+  `OpenBaoCluster`.
+
+If a migrated workload lacks that metadata, verify its origin and complete the
+[migration](../../operate/api-group-migration/) or use an authorized recovery procedure. Do not copy an old
+cluster UID to a new workload.
+
+The operator skips unverified Pods. It waits while a verified resize Pod is terminating. Kubernetes rejects a
+restart if the selected Pod's UID or resource version changes before deletion.
 
 If maintenance is disabled, the operator reports `StorageRestartRequired`. Disable maintenance again after the PVCs and
 Pods converge.

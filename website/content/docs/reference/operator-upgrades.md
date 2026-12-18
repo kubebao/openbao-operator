@@ -17,6 +17,7 @@ verifiedBy:
   - internal/service/init/manager_reconcile.go
   - internal/service/bootstrap/config.go
   - internal/service/workload/static_unseal_source.go
+  - internal/app/openbaocluster/storage_resize_restart.go
   - test/integration/selfinit_upgrade_test.go
 ---
 
@@ -56,6 +57,9 @@ Check the [generated Secret metadata](../../security/secrets/#check-generated-se
 Version 0.7.1 requires both a matching controller reference and the current cluster UID annotation before it
 reuses a generated static key or operator-managed TLS Secret. If a static key reference and the mounted key
 differ, verify the original key before changing any workload.
+
+If a data volume has a pending filesystem resize, [check the Pod and StatefulSet](../../configure/storage/#expand-data-pvcs)
+before relying on an automatic restart. Incomplete ownership records can prevent the restart.
 
 ## Check External TLS before upgrading from 0.7.0
 
