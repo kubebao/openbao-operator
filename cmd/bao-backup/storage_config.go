@@ -11,7 +11,14 @@ import (
 	backupconfig "github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
-func buildStorageConfig(cfg *backupconfig.ExecutorConfig) (storage.Config, error) {
+type storagePurpose uint8
+
+const (
+	existingBucket storagePurpose = iota
+	backupDestination
+)
+
+func buildStorageConfig(cfg *backupconfig.ExecutorConfig, purpose storagePurpose) (storage.Config, error) {
 	if cfg == nil {
 		return storage.Config{}, fmt.Errorf("storage configuration is required")
 	}
@@ -53,7 +60,7 @@ func buildStorageConfig(cfg *backupconfig.ExecutorConfig) (storage.Config, error
 		storageConfig.S3 = &storage.S3Options{
 			UsePathStyle:       cfg.BackupUsePathStyle,
 			InsecureSkipVerify: cfg.InsecureSkipVerify,
-			EnsureExists:       true,
+			EnsureExists:       purpose == backupDestination,
 		}
 
 		if !cfg.InsecureSkipVerify && strings.HasPrefix(strings.ToLower(cfg.BackupEndpoint), "http://") {
@@ -89,8 +96,12 @@ func buildStorageConfig(cfg *backupconfig.ExecutorConfig) (storage.Config, error
 	return storageConfig, nil
 }
 
-func openStorageClient(ctx context.Context, cfg *backupconfig.ExecutorConfig) (blobstore.BlobStore, error) {
-	storageConfig, err := buildStorageConfig(cfg)
+func openStorageClient(
+	ctx context.Context,
+	cfg *backupconfig.ExecutorConfig,
+	purpose storagePurpose,
+) (blobstore.BlobStore, error) {
+	storageConfig, err := buildStorageConfig(cfg, purpose)
 	if err != nil {
 		return nil, err
 	}

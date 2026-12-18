@@ -1,6 +1,7 @@
 package workloadidentity
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
 type Operation string
@@ -46,6 +48,7 @@ type Input struct {
 	Target             openbaov1alpha1.BackupTarget
 	RequireEgressRules bool
 	EgressRules        []networkingv1.NetworkPolicyEgressRule
+	requireS3KeyPair   bool
 }
 
 func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
@@ -67,6 +70,7 @@ func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster 
 func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
 	return EvaluateExecutionReadiness(ctx, reader, Input{
 		Operation:          OperationRestore,
+		requireS3KeyPair:   RestoreRequiresS3KeyPair(restore, cluster),
 		Cluster:            cluster,
 		Namespace:          restore.Namespace,
 		ServiceAccountName: resourceidentity.RestoreServiceAccountName(cluster, restore),
@@ -76,6 +80,23 @@ func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore
 		RequireEgressRules: cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,
 		EgressRules:        clusterEgressRules(cluster),
 	})
+}
+
+// RestoreRequiresS3KeyPair selects the same storage identity for readiness
+// and Job creation. A disposable restore must exercise its selected reader.
+func RestoreRequiresS3KeyPair(
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) bool {
+	target := restore.Spec.Source.Target
+	if storageenv.ResolveDestination(target).Provider != constants.StorageProviderS3 ||
+		hardenedcontract.HasStorageWorkloadIdentity(target) {
+		return false
+	}
+	if cluster.Spec.Profile != openbaov1alpha1.ProfileDevelopment {
+		return true
+	}
+	return restore.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable &&
+		target.CredentialsSecretRef != nil && strings.TrimSpace(restore.Spec.ServiceAccountName) == ""
 }
 
 func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input Input) (Readiness, error) {
@@ -146,7 +167,8 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 	}
 
 	if ref := input.Target.CredentialsSecretRef; ref != nil && strings.TrimSpace(ref.Name) != "" {
-		if err := ensureSecretExists(ctx, reader, input.Namespace, ref.Name); err != nil {
+		secret, err := getSecret(ctx, reader, input.Namespace, ref.Name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return Readiness{
 					Status:  metav1.ConditionFalse,
@@ -155,6 +177,15 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 				}, nil
 			}
 			return Readiness{}, fmt.Errorf("failed to read %s storage credentials Secret %s/%s: %w", input.Operation, input.Namespace, ref.Name, err)
+		}
+		if input.requireS3KeyPair && (len(bytes.TrimSpace(secret.Data[blobstore.SecretKeyAccessKeyID])) == 0 ||
+			len(bytes.TrimSpace(secret.Data[blobstore.SecretKeySecretAccessKey])) == 0) {
+			return Readiness{
+				Status: metav1.ConditionFalse,
+				Reason: constants.ReasonCredentialsSecretInvalid,
+				Message: fmt.Sprintf("S3 restore requires accessKeyId and secretAccessKey in Secret %s/%s",
+					input.Namespace, ref.Name),
+			}, nil
 		}
 	}
 

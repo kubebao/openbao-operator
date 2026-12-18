@@ -68,11 +68,11 @@ func TestRetentionWorkerDeadlineAndDeletionFailures(t *testing.T) {
 }
 
 func TestRetentionStorageConfigurationDoesNotCreateBuckets(t *testing.T) {
-	cfg, err := buildRetentionStorageConfig(&backupconfig.ExecutorConfig{
+	cfg, err := buildStorageConfig(&backupconfig.ExecutorConfig{
 		BackupProvider: "s3",
 		BackupEndpoint: "https://s3.example",
 		BackupBucket:   "snapshots",
-	})
+	}, existingBucket)
 	require.NoError(t, err)
 	require.False(t, cfg.EnsureExists)
 	require.NotNil(t, cfg.S3)

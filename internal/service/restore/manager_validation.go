@@ -163,11 +163,31 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 // validateExecutionReadiness validates restore auth, storage, and hardened-profile
 // egress prerequisites the operator can verify before creating a restore Job.
 func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
-	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.client, restore, cluster)
+	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
-		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
+		// The provisioner grants access to named Secrets independently of
+		// restore reconciliation. A Forbidden response can precede that grant.
+		if apierrors.IsForbidden(err) || !restoreReadRejected(err) {
+			return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
+		}
+		readiness = workloadidentity.Readiness{
+			Status:  metav1.ConditionFalse,
+			Reason:  constants.ReasonError,
+			Message: "Kubernetes rejected a required Secret read. Check the operator's access to the restore credentials.",
+		}
 	}
 
+	// A negative result ends the request. Retry if the target changed while
+	// we checked a Secret that the new configuration might no longer need.
+	if readiness.Status != metav1.ConditionTrue {
+		live, err := m.readLockedTarget(ctx, restore, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if live.Generation != cluster.Generation {
+			return nil, fmt.Errorf("restore target generation changed during readiness checks")
+		}
+	}
 	if err := m.patchRestoreConfigurationCondition(ctx, restore, readiness.Status, readiness.Reason, readiness.Message); err != nil {
 		return nil, err
 	}
@@ -178,6 +198,25 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 	}
 
 	return nil, nil
+}
+
+// validatePreparedRestore checks prerequisites again immediately before the target hold.
+func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*ctrl.Result, error) {
+	if restore.Spec.ClusterTemplate == nil {
+		failure, err := m.checkRestorePools(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if failure != "" {
+			result, err := m.failRestore(ctx, logger, restore, failure)
+			return &result, err
+		}
+	}
+	// A retry can select a different authentication method. Refresh the
+	// readiness condition for the Job we are about to commit.
+	return m.validateExecutionReadiness(ctx, logger, restore, cluster)
 }
 
 // ensureRestoreResources ensures the ServiceAccount and RBAC resources exist for the restore operation.

@@ -9,6 +9,8 @@ verifiedBy:
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
   - internal/service/restore/target_health.go
+  - internal/service/workloadidentity/readiness.go
+  - internal/service/restore/job.go
   - internal/service/workload/restore_handoff.go
   - config/policy/openbao-protect-restore-execution.yaml
   - test/e2e/restore_cross_cluster_test.go
@@ -33,6 +35,9 @@ To provision the target yourself, use a [restore request for an existing cluster
 - The namespace is enrolled with the operator and approved for restore targets. See
   [Prepare a recovery namespace](../prepare-namespace/).
 - The required unseal, storage, and TLS credentials are available in that namespace.
+- For a `Disposable` S3 target, a Secret used as the only reader identity must contain both
+  `accessKeyId` and `secretAccessKey`. If the reader uses an existing ServiceAccount's cloud identity,
+  set `spec.serviceAccountName` even when you provide a Secret for the CA certificate.
 - The original unseal key material decrypts the source snapshot. `force: true` bypasses OpenBao's seal-consistency check; it does not
   make an incompatible key usable.
 - The profile is one voter running a stable OpenBao release from **2.7.0 onward**, matching the snapshot source

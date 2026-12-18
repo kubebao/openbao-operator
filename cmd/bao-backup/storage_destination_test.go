@@ -87,7 +87,7 @@ func TestStorageDestinationRoundTripFromBackupJob(t *testing.T) {
 			setStorageDestinationTestEnv(t, env)
 			cfg, err := backupconfig.LoadExecutorConfig()
 			require.NoError(t, err)
-			got, err := buildStorageConfig(cfg)
+			got, err := buildStorageConfig(cfg, backupDestination)
 			require.NoError(t, err)
 			assert.Equal(t, cfg.BackupProvider, string(got.Provider))
 			assert.Equal(t, tt.wantBucket, got.Bucket)
@@ -142,6 +142,7 @@ func setStorageDestinationTestEnv(t *testing.T, env []corev1.EnvVar) {
 }
 
 func TestRestoreStorageDestinationOverrides(t *testing.T) {
+	t.Setenv(constants.EnvRestoreS3AllowSDKCredentials, "true")
 	tests := []struct {
 		name           string
 		provider       string
@@ -172,11 +173,13 @@ func TestRestoreStorageDestinationOverrides(t *testing.T) {
 			settings, err := resolveRestoreSettings(cfg)
 			require.NoError(t, err)
 			restoreCfg := buildRestoreExecutorConfig(cfg, settings)
-			got, err := buildStorageConfig(&restoreCfg)
+			got, err := buildStorageConfig(&restoreCfg, existingBucket)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantBucket, got.Bucket)
 			assert.Equal(t, "https://restore.example.test/service/path/", got.Endpoint)
+			assert.False(t, got.EnsureExists)
 			if got.S3 != nil {
+				assert.False(t, got.S3.EnsureExists)
 				assert.Equal(t, "eu-north-1", got.Region)
 				assert.True(t, got.S3.UsePathStyle)
 			}

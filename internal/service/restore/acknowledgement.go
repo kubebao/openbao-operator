@@ -19,25 +19,51 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
+var errRestoreTargetDeleting = errors.New("restore target is being deleted")
+
+// readLockedTarget checks the profile and authentication used for readiness
+// and the Job. The hold patch uses this object's resource version.
+func (m *Manager) readLockedTarget(
+	ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+) (*openbaov1alpha1.OpenBaoCluster, error) {
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return nil, err
+	}
+
+	if live.UID != cluster.UID || !restoreOperationLock(request).IsHeldBy(live.Status.OperationLock) {
+		return nil, fmt.Errorf("restore requires the original locked target")
+	}
+	if live.DeletionTimestamp != nil {
+		return nil, errRestoreTargetDeleting
+	}
+	if live.Spec.Profile != cluster.Spec.Profile {
+		return nil, fmt.Errorf("restore target profile changed during preparation")
+	}
+	if effectiveRestoreJWTRole(request, live) != effectiveRestoreJWTRole(request, cluster) {
+		return nil, fmt.Errorf("restore target authentication changed during preparation")
+	}
+	if restoreExecutorMode(request, cluster) == constants.ExecutorModeRestoreReadOnlySource &&
+		restoreExecutorOverride(request, live) != restoreExecutorOverride(request, cluster) {
+		return nil, fmt.Errorf("restore target backup image changed during preparation")
+	}
+	return live, nil
+}
+
 func (m *Manager) holdTarget(
 	ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) error {
-	live := &openbaov1alpha1.OpenBaoCluster{}
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+	live, err := m.readLockedTarget(ctx, request, cluster)
+	if err != nil {
 		return err
 	}
-
-	marker := restoreExecutionOperationID(request)
-	if live.UID != cluster.UID || live.DeletionTimestamp != nil ||
-		!restoreOperationLock(request).IsHeldBy(live.Status.OperationLock) {
-		return fmt.Errorf("restore requires the original locked target")
-	}
-
 	if request.Spec.ClusterTemplate == nil && restorePools(cluster) != restorePools(live) {
 		return fmt.Errorf("restore target pools changed while building the Job")
 	}
 
+	marker := restoreExecutionOperationID(request)
 	if value := live.Annotations[constants.AnnotationRestoreHold]; value != "" {
 		if value != marker {
 			return fmt.Errorf("target belongs to another held restore")

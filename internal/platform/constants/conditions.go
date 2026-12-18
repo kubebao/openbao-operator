@@ -19,6 +19,8 @@ const (
 	ReasonTokenSecretInvalid = "TokenSecretInvalid"
 	// ReasonCredentialsSecretMissing indicates a referenced storage credentials Secret is missing.
 	ReasonCredentialsSecretMissing = "CredentialsSecretMissing"
+	// ReasonCredentialsSecretInvalid indicates that a storage Secret lacks required fields.
+	ReasonCredentialsSecretInvalid = "CredentialsSecretInvalid"
 	// ReasonWorkloadIdentityConfigured indicates the operator can identify an
 	// explicit workload-identity path rather than inferring an ambient default chain.
 	ReasonWorkloadIdentityConfigured = "WorkloadIdentityConfigured"

@@ -11,6 +11,9 @@ verifiedBy:
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
+  - internal/service/workloadidentity/readiness.go
+  - internal/service/restore/job.go
+  - cmd/bao-backup/restore_flow.go
   - test/e2e/restore_minimal_test.go
 ---
 
@@ -36,6 +39,8 @@ cluster and exported as metrics.
    decrypt the source snapshot. Storage connection settings come from the source backup configuration; `credentialsSecretRef` selects
    the destination credentials. Backup writer roles and workload identity metadata are not inherited.
    Select destination `credentialsSecretRef` or an existing reader `serviceAccountName`, even when the backup uses ambient credentials.
+   For S3, a reader Secret used as the only identity must contain both `accessKeyId` and `secretAccessKey`.
+   To use the reader ServiceAccount's cloud identity, set `serviceAccountName` even if you supply a Secret for the CA certificate.
 3. Give the person configuring the test permission in the destination namespace to create restores and clusters,
    perform restores, `get` the referenced Secrets, and `use` the StorageClass and any ServiceAccount. Custom images
    and workload identities need their usual delegation permissions there.

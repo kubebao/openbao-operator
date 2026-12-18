@@ -83,12 +83,13 @@ const (
 	EnvAWSWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE" // #nosec G101 -- This is an environment variable name constant, not a credential
 
 	// Restore executor
-	EnvRestoreKey          = "RESTORE_KEY"
-	EnvRestoreBucket       = "RESTORE_BUCKET"
-	EnvRestoreEndpoint     = "RESTORE_ENDPOINT"
-	EnvRestoreRegion       = "RESTORE_REGION"
-	EnvRestoreUsePathStyle = "RESTORE_USE_PATH_STYLE"
-	EnvRestoreForce        = "RESTORE_FORCE"
+	EnvRestoreKey                   = "RESTORE_KEY"
+	EnvRestoreBucket                = "RESTORE_BUCKET"
+	EnvRestoreEndpoint              = "RESTORE_ENDPOINT"
+	EnvRestoreRegion                = "RESTORE_REGION"
+	EnvRestoreUsePathStyle          = "RESTORE_USE_PATH_STYLE"
+	EnvRestoreForce                 = "RESTORE_FORCE"
+	EnvRestoreS3AllowSDKCredentials = "RESTORE_S3_ALLOW_SDK_CREDENTIALS"
 
 	// Operator
 	EnvOperatorVersion                      = "OPERATOR_VERSION"
@@ -117,6 +118,13 @@ const (
 
 	// DefaultInitImageRepository is the default image repository used for the init (config rendering + wrapper) container.
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"
+)
+
+// Older executors must reject the read-only mode before they open the S3 source.
+const (
+	EnvExecutorMode                   = "EXECUTOR_MODE"
+	ExecutorModeRestore               = "restore"
+	ExecutorModeRestoreReadOnlySource = "restore-read-only-source"
 )
 
 // Backup authentication method values.

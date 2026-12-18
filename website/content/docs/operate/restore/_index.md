@@ -8,14 +8,27 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaorestore.yaml
+  - config/policy/openbao-protect-restore-execution.yaml
   - config/rbac/openbaocluster_restore_role.yaml
+  - internal/service/restore/job.go
+  - internal/platform/constants/images.go
+  - internal/platform/constants/env.go
+  - cmd/bao-backup/main.go
+  - internal/service/backup/config_tls_auth.go
+  - internal/service/backup/config_storage.go
+  - cmd/bao-backup/storage_config.go
+  - cmd/bao-backup/restore_staging.go
+  - internal/adapter/storage/s3.go
   - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/manager_status.go
+  - internal/service/provisioner/manager_secret_rbac.go
+  - internal/controller/provisioner/tenant_secrets_rbac_controller.go
   - test/integration/restore_authority_test.go
+  - test/integration/restore_secret_rbac_test.go
   - test/integration/scale_down_interruption_test.go
   - test/integration/scale_down_restore_test.go
   - internal/adapter/openbao/client_bootstrap.go
@@ -69,16 +82,42 @@ a second operator before applying the request.
 
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
+- Select the target profile before starting the restore. While a restore hold is active, the
+  `openbao-protect-restore-execution` admission policy blocks changes to `spec.profile`.
 - The voter and read-replica pools have [finished scaling](../maintenance/#scale-with-the-parent-resource).
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
 - Stop application traffic to all target voter and read-replica endpoints for the restore and recovery window.
 - A restore JWT role or labeled static-token Secret grants update on `sys/storage/raft/snapshot`. Grant update on
   `sys/storage/raft/snapshot-force` only when the identity must support `force: true`.
+- The operator can [authenticate after the restore](authentication/) and read Raft membership. A static token
+  authenticates only the restore Job. If the operator cannot read membership, `Resume` keeps the cluster on hold.
 - The storage identity is bound to the generated `<cluster>-restore-serviceaccount` or supplied explicitly.
 - Prevent an upgrade or backup from running concurrently.
 - No restore from an older operator release is still in flight. Upgrade the operator and executor images together.
 {{< /checklist >}}
+
+For S3, grant the restore identity read access to the snapshot and its metadata. The 0.7.1 executor reads
+the object directly. If it cannot read the object, preparation fails before submission. Only backup Jobs
+can create missing S3 buckets with this executor.
+
+Before you submit a request, check `OpenBaoRestore.spec.image`. If it is empty, the Job inherits
+`OpenBaoCluster.spec.backup.image` from the target. If both fields are empty, the Job uses the
+operator's default backup executor.
+
+For an S3 restore with a static OpenBao token, configure the 0.7.1 backup executor in the operator
+Deployment. This includes mirrored images. Remove overrides or set the selected override to the exact
+same image reference.
+
+A mismatch fails the restore before execution commitment or Job creation. An interrupted preparation
+can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
+and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
+
+These Jobs request `EXECUTOR_MODE=restore-read-only-source`. If the Deployment still selects the
+0.7.0 executor, it rejects this mode at startup before contacting S3. JWT restores still accept older
+overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to create
+the source bucket if `HeadBucket` fails, including when S3 denies access. Do not grant
+`s3:CreateBucket` to work around this error.
 
 By default, OpenBao verifies that the snapshot is compatible with the target cluster's Shamir or auto-unseal
 configuration. The target must also be initialized and must not have `Upgrading=True`.
@@ -88,14 +127,29 @@ Before placing a restore hold on an existing cluster, the operator checks the St
 Each must have the requested `spec.replicas` count and must not be terminating. If you disabled readers,
 any remaining reader StatefulSet owned by the cluster must request zero replicas.
 
-The operator retries temporary API errors with the same reservation. If Kubernetes denies a StatefulSet
-read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
+The operator keeps the operation lock and retries temporary API errors. It also retries a `Forbidden`
+response when reading a restore token or storage Secret. In multi-tenant mode, the provisioner can
+grant the controller access to the named Secret after validation starts. If access remains blocked,
+check the provisioner and the controller's Secret permissions. To release the lock, [cancel the
+request before commitment](#understand-authorization-and-cancellation).
+
+If a required Secret is missing or fails validation, Kubernetes denies a required StatefulSet read,
+or a required pool is missing or fails a check, the restore enters `Failed` before Job creation.
 The operator then tries to release the operation lock and retries during cleanup if needed. Wait for the
 lock to clear. Correct any access or workload errors and let scaling finish before you create a new
 `OpenBaoRestore`.
 
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.
+
+For a Hardened target or a [disposable restore test](tests/), a Secret that supplies the only S3
+identity must contain both `accessKeyId` and `secretAccessKey`. This applies to both JWT and static-token
+authentication. The operator checks both keys before creating the Job. The 0.7.1 executor checks
+the mounted files again. When a role or workload identity supplies the credentials, the Secret can
+contain only the CA certificate.
+
+If you use the AWS SDK credential chain, upgrade the controller and executor together. Jobs from the
+0.7.0 controller lack the setting that permits the 0.7.1 executor to use that chain.
 
 | Requirement | Value |
 | --- | --- |
@@ -134,10 +188,18 @@ membership, accepts a real login, and returns representative data. Cut over traf
 
 ## Choose restore authentication
 
-Prefer JWT auth. When self-init OIDC bootstrap is enabled, an empty restore role resolves to
-`openbao-operator-restore`, which is bound to the generated restore ServiceAccount during initial bootstrap.
+Prefer JWT authentication. If you omit `spec.jwtAuthRole` and self-init OIDC bootstrap is enabled, the restore
+Job uses `openbao-operator-restore`. If the cluster bootstrapped a custom role with `spec.restore.jwtAuthRole`,
+set `spec.jwtAuthRole` on the restore request to that role. Verify that the role accepts the
+[restore ServiceAccount](authentication/). With either a configured or a default JWT role, the Job ignores
+`spec.tokenSecretRef` and omits the `restore-token` volume.
 
-If you use a static token, the same-namespace Secret must have both identity labels:
+Keep the static token in a separate Secret. The Job mounts every key in the Secret referenced by
+`spec.source.target.credentialsSecretRef`, including any static token stored there.
+
+For an S3 restore to an existing cluster without a JWT role, you can use a static token. Create the Secret in
+the restore namespace with both identity labels and a `token` key. Use JWT for other storage providers.
+[New clusters](new-cluster/) use a generated JWT role.
 
 {{< command label="configure" title="Create a scoped restore-token Secret" >}}
 apiVersion: v1
@@ -152,7 +214,12 @@ stringData:
   token: <openbao-token>
 {{< /command >}}
 
-Reference it as `spec.tokenSecretRef.name`. A configured `jwtAuthRole` takes precedence.
+Set `spec.tokenSecretRef.name` to the Secret name. The Job passes the mounted file path
+`/etc/bao/restore/token/token` to the executor in `BACKUP_TOKEN_PATH`. The operator rechecks the Secret's
+identity labels before it commits a static-token Job. If the effective JWT role changes while the operator
+prepares the Job, the operator retries with the current settings. If the default role is no longer available
+and there is no token reference, the restore fails before Job creation. Keep the Secret and authentication
+settings stable until the Job finishes.
 
 ## Create the restore request
 
@@ -235,7 +302,10 @@ kubectl -n <namespace> get openbaocluster <cluster> -o yaml
 | `Failed` | Validation or the executor failed before submitting the snapshot. The hold is released. | Fix the cause and create a new request. |
 | `Unknown` | The snapshot was submitted, or the outcome cannot be determined. The cluster stays held until recovery is released. | [Recover an uncertain restore](recover-uncertain/). |
 
-`RestoreConfigurationReady` reports the auth, storage, Secret, and egress prerequisites the operator can check.
+`RestoreConfigurationReady` reports the authentication, storage, Secret, and egress prerequisites the operator
+can check. If preparation retries with a different authentication method, the operator updates this condition
+before committing to create the Job.
+
 `status.execution` records the operation ID and Job identity, and `status.submissionClaim` records the executor that
 submitted. The operator retains the Job for inspection.
 

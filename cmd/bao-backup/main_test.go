@@ -264,7 +264,7 @@ func TestBuildStorageConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("nil config", func(t *testing.T) {
-		_, err := buildStorageConfig(nil)
+		_, err := buildStorageConfig(nil, backupDestination)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "storage configuration is required")
 	})
@@ -277,7 +277,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			BackupRegion:       "us-east-1",
 			BackupUsePathStyle: true,
 		}
-		got, err := buildStorageConfig(cfg)
+		got, err := buildStorageConfig(cfg, backupDestination)
 		require.NoError(t, err)
 		assert.Equal(t, storage.ProviderS3, got.Provider)
 		assert.Equal(t, "bucket", got.Bucket)
@@ -300,7 +300,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			},
 			InsecureSkipVerify: true,
 		}
-		got, err := buildStorageConfig(cfg)
+		got, err := buildStorageConfig(cfg, backupDestination)
 		require.NoError(t, err)
 		assert.Equal(t, "custom-region", got.Credentials.Region)
 		assert.Equal(t, "custom-region", got.Region, "the signer must receive the credential region")
@@ -315,7 +315,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			GCSUseEmulator: true,
 			GCSProject:     "project-a",
 		}
-		got, err := buildStorageConfig(cfg)
+		got, err := buildStorageConfig(cfg, backupDestination)
 		require.NoError(t, err)
 		assert.Equal(t, storage.ProviderGCS, got.Provider)
 		require.NotNil(t, got.GCS)
@@ -331,7 +331,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			AzureContainer:      "tenant-container",
 			AzureStorageAccount: "storage-account",
 		}
-		got, err := buildStorageConfig(cfg)
+		got, err := buildStorageConfig(cfg, backupDestination)
 		require.NoError(t, err)
 		assert.Equal(t, storage.ProviderAzure, got.Provider)
 		assert.Equal(t, "tenant-container", got.Bucket)
@@ -345,7 +345,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			BackupBucket:        "backups",
 			AzureStorageAccount: "storage-account",
 		}
-		got, err := buildStorageConfig(cfg)
+		got, err := buildStorageConfig(cfg, backupDestination)
 		require.NoError(t, err)
 		require.NotNil(t, got.Azure)
 		assert.True(t, got.Azure.UseManagedIdentity)
@@ -358,7 +358,7 @@ func TestBuildStorageConfig(t *testing.T) {
 			BackupProvider: "invalid-provider",
 			BackupBucket:   "bucket",
 		}
-		_, err := buildStorageConfig(cfg)
+		_, err := buildStorageConfig(cfg, backupDestination)
 		require.Error(t, err)
 		assert.True(t, strings.Contains(err.Error(), "unknown storage provider"))
 	})

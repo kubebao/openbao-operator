@@ -117,6 +117,12 @@ func HasExplicitStorageIdentity(target openbaov1alpha1.BackupTarget) bool {
 	if target.CredentialsSecretRef != nil && strings.TrimSpace(target.CredentialsSecretRef.Name) != "" {
 		return true
 	}
+	return HasStorageWorkloadIdentity(target)
+}
+
+// HasStorageWorkloadIdentity reports whether the target declares a role or
+// workload identity independently of any mounted storage Secret.
+func HasStorageWorkloadIdentity(target openbaov1alpha1.BackupTarget) bool {
 	if storageTargetUsesS3(target) && strings.TrimSpace(target.EffectiveS3RoleARN()) != "" {
 		return true
 	}
