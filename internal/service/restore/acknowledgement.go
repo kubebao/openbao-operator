@@ -19,6 +19,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
+var errRestoreTargetDeleting = errors.New("restore target is being deleted")
+
 // readLockedTarget checks the authentication choice used for both readiness
 // and the Job. The hold patch uses this object's resource version.
 func (m *Manager) readLockedTarget(
@@ -30,9 +32,11 @@ func (m *Manager) readLockedTarget(
 		return nil, err
 	}
 
-	if live.UID != cluster.UID || live.DeletionTimestamp != nil ||
-		!restoreOperationLock(request).IsHeldBy(live.Status.OperationLock) {
+	if live.UID != cluster.UID || !restoreOperationLock(request).IsHeldBy(live.Status.OperationLock) {
 		return nil, fmt.Errorf("restore requires the original locked target")
+	}
+	if live.DeletionTimestamp != nil {
+		return nil, errRestoreTargetDeleting
 	}
 	if effectiveRestoreJWTRole(request, live) != effectiveRestoreJWTRole(request, cluster) {
 		return nil, fmt.Errorf("restore target authentication changed during preparation")

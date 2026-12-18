@@ -516,3 +516,39 @@ func TestPreparedRestoreRechecksStaticS3Profile(t *testing.T) {
 	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 	require.Zero(t, f.jobCreates)
 }
+
+func TestPreparedRestoreRejectsImageOnDeletingTarget(t *testing.T) {
+	t.Setenv(constants.EnvOperatorBackupImage, "registry.example/backup:current")
+	r := preparedRestoreRequest()
+	r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
+	f := newPreparedRestoreFixture(t, r)
+	require.NoError(t, f.base.Create(t.Context(), restoreTokenForTest(r)))
+
+	// A temporary failure reading the target must not finalize a stale rejection.
+	unavailable := apierrors.NewServiceUnavailable("test read error")
+	reader := interceptor.NewClient(f.base, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return unavailable
+		},
+	})
+	m := NewManager(f.client, f.scheme, nil, nil, "").WithReader(reader)
+	_, err := m.createRestoreJob(t.Context(), testLogger(), f.restore(t), f.cluster(t), r.Status.Execution.JobName)
+	require.ErrorIs(t, err, unavailable)
+	require.Equal(t, api.RestorePhaseRunning, f.restore(t).Status.Phase)
+	f.requireLockHeld(t)
+
+	// A finalizer keeps the original target visible after deletion starts.
+	cluster := f.cluster(t)
+	cluster.Finalizers = append(cluster.Finalizers, "test.kubebao.org/retain")
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	require.NoError(t, f.base.Delete(t.Context(), cluster))
+	require.NotNil(t, f.cluster(t).DeletionTimestamp)
+	require.NoError(t, f.step(t))
+	stored := f.restore(t)
+	require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+	require.Contains(t, stored.Status.Message, "require the operator's backup executor")
+	require.Nil(t, stored.Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+}
