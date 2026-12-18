@@ -48,6 +48,7 @@ type Input struct {
 	Target             openbaov1alpha1.BackupTarget
 	RequireEgressRules bool
 	EgressRules        []networkingv1.NetworkPolicyEgressRule
+	requireS3KeyPair   bool
 }
 
 func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
@@ -69,6 +70,7 @@ func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster 
 func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
 	return EvaluateExecutionReadiness(ctx, reader, Input{
 		Operation:          OperationRestore,
+		requireS3KeyPair:   RestoreRequiresS3KeyPair(restore, cluster),
 		Cluster:            cluster,
 		Namespace:          restore.Namespace,
 		ServiceAccountName: resourceidentity.RestoreServiceAccountName(cluster, restore),
@@ -80,14 +82,21 @@ func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore
 	})
 }
 
-// StaticRestoreRequiresS3KeyPair selects the storage identity for a static-token
-// S3 restore. The same choice governs readiness and the executor's mounted files.
-func StaticRestoreRequiresS3KeyPair(
-	target openbaov1alpha1.BackupTarget, cluster *openbaov1alpha1.OpenBaoCluster,
+// RestoreRequiresS3KeyPair selects the same storage identity for readiness
+// and Job creation. A disposable restore must exercise its selected reader.
+func RestoreRequiresS3KeyPair(
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
 ) bool {
-	return cluster != nil && cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
-		storageenv.ResolveDestination(target).Provider == constants.StorageProviderS3 &&
-		!hardenedcontract.HasStorageWorkloadIdentity(target)
+	target := restore.Spec.Source.Target
+	if storageenv.ResolveDestination(target).Provider != constants.StorageProviderS3 ||
+		hardenedcontract.HasStorageWorkloadIdentity(target) {
+		return false
+	}
+	if cluster.Spec.Profile != openbaov1alpha1.ProfileDevelopment {
+		return true
+	}
+	return restore.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable &&
+		target.CredentialsSecretRef != nil && strings.TrimSpace(restore.Spec.ServiceAccountName) == ""
 }
 
 func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input Input) (Readiness, error) {
@@ -169,8 +178,8 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 			}
 			return Readiness{}, fmt.Errorf("failed to read %s storage credentials Secret %s/%s: %w", input.Operation, input.Namespace, ref.Name, err)
 		}
-		if usesStaticTokenAuth && input.Operation == OperationRestore &&
-			StaticRestoreRequiresS3KeyPair(input.Target, input.Cluster) && !hasS3KeyPair(secret) {
+		if input.requireS3KeyPair && (len(bytes.TrimSpace(secret.Data[blobstore.SecretKeyAccessKeyID])) == 0 ||
+			len(bytes.TrimSpace(secret.Data[blobstore.SecretKeySecretAccessKey])) == 0) {
 			return Readiness{
 				Status: metav1.ConditionFalse,
 				Reason: constants.ReasonCredentialsSecretInvalid,
@@ -194,11 +203,6 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 		Message:     message,
 		FailureHint: FailureHint(input.Target, input.ServiceAccountName),
 	}, nil
-}
-
-func hasS3KeyPair(secret *corev1.Secret) bool {
-	return len(bytes.TrimSpace(secret.Data[blobstore.SecretKeyAccessKeyID])) > 0 &&
-		len(bytes.TrimSpace(secret.Data[blobstore.SecretKeySecretAccessKey])) > 0
 }
 
 func clusterEgressRules(cluster *openbaov1alpha1.OpenBaoCluster) []networkingv1.NetworkPolicyEgressRule {

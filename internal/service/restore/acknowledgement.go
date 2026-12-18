@@ -21,7 +21,7 @@ import (
 
 var errRestoreTargetDeleting = errors.New("restore target is being deleted")
 
-// readLockedTarget checks the authentication choice used for both readiness
+// readLockedTarget checks the profile and authentication used for readiness
 // and the Job. The hold patch uses this object's resource version.
 func (m *Manager) readLockedTarget(
 	ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
@@ -38,16 +38,15 @@ func (m *Manager) readLockedTarget(
 	if live.DeletionTimestamp != nil {
 		return nil, errRestoreTargetDeleting
 	}
+	if live.Spec.Profile != cluster.Spec.Profile {
+		return nil, fmt.Errorf("restore target profile changed during preparation")
+	}
 	if effectiveRestoreJWTRole(request, live) != effectiveRestoreJWTRole(request, cluster) {
 		return nil, fmt.Errorf("restore target authentication changed during preparation")
 	}
-	if restoreExecutorMode(request, cluster) == constants.ExecutorModeRestoreReadOnlySource {
-		if live.Spec.Profile != cluster.Spec.Profile {
-			return nil, fmt.Errorf("restore target profile changed during preparation")
-		}
-		if restoreExecutorOverride(request, live) != restoreExecutorOverride(request, cluster) {
-			return nil, fmt.Errorf("restore target backup image changed during preparation")
-		}
+	if restoreExecutorMode(request, cluster) == constants.ExecutorModeRestoreReadOnlySource &&
+		restoreExecutorOverride(request, live) != restoreExecutorOverride(request, cluster) {
+		return nil, fmt.Errorf("restore target backup image changed during preparation")
 	}
 	return live, nil
 }

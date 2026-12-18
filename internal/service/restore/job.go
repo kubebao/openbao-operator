@@ -307,8 +307,8 @@ func buildRestoreEnvVars(
 
 	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target)
 	envVars = storageenv.AppendRestoreProviderEnvVars(envVars, restore.Spec.Source.Target)
-	if mode == constants.ExecutorModeRestoreReadOnlySource &&
-		!workloadidentity.StaticRestoreRequiresS3KeyPair(restore.Spec.Source.Target, cluster) {
+	if destination.Provider == constants.StorageProviderS3 &&
+		!workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
 		envVars = append(envVars, corev1.EnvVar{Name: constants.EnvRestoreS3AllowSDKCredentials, Value: "true"})
 	}
 	if destination.Provider == constants.StorageProviderS3 && restore.Spec.Source.Target.EffectiveS3RoleARN() != "" {

@@ -142,6 +142,7 @@ func setStorageDestinationTestEnv(t *testing.T, env []corev1.EnvVar) {
 }
 
 func TestRestoreStorageDestinationOverrides(t *testing.T) {
+	t.Setenv(constants.EnvRestoreS3AllowSDKCredentials, "true")
 	tests := []struct {
 		name           string
 		provider       string

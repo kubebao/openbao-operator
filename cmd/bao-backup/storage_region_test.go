@@ -166,7 +166,9 @@ func TestBuildStorageConfig_RegionResolutionPreservesCredentials(t *testing.T) {
 func configureStorageRegionTestEnv(t *testing.T, endpoint, path, targetRegion, restoreRegion string) {
 	t.Helper()
 	for name, value := range map[string]string{
-		constants.EnvClusterNamespace: "test", constants.EnvClusterName: "test", constants.EnvClusterReplicas: "1",
+		constants.EnvRestoreS3AllowSDKCredentials: "true",
+		constants.EnvClusterNamespace:             "test",
+		constants.EnvClusterName:                  "test", constants.EnvClusterReplicas: "1",
 		constants.EnvBackupProvider: constants.StorageProviderS3, constants.EnvBackupEndpoint: endpoint,
 		constants.EnvBackupBucket: "snapshots", constants.EnvBackupRegion: targetRegion,
 		constants.EnvBackupUsePathStyle: "true", constants.EnvBackupCredentialsPath: path,

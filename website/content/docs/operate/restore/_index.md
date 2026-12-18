@@ -8,12 +8,14 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaorestore.yaml
+  - config/policy/openbao-protect-restore-execution.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/job.go
   - internal/platform/constants/images.go
   - internal/platform/constants/env.go
   - cmd/bao-backup/main.go
   - internal/service/backup/config_tls_auth.go
+  - internal/service/backup/config_storage.go
   - cmd/bao-backup/storage_config.go
   - cmd/bao-backup/restore_staging.go
   - internal/adapter/storage/s3.go
@@ -77,6 +79,8 @@ a second operator before applying the request.
 
 {{< checklist title="Restore preflight" >}}
 - The target `OpenBaoCluster` exists in the same namespace as the restore request.
+- Select the target profile before starting the restore. While a restore hold is active, the
+  `openbao-protect-restore-execution` admission policy blocks changes to `spec.profile`.
 - The voter and read-replica pools have [finished scaling](../maintenance/#scale-with-the-parent-resource).
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
@@ -129,10 +133,14 @@ lock to clear. Correct any access or workload errors and let scaling finish befo
 For Hardened targets, configure explicit, port-scoped `spec.network.egressRules` on the target cluster and set
 `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn` on the restore source.
 
-For a static-token S3 restore to a Hardened target, if the Secret is the only storage identity, it
-must contain both `accessKeyId` and `secretAccessKey`. The operator checks both keys before creating
-the Job. The executor checks the mounted files again. If you configure a role or workload identity,
-the Secret can contain only the CA certificate.
+For a Hardened target or a [disposable restore test](tests/), a Secret that supplies the only S3
+identity must contain both `accessKeyId` and `secretAccessKey`. This applies to both JWT and static-token
+authentication. The operator checks both keys before creating the Job. The 0.7.1 executor checks
+the mounted files again. When a role or workload identity supplies the credentials, the Secret can
+contain only the CA certificate.
+
+If you use the AWS SDK credential chain, upgrade the controller and executor together. Jobs from the
+0.7.0 controller lack the setting that permits the 0.7.1 executor to use that chain.
 
 | Requirement | Value |
 | --- | --- |

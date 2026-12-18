@@ -174,8 +174,8 @@ func resolveRestoreSettings(cfg *backupconfig.ExecutorConfig) (restoreSettings, 
 
 	// The loader returns a complete key pair or nil. Only the controller knows
 	// whether this restore can use the SDK credential chain without that pair.
-	if os.Getenv(constants.EnvExecutorMode) == constants.ExecutorModeRestoreReadOnlySource &&
-		cfg.StorageCredentials == nil && os.Getenv(constants.EnvRestoreS3AllowSDKCredentials) != "true" {
+	if cfg.BackupProvider == constants.StorageProviderS3 && cfg.StorageCredentials == nil &&
+		os.Getenv(constants.EnvRestoreS3AllowSDKCredentials) != "true" {
 		return restoreSettings{}, fmt.Errorf("S3 restore requires accessKeyId and secretAccessKey for this Job")
 	}
 

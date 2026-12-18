@@ -1345,6 +1345,10 @@
           "message": "Only the controller can change a restore hold; acknowledge the restore before deleting its target."
         },
         {
+          "expression": "variables.is_restore || request.operation != 'UPDATE' || variables.old_hold == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile",
+          "message": "Wait until the restore hold is released before changing the target profile."
+        },
+        {
           "expression": "!variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status) || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage == 'Prepared' || variables.submission_excluded || dyn(oldObject.status).phase == 'Completed' || (has(dyn(oldObject.status).target) \u0026\u0026 has(dyn(oldObject.status).target.cleanup) \u0026\u0026 dyn(oldObject.status).target.cleanup == 'Complete') || (has(dyn(oldObject.status).administratorDisposition) \u0026\u0026 dyn(oldObject.status).administratorDisposition != '') || !has(oldObject.metadata.finalizers) || !('openbao.org/openbaorestore-finalizer' in oldObject.metadata.finalizers) || (has(object.metadata.finalizers) \u0026\u0026 'openbao.org/openbaorestore-finalizer' in object.metadata.finalizers)",
           "message": "A committed restore retains its finalizer until administrator acknowledgement."
         },
@@ -1521,6 +1525,10 @@
           {
             "expression": "variables.is_restore || variables.is_controller || (request.operation in ['CREATE', 'UPDATE'] \u0026\u0026 variables.new_hold == variables.old_hold) || (request.operation == 'DELETE' \u0026\u0026 variables.old_hold == '')",
             "message": "Only the controller can change a restore hold; acknowledge the restore before deleting its target."
+          },
+          {
+            "expression": "variables.is_restore || request.operation != 'UPDATE' || variables.old_hold == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile",
+            "message": "Wait until the restore hold is released before changing the target profile."
           },
           {
             "expression": "!variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status) || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage == 'Prepared' || variables.submission_excluded || dyn(oldObject.status).phase == 'Completed' || (has(dyn(oldObject.status).target) \u0026\u0026 has(dyn(oldObject.status).target.cleanup) \u0026\u0026 dyn(oldObject.status).target.cleanup == 'Complete') || (has(dyn(oldObject.status).administratorDisposition) \u0026\u0026 dyn(oldObject.status).administratorDisposition != '') || !has(oldObject.metadata.finalizers) || !('openbao.org/openbaorestore-finalizer' in oldObject.metadata.finalizers) || (has(object.metadata.finalizers) \u0026\u0026 'openbao.org/openbaorestore-finalizer' in object.metadata.finalizers)",

@@ -24,7 +24,9 @@ func TestS3RestoreRequiresDeclaredCredentials(t *testing.T) {
 		name, mode, allowSDK string
 		static, valid        bool
 	}{
-		{"original JWT mode", "restore", "", false, true},
+		{"JWT with CA only", constants.ExecutorModeRestore, "", false, false},
+		{"JWT using SDK credentials", constants.ExecutorModeRestore, "true", false, true},
+		{"JWT using explicit keys", constants.ExecutorModeRestore, "", true, true},
 		{"static pair", constants.ExecutorModeRestoreReadOnlySource, "", true, true},
 		{"CA only", constants.ExecutorModeRestoreReadOnlySource, "", false, false},
 		{"CA with workload identity", constants.ExecutorModeRestoreReadOnlySource, "true", false, true},

@@ -312,12 +312,8 @@ func TestPreparedRestoreSelectsS3Executor(t *testing.T) {
 			f.requireCreatedIdentity(t)
 			container := f.job(t).Spec.Template.Spec.Containers[0]
 			require.Equal(t, tc.wantImage, container.Image)
-			require.Contains(t, container.Env, corev1.EnvVar{Name: "EXECUTOR_MODE", Value: tc.wantMode})
-			if tc.wantMode == constants.ExecutorModeRestore {
-				for _, env := range container.Env {
-					require.NotEqual(t, constants.EnvRestoreS3AllowSDKCredentials, env.Name)
-				}
-			}
+			require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: tc.wantMode})
+			require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvRestoreS3AllowSDKCredentials, Value: "true"})
 		})
 	}
 }
@@ -424,7 +420,7 @@ func (restoreCredentialTestVerifier) Verify(_ context.Context, image string, _ i
 	return image + "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
 }
 
-func TestPreparedRestoreRechecksStaticS3Credentials(t *testing.T) {
+func TestPreparedRestoreRechecksS3Credentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, secret, role, jwt string
 		ready                        bool
@@ -434,7 +430,9 @@ func TestPreparedRestoreRechecksStaticS3Credentials(t *testing.T) {
 		{name: "blank secret key", key: "test", secret: "\n"},
 		{name: "key pair", key: "test", secret: "test", ready: true},
 		{name: "CA with role", role: "reader", ready: true},
-		{name: "existing JWT behavior", jwt: "restore", ready: true},
+		{name: "JWT with only a CA", jwt: "restore"},
+		{name: "JWT with a key pair", jwt: "restore", key: "test", secret: "test", ready: true},
+		{name: "JWT with a role", jwt: "restore", role: "reader", ready: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := preparedRestoreRequest()

@@ -300,6 +300,25 @@ func TestRestoreS3CredentialSelection(t *testing.T) {
 	}
 }
 
+func TestDisposableS3RestoreUsesSelectedReader(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	request := preparedRestoreRequest()
+	request.Spec.TargetLifecycle = openbaov1alpha1.RestoreTargetLifecycleDisposable
+	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "source"}
+	request.Annotations = map[string]string{constants.AnnotationRestoreTestSource: "source-uid"}
+	for _, account := range []string{"", "reader"} {
+		request.Spec.ServiceAccountName = account
+		var allowed bool
+		for _, env := range buildRestoreEnvVars(request, cluster) {
+			if env.Name == constants.EnvRestoreS3AllowSDKCredentials {
+				allowed = env.Value == "true"
+			}
+		}
+		require.Equal(t, account != "", allowed)
+	}
+}
+
 func TestBuildRestoreEnvVars_S3(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{
