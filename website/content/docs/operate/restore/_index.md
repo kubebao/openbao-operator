@@ -176,7 +176,10 @@ stringData:
 {{< /command >}}
 
 Reference the Secret in `spec.tokenSecretRef.name`. An explicit `spec.jwtAuthRole` or the default bootstrap
-role takes precedence. The Job does not mount the static token when it uses JWT.
+role takes precedence. With JWT, the Job ignores `spec.tokenSecretRef` and omits the `restore-token` volume.
+
+Keep the static token in a separate Secret. The Job mounts every key in the Secret referenced by
+`spec.source.target.credentialsSecretRef`, including any static token stored there.
 
 Keep the target's authentication settings and the Secret stable until the Job finishes. Before placing the
 restore hold, the operator compares the Job's JWT role with the role selected by the current target settings.
