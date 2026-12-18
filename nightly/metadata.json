@@ -6,26 +6,26 @@
     "install_yaml": "install.yaml",
     "provenance_index": "provenance-index.json"
   },
-  "date_utc": "20261217",
-  "generated_at": "2026-12-17T10:39:07Z",
+  "date_utc": "20261218",
+  "generated_at": "2026-12-18T09:30:46Z",
   "images": {
     "backup_executor": {
-      "digest": "sha256:dae0e16f719e05e2c1bf56c380e5b6030c875b454907628137b7671aa7101d85",
+      "digest": "sha256:33e22d939544ac286d1edcb9753a2665823b51cbf452bfc149d651546a10bb73",
       "ref": "ghcr.io/kubebao/openbao-backup"
     },
     "config_init": {
-      "digest": "sha256:db17bbc2f32e61568994dec85ba9e9d160e088a32e3fe2038b49be91fd8b0252",
+      "digest": "sha256:d106e04293366780dfa0f9514d5c0eb2ddf17c31b66f75a4050cd4b9fcd1948c",
       "ref": "ghcr.io/kubebao/openbao-init"
     },
     "manager": {
-      "digest": "sha256:9a0398ae726f5cffcd59b1dee1057fbfa24c0d266d315f3321c5c2fc834eddb8",
+      "digest": "sha256:168df1235b1ddf1dbb1cee99741036f7ac22bb7540c9a8ccac686e59e82e55cc",
       "ref": "ghcr.io/kubebao/openbao-operator"
     },
     "upgrade_executor": {
-      "digest": "sha256:12dc024f829b6dcde91308d4a754a2727324fc840a22c98fa362bd71dd6d0396",
+      "digest": "sha256:93a035f0cb894a8072d8af4a23c427db481394e60339d958cce607b5f6da0a65",
       "ref": "ghcr.io/kubebao/openbao-upgrade"
     }
   },
-  "sha": "02c4f20730ad290fdd16a1f3034af51513a036e9",
-  "version": "nightly-20261217-02c4f20730ad"
+  "sha": "ab9faf414e25574a593377a9e743d9e19f934983",
+  "version": "nightly-20261218-ab9faf414e25"
 }
