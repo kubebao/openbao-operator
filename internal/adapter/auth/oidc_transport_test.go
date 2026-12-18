@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/util/cert"
+
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
 func TestDiscoverConfigJWKSAuthentication(t *testing.T) {
@@ -454,6 +457,85 @@ func TestDiscoverConfigPreservesIssuerRediscovery(t *testing.T) {
 	}
 }
 
+func TestDiscoverConfigPreservesDirectJWKSWithExplicitDefaultPort(t *testing.T) {
+	const implicit = "https://127.0.0.1"
+	const explicit = implicit + ":443"
+	const path = "/custom/keys?current=true"
+	public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		if r.URL.RequestURI() != path {
+			http.NotFound(w, r)
+			return
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}},
+		}))
+	}))
+	defer public.Close()
+
+	// Route both forms of the public URL to the test server without binding port 443.
+	original := http.DefaultTransport
+	transport := public.Client().Transport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		assert.Equal(t, "127.0.0.1:443", addr)
+		return (&net.Dialer{}).DialContext(ctx, network, public.Listener.Addr().String())
+	}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+		transport.CloseIdleConnections()
+	})
+
+	sharedCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: public.Certificate().Raw})
+	apiCA, _, err := cert.GenerateSelfSignedCertKey("kubernetes.default.svc", nil, nil)
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name, issuer, keys string
+		ca                 []byte
+	}{
+		{"explicit JWKS port", implicit, explicit, sharedCA},
+		{"explicit issuer port", explicit, implicit, sharedCA},
+		{"issuer rediscovery unavailable", implicit, explicit, apiCA},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &rest.Config{Host: defaultKubernetesOIDCDiscoveryBaseURL, BearerToken: "api-only"}
+			cfg.CAData = tt.ca
+			doc := &oidcWellKnownDocument{Issuer: tt.issuer, JWKSURI: tt.keys + path}
+			require.True(t, sameOIDCOrigin(doc.Issuer, doc.JWKSURI))
+			got, err := buildDiscoveredOIDCConfig(t.Context(), cfg, cfg.Host, doc)
+			require.NoError(t, err)
+			require.Equal(t, doc.Issuer, got.IssuerURL)
+			require.Equal(t, doc.JWKSURI, got.JWKSURL)
+			require.True(t, got.UsePublicJWKS)
+			require.Len(t, got.JWKSKeys, 1)
+			require.Empty(t, got.OIDCDiscoveryURL)
+			require.Empty(t, got.OIDCDiscoveryCAPEM)
+			require.Empty(t, got.JWKSCAPEM)
+		})
+	}
+}
+
+func TestSelectOIDCKeySourceWithSystemTrust(t *testing.T) {
+	const implicit = "https://kubernetes.default.svc"
+	const explicit = implicit + ":443"
+	const path = kubernetesOIDCJWKSPath + "?selector=one"
+	for _, tt := range []struct {
+		name, api, issuer, keys, wantURL string
+	}{
+		{"API omits port", implicit, implicit, explicit + path, implicit + path},
+		{"API specifies port", explicit, explicit, implicit + path, explicit + path},
+		{"external issuer keeps static keys", implicit, "https://issuer.example", "https://issuer.example:443/custom", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := &portauth.OIDCConfig{IssuerURL: tt.issuer}
+			selectOIDCKeySource(got, nil, tt.api, tt.keys)
+			require.Empty(t, got.OIDCDiscoveryURL)
+			require.Equal(t, tt.wantURL, got.JWKSURL)
+			require.False(t, got.UsePublicJWKS)
+		})
+	}
+}
+
 func TestIssuerRediscoveryRequiresMatchingIssuer(t *testing.T) {
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"))
@@ -523,10 +605,11 @@ func TestDiscoverConfigPreservesExecPluginClusterServer(t *testing.T) {
 func TestSameOIDCOrigin(t *testing.T) {
 	const base = "https://kubernetes.default.svc"
 	for _, tt := range []struct {
-		target string
-		want   bool
+		target                   string
+		wantOrigin, wantSameHost bool
 	}{
-		{target: "https://Kubernetes.default.svc:443/openid/v1/jwks", want: true},
+		{target: "https://Kubernetes.default.svc/openid/v1/jwks", wantOrigin: true, wantSameHost: true},
+		{target: "https://Kubernetes.default.svc:443/openid/v1/jwks", wantOrigin: true},
 		{target: "https://kubernetes.default.svc:6443/openid/v1/jwks"},
 		{target: "http://kubernetes.default.svc:443/openid/v1/jwks"},
 		{target: "https://kubernetes.default.svc.example/openid/v1/jwks"},
@@ -534,7 +617,8 @@ func TestSameOIDCOrigin(t *testing.T) {
 		{target: "/openid/v1/jwks"},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
-			assert.Equal(t, tt.want, sameOIDCOrigin(base, tt.target))
+			assert.Equal(t, tt.wantOrigin, sameOIDCOrigin(base, tt.target))
+			assert.Equal(t, tt.wantSameHost, sameOIDCSchemeAndHost(base, tt.target))
 		})
 	}
 }

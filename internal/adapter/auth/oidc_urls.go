@@ -80,7 +80,22 @@ func canonicalClusterDiscoveryURL(baseURL string) string {
 	return (&url.URL{Scheme: base.Scheme, Host: base.Host}).String()
 }
 
-func kubernetesJWKSFallbackURL(baseURL, jwksURL string) (string, bool) {
+// Bootstrap on 0.7 compares URL hosts including any explicit port. HTTP
+// authorization uses sameOIDCOrigin, which compares effective ports instead.
+func sameOIDCSchemeAndHost(leftURL, rightURL string) bool {
+	left, err := url.Parse(leftURL)
+	if err != nil {
+		return false
+	}
+	right, err := url.Parse(rightURL)
+	if err != nil {
+		return false
+	}
+	origin := oidcOrigin(left)
+	return origin != "" && origin == oidcOrigin(right) && strings.EqualFold(left.Host, right.Host)
+}
+
+func standardClusterJWKSURL(baseURL, jwksURL string) (string, bool) {
 	if baseURL == "" || jwksURL == "" {
 		return "", false
 	}
@@ -91,9 +106,6 @@ func kubernetesJWKSFallbackURL(baseURL, jwksURL string) (string, bool) {
 	}
 	jwks, err := url.Parse(jwksURL)
 	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
-		return "", false
-	}
-	if sameOIDCOrigin(baseURL, jwksURL) {
 		return "", false
 	}
 	if !isStandardKubernetesJWKSURL(jwksURL) {

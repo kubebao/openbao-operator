@@ -67,9 +67,9 @@ func buildDiscoveredOIDCConfig(
 				return result, nil
 			}
 		}
-		// A custom path on the issuer origin selects discovery, so the keys
+		// When bootstrap selects issuer discovery for a custom path, the keys
 		// alone cannot validate the configuration that OpenBao will receive.
-		if advertised != nil && sameOIDCOrigin(result.IssuerURL, jwksURL) && !isStandardKubernetesJWKSURL(jwksURL) {
+		if advertised != nil && sameOIDCSchemeAndHost(result.IssuerURL, jwksURL) && !isStandardKubernetesJWKSURL(jwksURL) {
 			return result, fmt.Errorf("cannot verify the OIDC issuer document and signing keys for the custom JWKS path")
 		}
 	}
@@ -78,7 +78,7 @@ func buildDiscoveredOIDCConfig(
 		selectOIDCKeySource(result, cfg, baseURL, jwksURL)
 		return result, nil
 	}
-	if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, jwksURL); ok {
+	if fallbackURL, ok := standardClusterJWKSURL(baseURL, jwksURL); ok && !sameOIDCOrigin(baseURL, jwksURL) {
 		var keys []string
 		keys, err = FetchJWKSKeys(ctx, cfg, baseURL, fallbackURL)
 		if err == nil {
@@ -107,24 +107,25 @@ func selectOIDCKeySource(result *portauth.OIDCConfig, cfg *rest.Config, baseURL,
 		}
 		return
 	}
-	if sameOIDCOrigin(result.IssuerURL, jwksURL) {
+	if sameOIDCSchemeAndHost(result.IssuerURL, jwksURL) {
 		result.OIDCDiscoveryURL = result.IssuerURL
 		return
+	}
+	// With system trust and the API as issuer, 0.7 uses the API's spelling
+	// of the host and port for standard key paths.
+	if apiCA == "" && sameOIDCSchemeAndHost(baseURL, result.IssuerURL) {
+		if apiURL, ok := standardClusterJWKSURL(baseURL, jwksURL); ok {
+			result.JWKSURL = apiURL
+			return
+		}
 	}
 	if apiOrigin {
 		result.JWKSURL = jwksURL
 		result.JWKSCAPEM = apiCA
 		return
 	}
-	// With system trust and the API as issuer, 0.7 uses the API's standard key URL.
-	if sameOIDCOrigin(baseURL, result.IssuerURL) {
-		if apiURL, ok := kubernetesJWKSFallbackURL(baseURL, jwksURL); ok {
-			result.JWKSURL = apiURL
-			return
-		}
-	}
-	// A custom JWKS endpoint on a separate host used the cluster bundle in 0.7.
-	// Keep its URL for rotation only after independent HTTPS verification.
+	// Keep direct verification for custom URLs that used the cluster bundle
+	// on 0.7. The public client has already verified the endpoint independently.
 	if apiCA != "" {
 		result.JWKSURL = jwksURL
 		result.UsePublicJWKS = true

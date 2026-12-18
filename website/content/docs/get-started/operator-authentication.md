@@ -181,9 +181,14 @@ JWT mount, check access from OpenBao as well. If the issuer and key server use d
 
 If 0.7.0 used issuer discovery because the API server CA could not verify the key server, check the HTTPS
 issuer's discovery document. It must identify the same issuer and point to a reachable JWKS endpoint.
-For a custom JWKS path on the issuer's origin, the controller waits for this check to pass before it publishes
-new self-initialization requests. Restore access to the discovery document and the keys it advertises.
+For a custom JWKS path with the same scheme and host as the issuer, including any explicit port, the controller
+waits for this check to pass before it publishes new self-initialization requests. Restore access to the
+discovery document and the keys it advertises.
 For a standard Kubernetes JWKS path, the controller can still use the verified static keys if issuer discovery fails.
+
+If 0.7.0 used a custom JWKS URL directly, keep the issuer and key URLs as configured. For example, when only
+one URL includes `:443`, bootstrap preserves direct verification. The two HTTPS URLs still share an HTTP
+origin when their hostnames match.
 
 Pending self-initialization refreshes static keys before rendering the bootstrap configuration. Fresh restore
 targets also use static keys. After self-initialization completes, the controller leaves the existing JWT mount
