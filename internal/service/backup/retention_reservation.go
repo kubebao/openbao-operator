@@ -57,7 +57,7 @@ func (m *Manager) reserveRetention(ctx context.Context, cluster *api.OpenBaoClus
 	if reason == "" && !backupOperationLock.IsHeldBy(cluster.Status.OperationLock) {
 		if _, err := opslifecycle.AcquireWithReaderResult(ctx,
 			retentionGuardReader{Reader: m.reader, uid: cluster.UID}, m.client, cluster, backupOperationLock,
-			opslifecycle.AcquireOptions{Message: fmt.Sprintf("backup job %s", source.Name)}); err != nil {
+			opslifecycle.AcquireOptions{Message: backupJobLockMessage(source.Name)}); err != nil {
 			return err
 		}
 	}
@@ -105,11 +105,15 @@ func validateRetentionReservationAuthority(
 		!equality.Semantic.DeepEqual(current.Status.Backup.RestoreTest, expectedBackup.RestoreTest) {
 		return fmt.Errorf("backup changed before retention reservation; reconcile again")
 	}
-	if requireLock && (!backupOperationLock.IsHeldBy(current.Status.OperationLock) ||
-		current.Status.OperationLock.Message != fmt.Sprintf("backup job %s", run.SourceJobName)) {
+	if requireLock && !holdsRetentionLock(current.Status.OperationLock, run) {
 		return fmt.Errorf("backup operation changed before retention reservation; reconcile again")
 	}
 	return nil
+}
+
+// A submitting backup has not yet established the source Job for retention.
+func holdsRetentionLock(lock *api.OperationLockStatus, run *api.BackupRetentionRun) bool {
+	return backupOperationLock.IsHeldBy(lock) && lock.Message == backupJobLockMessage(run.SourceJobName)
 }
 
 var errBackupOperationChanged = errors.New("backup operation changed")

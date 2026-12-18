@@ -230,6 +230,9 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	if original == nil || cluster == nil {
 		return nil
 	}
+	if cluster.UID != original.UID {
+		return fmt.Errorf("cluster UID changed during adminops reconciliation")
+	}
 
 	// Manager-owned fields do not trigger a final patch. When application fields
 	// change, the gateway still applies the full current AdminOps plane so shared
@@ -247,12 +250,11 @@ func PatchAdminOpsOwnedFieldsWithReader(
 		adminOps = &openbaov1alpha1.AdminOpsControllerStatus{}
 	}
 
-	cluster.Status.AdminOps = adminOps
 	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		// Check every fresh read, including conflict retries. A late completion
 		// must not clear a newer attempt. Preserve the live fields on other writes.
 		if transitionChanged {
-			if obj.UID != original.UID || (!sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster)) {
+			if !sameStrategyAndBlueGreen(obj, original) && !sameStrategyAndBlueGreen(obj, cluster) {
 				return fmt.Errorf("upgrade strategy or BlueGreen status changed during reconciliation")
 			}
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy

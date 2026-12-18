@@ -201,10 +201,16 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 
-		// An older cluster can have the same generation and a matching attempt.
+	// An older cluster can have the same generation and a matching attempt.
 	replaced := cluster.DeepCopy()
 	replaced.UID = "previous-cluster"
-	require.ErrorIs(t, mgr.recordUpgradeCompletion(t.Context(), replaced), operatorerrors.ErrTransientKubernetesAPI)
+	before := replaced.DeepCopy()
+	require.ErrorContains(t, mgr.recordUpgradeCompletion(t.Context(), replaced), "cluster UID changed")
+	require.Equal(t, before, replaced)
+	var current openbaov1alpha1.OpenBaoCluster
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &current))
+	require.NotNil(t, current.Status.Upgrade)
+	require.Nil(t, current.Status.Upgrade.CompletedAt)
 	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster))
 	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
 	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""), operatorerrors.ErrTransientKubernetesAPI)
