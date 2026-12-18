@@ -56,7 +56,7 @@ func runRestore(ctx context.Context) error {
 	defer cancel()
 
 	restoreCfg := buildRestoreExecutorConfig(cfg, settings)
-	storageClient, err := openStorageClient(prepareCtx, &restoreCfg)
+	storageClient, err := openStorageClient(prepareCtx, &restoreCfg, existingBucket)
 	if err != nil {
 		return categorizef(errStorageCategory, "failed to create storage client: %w", err)
 	}
