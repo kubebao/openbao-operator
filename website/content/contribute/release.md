@@ -12,10 +12,12 @@ verifiedBy:
   - hack/ci/build-api-migration.sh
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
+  - .github/workflows/reproducibility.yml
   - .github/workflows/post-release-verification.yml
   - hack/ci/validate-release-as-request.sh
   - hack/ci/check-release-pr-files.sh
   - hack/ci/check-release-approval.sh
+  - hack/ci/check-release-artifact.sh
   - hack/ci/release-registry.sh
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
@@ -189,8 +191,10 @@ update after the base branch moves. Keep the PR up to date with its base branch 
 the qualified tree.
 
 After a transient failure, rerun the failed jobs on the same head. A retry can reuse successful jobs and unexpired
-artifacts from that run. If a producer runs again, it replaces the fixed-name bundle or report. Migration observations
-have a separate name for each attempt.
+artifacts from that run. Each attempt stores its own migration observations. If the candidate packaging job runs
+again, it compares the new files with the retained `release-candidate` bundle. It reuses the bundle only if every
+file matches. If the bundle differs or a previous upload is unavailable, investigate and start a new qualification
+run before merging.
 
 The release PR gate requires the `release:ready` label, the release PR path rule, and a passed
 `Qualified Release Candidate` job for the current head. `dc-tec` must approve both the candidate environment and
@@ -299,6 +303,11 @@ only when they match the verified digests and bytes. Registry authentication, tr
 errors stop publication. Only an authenticated HTTP 404 with `MANIFEST_UNKNOWN` permits creating a missing tag or
 chart. The publishing job replaces draft assets so a rerun after a partial upload publishes one consistent signature
 set. For an already published GitHub Release, the upload step only confirms the published checksums.
+
+The Reproducibility Report workflow reads `release-reproducibility-report` from the successful Release run.
+Packaging retries reuse this report only if its bytes match. A failed comparison records diagnostics under
+`release-reproducibility-report-failed-<attempt>`. If a previous report differs or is unavailable, stop and
+investigate before retrying publication.
 
 The stable public distribution surface is:
 
