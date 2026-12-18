@@ -25,7 +25,10 @@ verifiedBy:
   - internal/service/restore/recovery_restart.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/manager_status.go
+  - internal/service/provisioner/manager_secret_rbac.go
+  - internal/controller/provisioner/tenant_secrets_rbac_controller.go
   - test/integration/restore_authority_test.go
+  - test/integration/restore_secret_rbac_test.go
   - test/integration/scale_down_interruption_test.go
   - test/integration/scale_down_restore_test.go
   - internal/adapter/openbao/client_bootstrap.go
@@ -124,8 +127,14 @@ Before placing a restore hold on an existing cluster, the operator checks the St
 Each must have the requested `spec.replicas` count and must not be terminating. If you disabled readers,
 any remaining reader StatefulSet owned by the cluster must request zero replicas.
 
-The operator retries temporary API errors with the same reservation. If Kubernetes denies a required Secret
-or StatefulSet read, a required pool is missing, or a pool fails a check, the restore enters `Failed` before Job creation.
+The operator keeps the operation lock and retries temporary API errors. It also retries a `Forbidden`
+response when reading a restore token or storage Secret. In multi-tenant mode, the provisioner can
+grant the controller access to the named Secret after validation starts. If access remains blocked,
+check the provisioner and the controller's Secret permissions. To release the lock, [cancel the
+request before commitment](#understand-authorization-and-cancellation).
+
+If a required Secret is missing or fails validation, Kubernetes denies a required StatefulSet read,
+or a required pool is missing or fails a check, the restore enters `Failed` before Job creation.
 The operator then tries to release the operation lock and retries during cleanup if needed. Wait for the
 lock to clear. Correct any access or workload errors and let scaling finish before you create a new
 `OpenBaoRestore`.

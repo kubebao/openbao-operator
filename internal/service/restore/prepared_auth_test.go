@@ -88,7 +88,8 @@ func TestPreparedRestoreTokenReadErrors(t *testing.T) {
 		err   error
 		retry bool
 	}{
-		{"denied", apierrors.NewForbidden(corev1.Resource("secrets"), "restore-token", nil), false},
+		{"waiting for tenant access", apierrors.NewForbidden(corev1.Resource("secrets"), "restore-token", nil), true},
+		{"unauthorized", apierrors.NewUnauthorized("invalid controller identity"), false},
 		{"throttled", apierrors.NewTooManyRequests("retry", 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,18 +108,21 @@ func TestPreparedRestoreTokenReadErrors(t *testing.T) {
 			})
 			manager := NewManager(f.client, f.scheme, nil, nil, "").WithReader(reader)
 			_, err := manager.Reconcile(t.Context(), testLogger(), f.restore(t))
+			stored := f.restore(t)
 			require.Zero(t, f.jobCreates)
-			require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+			require.Nil(t, stored.Status.Execution.CommittedAt)
 			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 			if tc.retry {
 				require.ErrorIs(t, err, tc.err)
+				require.Equal(t, api.RestoreExecutionStagePrepared, stored.Status.Execution.Stage)
+				require.Equal(t, api.RestorePhaseRunning, stored.Status.Phase)
 				f.requireLockHeld(t)
 				require.NoError(t, f.step(t))
 				f.requireCreatedIdentity(t)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, api.RestorePhaseFailed, f.restore(t).Status.Phase)
+			require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
 			require.Nil(t, f.cluster(t).Status.OperationLock)
 		})
 	}

@@ -165,7 +165,9 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
 	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
-		if !restoreReadRejected(err) {
+		// The provisioner grants access to named Secrets independently of
+		// restore reconciliation. A Forbidden response can precede that grant.
+		if apierrors.IsForbidden(err) || !restoreReadRejected(err) {
 			return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 		}
 		readiness = workloadidentity.Readiness{
