@@ -67,6 +67,7 @@ type InfraOIDCRuntime struct {
 	OIDCDiscoveryCAPEM  string
 	OIDCJWKSURL         string
 	OIDCJWKSCAPEM       string
+	UsePublicJWKS       bool
 	OIDCJWTKeys         []string
 	DiscoverOIDCConfig  discoverOIDCConfigFunc
 	DiscoveryStatusCode oidcDiscoveryStatusCodeFunc

@@ -33,6 +33,7 @@ type Manager struct {
 	oidcDiscoveryCAPEM string
 	oidcJWKSURL        string
 	oidcJWKSCAPEM      string
+	oidcUsePublicJWKS  bool
 	oidcJWTKeys        []string
 }
 
@@ -76,6 +77,7 @@ func (m *Manager) SetOIDCConfig(config *portauth.OIDCConfig) {
 	m.oidcDiscoveryCAPEM = config.OIDCDiscoveryCAPEM
 	m.oidcJWKSURL = config.JWKSURL
 	m.oidcJWKSCAPEM = config.JWKSCAPEM
+	m.oidcUsePublicJWKS = config.UsePublicJWKS
 	m.oidcJWTKeys = append([]string(nil), config.JWKSKeys...)
 }
 

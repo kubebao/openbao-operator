@@ -54,11 +54,17 @@ type OperatorBootstrapConfig struct {
 	OIDCDiscoveryCAPEM    string
 	OIDCJWKSURL           string
 	OIDCJWKSCAPEM         string
+	UsePublicJWKS         bool
 	JWTKeysPEM            []string
 	OperatorNS            string
 	OperatorSA            string
 	JWTAuthAudience       string
 	ControllerJWTAudience string
+}
+
+// UsesDynamicKeys reports whether the JWT configuration uses a URL instead of static keys.
+func (config OperatorBootstrapConfig) UsesDynamicKeys() bool {
+	return shouldUseDynamicOIDCDiscovery(config) || shouldUseDynamicJWKS(config)
 }
 
 func shouldUseDynamicOIDCDiscovery(config OperatorBootstrapConfig) bool {
@@ -78,7 +84,7 @@ func shouldUseDynamicJWKS(config OperatorBootstrapConfig) bool {
 	if jwksURL == "" {
 		return false
 	}
-	if strings.TrimSpace(config.OIDCJWKSCAPEM) != "" {
+	if len(config.JWTKeysPEM) == 0 || config.UsePublicJWKS || strings.TrimSpace(config.OIDCJWKSCAPEM) != "" {
 		return true
 	}
 

@@ -23,6 +23,7 @@ type OIDCConfig struct {
 	OIDCDiscoveryCAPEM string
 	JWKSURL            string
 	JWKSCAPEM          string
+	UsePublicJWKS      bool
 	JWKSKeys           []string
 }
 

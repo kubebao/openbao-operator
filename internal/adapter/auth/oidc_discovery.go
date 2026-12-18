@@ -8,7 +8,6 @@ import (
 
 	"k8s.io/client-go/rest"
 
-	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -19,17 +18,18 @@ type oidcWellKnownDocument struct {
 
 // DiscoverConfig fetches the Kubernetes OIDC issuer configuration from the Kubernetes API server.
 func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*portauth.OIDCConfig, error) {
+	ctx, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+
 	if baseURL == "" {
 		baseURL = defaultKubernetesOIDCDiscoveryBaseURL
 	}
 	wellKnownURL := baseURL + oidcWellKnownConfigurationPath
 
-	transport, err := rest.TransportFor(kubernetestls.WithPolicy(cfg))
+	httpClient, err := newKubernetesOIDCClient(cfg, baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create transport: %w", err)
+		return nil, err
 	}
-
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout}
 	oidcConfig, err := fetchOIDCWellKnown(ctx, httpClient, wellKnownURL)
 	if err != nil {
 		return nil, err
@@ -47,71 +47,77 @@ func buildDiscoveredOIDCConfig(
 	baseURL string,
 	oidcConfig *oidcWellKnownDocument,
 ) (*portauth.OIDCConfig, error) {
-	issuerURL := oidcConfig.Issuer
-	var (
-		jwksKeys       []string
-		effective      string
-		jwksCAPEM      string
-		discoveryURL   string
-		discoveryCAPEM string
-	)
-
-	if oidcConfig.JWKSURI != "" {
-		keys, err := FetchJWKSKeys(ctx, cfg, oidcConfig.JWKSURI)
-		if err == nil {
-			jwksKeys = keys
-			jwksCAPEM = clusterTransportJWKSConfig(cfg, oidcConfig.JWKSURI)
-			discoveryURL, discoveryCAPEM = dynamicOIDCDiscoveryConfig(baseURL, issuerURL, oidcConfig.JWKSURI, jwksCAPEM)
-			effective = canonicalClusterJWKSURL(baseURL, oidcConfig.JWKSURI)
-			if discoveryURL != "" {
-				effective = ""
-				jwksCAPEM = ""
-			}
-		}
-		if err != nil {
-			if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok {
-				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
-				if err == nil {
-					jwksKeys = keys
-					discoveryURL = issuerURL
-					discoveryCAPEM = ""
-					effective = ""
-					jwksCAPEM = ""
-				}
-			}
-		}
-		if err != nil {
-			if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, oidcConfig.JWKSURI); ok {
-				keys, err = FetchJWKSKeys(ctx, cfg, fallbackURL)
-				if err == nil {
-					jwksKeys = keys
-					discoveryURL = canonicalClusterDiscoveryURL(baseURL)
-					discoveryCAPEM = clusterTransportJWKSConfig(cfg, fallbackURL)
-					effective = ""
-					jwksCAPEM = ""
-				}
-			}
-		}
-		if err != nil {
-			return &portauth.OIDCConfig{
-				IssuerURL:          issuerURL,
-				OIDCDiscoveryURL:   "",
-				OIDCDiscoveryCAPEM: "",
-				JWKSURL:            "",
-				JWKSCAPEM:          "",
-				JWKSKeys:           nil,
-			}, fmt.Errorf("failed to fetch JWKS keys: %w", err)
-		}
+	result := &portauth.OIDCConfig{IssuerURL: oidcConfig.Issuer}
+	jwksURL := oidcConfig.JWKSURI
+	if jwksURL == "" {
+		return result, nil
 	}
 
-	return &portauth.OIDCConfig{
-		IssuerURL:          issuerURL,
-		OIDCDiscoveryURL:   discoveryURL,
-		OIDCDiscoveryCAPEM: discoveryCAPEM,
-		JWKSURL:            effective,
-		JWKSCAPEM:          jwksCAPEM,
-		JWKSKeys:           jwksKeys,
-	}, nil
+	keys, err := FetchJWKSKeys(ctx, cfg, baseURL, jwksURL)
+	if err == nil {
+		result.JWKSKeys = keys
+		selectOIDCKeySource(result, cfg, baseURL, jwksURL)
+		return result, nil
+	}
+
+	if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, result.IssuerURL); ok {
+		keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
+		if err == nil {
+			result.JWKSKeys = keys
+			result.OIDCDiscoveryURL = result.IssuerURL
+			return result, nil
+		}
+	}
+	if fallbackURL, ok := kubernetesJWKSFallbackURL(baseURL, jwksURL); ok {
+		keys, err = FetchJWKSKeys(ctx, cfg, baseURL, fallbackURL)
+		if err == nil {
+			result.JWKSKeys = keys
+			result.OIDCDiscoveryURL = canonicalClusterDiscoveryURL(baseURL)
+			result.OIDCDiscoveryCAPEM = clusterTransportJWKSConfig(cfg, fallbackURL)
+			return result, nil
+		}
+	}
+	return result, fmt.Errorf("failed to fetch JWKS keys: %w", err)
+}
+
+// Preserve the 0.7 bootstrap mode without giving external endpoints the API server CA.
+// Fresh restores always need the observed keys, including when ordinary bootstrap uses a URL.
+func selectOIDCKeySource(result *portauth.OIDCConfig, cfg *rest.Config, baseURL, jwksURL string) {
+	apiOrigin := sameOIDCOrigin(baseURL, jwksURL)
+	var apiCA string
+	if isHTTPSOIDCURL(jwksURL) {
+		apiCA = clusterTransportJWKSConfig(cfg, baseURL)
+	}
+	if apiCA != "" && isStandardKubernetesJWKSURL(jwksURL) {
+		// With the API CA, 0.7 renders the fetched keys for standard Kubernetes paths.
+		if apiOrigin {
+			result.OIDCDiscoveryURL = canonicalClusterDiscoveryURL(baseURL)
+			result.OIDCDiscoveryCAPEM = apiCA
+		}
+		return
+	}
+	if sameOIDCOrigin(result.IssuerURL, jwksURL) {
+		result.OIDCDiscoveryURL = result.IssuerURL
+		return
+	}
+	if apiOrigin {
+		result.JWKSURL = jwksURL
+		result.JWKSCAPEM = apiCA
+		return
+	}
+	// With system trust and the API as issuer, 0.7 uses the API's standard key URL.
+	if sameOIDCOrigin(baseURL, result.IssuerURL) {
+		if apiURL, ok := kubernetesJWKSFallbackURL(baseURL, jwksURL); ok {
+			result.JWKSURL = apiURL
+			return
+		}
+	}
+	// A custom JWKS endpoint on a separate host used the cluster bundle in 0.7.
+	// Keep its URL for rotation only after independent HTTPS verification.
+	if apiCA != "" {
+		result.JWKSURL = jwksURL
+		result.UsePublicJWKS = true
+	}
 }
 
 func fetchOIDCWellKnown(ctx context.Context, httpClient *http.Client, wellKnownURL string) (*oidcWellKnownDocument, error) {

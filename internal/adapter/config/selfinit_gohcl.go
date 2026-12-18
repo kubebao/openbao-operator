@@ -286,7 +286,7 @@ func jwtConfigData(config OperatorBootstrapConfig) hclJWTConfigData {
 		BoundIssuer: config.OIDCIssuerURL,
 	}
 
-	if discoveryURL := strings.TrimSpace(config.OIDCDiscoveryURL); discoveryURL != "" && (shouldUseDynamicOIDCDiscovery(config) || len(config.JWTKeysPEM) == 0) {
+	if discoveryURL := strings.TrimSpace(config.OIDCDiscoveryURL); shouldUseDynamicOIDCDiscovery(config) {
 		data.OIDCDiscoveryURL = &discoveryURL
 		if discoveryCAPEM := strings.TrimSpace(config.OIDCDiscoveryCAPEM); discoveryCAPEM != "" {
 			data.OIDCDiscoveryCAPEM = &discoveryCAPEM
@@ -294,7 +294,7 @@ func jwtConfigData(config OperatorBootstrapConfig) hclJWTConfigData {
 		return data
 	}
 
-	if jwksURL := strings.TrimSpace(config.OIDCJWKSURL); jwksURL != "" && (shouldUseDynamicJWKS(config) || len(config.JWTKeysPEM) == 0) {
+	if jwksURL := strings.TrimSpace(config.OIDCJWKSURL); shouldUseDynamicJWKS(config) {
 		data.JWKSURL = &jwksURL
 		if jwksCAPEM := strings.TrimSpace(config.OIDCJWKSCAPEM); jwksCAPEM != "" {
 			data.JWKSCAPEM = &jwksCAPEM

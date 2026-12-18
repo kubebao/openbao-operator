@@ -37,6 +37,7 @@ type RuntimeOIDCConfig struct {
 	DiscoveryCAPEM      string
 	JWKSURL             string
 	JWKSCAPEM           string
+	UsePublicJWKS       bool
 	JWTKeys             []string
 	Discover            func(context.Context, *rest.Config) (*OIDCConfig, error)
 	DiscoveryStatusCode func(error) (int, bool)
@@ -113,6 +114,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 				OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
 				OIDCJWKSURL:         config.OIDC.JWKSURL,
 				OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
+				UsePublicJWKS:       config.OIDC.UsePublicJWKS,
 				OIDCJWTKeys:         config.OIDC.JWTKeys,
 				DiscoverOIDCConfig:  config.OIDC.Discover,
 				DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,

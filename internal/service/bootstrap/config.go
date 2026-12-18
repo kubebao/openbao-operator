@@ -191,6 +191,27 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 	return nil
 }
 
+// UsesDynamicJWTKeys reports whether bootstrap can obtain keys without a fresh controller lookup.
+func (m *Manager) UsesDynamicJWTKeys(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Annotations[constants.AnnotationRestoreOrigin] == "" && m.jwtBootstrapConfig(cluster).UsesDynamicKeys()
+}
+
+func (m *Manager) jwtBootstrapConfig(cluster *openbaov1alpha1.OpenBaoCluster) *configbuilder.OperatorBootstrapConfig {
+	issuer := m.oidcIssuer
+	if init := cluster.Spec.SelfInit; init != nil && init.OIDC != nil && init.OIDC.Issuer != "" {
+		issuer = init.OIDC.Issuer
+	}
+	return &configbuilder.OperatorBootstrapConfig{
+		OIDCIssuerURL:      issuer,
+		OIDCDiscoveryURL:   m.oidcDiscoveryURL,
+		OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
+		OIDCJWKSURL:        m.oidcJWKSURL,
+		OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
+		UsePublicJWKS:      m.oidcUsePublicJWKS,
+		JWTKeysPEM:         m.oidcJWTKeys,
+	}
+}
+
 func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	if selfInitCompletedInStatus(cluster) {
 		return completedSelfInitConfig, nil
@@ -221,24 +242,10 @@ func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (stri
 			operatorSA = "openbao-operator-controller"
 		}
 
-		// Allow overrides from Spec
-		issuer := m.oidcIssuer
-		if cluster.Spec.SelfInit.OIDC.Issuer != "" {
-			issuer = cluster.Spec.SelfInit.OIDC.Issuer
-		}
-		audience := portauth.OperatorJWTAudience(operatorAudience)
-
-		bootstrapConfig = &configbuilder.OperatorBootstrapConfig{
-			OIDCIssuerURL:      issuer,
-			OIDCDiscoveryURL:   m.oidcDiscoveryURL,
-			OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
-			OIDCJWKSURL:        m.oidcJWKSURL,
-			OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
-			JWTKeysPEM:         m.oidcJWTKeys,
-			OperatorNS:         operatorNS,
-			OperatorSA:         operatorSA,
-			JWTAuthAudience:    audience,
-		}
+		bootstrapConfig = m.jwtBootstrapConfig(cluster)
+		bootstrapConfig.OperatorNS = operatorNS
+		bootstrapConfig.OperatorSA = operatorSA
+		bootstrapConfig.JWTAuthAudience = portauth.OperatorJWTAudience(operatorAudience)
 	}
 
 	// Render self-init stanzas

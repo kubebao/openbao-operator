@@ -8,8 +8,12 @@ verifiedBy:
   - charts/openbao-operator/values.yaml
   - internal/port/openbao/client_config.go
   - internal/port/auth/operator_jwt.go
+  - internal/adapter/auth/oidc_discovery.go
+  - internal/adapter/auth/oidc_transport.go
   - internal/adapter/openbao/auth.go
   - internal/adapter/config/builder.go
+  - internal/app/openbaocluster/infra_oidc.go
+  - internal/service/bootstrap/config.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
 ---
 
@@ -163,6 +167,20 @@ Check these values together:
 4. The JWT role's `bound_audiences` and `bound_subject`.
 5. OpenBao's reachability to the configured OIDC discovery or JWKS endpoint.
 6. The separate ServiceAccounts and JWT roles generated for lifecycle Jobs.
+
+## Check signing key access before upgrading from 0.7.0
+
+The controller uses Kubernetes credentials and the API server CA only for requests to the API server origin.
+The scheme, host, and effective port must match. Authenticated requests cannot follow redirects to a different
+origin. Public HTTPS requests cannot redirect to HTTP.
+
+If Kubernetes advertises an external issuer or JSON Web Key Set (JWKS) endpoint, verify that the controller can
+reach it without Kubernetes credentials and that its system trust store accepts the certificate. For a dynamic
+JWT mount, check access from OpenBao as well. If the issuer and key server use different hosts, check both.
+
+Pending self-initialization refreshes static keys before rendering the bootstrap configuration. Fresh restore
+targets also use static keys. After self-initialization completes, the controller leaves the existing JWT mount
+unchanged. For dynamic verification, test a new login after the issuer publishes a new signing key.
 
 If the mount uses static signing keys, update them when the issuer rotates keys. After self-init, you can
 [test dynamic JWKS verification and prepare a rollback](../../operate/operator-jwks-migration/).

@@ -121,6 +121,7 @@ func buildControllerProcessRuntime(
 			DiscoveryCAPEM:      oidcConfig.OIDCDiscoveryCAPEM,
 			JWKSURL:             oidcConfig.JWKSURL,
 			JWKSCAPEM:           oidcConfig.JWKSCAPEM,
+			UsePublicJWKS:       oidcConfig.UsePublicJWKS,
 			JWTKeys:             oidcConfig.JWKSKeys,
 			Discover:            openBaoClusterOIDCDiscoverer(auth.DiscoverConfig),
 			DiscoveryStatusCode: portauth.DiscoveryStatusCode,
