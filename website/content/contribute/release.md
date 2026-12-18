@@ -191,10 +191,12 @@ update after the base branch moves. Keep the PR up to date with its base branch 
 the qualified tree.
 
 After a transient failure, rerun the failed jobs on the same head. A retry can reuse successful jobs and unexpired
-artifacts from that run. Each attempt stores its own migration observations. If the candidate packaging job runs
-again, it compares the new files with the retained `release-candidate` bundle. It reuses the bundle only if every
-file matches. If the bundle differs or a previous upload is unavailable, investigate and start a new qualification
-run before merging.
+artifacts from that run. Each attempt stores its own migration observations.
+
+If the candidate packaging job runs again, it reuses the retained `release-candidate` bundle only if every file
+matches. If no bundle is available, a retry can upload one only when earlier attempts skipped the upload or did
+not run the packaging job. A failed or cancelled upload can leave a bundle behind. If the bytes differ or the
+upload history is inconclusive, investigate and start a new qualification run before merging.
 
 The release PR gate requires the `release:ready` label, the release PR path rule, and a passed
 `Qualified Release Candidate` job for the current head. `dc-tec` must approve both the candidate environment and
@@ -304,10 +306,14 @@ errors stop publication. Only an authenticated HTTP 404 with `MANIFEST_UNKNOWN` 
 chart. The publishing job replaces draft assets so a rerun after a partial upload publishes one consistent signature
 set. For an already published GitHub Release, the upload step only confirms the published checksums.
 
-The Reproducibility Report workflow reads `release-reproducibility-report` from the successful Release run.
-Packaging retries reuse this report only if its bytes match. A failed comparison records diagnostics under
-`release-reproducibility-report-failed-<attempt>`. If a previous report differs or is unavailable, stop and
-investigate before retrying publication.
+If promotion has started and its staged assets are missing, rerun **Package Release Payloads** and its dependent
+jobs. Packaging verifies the candidate digests and payload bytes again before it stages the assets. It does not
+need a previous report. All publication and verification checks still apply.
+
+Each successful packaging attempt stores `release-reproducibility-report-<attempt>`. Failed comparisons use
+`release-reproducibility-report-failed-<attempt>`. The Reproducibility Report workflow selects the package used
+by the successful release attempt. A promotion-only retry can reuse an earlier package. If its report is missing,
+the reporting workflow stops. It never substitutes a report from another packaging attempt.
 
 The stable public distribution surface is:
 

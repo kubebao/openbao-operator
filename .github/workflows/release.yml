@@ -387,12 +387,6 @@ jobs:
           compare_file "cbom-openbao-operator-linux-amd64.cdx.json"
           compare_file "cbom-openbao-operator-linux-arm64.cdx.json"
 
-      - name: Check for a retained reproducibility report
-        id: retained
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash hack/ci/check-release-artifact.sh release-reproducibility-report
-
       - name: Upload byte-verified release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -417,11 +411,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload reproducibility report
-        if: steps.retained.outputs.upload == 'true'
+      - name: Upload attempt reproducibility report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-reproducibility-report
+          name: release-reproducibility-report-${{ github.run_attempt }}
           path: dist/reproducibility-report.md
           if-no-files-found: error
           retention-days: 30
