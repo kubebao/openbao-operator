@@ -155,7 +155,10 @@ Prefer JWT authentication. If you omit `spec.jwtAuthRole` and self-init OIDC boo
 Job uses `openbao-operator-restore`. If the cluster bootstrapped a custom role with `spec.restore.jwtAuthRole`,
 set `spec.jwtAuthRole` on the restore request to that role. Verify that the role accepts the
 [restore ServiceAccount](authentication/). With either a configured or a default JWT role, the Job ignores
-`spec.tokenSecretRef` and does not mount the static token.
+`spec.tokenSecretRef` and omits the `restore-token` volume.
+
+Keep the static token in a separate Secret. The Job mounts every key in the Secret referenced by
+`spec.source.target.credentialsSecretRef`, including any static token stored there.
 
 For an S3 restore to an existing cluster without a JWT role, you can use a static token. Create the Secret in
 the restore namespace with both identity labels and a `token` key. Use JWT for other storage providers.
