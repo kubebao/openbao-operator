@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -152,34 +153,61 @@ var _ = Describe("OpenBaoCluster Initialization", func() {
 			Expect(*sts.Spec.Replicas).To(Equal(int32(3)))
 		})
 
-		It("skips initialization when cluster is already initialized", func() {
-			cluster := createMinimalCluster("test-init-skip")
+		markInitialized := func(cluster *openbaov1alpha1.OpenBaoCluster) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
 			original := cluster.DeepCopy()
 			cluster.Status.Initialized = true
 			Expect(k8sClient.Status().Patch(ctx, cluster, client.MergeFrom(original))).To(Succeed())
+		}
 
-			req := reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      cluster.Name,
-					Namespace: cluster.Namespace,
-				},
-			}
+		unsealSecretUID := func(cluster *openbaov1alpha1.OpenBaoCluster) (types.UID, error) {
+			key := types.NamespacedName{Namespace: cluster.Namespace, Name: resourceidentity.UnsealSecretName(cluster)}
+			secret := &metav1.PartialObjectMetadata{}
+			secret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+			err := k8sClient.Get(ctx, key, secret)
+			return secret.UID, err
+		}
+
+		It("skips initialization when cluster is already initialized", func() {
+			cluster := createMinimalCluster("test-init-skip")
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
+
+			// Let bootstrap create the original key before simulating an initialized cluster.
+			_, err := newReconciler().Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			originalUID, err := unsealSecretUID(cluster)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(originalUID).NotTo(BeEmpty())
+			markInitialized(cluster)
 
 			reconciler := newReconciler()
-
-			_, err := reconciler.Reconcile(ctx, req)
+			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
 			updated := &openbaov1alpha1.OpenBaoCluster{}
-			err = k8sClient.Get(ctx, types.NamespacedName{
-				Name:      cluster.Name,
-				Namespace: cluster.Namespace,
-			}, updated)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, req.NamespacedName, updated)).To(Succeed())
 			Expect(updated.Status.Initialized).To(BeTrue())
+			currentUID, err := unsealSecretUID(cluster)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(currentUID).To(Equal(originalUID))
+		})
+
+		It("blocks workload creation when an initialized cluster has lost its static key", func() {
+			cluster := createMinimalCluster("test-init-missing-key")
+			markInitialized(cluster)
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
+
+			_, err := newReconciler().Reconcile(ctx, req)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected a missing key error, got %v", err)
+			Expect(err).To(MatchError(ContainSubstring(resourceidentity.UnsealSecretName(cluster))))
+			_, err = unsealSecretUID(cluster)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			err = k8sClient.Get(ctx, req.NamespacedName, &appsv1.StatefulSet{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		})
 
 		It("renders an inert self-init ConfigMap after self-initialization completes", func() {
