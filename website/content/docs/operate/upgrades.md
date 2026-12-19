@@ -15,6 +15,8 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/reader_confirmation.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/strategy.go
   - internal/service/upgrade/strategy_transition.go
@@ -247,6 +249,11 @@ Before starting a new reduction, it checks that the partition still protects eve
 Ready voter Pods still run the original image. It can then restore the reader image at the live replica
 counts. This also applies if you remove `spec.readReplicas` or set `spec.readReplicas.replicas` to zero.
 
+If the operator restores the voter digest but stops before it updates the readers, the retained
+`openbao.org/voter-digest-source` annotation identifies the original image. The operator can
+restore the readers while the voter partition still holds a configuration change. A partition
+lock alone does not establish that the voter image was restored.
+
 Use the original tag even if OpenBao reports the version without the leading `v`. The operator compares
 the requested version with the held template and verifies the image on the running voters. When
 restoring the reader image, it checks the mounts in the existing reader template. It applies new
@@ -267,11 +274,17 @@ intermediate image. The operator checks that each reader on an earlier image is 
 to the read StatefulSet and reports the original server version. The StatefulSet status must
 also account for the earlier revision.
 
-A running reader on the withdrawn image must report the original server version. A failed image
-pull or a container in `CrashLoopBackOff` after a nonzero exit can leave the reader without a
-version report. In those cases, the operator can restore the template without that report. A
-conflicting version always blocks recovery. If a reader reports another version, use the recovery
-procedure for that upgrade.
+A running reader on the withdrawn image must report the original server version. If the
+`openbao-version` label contains a hyphen, it can identify a prerelease or a build. The operator
+reads the full version from that reader before restoring the image. If the read fails, check
+connectivity to the reader and its TLS configuration. If the reader reports a different version,
+use the recovery procedure for that upgrade.
+
+A failed image pull or a container in `CrashLoopBackOff` after a nonzero exit can leave a reader
+without a version report. In these cases, the operator can restore the template without the
+report. It rechecks the reader Pods before updating the StatefulSet and retries if it observes a
+change. Kubernetes can still update a Pod independently of the template. Verify the running
+versions after recovery.
 
 Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
 If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.

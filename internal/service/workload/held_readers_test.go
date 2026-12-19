@@ -135,7 +135,7 @@ func TestHeldReadersDuringRetarget(t *testing.T) {
 			}
 			c := builder.Build()
 			m := NewManager(c, testScheme, "").WithReader(c)
-			err := m.checkHeldReaders(t.Context(), reads, original, version)
+			_, err := m.checkHeldReaders(t.Context(), reads, original, version)
 			if tt.allow {
 				require.NoError(t, err)
 			} else {

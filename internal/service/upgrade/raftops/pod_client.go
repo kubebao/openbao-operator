@@ -22,7 +22,7 @@ type ClusterPodClientOptions struct {
 	SmartClientDisabled bool
 }
 
-// ReadClusterPodVersion reads the full version from the selected voter. A
+// ReadClusterPodVersion reads the full version from the selected Pod. A
 // redirect could return another server's version during a mixed rollout.
 func ReadClusterPodVersion(
 	ctx context.Context,

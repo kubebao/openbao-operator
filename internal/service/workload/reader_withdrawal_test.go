@@ -23,6 +23,8 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+const conflictingReaderVersion = "2.7.99"
+
 type readerWithdrawalFixture struct {
 	cluster         *api.OpenBaoCluster
 	voters, readers *appsv1.StatefulSet
@@ -100,7 +102,7 @@ func TestReaderWithdrawalChecksHeldTarget(t *testing.T) {
 			reader.Labels[portopenbao.LabelVersion] = "v" + f.cluster.Status.CurrentVersion
 			switch tt.name {
 			case "different version":
-				reader.Labels[portopenbao.LabelVersion] = "2.7.99"
+				reader.Labels[portopenbao.LabelVersion] = conflictingReaderVersion
 			case "running without registration":
 				delete(reader.Labels, portopenbao.LabelVersion)
 				reader.Status = corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
@@ -355,7 +357,7 @@ func TestReaderWithdrawalBeforeVoterPublication(t *testing.T) {
 			case "reader revision pending":
 				r.Status.UpdateRevision = rolloutNewRevision
 			case "reader version differs":
-				reader.Labels[portopenbao.LabelVersion] = "2.7.99"
+				reader.Labels[portopenbao.LabelVersion] = conflictingReaderVersion
 			case "unobserved reader":
 				r.Generation++
 			case "stale partition":
@@ -444,4 +446,100 @@ func TestReaderWithdrawalRequiresRetainedVolumes(t *testing.T) {
 			require.Equal(t, f.readers.Spec, after.Spec)
 		})
 	}
+}
+
+func TestReaderWithdrawalWithRetainedDigestAndLiveReaders(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		restore bool
+	}{
+		{"ready reader", true},
+		{"failed pull", true},
+		{"settled voters", true},
+		{"different source", false},
+		{"unconfirmed source", false},
+		{"different version", false},
+		{"wrong owner", false},
+		{"newer reader template", false},
+		{"ready without registration", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReaderWithdrawalFixture(t)
+			v, r := f.voters, f.readers
+			source := "example.org/bao@sha256:" + strings.Repeat("a", 64)
+			f.spec.Image = source
+			v.Spec.Template.Spec.Containers[0].Image = source
+			v.Annotations[constants.AnnotationVoterDigestSource] = source
+			v.Annotations[constants.AnnotationResolvedMainImage] = source
+			v.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Spec.Version
+			delete(v.Annotations, constants.AnnotationVoterPrefixHold)
+			f.pod.Spec.Containers[0].Image = source
+			reader := f.pod.DeepCopy()
+			reader.Name, reader.UID = r.Name+"-0", "retained-reader"
+			reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(r, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+			reader.Spec.Containers[0].Image = r.Annotations[constants.AnnotationResolvedMainImage]
+			switch tt.name {
+			case "failed pull":
+				delete(reader.Labels, portopenbao.LabelVersion)
+				reader.Status = corev1.PodStatus{Phase: corev1.PodPending}
+			case "settled voters":
+				v.Status.UpdateRevision = v.Status.CurrentRevision
+				v.Status.UpdatedReplicas = 1
+				*v.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			case "different source":
+				v.Annotations[constants.AnnotationVoterDigestSource] = f.cluster.Spec.Image
+			case "unconfirmed source":
+				delete(v.Annotations, constants.AnnotationVoterDigestSource)
+			case "different version":
+				reader.Labels[portopenbao.LabelVersion] = conflictingReaderVersion
+			case "wrong owner":
+				reader.OwnerReferences[0].UID = "other-reader-set"
+			case "newer reader template":
+				r.Annotations[constants.AnnotationClusterGeneration] = "5"
+			case "ready without registration":
+				delete(reader.Labels, portopenbao.LabelVersion)
+			}
+			after, err := f.run(t, interceptor.Funcs{}, reader)
+			require.Error(t, err)
+			if !tt.restore {
+				require.Equal(t, r.ResourceVersion, after.ResourceVersion)
+				return
+			}
+			require.ErrorContains(t, err, "waiting for readers to recover")
+			require.Equal(t, source, after.Annotations[constants.AnnotationResolvedMainImage])
+			require.Equal(t, source, portworkload.OpenBaoContainerImage(&after.Spec.Template.Spec))
+			require.Equal(t, r.Spec.Replicas, after.Spec.Replicas)
+		})
+	}
+}
+
+func TestReaderWithdrawalRechecksReaderBeforePatch(t *testing.T) {
+	f := newReaderWithdrawalFixture(t)
+	reader := f.pod.DeepCopy()
+	reader.Name, reader.UID = f.readers.Name+"-0", "pending-reader"
+	reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(f.readers, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+	reader.Spec.Containers[0].Image = f.readers.Annotations[constants.AnnotationResolvedMainImage]
+	reader.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	delete(reader.Labels, portopenbao.LabelVersion)
+	observed, registered := false, false
+	hooks := interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if key == client.ObjectKeyFromObject(reader) {
+				observed = true
+			}
+			if _, ok := obj.(*api.OpenBaoCluster); ok && observed && !registered {
+				reader.Labels[portopenbao.LabelVersion] = conflictingReaderVersion
+				require.NoError(t, c.Update(ctx, reader))
+				registered = true
+			}
+			return nil
+		},
+	}
+	after, err := f.run(t, hooks, reader)
+	require.True(t, registered)
+	require.Error(t, err)
+	require.Equal(t, f.readers.ResourceVersion, after.ResourceVersion)
 }

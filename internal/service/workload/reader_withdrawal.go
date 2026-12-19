@@ -75,43 +75,53 @@ func (m *Manager) GuardReaderWithdrawal(ctx context.Context, logger logr.Logger,
 		return nil
 	}
 	published := reads.Annotations[constants.AnnotationResolvedMainImage]
-	// A second edit can leave the readers on an earlier target. Require
-	// registration on that version before replacing an unrelated image.
-	if published != original && voters.Annotations[constants.AnnotationResolvedMainImage] == original {
+	voterImage := voters.Annotations[constants.AnnotationResolvedMainImage]
+	// A retained digest source proves that the voter template was restored
+	// before cleanup reached the readers. A partition lock alone can also
+	// precede publication, when a different reader image is unexplained.
+	restored := voterImage == original && voters.Annotations[constants.AnnotationVoterDigestSource] == original
+	if published != original && voterImage == original && !restored {
 		return fmt.Errorf("waiting for readers to match the restored voter publication")
 	}
-	if published == original || published != voters.Annotations[constants.AnnotationResolvedMainImage] {
+	var pods []*corev1.Pod
+	if published == original || (published != voterImage && !restored) {
 		if reads.Status.CurrentRevision != reads.Status.UpdateRevision {
 			return fmt.Errorf("waiting for readers to converge on a single revision")
 		}
-		if err := m.confirmWithdrawalPods(ctx, reads, published, cluster.Status.CurrentVersion, published != original); err != nil {
+		pods, err = m.confirmWithdrawalPods(ctx, reads, published, cluster.Status.CurrentVersion, published != original)
+		if err != nil {
 			return err
 		}
 		if published == original {
 			return nil
 		}
-	} else if err := m.checkHeldReaders(ctx, reads, spec.Image, cluster.Status.CurrentVersion); err != nil {
-		return err
+	} else {
+		pods, err = m.checkHeldReaders(ctx, reads, spec.Image, cluster.Status.CurrentVersion)
+		if err != nil {
+			return err
+		}
 	}
 	source, err := strconv.ParseInt(reads.Annotations[constants.AnnotationClusterGeneration], 10, 64)
 	if err != nil || source < 1 || source >= cluster.Generation {
 		return fmt.Errorf("cannot confirm the reader image predates the withdrawal")
 	}
-	return m.restoreReaderImage(ctx, logger, cluster, voters, reads, spec)
+	return m.restoreReaderImage(ctx, logger, cluster, voters, reads, spec, pods)
 }
 
 // Check every reader before rolling the held target back. A conflicting
 // registration blocks withdrawal even if the container has stopped.
-func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) error {
+func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) ([]*corev1.Pod, error) {
 	if reads.Spec.Replicas == nil || *reads.Spec.Replicas < 0 {
-		return portworkload.ErrVoterTemplateRolloutPending
+		return nil, portworkload.ErrVoterTemplateRolloutPending
 	}
 	target := reads.Annotations[constants.AnnotationResolvedMainImage]
+	pods := make([]*corev1.Pod, *reads.Spec.Replicas)
 	for ordinal := range *reads.Spec.Replicas {
 		pod, err := m.voterPod(ctx, reads, ordinal)
 		if err != nil {
-			return fmt.Errorf("check held reader %s-%d: %w", reads.Name, ordinal, err)
+			return nil, fmt.Errorf("check held reader %s-%d: %w", reads.Name, ordinal, err)
 		}
+		pods[ordinal] = pod
 		if pod == nil {
 			continue
 		}
@@ -121,13 +131,13 @@ func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSe
 		if pod.UID == "" || pod.DeletionTimestamp != nil ||
 			!resourceownership.HasExactControllerOwnerReference(pod, reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
 			image == "" || (image != target && image != original && !earlier) {
-			return fmt.Errorf("%w: cannot confirm owner or image of reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
+			return nil, fmt.Errorf("%w: cannot confirm owner or image of reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
 		if (reported != "" || image == target && readerNeedsRegistration(pod)) && !portopenbao.MatchesVersionLabel(reported, version) {
-			return fmt.Errorf("%w: cannot confirm the original server version on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
+			return nil, fmt.Errorf("%w: cannot confirm the original server version on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
 	}
-	return nil
+	return pods, nil
 }
 
 // A second retarget can leave a Ready, registered reader between the
@@ -222,7 +232,8 @@ func (m *Manager) confirmHeldVoters(ctx context.Context, cluster *api.OpenBaoClu
 	if err != nil {
 		return "", err
 	}
-	return original, m.confirmWithdrawalPods(ctx, voters, original, cluster.Status.CurrentVersion, false)
+	_, err = m.confirmWithdrawalPods(ctx, voters, original, cluster.Status.CurrentVersion, false)
+	return original, err
 }
 
 // Resolve the expected image from an observed publication before checking
@@ -270,27 +281,29 @@ func validWithdrawalHold(cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet
 	return err == nil
 }
 
-func (m *Manager) confirmWithdrawalPods(ctx context.Context, sts *appsv1.StatefulSet, image, version string, requireVersion bool) error {
+func (m *Manager) confirmWithdrawalPods(ctx context.Context, sts *appsv1.StatefulSet, image, version string, requireVersion bool) ([]*corev1.Pod, error) {
 	replicas := *sts.Spec.Replicas
 	s := sts.Status
 	if replicas < 1 || s.Replicas != replicas || s.CurrentReplicas != replicas ||
 		s.ReadyReplicas != replicas || s.CurrentRevision == "" {
-		return fmt.Errorf("waiting for all %s Pods on the original revision", sts.Name)
+		return nil, fmt.Errorf("waiting for all %s Pods on the original revision", sts.Name)
 	}
+	pods := make([]*corev1.Pod, replicas)
 	for ordinal := range replicas {
 		pod, err := m.voterPod(ctx, sts, ordinal)
 		if err != nil {
-			return fmt.Errorf("read %s-%d before reader withdrawal: %w", sts.Name, ordinal, err)
+			return nil, fmt.Errorf("read %s-%d before reader withdrawal: %w", sts.Name, ordinal, err)
 		}
 		if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) ||
 			!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
 			pod.Labels[appsv1.StatefulSetRevisionLabel] != s.CurrentRevision || portworkload.OpenBaoContainerImage(&pod.Spec) != image {
-			return fmt.Errorf("waiting for %s-%d with the expected owner, revision and image", sts.Name, ordinal)
+			return nil, fmt.Errorf("waiting for %s-%d with the expected owner, revision and image", sts.Name, ordinal)
 		}
+		pods[ordinal] = pod
 		registered := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
 		if (registered != "" || requireVersion) && !portopenbao.MatchesVersionLabel(registered, version) {
-			return fmt.Errorf("cannot confirm the registered server version on %s", pod.Name)
+			return nil, fmt.Errorf("cannot confirm the registered server version on %s", pod.Name)
 		}
 	}
-	return nil
+	return pods, nil
 }

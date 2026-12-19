@@ -257,3 +257,60 @@ func TestReductionWithInterruptedVoterPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestWithdrawPrefixAfterVoterDigestRestoration(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	installStatefulSetMutationPolicy(t)
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) {
+		c.Spec.Image = "example.org/bao@sha256:" + strings.Repeat("a", 64)
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	})
+	c, voters := f.cluster, f.original
+	f.raft.readers = 1
+	f.deps.ScaleDown.ReadReplicaRuntime = &f.raft.voterScaleDownRecorder
+	f.reportSettledPool(t, voters)
+	// Interrupt the pass after restoring the digest and before removing
+	// the source annotation or updating the reader template.
+	before := voters.DeepCopy()
+	*voters.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+	voters.Annotations[constants.AnnotationVoterDigestSource] = c.Spec.Image
+	voters.Spec.Template.Annotations["example.org/config"] = "held"
+	require.NoError(t, f.operator.Patch(ctx, voters, client.MergeFrom(before)))
+	voters.Status.ObservedGeneration = voters.Generation
+	voters.Status.UpdateRevision = pendingVoterRevision
+	voters.Status.UpdatedReplicas = 0
+	require.NoError(t, k8sClient.Status().Update(ctx, voters))
+	key := client.ObjectKey{Namespace: c.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(c)}
+	reads := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, reads))
+	before = reads.DeepCopy()
+	target := "example.org/bao@sha256:" + strings.Repeat("b", 64)
+	reads.Annotations[constants.AnnotationResolvedMainImage] = target
+	for i := range reads.Spec.Template.Spec.Containers {
+		if reads.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {
+			reads.Spec.Template.Spec.Containers[i].Image = target
+		}
+	}
+	require.NoError(t, f.operator.Patch(ctx, reads, client.MergeFrom(before)))
+	f.reportSettledPool(t, reads)
+	c.Spec.Replicas = 1
+	require.NoError(t, k8sClient.Update(ctx, c))
+	for range 2 {
+		require.Equal(t, voters.Spec, f.reconcile(t).Spec)
+		require.Empty(t, f.raft.steps)
+		require.NoError(t, k8sClient.Get(ctx, key, reads))
+		require.EqualValues(t, 1, *reads.Spec.Replicas)
+		require.Equal(t, c.Spec.Image, reads.Annotations[constants.AnnotationResolvedMainImage])
+		require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec))
+	}
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: key.Name + "-0"}, pod))
+	controller := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	require.NoError(t, controller.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	f.reportSettledPool(t, reads)
+	reduced := f.reconcile(t)
+	require.Equal(t, [][2]int32{{3, 2}}, f.raft.steps)
+	require.EqualValues(t, 2, *reduced.Spec.Replicas)
+	require.Equal(t, voters.Spec.UpdateStrategy, reduced.Spec.UpdateStrategy)
+	require.Equal(t, voters.Spec.Template, reduced.Spec.Template)
+}

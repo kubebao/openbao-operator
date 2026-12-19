@@ -7,6 +7,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -17,7 +18,7 @@ import (
 // Use the images resolved under the current verification policy. Do not apply
 // unrelated spec edits, change counts or release the voter partition.
 func (m *Manager) restoreReaderImage(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
-	voters, reads *appsv1.StatefulSet, spec StatefulSetSpec) error {
+	voters, reads *appsv1.StatefulSet, spec StatefulSetSpec, readers []*corev1.Pod) error {
 	var err error
 	spec.staticUnsealSecret, err = m.staticUnsealSecretName(ctx, logger, cluster)
 	if err != nil {
@@ -55,6 +56,9 @@ func (m *Manager) restoreReaderImage(ctx context.Context, logger logr.Logger, cl
 			init.Image = spec.InitContainerImage
 		}
 	}
+	if err := m.verifyReaderVersions(ctx, cluster, readers); err != nil {
+		return err
+	}
 	// A lock, restore or voter release can race the earlier observations.
 	// The patch also pins the reader StatefulSet resource version.
 	live := &appsv1.StatefulSet{}
@@ -65,6 +69,9 @@ func (m *Manager) restoreReaderImage(ctx context.Context, logger logr.Logger, cl
 		return fmt.Errorf("voter StatefulSet changed before reader recovery")
 	}
 	if err := m.confirmWithdrawalRequest(ctx, cluster, voters, spec.Image); err != nil {
+		return err
+	}
+	if err := m.recheckReaderPods(ctx, reads, readers); err != nil {
 		return err
 	}
 	patch := client.MergeFromWithOptions(reads, client.MergeFromWithOptimisticLock{})
