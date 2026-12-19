@@ -36,7 +36,9 @@ func ReaderWithdrawalRequested(cluster *api.OpenBaoCluster, voters *appsv1.State
 	if source := voters.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
 		return image == source
 	}
-	return cluster.Spec.Version == current && published != current &&
+	// Registration can drop the leading v while the voter still runs
+	// the prefixed image. Compare the request with the held publication.
+	return cluster.Spec.Version != published &&
 		(voters.Annotations[constants.AnnotationVoterPrefixHold] != "" ||
 			strings.HasPrefix(voters.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate))
 }
@@ -62,11 +64,20 @@ func (m *Manager) GuardReaderWithdrawal(ctx context.Context, logger logr.Logger,
 		return fmt.Errorf("cannot confirm the reader StatefulSet owner, image or generation")
 	}
 	if reads == nil || *reads.Spec.Replicas == 0 {
-		return confirmEmptyReadPool(cluster.Status.ReadReplicas, reads, spec.Replicas)
+		if err := confirmEmptyReadPool(cluster.Status.ReadReplicas, reads); err != nil {
+			return err
+		}
+		if reads == nil && spec.Replicas > 0 {
+			return m.confirmNoReaders(ctx, logger, cluster, voters)
+		}
+		return nil
 	}
 	published := reads.Annotations[constants.AnnotationResolvedMainImage]
 	// A second edit can leave the readers on an earlier target. Require
 	// registration on that version before replacing an unrelated image.
+	if published != spec.Image && voters.Annotations[constants.AnnotationResolvedMainImage] == spec.Image {
+		return fmt.Errorf("waiting for readers to match the restored voter publication")
+	}
 	if published == spec.Image || published != voters.Annotations[constants.AnnotationResolvedMainImage] {
 		if reads.Status.CurrentRevision != reads.Status.UpdateRevision {
 			return fmt.Errorf("waiting for readers to converge on a single revision")
@@ -87,8 +98,8 @@ func (m *Manager) GuardReaderWithdrawal(ctx context.Context, logger logr.Logger,
 	return m.restoreReaderImage(ctx, logger, cluster, voters, reads, spec)
 }
 
-// A failed pull has no running server. Once OpenBao has started on the
-// target, wait for its registration before restoring the original image.
+// Check every reader before rolling the held target back. A conflicting
+// registration blocks withdrawal even if the container has stopped.
 func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) error {
 	if reads.Spec.Replicas == nil || *reads.Spec.Replicas < 0 {
 		return portworkload.ErrVoterTemplateRolloutPending
@@ -103,34 +114,55 @@ func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSe
 			continue
 		}
 		image := portworkload.OpenBaoContainerImage(&pod.Spec)
+		reported := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
+		earlier := reported != "" && isPodReady(pod) && previousReaderRevision(reads, pod)
 		if pod.UID == "" || pod.DeletionTimestamp != nil ||
 			!resourceownership.HasExactControllerOwnerReference(pod, reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
-			(image != target && image != original) {
+			image == "" || (image != target && image != original && !earlier) {
 			return fmt.Errorf("%w: cannot confirm owner or image of reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
-		reported := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
-		if (reported != "" || image == target && readerServerStarted(pod)) && !portopenbao.MatchesVersionLabel(reported, version) {
+		if (reported != "" || image == target && readerNeedsRegistration(pod)) && !portopenbao.MatchesVersionLabel(reported, version) {
 			return fmt.Errorf("%w: cannot confirm the original server version on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
 	}
 	return nil
 }
 
-func readerServerStarted(pod *corev1.Pod) bool {
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == constants.ContainerBao {
-			return status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil || status.RestartCount > 0
-		}
-	}
-	return isPodReady(pod)
+// A newer target can fail before Kubernetes replaces every reader. Only
+// a Ready, registered Pod on the observed current revision can establish
+// the earlier image during that transition.
+func previousReaderRevision(reads *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	s := &reads.Status
+	return s.ObservedGeneration >= reads.Generation && s.CurrentReplicas > 0 &&
+		s.CurrentRevision != "" && s.UpdateRevision != "" &&
+		s.CurrentRevision != s.UpdateRevision && pod.Labels[appsv1.StatefulSetRevisionLabel] == s.CurrentRevision
 }
 
-func confirmEmptyReadPool(status *api.ReadReplicaStatus, reads *appsv1.StatefulSet, desired int32) error {
+func readerNeedsRegistration(pod *corev1.Pod) bool {
+	if isPodReady(pod) {
+		return true
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != constants.ContainerBao {
+			continue
+		}
+		// The wrapper can fail before it starts bao. A failed launch can
+		// leave the container in backoff with no version to register.
+		wait, last := status.State.Waiting, status.LastTerminationState.Terminated
+		if wait != nil && wait.Reason == "CrashLoopBackOff" && last != nil && last.ExitCode != 0 && !status.Ready && status.State.Running == nil {
+			return false
+		}
+		return status.Ready || status.State.Running != nil || status.State.Terminated != nil || last != nil || status.RestartCount > 0
+	}
+	return false
+}
+
+func confirmEmptyReadPool(status *api.ReadReplicaStatus, reads *appsv1.StatefulSet) error {
 	if status != nil && (status.ReadyReplicas > 0 || status.RegisteredReplicas > 0 || status.HealthyReplicas > 0) {
 		return fmt.Errorf("waiting for the last reader to leave the cluster")
 	}
 	if reads == nil {
-		if desired > 0 || status != nil && status.Storage.BoundPVCs > 0 {
+		if status != nil && status.Storage.BoundPVCs > 0 {
 			return fmt.Errorf("cannot confirm the missing read pool has drained")
 		}
 		return nil
@@ -170,12 +202,18 @@ func (m *Manager) confirmHeldVoters(ctx context.Context, cluster *api.OpenBaoClu
 	if err != nil || source < 1 || source >= cluster.Generation ||
 		!observedWithdrawalPool(cluster, voters, portworkload.StableVoterStatefulSetName(cluster)) ||
 		voters.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType ||
-		voterPartition(voters) < *voters.Spec.Replicas || !portworkload.HasDistinctVoterRevisions(voters) ||
-		voters.Status.UpdatedReplicas != 0 || a[constants.AnnotationVoterRetryHold] != "" ||
-		a[constants.AnnotationVoterTemplateRepair] != "" || image == "" || image == a[constants.AnnotationResolvedMainImage] {
+		a[constants.AnnotationVoterRetryHold] != "" || a[constants.AnnotationVoterTemplateRepair] != "" || image == "" {
 		return fmt.Errorf("cannot confirm an unreleased voter image change")
 	}
-	if !validWithdrawalHold(cluster, voters) {
+	if image == a[constants.AnnotationResolvedMainImage] {
+		// The image publication and digest-source cleanup are separate
+		// writes. Only a settled original publication can outlive cleanup.
+		if a[constants.AnnotationVoterDigestSource] != image || a[constants.AnnotationVoterTemplateVersion] != cluster.Spec.Version ||
+			voters.Status.CurrentRevision != voters.Status.UpdateRevision || voters.Status.UpdatedReplicas != *voters.Spec.Replicas {
+			return fmt.Errorf("waiting for the original voter publication to settle")
+		}
+	} else if voterPartition(voters) < *voters.Spec.Replicas || !portworkload.HasDistinctVoterRevisions(voters) ||
+		voters.Status.UpdatedReplicas != 0 || !validWithdrawalHold(cluster, voters) {
 		return fmt.Errorf("cannot confirm the voter prefix hold")
 	}
 	return m.confirmWithdrawalPods(ctx, voters, image, cluster.Status.CurrentVersion, false)

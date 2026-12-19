@@ -242,17 +242,33 @@ Before starting a new reduction, it checks that the partition still protects eve
 Ready voter Pods still run the original image. It can then restore the reader image at the live replica
 counts. This also applies if you remove `spec.readReplicas` or set `spec.readReplicas.replicas` to zero.
 
+Use the original tag even if OpenBao reports the version without the leading `v`. The operator compares
+the requested version with the held template and verifies the image on the running voters. When
+restoring the reader image, it checks the mounts in the existing reader template. It applies new
+storage settings during normal reconciliation.
+
+If you request a first reader while reducing the voter count, the operator checks for existing reader
+Pods, data claims and Raft peers before starting the reduction. It creates the new pool after the
+reduction. If it finds resources from a previous pool, check their ownership and recovery requirements
+before you proceed.
+
 If the reader template uses an earlier target, each reader must be Ready on that target and report the
 original server version before the operator can restore the image. For Hardened clusters, the operator
 also checks the configuration init image digest. A new reduction waits for the readers to recover or
 the read pool to drain. The operator still checks Raft membership before it reduces the count.
 
-If OpenBao started on the withdrawn image, the operator waits for the reader to report the original
-server version. If the reader reports a different version, use the recovery procedure for that upgrade.
-A reader that could not pull its image can recover without reporting a version.
+During a partial reader rollout, a Pod can still use the previous image. The operator checks that
+the Pod is Ready, belongs to the current revision of the read StatefulSet and reports the original
+server version.
 
-If the reader template has reverted but a reader Pod still cannot pull the withdrawn image, check
-the Pod and the StatefulSet separately. Kubernetes can leave the failed Pod on the previous revision.
+A running reader on the withdrawn image must report the original server version. A failed image
+pull or a container in `CrashLoopBackOff` after a nonzero exit can leave the reader without a
+version report. In those cases, the operator can restore the template without that report. A
+conflicting version always blocks recovery. If a reader reports another version, use the recovery
+procedure for that upgrade.
+
+Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
+If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.
 
 1. Confirm that no upgrade is active, all voters are Ready on the original image, and the read
    StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.

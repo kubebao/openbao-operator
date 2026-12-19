@@ -68,12 +68,31 @@ func (r *infraReconciler) prepareReaderReduction(ctx context.Context, logger log
 	}
 	if !readers.found {
 		readers.sts = nil
+	} else if _, stamped := readers.sts.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
+		return true, r.stampLegacyPool(ctx, cluster, readers.sts)
 	}
-	manager := r.newWorkloadManager()
+	manager := r.newWorkloadManager().WithRaftMembershipReader(r.deps.ScaleDown.Membership)
 	if err := manager.GuardReaderWithdrawal(ctx, logger, cluster, voters.sts, readers.sts, readers.spec); err != nil {
 		return false, err
 	}
 	return false, blocked
+}
+
+// A metadata-only migration must finish before the withdrawal guard
+// verifies the pool or the controller changes Raft membership.
+func (r *infraReconciler) stampLegacyPool(ctx context.Context, cluster *api.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	live, err := r.currentReductionTarget(ctx, cluster, target, false, true)
+	if err != nil {
+		return err
+	}
+	before := live.DeepCopy()
+	if err := resourceownership.SetOwnerUIDAnnotation(live, cluster); err != nil {
+		return err
+	}
+	if err := r.deps.Kubernetes.Client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	return nil
 }
 
 // A successful RemoveRaftPeer in this pass can authorize the final 2-to-1 count
@@ -83,16 +102,8 @@ func (r *infraReconciler) reducePool(ctx context.Context, logger logr.Logger, cl
 	// Record legacy ownership in a separate pass. Only a subsequent observation
 	// of the stamped pool can authorize a membership change.
 	if _, stamped := target.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
-		live, err := r.currentReductionTarget(ctx, cluster, target, false, true)
-		if err != nil {
+		if err := r.stampLegacyPool(ctx, cluster, target); err != nil {
 			return scaleDownWaitResult(logger, err, read), nil
-		}
-		before := live.DeepCopy()
-		if err := resourceownership.SetOwnerUIDAnnotation(live, cluster); err != nil {
-			return recon.Result{}, err
-		}
-		if err := r.deps.Kubernetes.Client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return recon.Result{}, err
 		}
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}

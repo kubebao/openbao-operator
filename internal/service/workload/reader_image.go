@@ -26,7 +26,7 @@ func (m *Manager) restoreReaderImage(ctx context.Context, logger logr.Logger, cl
 	if err := m.checkStaticUnsealMount(ctx, cluster, reads, spec); err != nil {
 		return err
 	}
-	if err := m.checkStatefulSetPrerequisites(ctx, cluster, spec); err != nil {
+	if err := m.checkReaderMounts(ctx, reads); err != nil {
 		return err
 	}
 	restored := reads.DeepCopy()

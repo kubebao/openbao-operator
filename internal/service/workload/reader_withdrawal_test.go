@@ -264,3 +264,86 @@ func TestReaderWithdrawalRestoresVerifiedImages(t *testing.T) {
 		})
 	}
 }
+
+func TestReaderWithdrawalAfterDigestCleanupInterrupted(t *testing.T) {
+	f := newReaderWithdrawalFixture(t)
+	source := "example.org/bao@sha256:" + strings.Repeat("a", 64)
+	f.spec.Image = source
+	f.voters.Spec.Template.Spec.Containers[0].Image = source
+	f.voters.Annotations[constants.AnnotationVoterDigestSource] = source
+	f.voters.Annotations[constants.AnnotationResolvedMainImage] = source
+	f.voters.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Spec.Version
+	f.voters.Status.UpdateRevision = f.voters.Status.CurrentRevision
+	f.voters.Status.UpdatedReplicas = 1
+	f.pod.Spec.Containers[0].Image = source
+	*f.readers.Spec.Replicas = 0
+	f.readers.Status = appsv1.StatefulSetStatus{ObservedGeneration: f.readers.Generation}
+	after, err := f.run(t, interceptor.Funcs{})
+	require.NoError(t, err)
+	require.Equal(t, f.readers.ResourceVersion, after.ResourceVersion)
+}
+
+func TestReaderWithdrawalChecksPublishedMounts(t *testing.T) {
+	f := newReaderWithdrawalFixture(t)
+	f.cluster.Spec.AuditFileStorage = &api.AuditFileStorageConfig{Mode: api.AuditFileStorageModeManagedPVC, Size: "5Gi"}
+	after, err := f.run(t, interceptor.Funcs{})
+	require.ErrorContains(t, err, "waiting for readers to recover")
+	require.Equal(t, f.spec.Image, portworkload.OpenBaoContainerImage(&after.Spec.Template.Spec))
+	require.Equal(t, f.readers.Spec.Template.Spec.Volumes, after.Spec.Template.Spec.Volumes)
+}
+
+func TestReaderWithdrawalWithMissingPool(t *testing.T) {
+	for _, scenario := range []string{"new pool", "remaining Pod", "remaining PVC", "remaining peer", "stale status", "unknown membership", "different voter", "non-voter"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReaderWithdrawalFixture(t)
+			f.spec.Replicas = 1
+			f.cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			server := portopenbao.RaftServer{NodeID: f.pod.Name, Voter: true, Leader: true}
+			config := &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: []portopenbao.RaftServer{server}}}
+			prior := metav1.ObjectMeta{Namespace: f.cluster.Namespace, Name: f.readers.Name + "-0"}
+			var objects []client.Object
+			switch scenario {
+			case "remaining Pod":
+				objects = append(objects, &corev1.Pod{ObjectMeta: prior})
+			case "remaining PVC":
+				prior.Name = dataVolumeName + "-" + prior.Name
+				objects = append(objects, &corev1.PersistentVolumeClaim{ObjectMeta: prior})
+			case "remaining peer":
+				config.Config.Servers = append(config.Config.Servers, portopenbao.RaftServer{NodeID: prior.Name})
+			case "stale status":
+				f.cluster.Status.ReadReplicas = &api.ReadReplicaStatus{ReadyReplicas: 1}
+			case "unknown membership":
+				config = nil
+			case "different voter":
+				config.Config.Servers[0].NodeID = "other-0"
+			case "non-voter":
+				config.Config.Servers[0].Voter = false
+			}
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(f.cluster, f.voters, f.pod).WithObjects(objects...).Build()
+			m := NewManager(c, testScheme, "").WithReader(c).WithRaftMembershipReader(&rolloutMembership{configuration: config})
+			err := m.GuardReaderWithdrawal(t.Context(), logr.Discard(), f.cluster, f.voters, nil, f.spec)
+			if scenario == "new pool" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestReaderWithdrawalRequiresRetainedVolumes(t *testing.T) {
+	for _, v := range []corev1.Volume{
+		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "retained-config"}}}},
+		{Name: "credentials", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "retained-credentials"}}},
+		{Name: "audit", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "retained-audit"}}},
+	} {
+		t.Run(v.Name, func(t *testing.T) {
+			f := newReaderWithdrawalFixture(t)
+			f.readers.Spec.Template.Spec.Volumes = []corev1.Volume{v}
+			after, err := f.run(t, interceptor.Funcs{})
+			require.ErrorContains(t, err, "retained-"+v.Name)
+			require.Equal(t, f.readers.ResourceVersion, after.ResourceVersion)
+			require.Equal(t, f.readers.Spec, after.Spec)
+		})
+	}
+}
