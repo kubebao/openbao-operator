@@ -262,9 +262,10 @@ original server version before the operator can restore the image. For Hardened 
 also checks the configuration init image digest. A new reduction waits for the readers to recover or
 the read pool to drain. The operator still checks Raft membership before it reduces the count.
 
-During a partial reader rollout, a Pod can still use the previous image. The operator checks that
-the Pod is Ready, belongs to the current revision of the read StatefulSet and reports the original
-server version.
+If you change the target again before a reader rollout finishes, some Pods can still use an
+intermediate image. The operator checks that each reader on an earlier image is Ready, belongs
+to the read StatefulSet and reports the original server version. The StatefulSet status must
+also account for the earlier revision.
 
 A running reader on the withdrawn image must report the original server version. A failed image
 pull or a container in `CrashLoopBackOff` after a nonzero exit can leave the reader without a

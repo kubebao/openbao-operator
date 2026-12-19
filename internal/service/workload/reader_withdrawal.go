@@ -130,14 +130,25 @@ func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSe
 	return nil
 }
 
-// A newer target can fail before Kubernetes replaces every reader. Only
-// a Ready, registered Pod on the observed current revision can establish
-// the earlier image during that transition.
+// A second retarget can leave a Ready, registered reader between the
+// current and update revisions. Require an observed rollout that accounts
+// for a Pod outside those revisions before accepting an intermediate image.
 func previousReaderRevision(reads *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	s := &reads.Status
-	return s.ObservedGeneration >= reads.Generation && s.CurrentReplicas > 0 &&
-		s.CurrentRevision != "" && s.UpdateRevision != "" &&
-		s.CurrentRevision != s.UpdateRevision && pod.Labels[appsv1.StatefulSetRevisionLabel] == s.CurrentRevision
+	revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
+	if s.ObservedGeneration < reads.Generation || s.CurrentRevision == "" || s.UpdateRevision == "" ||
+		revision == "" || revision == s.UpdateRevision {
+		return false
+	}
+	if revision == s.CurrentRevision {
+		return s.CurrentReplicas > 0
+	}
+	// During rollback the current and update counts can cover the same Pods.
+	other := s.Replicas - s.UpdatedReplicas
+	if s.CurrentRevision != s.UpdateRevision {
+		other -= s.CurrentReplicas
+	}
+	return other > 0
 }
 
 func readerNeedsRegistration(pod *corev1.Pod) bool {

@@ -36,7 +36,12 @@ func TestHeldReadersDuringRetarget(t *testing.T) {
 		{"earlier unregistered", false},
 		{"earlier conflicting version", false},
 		{"earlier wrong owner", false},
-		{"earlier wrong revision", false},
+		{"intermediate revision after retarget", true},
+		{"intermediate revision without original readers", true},
+		{"intermediate revision during rollback", true},
+		{"no room for an intermediate revision", false},
+		{"missing revision label", false},
+		{"earlier image on the update revision", false},
 		{"earlier has no image", false},
 		{"no distinct revisions", false},
 		{"stale revision observation", false},
@@ -95,8 +100,22 @@ func TestHeldReadersDuringRetarget(t *testing.T) {
 				first.Labels[portopenbao.LabelVersion] = differentVersion
 			case "earlier wrong owner":
 				first.OwnerReferences[0].UID = "other"
-			case "earlier wrong revision":
+			case "intermediate revision after retarget":
+				// Reader 0 still runs the original image, reader 1 runs A and reader 2 cannot pull B.
+				reads.Spec.Replicas = ptr.To(int32(3))
+				reads.Status.Replicas, reads.Status.ReadyReplicas = 3, 2
+				reads.Status.CurrentRevision = "original"
+				first.Name, last.Name = reads.Name+"-1", reads.Name+"-2"
+			case "intermediate revision without original readers":
+				reads.Status.CurrentRevision, reads.Status.CurrentReplicas = "original", 0
+			case "intermediate revision during rollback":
+				reads.Status.CurrentRevision = reads.Status.UpdateRevision
+			case "no room for an intermediate revision":
 				first.Labels[appsv1.StatefulSetRevisionLabel] = "older-reader-revision"
+			case "missing revision label":
+				delete(first.Labels, appsv1.StatefulSetRevisionLabel)
+			case "earlier image on the update revision":
+				first.Labels[appsv1.StatefulSetRevisionLabel] = reads.Status.UpdateRevision
 			case "earlier has no image":
 				first.Spec.Containers[0].Image = ""
 			case "no distinct revisions":
@@ -106,7 +125,15 @@ func TestHeldReadersDuringRetarget(t *testing.T) {
 			case "stale revision observation":
 				reads.Status.ObservedGeneration--
 			}
-			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(first, last).Build()
+			builder := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(first, last)
+			if *reads.Spec.Replicas == 3 {
+				current := first.DeepCopy()
+				current.Name, current.UID = reads.Name+"-0", "original-reader-uid"
+				current.Spec.Containers[0].Image = original
+				current.Labels[appsv1.StatefulSetRevisionLabel] = reads.Status.CurrentRevision
+				builder.WithObjects(current)
+			}
+			c := builder.Build()
 			m := NewManager(c, testScheme, "").WithReader(c)
 			err := m.checkHeldReaders(t.Context(), reads, original, version)
 			if tt.allow {
