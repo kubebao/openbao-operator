@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -21,6 +23,8 @@ import (
 )
 
 const (
+	readerBuild          = "earlier target with build metadata"
+	readerAmbiguous      = "earlier target with ambiguous registration"
 	reenableReaders      = "drained re-enabled"
 	restoreBeforeScaleUp = "drained re-enabled on target"
 )
@@ -113,7 +117,7 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const restoreHardened = "restore Hardened"
 	const earlierTarget = "earlier target"
-	const buildMetadata = "earlier target with build metadata"
+	const registeredLate = "reader registered before patch"
 	const keepHardened = "keep Hardened"
 	const revertProfile = "restore Development"
 	const restoredRevision = "restored"
@@ -122,7 +126,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 		"restore", "remove readers", revertProfile, keepHardened, restoreHardened,
 		drained, "drained older image", "drained stale generation", "drained still registered", "drained terminating", reenableReaders, restoreBeforeScaleUp, "drained other owner",
 		"stale request", "other owner", "partial rollout", "another version", "another image", "another reader image", "absent voter",
-		earlierTarget, buildMetadata, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
+		earlierTarget, readerBuild, readerAmbiguous, registeredLate, "earlier target with missing Pod", "earlier target with no registration", "earlier target with another version",
 		"earlier target with mixed images", "earlier target with old revision", "earlier target with another owner",
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -131,14 +135,11 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			cluster.Spec.Image = portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
 			pending := "example.test/bao@sha256:" + strings.Repeat("a", 64)
 			cluster.Spec.Profile = api.ProfileDevelopment
-			if change == buildMetadata {
-				cluster.Spec.Version = "2.7.2+build.1"
-				cluster.Status.CurrentVersion = cluster.Spec.Version
-			}
+			build := configureReaderBuild(m, cluster, change)
 			if change == keepHardened || change == restoreHardened {
 				cluster.Spec.Profile = api.ProfileHardened
 			}
-			if cluster.Spec.Profile == api.ProfileHardened || change == buildMetadata {
+			if cluster.Spec.Profile == api.ProfileHardened || build {
 				cluster.Spec.Image = "example.test/bao@sha256:" + strings.Repeat("b", 64)
 				for i := range *voters.Spec.Replicas {
 					voter := &corev1.Pod{}
@@ -209,6 +210,10 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			empty := configureReaderDrain(cluster, reads, change)
 			require.NoError(t, m.client.Create(ctx, reads))
 			key := client.ObjectKeyFromObject(reads)
+			if change == registeredLate {
+				// A reader can finish starting while Workload rechecks the cluster.
+				m.WithReader(registerReaderBeforePatch(t, m.client, reads, pod))
+			}
 			if change == "stale request" {
 				newer := cluster.DeepCopy()
 				newer.Spec.Profile = api.ProfileHardened
@@ -254,7 +259,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			live := &appsv1.StatefulSet{}
 			require.NoError(t, m.client.Get(ctx, key, live))
 			switch change {
-			case "restore", "remove readers", revertProfile, keepHardened, restoreHardened, earlierTarget, buildMetadata:
+			case "restore", "remove readers", revertProfile, keepHardened, restoreHardened, earlierTarget, readerBuild:
 			default:
 				require.Equal(t, reads.ResourceVersion, live.ResourceVersion)
 				return
@@ -399,4 +404,48 @@ func TestSingleVoterPrefixLockBeforePublication(t *testing.T) {
 	voters.Status.UpdateRevision = rolloutNewRevision
 	voters.Status.UpdatedReplicas = 0
 	require.True(t, readVoterTemplate(voters).withdrawalRequested(cluster, cluster.Spec.Image), "a held target still protects the readers")
+}
+
+func registerReaderBeforePatch(t *testing.T, c client.Client, reads *appsv1.StatefulSet, voter *corev1.Pod) client.Reader {
+	t.Helper()
+	reader := voter.DeepCopy()
+	reader.Name, reader.UID, reader.ResourceVersion = reads.Name+"-0", "pending-reader", ""
+	reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+	reader.Spec.Containers[0].Image = reads.Annotations[constants.AnnotationResolvedMainImage]
+	reader.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	delete(reader.Labels, portopenbao.LabelVersion)
+	require.NoError(t, c.Create(t.Context(), reader))
+	observed, registered := false, false
+	t.Cleanup(func() { require.True(t, registered) })
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, live client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := live.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if key == client.ObjectKeyFromObject(reader) {
+				observed = true
+			}
+			if _, ok := obj.(*api.OpenBaoCluster); ok && observed && !registered {
+				reader.Labels[portopenbao.LabelVersion] = "2.7.99"
+				require.NoError(t, live.Update(ctx, reader))
+				registered = true
+			}
+			return nil
+		},
+	})
+}
+
+func configureReaderBuild(m *Manager, cluster *api.OpenBaoCluster, change string) bool {
+	if change != readerBuild && change != readerAmbiguous {
+		return false
+	}
+	cluster.Spec.Version = "2.7.2+build.1"
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	m.WithPodVersionReader(func(_ context.Context, _ client.Reader, c *api.OpenBaoCluster, name string) (string, error) {
+		if change == readerAmbiguous && strings.HasSuffix(name, "-1") {
+			return "2.7.2-build.1", nil
+		}
+		return c.Status.CurrentVersion, nil
+	})
+	return true
 }

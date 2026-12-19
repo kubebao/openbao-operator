@@ -42,6 +42,8 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 		return held
 	}
+	var pods []*corev1.Pod
+	var err error
 	// At zero replicas no Pod can report an image. If the user has
 	// re-enabled the drained pool, restore its template before scaling up.
 	if reads.Spec.Replicas != nil && *reads.Spec.Replicas == 0 {
@@ -55,20 +57,23 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		// The voters can have a second target while the readers still have
 		// the first one. Require a matching server registration on every
 		// reader before restoring an image other than the held voter target.
-		confirmed, err := m.readersOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
+		pods, err = m.readersOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
 		if err != nil {
 			return err
 		}
-		if !confirmed {
+		if pods == nil {
 			return held
 		}
 		if published == requested {
 			return nil
 		}
-	} else if err := m.checkHeldReaders(ctx, reads, requested, cluster.Status.CurrentVersion); err != nil {
-		return err
+	} else {
+		pods, err = m.checkHeldReaders(ctx, reads, requested, cluster.Status.CurrentVersion)
+		if err != nil {
+			return err
+		}
 	}
-	if err := m.restoreReaderImage(ctx, cluster, template, desired, reads); err != nil {
+	if err := m.restoreReaderImage(ctx, cluster, template, desired, reads, pods); err != nil {
 		return err
 	}
 	return held
@@ -88,29 +93,31 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 
 func (m *Manager) readersOnImage(
 	ctx context.Context, reads *appsv1.StatefulSet, image, version string, requireRegistration bool,
-) (bool, error) {
+) ([]*corev1.Pod, error) {
 	if reads.Spec.Replicas == nil || *reads.Spec.Replicas <= 0 ||
 		reads.Status.ObservedGeneration < reads.Generation || reads.Status.CurrentRevision == "" ||
 		reads.Status.CurrentRevision != reads.Status.UpdateRevision ||
 		reads.Status.Replicas != *reads.Spec.Replicas || !allReplicasCurrentAndReady(reads) {
-		return false, nil
+		return nil, nil
 	}
+	pods := make([]*corev1.Pod, *reads.Spec.Replicas)
 	for ordinal := range *reads.Spec.Replicas {
 		pod := &corev1.Pod{}
 		key := client.ObjectKey{Namespace: reads.Namespace, Name: fmt.Sprintf("%s-%d", reads.Name, ordinal)}
 		if err := m.reader.Get(ctx, key, pod); err != nil {
 			if apierrors.IsNotFound(err) {
-				return false, nil
+				return nil, nil
 			}
-			return false, fmt.Errorf("check reader %s before upgrade withdrawal: %w", key.Name, err)
+			return nil, fmt.Errorf("check reader %s before upgrade withdrawal: %w", key.Name, err)
 		}
+		pods[ordinal] = pod
 		actual, registered := observedPodImage(reads, pod, version)
 		if actual != image || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision ||
 			(requireRegistration && !registered) {
-			return false, nil
+			return nil, nil
 		}
 	}
-	return true, nil
+	return pods, nil
 }
 
 // A new repair needs an unavailable voter. Keep any existing repair or

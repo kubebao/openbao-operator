@@ -92,6 +92,7 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/reader_confirmation.go
   - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
@@ -455,8 +456,10 @@ Only then can Infrastructure publish the original voter template and create a re
   During a partial rollout, a reader on an earlier image must be Ready and report the original
   version. Workload checks the Pod owner and revision against the observed read StatefulSet.
   If successive target changes leave a Pod on an intermediate revision, the replica counts must
-  account for a Pod outside the current and update revisions. Workload restores the reader image,
-  its annotation and the current profile labels in one patch.
+  account for a Pod outside the current and update revisions. For a version label with a hyphen,
+  Workload reads the full version from the Pod without following redirects. It checks each reader's
+  UID and resource version again before it patches the image, annotation and profile labels.
+  The optimistic lock covers the StatefulSet. Pod updates can still race the patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
   digest for the configuration init container. Workload waits for the readers to converge before it publishes
   the voter template at the live replica count.

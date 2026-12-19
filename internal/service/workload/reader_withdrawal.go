@@ -20,16 +20,18 @@ import (
 
 // Check every reader before rolling the held target back. A conflicting
 // registration blocks withdrawal even if the container has stopped.
-func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) error {
+func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) ([]*corev1.Pod, error) {
 	if reads.Spec.Replicas == nil || *reads.Spec.Replicas < 0 {
-		return portworkload.ErrVoterTemplateRolloutPending
+		return nil, portworkload.ErrVoterTemplateRolloutPending
 	}
 	target := reads.Annotations[constants.AnnotationResolvedMainImage]
+	pods := make([]*corev1.Pod, *reads.Spec.Replicas)
 	for ordinal := range *reads.Spec.Replicas {
 		pod, err := m.voterPod(ctx, reads, fmt.Sprintf("%s-%d", reads.Name, ordinal))
 		if err != nil {
-			return fmt.Errorf("check held reader %s-%d: %w", reads.Name, ordinal, err)
+			return nil, fmt.Errorf("check held reader %s-%d: %w", reads.Name, ordinal, err)
 		}
+		pods[ordinal] = pod
 		if pod == nil {
 			continue
 		}
@@ -37,10 +39,10 @@ func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSe
 		earlier := registered && previousReaderRevision(reads, pod)
 		if image == "" || (image != target && image != original && !earlier) ||
 			(image == target && readerNeedsRegistration(pod) && strings.TrimSpace(pod.Labels[portopenbao.LabelVersion]) == "") {
-			return fmt.Errorf("%w: cannot confirm the original server version and image on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
+			return nil, fmt.Errorf("%w: cannot confirm the original server version and image on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
 	}
-	return nil
+	return pods, nil
 }
 
 // A second retarget can leave a Ready, registered reader between the

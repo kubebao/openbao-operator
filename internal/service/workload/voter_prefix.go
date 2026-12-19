@@ -137,7 +137,7 @@ func (v voterTemplate) canRestoreReaderImage(cluster *openbaov1alpha1.OpenBaoClu
 // a replica edit or releasing a voter. A rollback across versions needs recovery.
 func (m *Manager) restoreReaderImage(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
-	desired, reads *appsv1.StatefulSet,
+	desired, reads *appsv1.StatefulSet, readers []*corev1.Pod,
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
 	if !template.canRestoreReaderImage(cluster) ||
@@ -146,6 +146,9 @@ func (m *Manager) restoreReaderImage(
 	}
 	published, requested, err := m.heldVoterImages(ctx, template.sts, desired)
 	if err != nil || published != portworkload.PrefixUpgrade || requested != portworkload.PrefixUnchanged {
+		return err
+	}
+	if err := m.verifyReaderVersions(ctx, cluster, readers); err != nil {
 		return err
 	}
 	live := &openbaov1alpha1.OpenBaoCluster{}
@@ -190,6 +193,9 @@ func (m *Manager) restoreReaderImage(
 			}
 			init.Image = verified.Image
 		}
+	}
+	if err := m.recheckReaderPods(ctx, before, readers); err != nil {
+		return err
 	}
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, reads, patch); err != nil {
