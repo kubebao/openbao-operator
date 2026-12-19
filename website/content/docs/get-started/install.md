@@ -34,7 +34,8 @@ Applying the new chart or manifests directly leaves the old API resources unmana
 ## Before you begin
 
 - Use Kubernetes 1.34 or newer and check the [compatibility requirements](../../reference/compatibility/).
-  Release qualification covers selected scenarios on Kubernetes 1.34, 1.35, and 1.36.
+  Functional CI targets Kubernetes 1.37 and also covers 1.35 and 1.36. Kubernetes 1.34 has reached
+  end of life. The release candidate checks only the operator upgrade on that version.
 - Use an identity that can create cluster-scoped CRDs, RBAC, and ValidatingAdmissionPolicies.
 - Decide whether Helm, a release manifest, or a maintained Kustomize overlay owns future upgrades.
 - Decide the tenancy model. Use the separate [single-tenant procedure](../single-tenant/) for one watched namespace.

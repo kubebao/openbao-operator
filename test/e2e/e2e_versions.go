@@ -11,24 +11,18 @@ import (
 	"github.com/kubebao/openbao-operator/test/e2e/upgradeversions"
 )
 
-const defaultOpenBaoVersion = "2.6.5"
-
-const defaultRestoreOpenBaoVersion = "2.7.2"
-
-// defaultUpgradeFromVersion is the version to start with for upgrade tests.
-// This should be set to a stable, known-good version.
-const defaultUpgradeFromVersion = "2.6.4"
-
-// defaultUpgradeToVersion is the target version for upgrade tests.
-// This should be set to a newer version than defaultUpgradeFromVersion.
-// Update this when new OpenBao versions are released.
-const defaultUpgradeToVersion = "2.6.5"
-
-// Both strategies use a maintained patch pair without crossing the pre-2.6
-// request-forwarding protocol boundary. A separate regression checks rejection.
 const (
-	defaultBlueGreenUpgradeFromVersion = "2.6.4"
-	defaultBlueGreenUpgradeToVersion   = "2.6.5"
+	defaultOpenBaoVersion        = "2.7.4"
+	defaultRestoreOpenBaoVersion = defaultOpenBaoVersion
+	// The API migration suite uses this same image with 2.6 plugin registration.
+	softHSMOpenBaoVersion = "2.6.5"
+
+	// Both single-hop strategies use the same patch pair. Separate scenarios
+	// cover the 2.6 to 2.7 migration and the pre-2.6 protocol boundary.
+	defaultUpgradeFromVersion          = "2.7.2"
+	defaultUpgradeToVersion            = defaultOpenBaoVersion
+	defaultBlueGreenUpgradeFromVersion = defaultUpgradeFromVersion
+	defaultBlueGreenUpgradeToVersion   = defaultUpgradeToVersion
 )
 
 var (
@@ -38,11 +32,15 @@ var (
 	apiServerEndpointIPs []string
 )
 
-func init() {
-	openBaoVersion = strings.TrimSpace(os.Getenv("E2E_OPENBAO_VERSION"))
-	if openBaoVersion == "" {
-		openBaoVersion = defaultOpenBaoVersion
+func suiteOpenBaoVersion() string {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableSoftHSMSuite)), "true") {
+		return envOrDefault("E2E_OPENBAO_VERSION", softHSMOpenBaoVersion)
 	}
+	return envOrDefault("E2E_OPENBAO_VERSION", defaultOpenBaoVersion)
+}
+
+func init() {
+	openBaoVersion = suiteOpenBaoVersion()
 
 	openBaoImage = strings.TrimSpace(os.Getenv("E2E_OPENBAO_IMAGE"))
 	if openBaoImage == "" {

@@ -386,7 +386,7 @@ HA and read replicas, paused Clusters, and forward, rollback, and interruption s
 
 | Configuration | Migration-specific coverage | Qualification boundary |
 | --- | --- | --- |
-| Kubernetes and OpenBao | Full Kind Kubernetes 1.36.1 suite; `commit`, `recovery`, and `restore-lifecycle` on Kind 1.34.3 and 1.35.1; OpenBao 2.6.5 and 2.7.2 scenarios | Other supported Kubernetes lines, OpenShift, architectures, and OpenBao patches need candidate-specific runs |
+| Kubernetes and OpenBao | The migration suite targets Kind 1.37.0 with OpenBao 2.6.5 and 2.7.4 scenarios | Earlier runs covered `commit`, `recovery`, and `restore-lifecycle` on 1.34.3 and 1.35.1. Qualify other combinations on the target platform. |
 | Hardened | ACME TLS and Transit unseal, including Flux Kustomization, HelmRelease, and Argo CD scenarios; a staging run on an Argo CD app-of-apps installation with Transit and PKCS#11 seals | Other cloud KMS, workload identity, HSM, and GitOps combinations need staging qualification |
 | Networking and metrics | API-server ownership transfers with RBAC, admission, and unchanged payloads | These tests do not qualify a live ingress/Gateway/Cilium data plane or metrics scraping |
 | Storage, images, and plugins | PVC/PV identity checks, local storage fixtures, retained ACME cache, and published signed images | Qualify the exact CSI backend, private registries, verification credentials, plugins, and runtime settings |

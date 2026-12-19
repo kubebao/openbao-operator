@@ -489,16 +489,16 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build CI matrix: %v", err)
 	}
-	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.36.1": 13})
+	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.37.0": 13})
 
 	dailyMatrix, err := buildGithubNightlyMatrix(m, "daily", nightlyFilters{})
 	if err != nil {
 		t.Fatalf("build daily matrix: %v", err)
 	}
 	assertKubernetesRowCounts(t, dailyMatrix, map[string]int{
-		"1.34.3": 2,
-		"1.35.1": 2,
-		"1.36.1": 12,
+		"1.35.8": 2,
+		"1.36.4": 2,
+		"1.37.0": 12,
 	})
 
 	weeklyFirst, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -508,8 +508,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build first weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklyFirst, map[string]int{
-		"1.34.3": 12,
-		"1.36.1": 21,
+		"1.35.8": 12,
+		"1.37.0": 21,
 	})
 
 	weeklySecond, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -519,8 +519,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build second weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklySecond, map[string]int{
-		"1.35.1": 12,
-		"1.36.1": 21,
+		"1.36.4": 12,
+		"1.37.0": 21,
 	})
 
 	releaseMatrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{})
@@ -528,9 +528,9 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build release matrix: %v", err)
 	}
 	assertKubernetesRowCounts(t, releaseMatrix, map[string]int{
-		"1.34.3": 12,
-		"1.35.1": 12,
-		"1.36.1": 23,
+		"1.35.8": 12,
+		"1.36.4": 12,
+		"1.37.0": 23,
 	})
 }
 
@@ -965,6 +965,12 @@ func assertKubernetesRowCounts(t *testing.T, matrix githubMatrix, want map[strin
 	got := make(map[string]int)
 	for _, row := range matrix.Include {
 		got[row.Kubernetes]++
+		if row.KindNodeImage != "kindest/node:v"+row.Kubernetes {
+			t.Errorf("%s on %s selects %q", row.ID, row.Kubernetes, row.KindNodeImage)
+		}
+		if row.ID != "hsm" && row.OpenBaoImage != "ghcr.io/openbao/openbao:2.7.4" {
+			t.Errorf("%s on %s selects OpenBao image %q", row.ID, row.Kubernetes, row.OpenBaoImage)
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Kubernetes row counts = %v, want %v", got, want)
@@ -995,9 +1001,9 @@ func TestReleaseGateTwoStepUpgradeSequences(t *testing.T) {
 		if row.Coverage != "upgrade-sequence-latest" {
 			continue
 		}
-		wantSequence := "2.6.4,2.6.5,2.7.2"
+		wantSequence := "2.6.4,2.6.5,2.7.4"
 		if row.ID == "upgrade-bluegreen-core" {
-			wantSequence = "2.6.4,2.7.0,2.7.2"
+			wantSequence = "2.6.4,2.7.0,2.7.4"
 		}
 		if row.UpgradeSequence != wantSequence || row.Kubernetes != m.Versions.Kubernetes.Primary {
 			t.Fatalf("unexpected upgrade sequence row: %+v", row)
@@ -1031,7 +1037,7 @@ func TestReleaseGateTwoStepUpgradeSequences(t *testing.T) {
 		for j := range m.Nightly.Profiles[i].Rows {
 			row := &m.Nightly.Profiles[i].Rows[j]
 			if row.UpgradeSequence != "" {
-				row.UpgradeSequence = "2.6.4,2.6.4,2.7.2"
+				row.UpgradeSequence = "2.6.4,2.6.4,2.7.4"
 				break
 			}
 		}

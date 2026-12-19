@@ -123,6 +123,8 @@ jobs:
         uses: ./.github/actions/setup-kubernetes-tools
         with:
           install-dir: bin/
+          # Keep the performance runner unchanged until the next baseline capture.
+          kind-version: v0.32.0
 
       - name: Remove checked-in scenario baseline
         run: rm -rf "hack/perf/v2/baselines/${{ matrix.scenario }}"
