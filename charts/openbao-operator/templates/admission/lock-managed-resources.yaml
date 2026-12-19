@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:7076bc8fbab9b21e95af66e477003116e639107552d29d6db7cb6e3e0987f7c3
+    openbao.org/admission-policy-fingerprint: sha256:39b5d0f72c0dd3d4d61caab2757d80998a2e3c02776bc20339ada196942ebf8b
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -463,12 +463,14 @@ spec:
         variables.pod_new_annotations.all(k, v,
           k in variables.pod_metadata_sync_annotation_keys ||
           (k in variables.pod_old_annotations && variables.pod_old_annotations[k] == v))
-    - name: is_pod_debug
+    # Older controllers could annotate Job Pods that matched a workload selector.
+    # Use the stored Pod for every maintenance update or deletion, including debugging.
+    - name: is_existing_pod
       expression: |-
-        variables.is_pod_request && has(request.subResource) && request.subResource == "ephemeralcontainers"
+        variables.is_pod_request && request.operation in ["UPDATE", "DELETE"]
     - name: maintenance_enabled
       expression: |-
-        request.operation == "DELETE" || variables.is_pod_debug ?
+        request.operation == "DELETE" || variables.is_existing_pod ?
           (oldObject != null &&
             has(oldObject.metadata) &&
             has(oldObject.metadata.annotations) &&
@@ -503,7 +505,7 @@ spec:
               variables.maintenance_old_labels["app.kubernetes.io/instance"] : ""))
     - name: maintenance_authorized
       expression: |-
-        variables.maintenance_enabled && (!variables.is_pod_debug ||
+        variables.maintenance_enabled && (!variables.is_existing_pod ||
           (oldObject != null && has(oldObject.metadata.ownerReferences) &&
             oldObject.metadata.ownerReferences.exists(ref,
               ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" &&

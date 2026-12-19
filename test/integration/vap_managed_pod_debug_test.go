@@ -96,6 +96,7 @@ func TestVAP_ManagedPodDebugRequiresMaintenance(t *testing.T) {
 	backup.Annotations = map[string]string{constants.AnnotationMaintenance: testTrueString}
 	require.NoError(t, controller.Patch(t.Context(), backup, client.MergeFrom(unmarked)))
 	require.ErrorContains(t, addDebugContainer(backupName), deniedMessage)
+	checkPodMaintenanceMutations(t, debugger, reader, backup)
 
 	// A maintenance grant does not authorize direct mutations outside maintenance mode.
 	managed := &corev1.Pod{}
@@ -114,4 +115,27 @@ func TestVAP_ManagedPodDebugRequiresMaintenance(t *testing.T) {
 		assert.ErrorContains(c, addDebugContainer(readerName), deniedMessage)
 	}, 5*time.Second, 100*time.Millisecond)
 	require.NoError(t, addDebugContainer(unmanagedName))
+}
+
+// A maintenance annotation left by an older controller must not authorize
+// ordinary updates or deletes on a Job Pod. The same grant covers the reader.
+func checkPodMaintenanceMutations(t *testing.T, user string, reader, backup *corev1.Pod) {
+	t.Helper()
+	grantNamespacedResourceVerbs(t, reader.Namespace, user, "pod-maintenance", "", "pods",
+		[]string{reader.Name, backup.Name}, "patch", "delete")
+	for _, verb := range []string{"patch", "delete"} {
+		waitForResourceAuthorization(t, user, reader.Namespace, "", "pods", reader.Name, verb)
+	}
+
+	editor := newImpersonatedClient(t, user)
+	patch := func(pod *corev1.Pod) error {
+		updated := pod.DeepCopy()
+		updated.Annotations["example.org/inspection"] = "requested"
+		return editor.Patch(t.Context(), updated, client.MergeFrom(pod), client.DryRunAll)
+	}
+	require.NoError(t, patch(reader))
+	require.NoError(t, editor.Delete(t.Context(), reader, client.DryRunAll))
+	const denied = "Direct modification of OpenBao-managed resources is prohibited"
+	assert.ErrorContains(t, patch(backup), denied)
+	assert.ErrorContains(t, editor.Delete(t.Context(), backup, client.DryRunAll), denied)
 }
