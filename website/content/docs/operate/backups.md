@@ -276,8 +276,9 @@ the Pod and Job template carry the operator's backup labels for the same cluster
 available, the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
 
 If an earlier controller recorded a different size, the operator uses the saved snapshot report to
-repair `lastBackupSize` and refresh the size metric, even while retention is active. A failed size
-update does not block retention.
+repair `lastBackupSize` and refresh the size metric. If the repair fails while the operator holds
+the backup lock or retention is active, the operator continues to process retention. If the operator
+must first recover the backup lock, a failed repair can delay retention until the write succeeds.
 
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
