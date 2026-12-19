@@ -74,11 +74,27 @@ The 0.7 `OpenBaoCluster` API has no `scale` subresource.
 During a voter scale-down, the operator selects the highest ordinal, steps it down if it is the leader,
 removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
 
+A running voter can remain Ready after a ConfigMap or Secret disappears. Before removing a voter,
+the operator checks the configuration and bootstrap inputs that a replacement voter would use.
+Keep the current ConfigMaps, TLS and unseal Secrets, and access to them until scale-down finishes.
+Change the unseal provider or credentials reference separately.
+
+If the count stays unchanged, check the controller logs for `Scale down safety check blocked reconciliation`.
+When the reason identifies a missing input, restore the original resource or its read permissions.
+If the operator needs to reconcile the configuration, first verify that the departing voter is still
+a Raft member. Then set `spec.replicas` back to the current StatefulSet count and withdraw any pending
+configuration changes. Wait for the voters to become healthy before retrying. Never generate a new
+static unseal key to replace a lost key.
+
 Finish scaling before you [restore a snapshot](../restore/#before-you-begin). When the operator observes
 a restore lock, it stops new peer removals. A restore can fail before Job creation if the StatefulSet
 still requests the old count.
 
 If peer removal succeeds but the replica update is interrupted, the removed process can remain Ready.
+When the StatefulSet is still settled at three or more voters and the peer is absent from Raft,
+the operator can finish the count update even if startup inputs are missing or Autopilot settings
+have changed. Restore the original inputs before restarting a retained voter or reducing the count again.
+
 The operator can also recover when the removed Pod is terminating. In that case, the retained voters
 must meet the majority requirement below. Authenticated Raft observations must confirm that the selected
 peer is absent and every retained member has the expected role, address, health, and ready Pod.

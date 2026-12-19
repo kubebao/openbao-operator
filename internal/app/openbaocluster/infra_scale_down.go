@@ -55,7 +55,7 @@ func (r *infraReconciler) handleScaleDownSafety(
 
 	removed, err := r.deps.ScaleDown.Runtime.PrepareScaleDown(
 		ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
-		func(ctx context.Context) error { return r.validateReduction(ctx, cluster, currentSTS) },
+		func(ctx context.Context) error { return r.validateVoterReduction(ctx, cluster, currentSTS) },
 	)
 	if err != nil {
 		return currentReplicas, false, err
@@ -65,6 +65,28 @@ func (r *infraReconciler) handleScaleDownSafety(
 	return nextReplicas, removed, nil
 }
 
+// Recheck inputs before each Raft change, then check workload identity and
+// restore authority last. A confirmed removal still needs its count patch if
+// a dependency disappears after the Raft write.
+func (r *infraReconciler) validateVoterReduction(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	pod, config, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, target)
+	if err != nil {
+		return err
+	}
+	if err := r.newBootstrapManager(nil).CheckPublishedVoterInputs(ctx, cluster, pod, config); err != nil {
+		return err
+	}
+	live, err := r.currentReductionTarget(ctx, cluster, target, false, false)
+	if err != nil {
+		return err
+	}
+	if !statefulSetSettledAtReplicas(live, *target.Spec.Replicas) ||
+		live.Status.CurrentRevision != target.Status.CurrentRevision || live.Status.UpdateRevision != target.Status.UpdateRevision ||
+		live.Status.UpdatedReplicas != target.Status.UpdatedReplicas {
+		return fmt.Errorf("voter rollout changed during scale down")
+	}
+	return nil
+}
 func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
 	if currentSTS.Spec.Replicas == nil {
 		return desiredReplicas, nil
