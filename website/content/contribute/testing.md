@@ -41,11 +41,13 @@ new top-level directory, add that directory to `GO_SOURCE_DIRS` in `mk/developme
 
 ## Functional test versions
 
-The E2E suite defaults to OpenBao 2.7.4 on Kubernetes 1.37.0. The release matrix includes 1.35.8 and 1.36.4.
+Functional CI runs OpenBao 2.7.4 on Kubernetes 1.37.0. The release matrix also includes 1.35.8 and 1.36.4.
 Run `make e2e-release-matrix` to inspect the selected scenarios. Single-step upgrades start at OpenBao 2.7.2.
-The two-step scenarios also test migration from 2.6. The SoftHSM image stays on OpenBao 2.6.5 for
-the API migration test that uses 2.6 plugin registration. If you rebuild this image with a different
-OpenBao version, set `E2E_OPENBAO_VERSION` to match.
+The two-step scenarios also test migration from 2.6.
+
+The API migration test uses an OpenBao 2.6.5 SoftHSM image and 2.6 plugin registration. Keep this image
+at 2.6.5. The separate Ginkgo SoftHSM suite also defaults to 2.6.5. If you build a different image for
+Ginkgo, set `E2E_OPENBAO_VERSION` to match. This override has no effect on the API migration test.
 
 The release candidate checks operator upgrades on 1.37.0 and 1.34.11. The second check uses the
 [Kind 0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0) image for the oldest minor that
@@ -92,6 +94,18 @@ The rolling row uses `2.6.4,2.6.5,2.7.4`. The strategy-switch row uses `2.6.4,2.
 The `upgrade-protocol-boundary` scenario separately verifies rejection of the legacy crossing without voter replacements.
 Ginkgo reports record the selected sequence, and Kind preloads its images.
 
+`make test-e2e-ci` uses the selected cluster. It deletes the named Kind cluster after a successful run
+unless you set `E2E_SKIP_CLEANUP=true`. Use a disposable cluster and a separate kubeconfig. To match
+functional CI, run these commands in a new shell and verify that the server version is `v1.37.0`.
+
+```sh
+KIND_CLUSTER="openbao-e2e-$(date +%s)"
+KUBECONFIG="$(mktemp -d)/kubeconfig"
+export KIND_CLUSTER KUBECONFIG
+kind create cluster --name "$KIND_CLUSTER" --image kindest/node:v1.37.0 --kubeconfig "$KUBECONFIG"
+kubectl version
+```
+
 Set `E2E_FAIL_ON_EMPTY=true` with label filters. Write Ginkgo JSON and JUnit reports so a failed lane retains selected specs, failure details, and slow-test evidence.
 
 ```sh
@@ -102,7 +116,8 @@ make test-e2e-ci \
   E2E_FAIL_ON_EMPTY=true
 ```
 
-To reuse a compiled suite locally, build it from a clean checkout with the pinned Go toolchain. The default bundle
+For another run, create a fresh cluster. To reuse a compiled suite locally, build it from a clean checkout
+with the pinned Go toolchain. The default bundle
 location is `artifacts/e2e-binaries`. It records the current commit and platform; a bundle from another commit or
 platform is rejected.
 
