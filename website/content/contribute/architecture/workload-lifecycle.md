@@ -92,6 +92,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/reader_confirmation.go
+  - test/integration/reader_digest_withdrawal_test.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
@@ -438,14 +441,31 @@ withdrawal when the prefixes differ or `openbao.org/voter-digest-source` records
 With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
 version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
 same edit blocks withdrawal.
-A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
-does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
+A single voter can keep partition 1 without a deferred fingerprint. For that path, Workload checks
+`openbao.org/voter-prefix-hold` against the StatefulSet UID, the earlier source generation and the
+running voter's image and revision. The hold permits reader recovery. It grants no authority to release
+a voter. If the read StatefulSet is absent, the operator checks status and queries the API server for
+reader Pods and data claims by name. It also checks that the held voter is the only Raft member.
+Only then can Infrastructure publish the original voter template and create a requested pool.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a deferred prefix or digest change, Workload confirms that all
-  frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
-  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
-  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  read-replica decrement waits. During withdrawal of a held prefix or digest change, Workload confirms that all
+  frozen voters still use the original image. Workload stops withdrawal if it observes a conflicting
+  reader version. A running reader on the held target must report the original version. A failed
+  pull or a container in `CrashLoopBackOff` after a nonzero exit can recover without registration.
+  During a partial rollout, a reader on an earlier image must be Ready and report the original
+  version. Workload checks the Pod owner and revision against the observed read StatefulSet.
+  If successive target changes leave a Pod on an intermediate revision, the replica counts must
+  account for a Pod outside the current and update revisions. For a version label with a hyphen,
+  Workload reads the full version from the Pod without following redirects. It skips this read
+  for an unready reader whose image reference already matches the original voter image pinned by
+  digest. If the request fails, Infrastructure reconciles authorized maintenance on owned
+  workloads and returns the error for retry. The reader template stays unchanged.
+  Workload rechecks each reader's UID and resource version before it patches the image,
+  annotation and profile labels. The optimistic lock covers only the StatefulSet. If a reader
+  registers after its last check, Kubernetes can accept the patch and replace the Pod before
+  Workload observes the new registration.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
   digest for the configuration init container. Workload waits for the readers to converge before it publishes
   the voter template at the live replica count.
