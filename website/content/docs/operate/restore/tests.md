@@ -50,7 +50,11 @@ A Hardened source requires verified HTTPS even when the disposable target uses D
 `connectionString` can select a different endpoint from the writer's. Supply the reader's private CA in its
 own Secret under `caCert`.
 
-The operator waits for the source to record the test request UID. It verifies the source identity, profile and
+The source must record the Azure test request UID before the target validation deadline. While the request
+reports `AwaitingSourceBinding`, check whether source reconciliation is paused. If the deadline expires, the
+request fails with `TargetBootstrapTimedOut` without creating a target.
+
+The operator verifies the source identity, profile and
 reserved snapshot before provisioning the Azure test target and before submitting the Job. If the source changed
 or a legacy request lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
 source reservation and let the updated operator schedule a new test. The source annotations are immutable.

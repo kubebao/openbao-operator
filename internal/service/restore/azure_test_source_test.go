@@ -2,9 +2,11 @@ package restore
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -170,6 +172,69 @@ func TestAzureRestoreTestRejectsUnverifiedSourceBeforeCommit(t *testing.T) {
 			require.Nil(t, got.Status.Execution.CommittedAt)
 			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 			require.Nil(t, f.cluster(t).Status.OperationLock)
+		})
+	}
+}
+
+func TestFreshTargetTimeoutUsesReservationAfterCreation(t *testing.T) {
+	_, request := freshTargetFixture(t)
+	now := time.Now()
+	start := metav1.NewTime(now.Add(-2 * targetBootstrapDeadline(request)))
+	request.Status.StartTime = &start
+	request.Status.Target = &api.RestoreTargetStatus{ReservedAt: metav1.NewTime(now)}
+	require.Empty(t, freshTargetTimeout(request, now))
+	require.Equal(t, "Fresh target bootstrap deadline exceeded", freshTargetTimeout(request, now.Add(targetBootstrapDeadline(request)+time.Second)))
+}
+
+func TestAzureRestoreTestBindingSharesValidationDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		age         time.Duration
+		extended    bool
+		wantTimeout bool
+	}{
+		{name: "before deadline", age: time.Minute},
+		{name: "source paused", age: 31 * time.Minute, wantTimeout: true},
+		{name: "extended startup budget", age: 31 * time.Minute, extended: true},
+		{name: "extended deadline elapsed", age: 86 * time.Minute, extended: true, wantTimeout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, r := freshTargetFixture(t)
+			test, source := azureTestRequest(api.ProfileHardened)
+			r.Annotations = test.Annotations
+			r.Spec.Source = test.Spec.Source
+			if tc.extended {
+				r.Spec.ClusterTemplate.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 720}}
+			}
+			require.NoError(t, c.Update(t.Context(), r))
+			start := metav1.NewTime(time.Now().Add(-tc.age))
+			r.Status.StartTime = &start
+			require.NoError(t, c.Status().Update(t.Context(), r))
+			require.NoError(t, c.Create(t.Context(), source))
+			source.Status.Backup = &api.BackupStatus{RestoreTest: &api.RestoreTestStatus{Active: &api.RestoreTestRun{
+				Namespace: r.Namespace, Name: r.Name, Key: r.Spec.Source.Key,
+			}}}
+			require.NoError(t, c.Status().Update(t.Context(), source))
+
+			result, err := NewManager(c, c.Scheme(), nil, nil, "").handleValidating(t.Context(), testLogger(), r)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(r), r))
+			require.Nil(t, r.Status.Target)
+			require.Nil(t, r.Status.Execution)
+			var target api.OpenBaoCluster
+			require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKey{Namespace: r.Namespace, Name: r.Spec.Cluster}, &target)))
+			if tc.wantTimeout {
+				require.Equal(t, api.RestorePhaseFailed, r.Status.Phase)
+				condition := meta.FindStatusCondition(r.Status.Conditions, constants.RestoreConditionType)
+				require.NotNil(t, condition)
+				require.Equal(t, ReasonTargetBootstrapTimedOut, condition.Reason)
+				return
+			}
+			require.Equal(t, api.RestorePhaseValidating, r.Status.Phase)
+			require.Positive(t, result.RequeueAfter)
+			condition := meta.FindStatusCondition(r.Status.Conditions, RestoreConfigurationConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, "AwaitingSourceBinding", condition.Reason)
 		})
 	}
 }

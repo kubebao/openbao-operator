@@ -3,6 +3,7 @@ package restore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,6 +46,14 @@ func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logge
 	if !ok || uid == "" || request.UID == "" || request.Spec.Source.Target.Provider != constants.StorageProviderAzure ||
 		request.Spec.ClusterTemplate == nil || request.Spec.TargetLifecycle != api.RestoreTargetLifecycleDisposable {
 		return fail("The Azure restore test lacks valid source evidence. Schedule a new test with the updated operator.")
+	}
+	// The source can stay paused before it records the child UID. Bound
+	// that wait without applying the bootstrap deadline to a prepared Job.
+	if request.Status.Phase == api.RestorePhaseValidating {
+		if message := freshTargetTimeout(request, time.Now()); message != "" {
+			result, err := m.failRestore(ctx, logger, request, message, ReasonTargetBootstrapTimedOut)
+			return &result, err
+		}
 	}
 	live := &api.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, source.Key, live); err != nil {
