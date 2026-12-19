@@ -70,7 +70,7 @@ func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image st
 		if source := v.sts.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
 			return portworkload.SameServerVersion(cluster) && image == source
 		}
-		return cluster.Spec.Version == cluster.Status.CurrentVersion
+		return portworkload.SameServerVersion(cluster) && cluster.Spec.Version != v.version
 	}
 	return v.changesVersion(cluster) && portworkload.SameServerVersion(cluster)
 }

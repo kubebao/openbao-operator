@@ -18,6 +18,7 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
@@ -252,8 +253,9 @@ and either of these conditions applies.
 
 A single voter can hold partition 1 without a deferred template. If `openbao.org/voter-prefix-hold`
 matches the voter StatefulSet UID, the operator also checks the existing read pool before reducing it.
-If there is no read StatefulSet or evidence of earlier readers, you can request a new pool in the same
-update that restores the original version and image.
+If you also request a new pool and the read StatefulSet is absent, the operator checks for reader Pods,
+data claims and earlier reader activity in status. It waits until those checks are clear and Raft
+confirms that the held voter is the only member.
 
 For both types of hold, the operator checks the retained voters and the read pool before restoring
 the voter template. If all voters still run the original image, the operator can restore the reader image
@@ -262,7 +264,9 @@ waits for every reader to be ready on that image and report the original server 
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
 server image. It holds both replica counts until the reader Pods are ready on the original image.
-If a reader has already moved to a newer server version, use the recovery procedure for that upgrade.
+If OpenBao started on the withdrawn image, the operator waits for the reader to report the original
+server version. If the reader reports a different version, use the recovery procedure for that upgrade.
+A reader that could not pull its image can recover without reporting a version.
 
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.

@@ -92,6 +92,7 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
@@ -442,12 +443,15 @@ same edit blocks withdrawal.
 A single voter can keep partition 1 without a deferred fingerprint. For that path, Workload checks
 `openbao.org/voter-prefix-hold` against the StatefulSet UID, the earlier source generation and the
 running voter's image and revision. The hold permits reader recovery. It grants no authority to release
-a voter. If the read StatefulSet is absent and status has no evidence of prior readers, Infrastructure
-can create the requested pool after it publishes the original voter template.
+a voter. If the read StatefulSet is absent, the operator checks status and queries the API server for
+reader Pods and data claims by name. It also checks that the held voter is the only Raft member.
+Only then can Infrastructure publish the original voter template and create a requested pool.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
   read-replica decrement waits. During withdrawal of a held prefix or digest change, Workload confirms that all
-  frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
+  frozen voters still use the original image. If OpenBao started on the held target, Workload checks
+  the reader's registered version before restoring its image. A failed image pull needs no registration.
+  If the read pool still uses an earlier target, Workload checks that each
   reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
   version. It restores the reader image, its annotation and the current profile labels in one patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered

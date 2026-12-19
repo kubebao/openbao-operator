@@ -51,7 +51,7 @@ func (r *infraReconciler) newWorkloadManager() *workloadsvc.Manager {
 		r.deps.Kubernetes.Client,
 		r.deps.Kubernetes.Scheme,
 		r.deps.Kubernetes.Platform,
-	).WithReader(r.infraReader()).WithScaleDownCheck(r.checkScaleDown)
+	).WithReader(r.infraReader()).WithScaleDownCheck(r.checkScaleDown).WithRaftMembershipReader(r.deps.ScaleDown.Membership)
 }
 
 func (r *infraReconciler) newNetworkingManager() *networkingmanager.Manager {

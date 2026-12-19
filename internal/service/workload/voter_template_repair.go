@@ -33,14 +33,7 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		if !apierrors.IsNotFound(err) {
 			return fmt.Errorf("check read workload before upgrade withdrawal: %w", err)
 		}
-		status := cluster.Status.ReadReplicas
-		// With one voter a new pool can still start after withdrawal. No
-		// reader template exists to restore on this pass.
-		if (!template.singleVoterPrefixHold(cluster) && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0) ||
-			(status != nil && (status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.Storage.BoundPVCs > 0)) {
-			return held
-		}
-		return nil
+		return m.checkMissingReadPool(ctx, cluster, template)
 	}
 	requested := desired.Annotations[constants.AnnotationResolvedMainImage]
 	published := reads.Annotations[constants.AnnotationResolvedMainImage]
@@ -72,6 +65,8 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		if published == requested {
 			return nil
 		}
+	} else if err := m.checkHeldReaders(ctx, reads, requested, cluster.Status.CurrentVersion); err != nil {
+		return err
 	}
 	if err := m.restoreReaderImage(ctx, cluster, template, desired, reads); err != nil {
 		return err

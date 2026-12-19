@@ -65,6 +65,51 @@ func TestSingleVoterReaderRecoveryRequiresObservedPrefixHold(t *testing.T) {
 	}
 }
 
+func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
+	for _, change := range []string{"new pool", "remaining Pod", "remaining claim", "remaining peer", "unknown membership", "status lag"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			m, c, v, raft := voterTemplateFixture(t)
+			c.Generation = 2
+			c.Spec.Replicas = 1
+			c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+			v.Spec.Replicas = ptr.To(int32(1))
+			v.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+			v.Status.Replicas, v.Status.CurrentReplicas, v.Status.ReadyReplicas = 1, 1, 1
+			desired := v.DeepCopy()
+			v.Spec.Template.Spec.Containers[0].Image = "held-target"
+			v.Annotations = map[string]string{
+				constants.AnnotationOpenBaoOwnerUID:      string(c.UID),
+				constants.AnnotationVoterPrefixHold:      string(v.UID),
+				constants.AnnotationVoterTemplateVersion: "v" + c.Status.CurrentVersion,
+				constants.AnnotationResolvedMainImage:    "held-target",
+				constants.AnnotationClusterGeneration:    "1",
+			}
+			meta := metav1.ObjectMeta{Namespace: c.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(c) + "-0"}
+			raft.configuration.Config.Servers = raft.configuration.Config.Servers[:1]
+			switch change {
+			case "remaining Pod":
+				require.NoError(t, m.client.Create(ctx, &corev1.Pod{ObjectMeta: meta}))
+			case "remaining claim":
+				meta.Name = dataVolumeName + "-" + meta.Name
+				require.NoError(t, m.client.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: meta}))
+			case "remaining peer":
+				raft.configuration.Config.Servers = append(raft.configuration.Config.Servers, portopenbao.RaftServer{NodeID: meta.Name})
+			case "unknown membership":
+				raft.configuration = nil
+			case "status lag":
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{HealthyReplicas: 1}
+			}
+			err := m.guardReadPoolOnWithdrawal(ctx, c, readVoterTemplate(v), desired)
+			if change == "new pool" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+			}
+		})
+	}
+}
+
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const restoreHardened = "restore Hardened"
 	const earlierTarget = "earlier target"

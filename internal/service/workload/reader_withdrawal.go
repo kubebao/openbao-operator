@@ -1,0 +1,92 @@
+package workload
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+)
+
+// A failed pull has no running server. Once OpenBao has started on the
+// target, wait for its registration before restoring the original image.
+func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) error {
+	if reads.Spec.Replicas == nil || *reads.Spec.Replicas < 0 {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	target := reads.Annotations[constants.AnnotationResolvedMainImage]
+	for ordinal := range *reads.Spec.Replicas {
+		pod, err := m.voterPod(ctx, reads, fmt.Sprintf("%s-%d", reads.Name, ordinal))
+		if err != nil {
+			return fmt.Errorf("check held reader %s-%d: %w", reads.Name, ordinal, err)
+		}
+		if pod == nil {
+			continue
+		}
+		image, _ := observedPodImage(reads, pod, version)
+		if image == "" || image != target && image != original ||
+			image == target && readerServerStarted(pod) && strings.TrimSpace(pod.Labels[portopenbao.LabelVersion]) == "" {
+			return fmt.Errorf("%w: cannot confirm the original server version and image on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
+		}
+	}
+	return nil
+}
+
+func readerServerStarted(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == constants.ContainerBao {
+			return status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil || status.RestartCount > 0
+		}
+	}
+	return isPodReady(pod)
+}
+
+// Status can lag behind a deleted StatefulSet. Only treat a requested pool
+// as new if the held voter is the sole Raft member and no reader Pod or
+// data claim remains, including resources with missing labels.
+func (m *Manager) checkMissingReadPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate) error {
+	held := fmt.Errorf("%w: cannot confirm that the previous read pool has drained", portworkload.ErrVoterTemplateRolloutPending)
+	status := cluster.Status.ReadReplicas
+	if status != nil && (status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.HealthyReplicas > 0 || status.Storage.BoundPVCs > 0) {
+		return held
+	}
+	if cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+		return nil
+	}
+	if !template.singleVoterPrefixHold(cluster) || !template.canRestoreReaderImage(cluster) || m.raftMembership == nil {
+		return held
+	}
+	set := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	for _, resource := range []struct{ kind, prefix string }{
+		{"Pod", set}, {"PersistentVolumeClaim", dataVolumeName + "-" + set},
+	} {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(resource.kind + "List"))
+		if err := m.reader.List(ctx, list, client.InNamespace(cluster.Namespace)); err != nil {
+			return fmt.Errorf("check for remaining reader %s resources: %w", resource.kind, err)
+		}
+		for i := range list.Items {
+			if _, found := resourceidentity.StatefulSetPodOrdinal(resource.prefix, list.Items[i].Name); found {
+				return held
+			}
+		}
+	}
+	config, err := m.raftMembership.ReadRaftConfiguration(ctx, logr.FromContextOrDiscard(ctx), cluster)
+	if err != nil {
+		return fmt.Errorf("confirm Raft membership before adding readers: %w", err)
+	}
+	if config == nil || len(config.Config.Servers) != 1 || !portopenbao.IsVoterLeader(config, template.sts.Name+"-0") {
+		return held
+	}
+	return nil
+}

@@ -69,8 +69,11 @@ func (v voterTemplate) singleVoterPrefixHold(cluster *api.OpenBaoCluster) bool {
 
 func (v voterTemplate) prefixTarget(cluster *api.OpenBaoCluster) bool {
 	current := cluster.Status.CurrentVersion
+	// During withdrawal a running voter can report the bare version of
+	// its prefixed tag. The UID-bound hold still identifies the edit.
 	return current != "" && semver.SameVersion(v.version, current) &&
-		(v.version != current || v.sts.Annotations[constants.AnnotationVoterDigestSource] != "")
+		(v.version != current || v.sts.Annotations[constants.AnnotationVoterDigestSource] != "" ||
+			portworkload.HasVoterPrefixHold(v.sts) && portworkload.VersionPrefixDiffers(cluster))
 }
 
 func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
