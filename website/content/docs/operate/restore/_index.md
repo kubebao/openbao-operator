@@ -87,6 +87,8 @@ a second operator before applying the request.
 - The voter and read-replica pools have [finished scaling](../maintenance/#scale-with-the-parent-resource).
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
 - The restore Job can reach object storage and the target cluster.
+- For Hardened Azure Blob Storage, [verify the effective endpoint and redirects](../backups/#verify-https-for-hardened-azure-blob-jobs)
+  before creating the immutable restore request.
 - Stop application traffic to all target voter and read-replica endpoints for the restore and recovery window.
 - A restore JWT role or labeled static-token Secret grants update on `sys/storage/raft/snapshot`. Grant update on
   `sys/storage/raft/snapshot-force` only when the identity must support `force: true`.

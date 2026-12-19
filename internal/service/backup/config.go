@@ -39,6 +39,7 @@ type ExecutorConfig struct {
 	// Azure-specific configuration
 	AzureStorageAccount string
 	AzureContainer      string
+	AzureRequireHTTPS   bool
 
 	// Authentication
 	AuthMethod      string

@@ -130,6 +130,13 @@ func loadGCSStorageConfig(cfg *ExecutorConfig) error {
 func loadAzureStorageConfig(cfg *ExecutorConfig) error {
 	cfg.AzureStorageAccount = strings.TrimSpace(os.Getenv(constants.EnvBackupAzureStorageAccount))
 	cfg.AzureContainer = strings.TrimSpace(os.Getenv(constants.EnvBackupAzureContainer))
+	if value := strings.TrimSpace(os.Getenv(constants.EnvBackupAzureRequireHTTPS)); value != "" {
+		required, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s must be a boolean", constants.EnvBackupAzureRequireHTTPS)
+		}
+		cfg.AzureRequireHTTPS = required
+	}
 
 	credsPath := backupCredentialsPath()
 

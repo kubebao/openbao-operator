@@ -46,7 +46,7 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 		{Name: constants.EnvBackupPathPrefix, Value: backupCfg.Target.PathPrefix},
 	}
 
-	env = storageenv.AppendProviderEnvVars(env, backupCfg.Target)
+	env = storageenv.AppendProviderEnvVars(env, backupCfg.Target, cluster.Spec.Profile)
 
 	// AWS Role ARN for Web Identity (IRSA)
 	if destination.Provider == constants.StorageProviderS3 && backupCfg.Target.EffectiveS3RoleARN() != "" {
