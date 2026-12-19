@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,19 +405,139 @@ func TestRetentionConflictingReceiptsDoNotHideRunningExecutor(t *testing.T) {
 	require.Nil(t, receipt)
 }
 
+func TestRecordedBackupSizeDuringRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reserved   bool
+		failRepair bool
+	}{
+		{name: "recorded before restart"},
+		{name: "active retention", reserved: true},
+		{name: "repair write fails with backup lock held", failRepair: true},
+		{name: "repair write fails during retention", reserved: true, failRepair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Status.Backup.LastBackupSize = 8192
+			cluster.Status.Backup.LatestSnapshot = &api.BackupSnapshotSummary{
+				ClusterID: "source-id", Version: "2.7.4", Size: 4096,
+				Digest: "sha256:" + strings.Repeat("a", 64),
+			}
+			c := newTestClient(t, cluster, source)
+			m := newBackupManager(c)
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			metrics.SetLastSize(8192)
+			ctx := t.Context()
+			if tc.reserved {
+				require.NoError(t, m.reserveRetention(ctx, cluster, source, time.Now().UTC()))
+			}
+			if tc.failRepair {
+				write := m.adminOpsMutator
+				m.WithAdminOpsStatusMutator(func(ctx context.Context, obj *api.OpenBaoCluster, mutate func(*api.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+					return write(ctx, obj, func(live *api.OpenBaoCluster) error {
+						size := live.Status.Backup.LastBackupSize
+						if err := mutate(live); err != nil {
+							return err
+						}
+						if live.Status.Backup.LastBackupSize != size {
+							return errors.New("size repair unavailable")
+						}
+						return nil
+					}, policy)
+				})
+			}
+			_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			require.NotNil(t, cluster.Status.Backup.Retention)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
+			assertBackupGaugeValue(t, backupLastSizeBytes, cluster, 4096)
+			if tc.failRepair {
+				require.Equal(t, int64(8192), cluster.Status.Backup.LastBackupSize)
+				_, err = newBackupManager(c).Reconcile(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			}
+			require.Equal(t, int64(4096), cluster.Status.Backup.LastBackupSize)
+			require.Equal(t, source.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName)
+		})
+	}
+}
+
 func TestAlreadyRecordedSnapshotStillStartsRetentionAfterRestart(t *testing.T) {
 	cluster, source := newRetentionSource(t)
 	c := newTestClient(t, cluster, source)
 	m := newBackupManager(c)
 	observation := backupObservation{ownsLock: true, now: time.Now().UTC(),
 		jobs: backupJobObservation{operationJob: source, mostRecentTerminal: source}}
-	_, err := m.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, observation)
+	_, err := m.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, nil, observation)
 	require.NoError(t, err)
 	require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
 	require.Equal(t, source.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName)
 	jobs := &batchv1.JobList{}
 	require.NoError(t, c.List(t.Context(), jobs, client.MatchingLabels{constants.LabelOpenBaoBackupType: retentionType}))
 	require.Len(t, jobs.Items, 1)
+}
+
+func TestFinalizeBackupRefreshesSizeBeforeRetention(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		size int64
+	}{
+		{name: "validated size", size: 4096},
+		{name: "unreported size"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Status.Backup.LastBackupName = "previous.snap"
+			objects := []client.Object{cluster, source}
+			if tt.size > 0 {
+				report, err := json.Marshal(api.BackupSnapshotSummary{
+					ClusterID: "source-id",
+					Version:   "2.7.0",
+					Size:      tt.size,
+					Digest:    "sha256:" + strings.Repeat("a", 64),
+				})
+				require.NoError(t, err)
+				objects = append(objects, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            "backup-executor",
+						Namespace:       source.Namespace,
+						Labels:          backupExecutorPodLabels(source),
+						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(source, batchv1.SchemeGroupVersion.WithKind("Job"))},
+					},
+					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+						Name:  ComponentBackup,
+						State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(report)}},
+					}}},
+				})
+			}
+			manager := newBackupManager(newTestClient(t, objects...))
+			cluster.Status.Backup.LastBackupSize = 8192
+			cluster.Status.Backup.LastBackupDuration = "10s"
+			require.NoError(t, manager.patchStatusSSA(t.Context(), cluster))
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			manager.syncBackupStatusMetrics(cluster, metrics)
+			// A normal metrics sync can already have observed the new Job's duration.
+			metrics.SetLastDuration(20)
+			observation := backupObservation{ownsLock: true, now: time.Now().UTC(),
+				jobs: backupJobObservation{operationJob: source, mostRecentTerminal: source}}
+
+			_, err := manager.applyFinalizeBackup(t.Context(), logr.Discard(), cluster, metrics, observation)
+			require.NoError(t, err)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
+			assertBackupGaugeValue(t, backupLastDurationSeconds, cluster, 20)
+			require.Equal(t, tt.size, cluster.Status.Backup.LastBackupSize)
+			if tt.size == 0 {
+				require.False(t, backupLastSizeBytes.DeleteLabelValues(cluster.Namespace, cluster.Name), "the previous size metric must be cleared")
+			} else {
+				assertBackupGaugeValue(t, backupLastSizeBytes, cluster, float64(tt.size))
+			}
+		})
+	}
 }
 
 func TestRetentionWorkerDoesNotReuseSourceJobIdentityLabels(t *testing.T) {

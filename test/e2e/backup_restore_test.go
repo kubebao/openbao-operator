@@ -578,6 +578,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			job := waitForBackupJobCreated(ctx, admin, observation)
 			By("waiting for the S3 backup job to complete successfully")
 			waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			reportedSize, err := backupExecutorReportedSize(ctx, admin, job)
+			Expect(err).NotTo(HaveOccurred())
 
 			By("waiting for a new snapshot that includes the pre-backup secret")
 			Eventually(func(g Gomega) {
@@ -586,6 +588,10 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				g.Expect(updated.Status.Backup).NotTo(BeNil())
 				g.Expect(updated.Status.Backup.LastBackupName).NotTo(BeEmpty())
 				g.Expect(updated.Status.Backup.LastBackupName).NotTo(Equal(previousBackupKey))
+				g.Expect(updated.Status.Backup.LastBackupName).To(Equal(job.Annotations[backupKeyAnnotation]))
+				g.Expect(updated.Status.Backup.LatestSnapshot).NotTo(BeNil())
+				g.Expect(updated.Status.Backup.LastBackupSize).To(Equal(reportedSize))
+				g.Expect(updated.Status.Backup.LatestSnapshot.Size).To(Equal(reportedSize))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("retaining the observed S3 Job's backup key for restore")
@@ -719,10 +725,16 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			By("waiting for the original cron deadline without sending a manual trigger")
 			job := waitForBackupJobCreated(ctx, admin, scheduledBackup)
 			waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, job)
+			reportedSize, err := backupExecutorReportedSize(ctx, admin, job)
+			Expect(err).NotTo(HaveOccurred())
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
 				g.Expect(validateScheduledBackupAttempt(updated, scheduledDeadline)).To(Succeed())
+				g.Expect(updated.Status.Backup.LastBackupName).To(Equal(job.Annotations[backupKeyAnnotation]))
+				g.Expect(updated.Status.Backup.LatestSnapshot).NotTo(BeNil())
+				g.Expect(updated.Status.Backup.LastBackupSize).To(Equal(reportedSize))
+				g.Expect(updated.Status.Backup.LatestSnapshot.Size).To(Equal(reportedSize))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("moving the persisted cron deadline later without a manual backup")
