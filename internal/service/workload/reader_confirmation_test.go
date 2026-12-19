@@ -63,8 +63,11 @@ func TestReaderWithdrawalVersionEvidence(t *testing.T) {
 			case tt.allow:
 				require.NoError(t, err)
 			case tt.readErr != nil:
+				require.ErrorIs(t, err, ErrReaderVersionUnavailable)
 				require.ErrorIs(t, err, tt.readErr)
+				require.NotErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
 			default:
+				require.NotErrorIs(t, err, ErrReaderVersionUnavailable)
 				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
 			}
 		})

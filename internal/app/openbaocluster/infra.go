@@ -402,12 +402,15 @@ func selectorString(labels map[string]string) string {
 func (r *infraReconciler) handleVoterWorkloadError(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, err error,
 ) (recon.Result, error) {
-	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-		if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-			if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-				return recon.Result{}, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr)
-			}
+	pending := errors.Is(err, portworkload.ErrVoterTemplateRolloutPending)
+	// A failed reader health request must still reach the retry path.
+	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled &&
+		(pending || errors.Is(err, workloadsvc.ErrReaderVersionUnavailable)) {
+		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+			return recon.Result{}, errors.Join(err, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr))
 		}
+	}
+	if pending {
 		logger.Info("Deferring the new voter template until the current rollout finishes")
 		if r.deps.Events.Recorder != nil {
 			r.deps.Events.Recorder.Eventf(cluster, nil, "Normal", constants.ReasonVoterRolloutWaiting,

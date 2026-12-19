@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -13,12 +14,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func TestWithdrawPrefixWithUnavailableOriginalReader(t *testing.T) {
+func stageReaderDigestChange(t *testing.T, replicas int32) (*voterScaleDownFixture, *appsv1.StatefulSet) {
+	t.Helper()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	installStatefulSetMutationPolicy(t)
 	const version = "2.7.3-rc.1"
@@ -26,9 +29,9 @@ func TestWithdrawPrefixWithUnavailableOriginalReader(t *testing.T) {
 	target := "example.org/bao@sha256:" + strings.Repeat("b", 64)
 	f := newVoterScaleDownFixtureWithSetup(t, 1, func(c *api.OpenBaoCluster) {
 		c.Spec.Image, c.Spec.Version = original, version
-		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: replicas}
 	})
-	f.raft.readers = 2
+	f.raft.readers = int(replicas)
 	f.deps.ScaleDown.ReadReplicaRuntime = &f.raft.voterScaleDownRecorder
 	f.reportSettledPool(t, f.original)
 	reads := f.reportReadyReadPool(t)
@@ -44,6 +47,15 @@ func TestWithdrawPrefixWithUnavailableOriginalReader(t *testing.T) {
 	require.NoError(t, k8sClient.Status().Update(ctx, held))
 	require.NoError(t, k8sClient.Get(ctx, key, reads))
 	require.Equal(t, target, reads.Annotations[constants.AnnotationResolvedMainImage])
+	return f, reads
+}
+
+func TestWithdrawPrefixWithUnavailableOriginalReader(t *testing.T) {
+	f, reads := stageReaderDigestChange(t, 2)
+	c := f.cluster
+	original := f.original.Annotations[constants.AnnotationResolvedMainImage]
+	target, version := c.Spec.Image, c.Status.CurrentVersion
+	key := client.ObjectKeyFromObject(reads)
 
 	// The first reader still has its original registration but is unreachable.
 	pod := &corev1.Pod{}
@@ -97,4 +109,36 @@ func TestWithdrawPrefixWithUnavailableOriginalReader(t *testing.T) {
 		require.Equal(t, original, reads.Annotations[constants.AnnotationResolvedMainImage])
 		require.EqualValues(t, 2, *reads.Spec.Replicas)
 	}
+}
+
+func TestReaderWithdrawalMaintenanceDuringVersionFailure(t *testing.T) {
+	f, reads := stageReaderDigestChange(t, 1)
+	c := f.cluster
+	readerKey := client.ObjectKey{Namespace: c.Namespace, Name: reads.Name + "-0"}
+	reader := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, readerKey, reader))
+	controller := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	require.NoError(t, controller.Delete(ctx, reader, client.GracePeriodSeconds(0)))
+	f.reportSettledPool(t, reads)
+	require.NoError(t, k8sClient.Get(ctx, readerKey, reader))
+	require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&reader.Spec))
+	require.Contains(t, reader.Labels[portopenbao.LabelVersion], "-")
+
+	// The fixture CA cannot establish a health client. Keep retrying the
+	// version read without publishing the rollback or blocking maintenance.
+	c.Spec.Image, c.Spec.Version = f.original.Annotations[constants.AnnotationResolvedMainImage], c.Status.CurrentVersion
+	c.Spec.ReadReplicas.Replicas = 0
+	checkMaintenanceDuringVoterHold(t, c, reads, func() *appsv1.StatefulSet {
+		_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), c)
+		require.ErrorContains(t, err, reader.Name)
+		require.ErrorContains(t, err, "version before image withdrawal")
+		require.Empty(t, f.raft.steps)
+		voters := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), voters))
+		require.EqualValues(t, 1, *voters.Spec.Replicas)
+		require.EqualValues(t, 1, *voters.Spec.UpdateStrategy.RollingUpdate.Partition)
+		live := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(reads), live))
+		return live
+	})
 }

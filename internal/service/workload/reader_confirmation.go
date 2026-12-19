@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,10 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+// ErrReaderVersionUnavailable marks a failed health request that must be retried
+// while the held workload remains available for authorized maintenance.
+var ErrReaderVersionUnavailable = errors.New("cannot confirm reader version before image withdrawal")
 
 // PodVersionReader reads the full version from one Pod without following redirects.
 type PodVersionReader func(context.Context, client.Reader, *api.OpenBaoCluster, string) (string, error)
@@ -47,7 +52,7 @@ func (m *Manager) verifyReaderVersions(
 		version, err := m.readPodVersion(readCtx, m.reader, cluster, pod.Name)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("confirm reader %s version before image withdrawal: %w", pod.Name, err)
+			return fmt.Errorf("%w for %s: %w", ErrReaderVersionUnavailable, pod.Name, err)
 		}
 		if !semver.SameVersion(version, cluster.Status.CurrentVersion) {
 			return fmt.Errorf("%w: reader %s reports another version", portworkload.ErrVoterTemplateRolloutPending, pod.Name)

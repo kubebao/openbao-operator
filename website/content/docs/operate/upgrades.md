@@ -32,6 +32,7 @@ verifiedBy:
   - internal/service/upgrade/rolling_job_identity.go
   - internal/service/upgrade/rolling_publication.go
   - test/integration/rolling_execution_retirement_test.go
+  - test/integration/reader_digest_withdrawal_test.go
   - test/integration/single_voter_reader_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
@@ -277,14 +278,18 @@ and its image reference matches the original voter image pinned by digest, the o
 this read. Restoring the template leaves that reader's image unchanged. A new scale-down still
 waits for the readers to recover.
 
-If a required version check fails, check connectivity to the reader and its TLS configuration.
-If the reader reports a different version, use the recovery procedure for that upgrade.
+If the operator cannot read a required version, it retries the check and keeps the reader
+template and replica counts unchanged. Check connectivity to the reader and its TLS configuration.
+You can still [authorize maintenance](../maintenance/#authorize-direct-maintenance-only-when-required)
+to inspect the Pod. Wait for the maintenance annotation before you access it. If the reader reports
+a different version, use the recovery procedure for that upgrade.
 
 A failed image pull or a container in `CrashLoopBackOff` after a nonzero exit can leave a reader
 without a version report. In these cases, the operator can restore the template without the
 report. It rechecks the reader Pods before updating the StatefulSet and retries if it observes a
-change. Kubernetes can still update a Pod independently of the template. Verify the running
-versions after recovery.
+change. A reader can start and register a different version after its last check. Kubernetes
+can then replace that Pod before the operator observes its version. Verify the running
+images and versions after recovery.
 
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.
