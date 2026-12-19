@@ -169,6 +169,15 @@ and StatefulSet before changing membership and again before patching the count. 
 Kubernetes update are separate operations. For the last step from two voters to one, only a successful
 removal response in the same reconciliation permits the count change.
 
+Before a new voter membership change, the operator reads the configuration and bootstrap inputs
+from the API server. With a fully held rolling update, it checks the first retained Pod against the
+StatefulSet owner and current revision. With `OnDelete` or a settled revision, it uses the published
+Pod template. The configuration must match the recorded hash. If the Pod mounts a self-init
+ConfigMap, that map must contain the completion marker. The operator reads only metadata for
+static unseal and TLS Secrets. It checks referenced keys for external unseal credentials.
+These checks do not test provider connectivity or guarantee that a future restart will succeed.
+An input failure after confirmed peer removal does not block the corresponding replica count update.
+
 ## Reconcile approved policies
 
 With `spec.reconcilePolicies: true`, the workload controller verifies built-in OpenBao policies after the workload

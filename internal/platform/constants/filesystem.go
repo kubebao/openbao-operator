@@ -2,11 +2,12 @@ package constants
 
 // Common mount paths used by OpenBao pods and helper executables.
 const (
-	PathTLS            = "/etc/bao/tls"
-	PathConfig         = "/etc/bao/config"
-	PathData           = "/bao/data"
-	PathPlugins        = "/openbao/plugins"
-	PathSelfInitInputs = "/etc/bao/self-init-inputs"
+	PathTLS             = "/etc/bao/tls"
+	PathConfig          = "/etc/bao/config"
+	PathData            = "/bao/data"
+	PathPlugins         = "/openbao/plugins"
+	PathSelfInitInputs  = "/etc/bao/self-init-inputs"
+	PathSealCredentials = "/etc/bao/seal-creds"
 )
 
 // Common configuration file names and sentinel contents.
@@ -17,10 +18,13 @@ const (
 
 // Common volume names used by OpenBao pods.
 const (
-	VolumeTLS     = "tls"
-	VolumeConfig  = "config"
-	VolumeData    = "data"
-	VolumePlugins = "plugins"
+	VolumeTLS             = "tls"
+	VolumeConfig          = "config"
+	VolumeConfigInit      = "config-init"
+	VolumeUnseal          = "unseal"
+	VolumeSealCredentials = "seal-creds"
+	VolumeData            = "data"
+	VolumePlugins         = "plugins"
 )
 
 const VolumeAuditFileStorage = "audit-file-storage"

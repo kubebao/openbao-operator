@@ -74,6 +74,18 @@ The 0.7 `OpenBaoCluster` API has no `scale` subresource.
 During a voter scale-down, the operator selects the highest ordinal, steps it down if it is the leader,
 removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
 
+A running voter can remain Ready after a ConfigMap or Secret disappears. Before removing a voter,
+the operator checks the configuration and bootstrap inputs that a replacement voter would use.
+Keep the current ConfigMaps, TLS and unseal Secrets, and access to them until scale-down finishes.
+Change the unseal provider or credentials reference separately.
+
+If the count stays unchanged, check the controller logs for `Scale down safety check blocked reconciliation`.
+When the reason identifies a missing input, restore the original resource or its read permissions.
+If the operator needs to reconcile the configuration, first verify that the departing voter is still
+a Raft member. Then set `spec.replicas` back to the current StatefulSet count and withdraw any pending
+configuration changes. Wait for the voters to become healthy before retrying. Never generate a new
+static unseal key to replace a lost key.
+
 Finish scaling before you [restore a snapshot](../restore/#before-you-begin). When the operator observes
 a restore lock, it stops new peer removals. A restore can fail before Job creation if the StatefulSet
 still requests the old count.
