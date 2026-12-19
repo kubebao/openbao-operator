@@ -5,6 +5,7 @@ eyebrow: Operate · Restore
 weight: 5
 verifiedBy:
   - api/v1alpha1/restore_test_types.go
+  - config/policy/openbao-protect-restore-execution.yaml
   - internal/service/backup/restore_testing.go
   - internal/service/backup/restore_test_child.go
   - internal/service/backup/restore_test_result.go
@@ -58,10 +59,6 @@ The operator checks the source identity, profile and reserved snapshot before pr
 target. It checks them again before and after confirming the target hold. If a check detects a change or an
 older scheduled test lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
 source reservation and let the updated operator schedule a new test. The source annotations are immutable.
-
-Wait for the test to finish before changing the source profile. The target hold does not lock the source.
-The Job uses the profile verified by the final source read, even if the source changes between that read and
-Job creation.
 
 For cloud workload identity, create a dedicated storage-reader ServiceAccount in the destination namespace and
 configure its federation before enabling the test. Select it with `serviceAccountName`. The account name stays the
@@ -154,6 +151,15 @@ after application is confirmed, up to 24 hours. The default is immediate cleanup
 
 Removing `restoreTest` stops new runs and removes the metrics. A running test still finishes cleanup, and the last
 result stays in status.
+
+## Change the source profile
+
+For Azure, S3 and GCS, the restore execution admission policy blocks changes to the source cluster's
+`spec.profile` while `status.backup.restoreTest.active` exists. The reservation starts before the operator
+creates the restore request. Removing the schedule or the backup configuration does not release it.
+
+Wait for cleanup to clear `active` before changing the profile. For `RequestMissing` or `RequestReplaced`,
+follow [Release an uncertain run](#release-an-uncertain-run).
 
 ## Read the result
 
