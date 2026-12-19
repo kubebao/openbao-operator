@@ -10562,10 +10562,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-db087cc94a4b
+          value: edge-df3b46a8626c
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:2bd46969b83c045af7a5b815a8f2cc55814e76c6568d894b6983207cd62e5750
+        image: ghcr.io/kubebao/openbao-operator@sha256:8271c847813c1c258f26267abfce33c6f542ba359b25963751d8cae856d503b8
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10688,8 +10688,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-db087cc94a4b
-        image: ghcr.io/kubebao/openbao-operator@sha256:2bd46969b83c045af7a5b815a8f2cc55814e76c6568d894b6983207cd62e5750
+          value: edge-df3b46a8626c
+        image: ghcr.io/kubebao/openbao-operator@sha256:8271c847813c1c258f26267abfce33c6f542ba359b25963751d8cae856d503b8
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10958,7 +10958,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
+    openbao.org/admission-policy-fingerprint: sha256:39b5d0f72c0dd3d4d61caab2757d80998a2e3c02776bc20339ada196942ebf8b
   name: openbao-operator-openbao-lock-managed-resource-mutations
 spec:
   failurePolicy: Fail
@@ -11585,8 +11585,10 @@ spec:
         k in variables.pod_metadata_sync_annotation_keys ||
         (k in variables.pod_old_annotations && variables.pod_old_annotations[k] == v))
     name: is_pod_metadata_sync_update
+  - expression: variables.is_pod_request && request.operation in ["UPDATE", "DELETE"]
+    name: is_existing_pod
   - expression: |-
-      request.operation == "DELETE" ?
+      request.operation == "DELETE" || variables.is_existing_pod ?
 
         (oldObject != null &&
           has(oldObject.metadata) &&
@@ -11623,7 +11625,13 @@ spec:
             variables.maintenance_old_labels["app.kubernetes.io/instance"] : ""))
     name: maintenance_cluster_name
   - expression: |-
-      variables.maintenance_enabled && request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
+      variables.maintenance_enabled && (!variables.is_existing_pod ||
+
+        (oldObject != null && has(oldObject.metadata.ownerReferences) &&
+          oldObject.metadata.ownerReferences.exists(ref,
+            ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" &&
+            ref.name != "" && ref.uid != "" && has(ref.controller) && ref.controller))) &&
+      request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
 
         resource("openbaoclusters").
         namespace(request.namespace).
