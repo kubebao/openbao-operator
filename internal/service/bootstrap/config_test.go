@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
@@ -166,12 +167,12 @@ func TestEnsureUnsealSecret_RejectsUnownedAlreadyExists(t *testing.T) {
 	manager := NewManager(k8sClient, testScheme, "openbao-operator-system")
 
 	err := manager.ensureUnsealSecret(ctx, logger, cluster)
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
+	if err == nil || !strings.Contains(err.Error(), "requires managed controller owner") {
 		t.Fatalf("ensureUnsealSecret() error = %v, want owner proof error", err)
 	}
 }
 
-func TestEnsureUnsealSecret_AllowsOwnedAlreadyExists(t *testing.T) {
+func TestEnsureUnsealSecret_ChecksExistingOwnerProof(t *testing.T) {
 	cluster := newMinimalCluster("test-cluster", "default")
 	cluster.UID = types.UID("test-cluster-uid")
 	secretName := resourceidentity.UnsealSecretName(cluster)
@@ -181,6 +182,7 @@ func TestEnsureUnsealSecret_AllowsOwnedAlreadyExists(t *testing.T) {
 			Name:            secretName,
 			Namespace:       cluster.Namespace,
 			OwnerReferences: []metav1.OwnerReference{bootstrapOwnerRef(cluster)},
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -188,13 +190,30 @@ func TestEnsureUnsealSecret_AllowsOwnedAlreadyExists(t *testing.T) {
 		},
 	}
 
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClientWithObjects(t, existingSecret)
-	manager := NewManager(k8sClient, testScheme, "openbao-operator-system")
-
-	if err := manager.ensureUnsealSecret(ctx, logger, cluster); err != nil {
-		t.Fatalf("ensureUnsealSecret() error = %v", err)
+	for _, tt := range []struct {
+		name   string
+		change func(*corev1.Secret)
+	}{
+		{name: "managed"},
+		{name: "controller reference only", change: func(secret *corev1.Secret) { secret.Annotations = nil }},
+		{name: "annotation only", change: func(secret *corev1.Secret) { secret.OwnerReferences = nil }},
+		{name: "different owner name", change: func(secret *corev1.Secret) { secret.OwnerReferences[0].Name = "other" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := existingSecret.DeepCopy()
+			if tt.change != nil {
+				tt.change(secret)
+			}
+			manager := NewManager(newTestClientWithObjects(t, secret), testScheme, "openbao-operator-system")
+			err := manager.ensureUnsealSecret(t.Context(), logr.Discard(), cluster)
+			if tt.change == nil {
+				if err != nil {
+					t.Fatalf("ensureUnsealSecret() error = %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "requires managed controller owner") {
+				t.Fatalf("ensureUnsealSecret() error = %v, want owner proof error", err)
+			}
+		})
 	}
 }
 

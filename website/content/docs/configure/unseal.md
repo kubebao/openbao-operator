@@ -11,7 +11,9 @@ verifiedBy:
   - internal/service/bootstrap/unseal_validation_cloud.go
   - internal/service/bootstrap/unseal_validation_secret_refs.go
   - internal/service/bootstrap/unseal_validation_transit.go
+  - internal/service/workload/maintenance.go
   - internal/service/workload/seal_wiring.go
+  - internal/service/workload/static_unseal_source.go
   - internal/port/openbao/tls_contract.go
   - internal/adapter/config/render_seal.go
 ---
@@ -29,7 +31,7 @@ requires a non-static provider. `Development` can use the operator-managed stati
 | `kmip` | An enterprise key manager exposes KMIP | Secret-mounted client certificate, key, and optional CA |
 | `kms` | An OpenBao 2.6+ KMS plugin owns the wrapping operation | Declared KMS plugin; Hardened does not permit plugin configuration entries |
 | `pkcs11` | An HSM and vendor library are available in the OpenBao image | Secret-backed PIN and runtime environment or configuration files |
-| `static` | The cluster is disposable and uses `Development` | Operator-generated immutable Kubernetes Secret |
+| `static` | The cluster is disposable and uses `Development` | Generated immutable Secret or an administrator-provided static key |
 
 Supported types are `static`, `awskms`, `gcpckms`, `azurekeyvault`, `transit`, `kmip`, `kms`, `ocikms`, and `pkcs11`.
 
@@ -329,12 +331,22 @@ The wrapper fails early when the library is missing or points to a directory.
 
 ## Protect the static key
 
-When unseal is omitted or set to `static`, the operator creates `<cluster-name>-unseal-key` with data key `key`. The
-Secret is immutable and carries owner proof for the `OpenBaoCluster`.
+With the default static seal, the operator creates an immutable `<cluster-name>-unseal-key` Secret with data key
+`key`. With `spec.unseal.credentialsSecretRef` on a new cluster, Kubernetes mounts the referenced Secret at
+`/etc/bao/unseal` instead. Supply the original key in its `key` entry.
 
-Do not pre-create, replace, patch, or delete that Secret. An unowned pre-existing Secret is rejected, and a replacement
-key cannot decrypt existing data. Back up and retain the operator-owned Secret according to the disposable cluster's
-recovery requirements.
+Some older clusters have a reference but use the generated key. The operator keeps that key when both
+[ownership records](../../security/secrets/#check-generated-secret-ownership) match. If only one matches or
+the selected key conflicts with the published mount, the operator stops the workload update. Before it
+recreates missing voters, it also checks the key mounted by any remaining reader StatefulSet, even if you
+disabled the read pool.
+
+During this hold, the operator still updates maintenance annotations on verified current StatefulSets and
+their Pods. Maintenance access does not change the key or the Pod template. Verify the original key source
+before you recreate a workload.
+
+Do not pre-create, replace, patch, or delete the operator-generated Secret. A replacement key cannot decrypt
+existing data. Back up and retain the original key according to the cluster's recovery requirements.
 
 ## Account for private ACME trust
 

@@ -199,7 +199,7 @@ func ReconcileStorageResizeRestart(
 		return recon.Result{RequeueAfter: storageRequeueShort}, nil
 	}
 
-	targetPod, err := nextPodNeedingFSResizeRestart(ctx, deps.Resources.Client, cluster, pvcList.Items)
+	targetPod, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, pvcList.Items)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -207,7 +207,7 @@ func ReconcileStorageResizeRestart(
 		return recon.Result{}, nil
 	}
 
-	if !isPodReady(targetPod) {
+	if !targetPod.DeletionTimestamp.IsZero() || !isPodReady(targetPod) {
 		return recon.Result{RequeueAfter: storageRequeueShort}, nil
 	}
 
@@ -236,7 +236,9 @@ func ReconcileStorageResizeRestart(
 	}
 
 	logger.Info("Restarting pod to complete filesystem resize", "pod", targetPod.Name)
-	if err := deps.Resources.Client.Delete(ctx, targetPod, client.Preconditions{UID: &targetPod.UID}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deps.Resources.Client.Delete(ctx, targetPod, client.Preconditions{
+		UID: &targetPod.UID, ResourceVersion: &targetPod.ResourceVersion,
+	}); err != nil && !apierrors.IsNotFound(err) {
 		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 			return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to delete pod %s/%s for filesystem resize restart: %w", targetPod.Namespace, targetPod.Name, err))
 		}

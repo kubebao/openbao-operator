@@ -38,4 +38,7 @@ type StatefulSetSpec struct {
 
 	// staticUnsealSecret keeps an existing operator-generated static key.
 	staticUnsealSecret string
+
+	// AdminOps publishes Green independently of the infrastructure reconciler.
+	adminOpsGreen bool
 }

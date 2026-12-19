@@ -103,6 +103,7 @@ func newVoterScaleDownFixture(t *testing.T, replicas int32) *voterScaleDownFixtu
 	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
+	bootstrapBeforeInitialization(t, cluster)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = cluster.Spec.Version

@@ -8,6 +8,10 @@ verifiedBy:
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/service/bootstrap/config.go
   - internal/service/certs/manager.go
+  - internal/service/certs/manager_secrets.go
+  - internal/service/workload/revision_secrets.go
+  - internal/service/workload/static_unseal_source.go
+  - internal/platform/resourceownership/ownership.go
   - internal/service/init/manager_initialize.go
   - internal/service/init/manager_root_token.go
   - internal/service/provisioner/manager_secret_rbac.go
@@ -21,16 +25,65 @@ and keep credentials out of manifests, logs, events, and status.
 
 | Secret | Created when | Lifecycle |
 | --- | --- | --- |
-| `<cluster>-unseal-key` | Static unseal is selected or defaulted | Immutable; operator-owned; contains a 32-byte static seal key |
+| `<cluster>-unseal-key` | Static unseal without a Secret reference | The operator creates an immutable Secret with a 32-byte static seal key |
 | `<cluster>-root-token` | Standard initialization is used | Immutable; written only after a dry-run storage preflight |
 | `<cluster>-tls-ca` and `<cluster>-tls-server` | TLS is `OperatorManaged` | Issued and rotated by the operator |
 
 Self-init revokes its bootstrap root token and does not create `<cluster>-root-token`. A non-static unseal provider
-moves the unseal root of trust to that provider; the Kubernetes credentials used to reach it still need their own
-lifecycle and access review. Hardened clusters require both self-init and a non-static unseal provider.
+holds the unseal key. Review the credentials that grant access to that provider separately. Hardened clusters
+require both self-init and a non-static unseal provider.
 
 Use [Initialize the cluster](../../configure/initialize/), [Configure unseal](../../configure/unseal/), and
 [Expose OpenBao](../../configure/expose/) for those workflows.
+
+## Check generated Secret ownership
+
+Before upgrading, identify the Secret mounted by each static-seal workload. Older clusters can still mount a
+generated key even when `spec.unseal.credentialsSecretRef` names a different Secret.
+
+{{< command label="inspect" title="Identify the cluster and the static unseal mounts" >}}
+kubectl -n <namespace> get openbaoclusters.kubebao.org <cluster> \
+  -o jsonpath='{.metadata.uid}{"\n"}'
+kubectl -n <namespace> get statefulsets -l openbao.org/cluster=<cluster> \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.volumes[?(@.name=="unseal")].secret.secretName}{"\n"}{end}'
+{{< /command >}}
+
+Check `<cluster>-unseal-key` if the cluster uses a generated key. For `OperatorManaged` TLS, also check
+`<cluster>-tls-ca` and `<cluster>-tls-server`. Exclude administrator-provided keys and External TLS Secrets.
+Use an authenticated Kubernetes API client with permission to get each Secret. Request
+[only the metadata](https://kubernetes.io/docs/reference/using-api/api-concepts/#metadata-only-fetches).
+
+```http
+GET /api/v1/namespaces/<namespace>/secrets/<secret>
+Accept: application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1
+```
+
+Verify both ownership records on each generated Secret in the cluster namespace. Inspect only the fields
+below. Other annotations can contain a copy of the Secret.
+
+- The `metadata.ownerReferences` entry with `controller: true` has `apiVersion: kubebao.org/v1alpha1`,
+  `kind: OpenBaoCluster`, and the current cluster's name and UID.
+- The `openbao.org/owner-uid` annotation equals that UID.
+
+During a BlueGreen upgrade, the operator checks both records on the generated Secrets again before it
+publishes the Green StatefulSet. If a required Secret is missing or fails either check, the operator
+does not create the Green StatefulSet.
+
+If either record is missing or incorrect, stop the upgrade and verify the Secret's origin. The operator leaves
+the Secret unchanged. An ownership error on a managed TLS Secret sets `TLSReady=False` with reason `TLSSecretInvalid`.
+An orphaned recovery key from a previous cluster can have the same name. Its old UID does not authorize reuse.
+
+When managed-resource admission is enabled, only the operator and the Kubernetes control-plane identities recognized
+by the policy can add or change `openbao.org/owner-uid`. Secret write permission and the custom `maintenance` verb do
+not grant that authority. The operator does not adopt an unproven Secret or provide an in-place ownership repair
+command.
+
+For recovery in the same `OpenBaoCluster`, verify the origin of the Secret and use a platform recovery process
+authorized to restore its original contents and the ownership metadata for the current cluster UID. Do not delete
+or regenerate a static unseal key to clear an ownership error. See
+[Recover the static-seal Secret](../../operate/recover-sealed/#recover-the-static-seal-secret). If no authorized
+in-place path is available and you have a snapshot, use a supported [restore method](../../operate/restore/) for a
+new cluster. You still need the original unseal material to decrypt the snapshot.
 
 ## Treat referenced secrets as external dependencies
 

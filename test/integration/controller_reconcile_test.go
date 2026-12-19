@@ -98,6 +98,7 @@ func TestOpenBaoClusterReconciler_StatusConditions(t *testing.T) {
 
 	cluster := createMinimalCluster(t, namespace, clusterName)
 	createTLSSecret(t, namespace, clusterName)
+	bootstrapBeforeInitialization(t, cluster)
 
 	// Update status to simulate initialized cluster
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
@@ -144,6 +145,7 @@ func TestOpenBaoClusterReconciler_VersionUpgradeTrigger(t *testing.T) {
 
 	cluster := createMinimalCluster(t, namespace, clusterName)
 	createTLSSecret(t, namespace, clusterName)
+	bootstrapBeforeInitialization(t, cluster)
 
 	// Set up initialized cluster with a current version
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
