@@ -243,7 +243,7 @@ Labels: `security`, `critical`, `rbac`, `pentest`
 Recorded checkpoints:
 - waiting for the cluster StatefulSet to exist and expose the Pod service account
 - creating a non-OpenBao pod in the tenant namespace
-- waiting for an OpenBao pod to exist
+- authenticating with a token bound to the OpenBao pod
 
 
 ## `security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d`

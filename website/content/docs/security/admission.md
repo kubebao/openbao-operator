@@ -37,12 +37,13 @@ profiles. Existing clusters with an omitted or Shared mode retain their authenti
 
 ## Keep the release policy set intact
 
-The required set covers these boundaries:
+The required policies cover the following operations.
 
-- `OpenBaoCluster`, `OpenBaoRestore`, and `OpenBaoTenant` validation;
-- safe controller and provisioner RBAC, ServiceAccount, Secret, and namespace mutations;
-- managed-resource mutation locks, including `pods/ephemeralcontainers` and `statefulsets/scale`; and
-- digest enforcement for Hardened operator-managed StatefulSets and Jobs.
+- `OpenBaoCluster`, `OpenBaoRestore`, and `OpenBaoTenant` validation
+- controller and provisioner changes to RBAC, ServiceAccounts, Secrets, and namespaces
+- managed-resource mutation locks, including `pods/ephemeralcontainers` and `statefulsets/scale`
+- workload Pod registration
+- digest enforcement for Hardened operator-managed StatefulSets and Jobs
 
 Startup and periodic runtime checks compare all required policies and their bindings with specifications embedded
 in the operator binary. The comparison includes Common Expression Language (CEL) expressions, identity variables, match conditions, resource rules,
@@ -94,6 +95,23 @@ reports the unsafe mode, and a Hardened cluster cannot report `ProductionReady=T
 
 Use unsafe mode only for isolated development where the risk is explicit. It is not a compatibility setting for a
 production cluster whose API server lacks the required admission capability.
+
+## Constrain Pod service registration
+
+OpenBao updates its own Pod's service registration labels with a Pod-bound ServiceAccount token. Admission checks
+the token's Pod UID against the live object and rejects changes to the Pod spec, ownership, or other labels.
+A replacement Pod registers with its own token.
+
+Install the matching admission policies and controller RBAC together. Include the provisioner in multi-tenant
+installations. During reconciliation, the controller adds the `register-pod` permission on the virtual
+`podregistrations.admission.kubebao.org` resource to each workload Role. Admission uses this permission to
+identify workload ServiceAccounts. It grants no access to `OpenBaoCluster` resources. The `OpenBaoCluster`
+admin Role excludes this permission.
+
+Paused clusters keep their existing Roles until reconciliation resumes. When the cluster administrator approves
+resuming reconciliation, [verify the workload Role and binding](../../reference/operator-upgrades/#verify-the-upgrade)
+after the controller updates them. Check for the permission before relying on the policy to block workload
+ServiceAccounts from updating unmanaged Pods.
 
 ## Understand protected intent
 
