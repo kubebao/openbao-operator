@@ -222,7 +222,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, errors.Join(err, cleanupErr))
 	}
 
-	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec); err != nil {
+	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existingSTS); err != nil {
 		return fmt.Errorf("failed to reconcile maintenance annotations for OpenBaoCluster %s/%s pods: %w", cluster.Namespace, cluster.Name, err)
 	}
 

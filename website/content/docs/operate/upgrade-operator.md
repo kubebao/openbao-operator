@@ -86,8 +86,9 @@ If the target release restricts audit file storage mounts, check any custom moun
    Apply the matching CRD and leave the successful Job in place.
 
 3. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each values file you
-   use for this installation, including the CSI provisioner allowlist when required. Omit `--values` if you
-   use the chart defaults.
+   use for this installation, including the CSI provisioner allowlist when required.
+   To discard all previous overrides and use the new chart defaults, replace `--values operator-values.yaml`
+   with `--reset-values`. Omitting `--values` can retain settings from the previous release.
 
    ```bash
    helm upgrade openbao-operator \

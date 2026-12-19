@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -94,8 +93,15 @@ func (m *Manager) patchOwnedMaintenance(ctx context.Context, original, desired c
 	return nil
 }
 
-func (m *Manager) reconcileMaintenanceAnnotationsForPods(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
-	if cluster == nil {
+func (m *Manager) reconcileMaintenanceAnnotationsForPods(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	spec StatefulSetSpec,
+	set *appsv1.StatefulSet,
+) error {
+	// A newly created StatefulSet needs an observed UID before we can verify its Pods.
+	if cluster == nil || set == nil || set.UID == "" {
 		return nil
 	}
 
@@ -115,25 +121,14 @@ func (m *Manager) reconcileMaintenanceAnnotationsForPods(ctx context.Context, lo
 			continue
 		}
 
-		original := pod.DeepCopy()
-		if pod.Annotations == nil {
-			pod.Annotations = map[string]string{}
-		}
-
-		if enabled {
-			pod.Annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
-		} else {
-			delete(pod.Annotations, constants.AnnotationMaintenance)
-		}
-
-		if reflect.DeepEqual(original.Annotations, pod.Annotations) {
+		// Job Pods can carry the same workload identity labels as server Pods.
+		if !resourceownership.HasExactControllerOwnerReference(pod, set, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
+			logger.V(1).Info("Skipping maintenance for Pod outside the StatefulSet", "pod", pod.Name, "statefulset", set.Name)
 			continue
 		}
-
-		if err := m.client.Patch(ctx, pod, client.MergeFrom(original)); err != nil {
-			return fmt.Errorf("failed to patch pod %s/%s maintenance annotation: %w", pod.Namespace, pod.Name, err)
+		if err := m.patchOwnedMaintenance(ctx, pod, pod.DeepCopy(), enabled); err != nil {
+			return err
 		}
-		logger.V(1).Info("Patched pod maintenance annotation", "pod", pod.Name, "enabled", enabled)
 	}
 
 	return nil
@@ -152,7 +147,7 @@ func (m *Manager) GuardAzureWorkloadIdentityStatefulSet(ctx context.Context, log
 	if err := m.reconcileMaintenanceAnnotationForStatefulSet(ctx, cluster, existing); err != nil {
 		return err
 	}
-	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec); err != nil {
+	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existing); err != nil {
 		return fmt.Errorf("failed to reconcile maintenance annotations for OpenBaoCluster %s/%s pods: %w", cluster.Namespace, cluster.Name, err)
 	}
 	return holdErr
