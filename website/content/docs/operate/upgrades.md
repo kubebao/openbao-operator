@@ -264,15 +264,21 @@ waits for every reader to be ready on that image and report the original server 
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
 server image. It holds both replica counts until the reader Pods are ready on the original image.
-If OpenBao started on the withdrawn image, the operator waits for the reader to report the original
-server version. If the reader reports a different version, use the recovery procedure for that upgrade.
-A reader that could not pull its image can recover without reporting a version.
+During a partial reader rollout, a Pod can still use the previous image. The operator checks that
+the Pod is Ready, belongs to the current revision of the read StatefulSet and reports the original
+server version.
+
+A running reader on the withdrawn image must report the original server version. A failed image
+pull or a container in `CrashLoopBackOff` after a nonzero exit can leave the reader without a
+version report. In those cases, the operator can restore the template without that report. A
+conflicting version always blocks recovery. If a reader reports another version, use the recovery
+procedure for that upgrade.
 
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.
 
-If the reader template has reverted but a reader Pod still cannot pull the withdrawn image, check
-the Pod and the StatefulSet separately. Kubernetes can leave the failed Pod on the previous revision.
+Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
+If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.
 
 1. Confirm that no upgrade is active, all voters are Ready on the original image, and the read
    StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.

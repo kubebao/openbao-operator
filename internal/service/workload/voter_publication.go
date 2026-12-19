@@ -61,10 +61,12 @@ func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
 }
 
 // A single voter can publish a prefix change without a rollout fingerprint.
-// Only its own prefix hold distinguishes it from a retained BlueGreen voter.
+// The initial partition patch sets the hold before the template changes.
+// A converged revision at that point still describes the original image.
+// Keep guarding the readers while observation of a newer template is pending.
 func (v voterTemplate) singleVoterPrefixHold(cluster *api.OpenBaoCluster) bool {
 	return v.marker == "" && v.sts.Spec.Replicas != nil && *v.sts.Spec.Replicas == 1 &&
-		portworkload.HasVoterPrefixHold(v.sts) && v.prefixTarget(cluster)
+		portworkload.HasVoterPrefixHold(v.sts) && v.prefixTarget(cluster) && !VoterRevisionsConverged(cluster, v.sts)
 }
 
 func (v voterTemplate) prefixTarget(cluster *api.OpenBaoCluster) bool {

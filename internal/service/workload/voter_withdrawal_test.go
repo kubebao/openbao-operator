@@ -366,3 +366,37 @@ func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet
 	}
 	return false
 }
+
+func TestSingleVoterPrefixLockBeforePublication(t *testing.T) {
+	_, cluster, voters, _ := voterTemplateFixture(t)
+	cluster.Generation = 3
+	cluster.Spec.Replicas = 1
+	cluster.Spec.Version = strings.TrimPrefix(cluster.Status.CurrentVersion, "v")
+	cluster.Status.CurrentVersion = "v" + cluster.Spec.Version
+	cluster.Spec.Image = "example.test/pending:" + cluster.Spec.Version
+	voters.Spec.Replicas = ptr.To(int32(1))
+	voters.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+	voters.Status.Replicas, voters.Status.CurrentReplicas, voters.Status.ReadyReplicas = 1, 1, 1
+	voters.Status.UpdateRevision = voters.Status.CurrentRevision
+	voters.Status.UpdatedReplicas = 1
+	voters.Annotations = map[string]string{
+		constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+		constants.AnnotationVoterPrefixHold:      string(voters.UID),
+		constants.AnnotationVoterTemplateVersion: cluster.Status.CurrentVersion,
+		constants.AnnotationResolvedMainImage:    portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec),
+		constants.AnnotationClusterGeneration:    "2",
+	}
+
+	// The partition patch can succeed before the new voter template is applied.
+	request := StatefulSetSpec{Replicas: 1, Image: cluster.Spec.Image}
+	_, refresh := VoterPublicationReplicas(cluster, voters, request)
+	require.False(t, refresh, "the initial partition lock must allow the new reader image")
+	require.False(t, readVoterTemplate(voters).withdrawalRequested(cluster, cluster.Spec.Image))
+
+	voters.Generation++
+	require.True(t, readVoterTemplate(voters).withdrawalRequested(cluster, cluster.Spec.Image), "wait for observation")
+	voters.Status.ObservedGeneration = voters.Generation
+	voters.Status.UpdateRevision = rolloutNewRevision
+	voters.Status.UpdatedReplicas = 0
+	require.True(t, readVoterTemplate(voters).withdrawalRequested(cluster, cluster.Spec.Image), "a held target still protects the readers")
+}

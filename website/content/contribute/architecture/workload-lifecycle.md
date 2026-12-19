@@ -449,11 +449,12 @@ Only then can Infrastructure publish the original voter template and create a re
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
   read-replica decrement waits. During withdrawal of a held prefix or digest change, Workload confirms that all
-  frozen voters still use the original image. If OpenBao started on the held target, Workload checks
-  the reader's registered version before restoring its image. A failed image pull needs no registration.
-  If the read pool still uses an earlier target, Workload checks that each
-  reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
-  version. It restores the reader image, its annotation and the current profile labels in one patch.
+  frozen voters still use the original image. Workload rejects a conflicting
+  reader version. A running reader on the held target must report the original version. A failed
+  pull or a container in `CrashLoopBackOff` after a nonzero exit can recover without registration.
+  During a partial rollout, a reader on an earlier image must be Ready, belong to the observed
+  current revision and report the original version. Workload restores the reader image, its
+  annotation and the current profile labels in one patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
   digest for the configuration init container. Workload waits for the readers to converge before it publishes
   the voter template at the live replica count.

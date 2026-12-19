@@ -18,8 +18,8 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// A failed pull has no running server. Once OpenBao has started on the
-// target, wait for its registration before restoring the original image.
+// Check every reader before rolling the held target back. A conflicting
+// registration blocks withdrawal even if the container has stopped.
 func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) error {
 	if reads.Spec.Replicas == nil || *reads.Spec.Replicas < 0 {
 		return portworkload.ErrVoterTemplateRolloutPending
@@ -33,22 +33,43 @@ func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSe
 		if pod == nil {
 			continue
 		}
-		image, _ := observedPodImage(reads, pod, version)
-		if image == "" || image != target && image != original ||
-			image == target && readerServerStarted(pod) && strings.TrimSpace(pod.Labels[portopenbao.LabelVersion]) == "" {
+		image, registered := observedPodImage(reads, pod, version)
+		earlier := registered && previousReaderRevision(reads, pod)
+		if image == "" || (image != target && image != original && !earlier) ||
+			(image == target && readerNeedsRegistration(pod) && strings.TrimSpace(pod.Labels[portopenbao.LabelVersion]) == "") {
 			return fmt.Errorf("%w: cannot confirm the original server version and image on reader %s", portworkload.ErrVoterTemplateRolloutPending, pod.Name)
 		}
 	}
 	return nil
 }
 
-func readerServerStarted(pod *corev1.Pod) bool {
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == constants.ContainerBao {
-			return status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil || status.RestartCount > 0
-		}
+// A newer target can fail before Kubernetes replaces every reader. Only
+// a Ready, registered Pod on the observed current revision can establish
+// the earlier image during that transition.
+func previousReaderRevision(reads *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	s := &reads.Status
+	return s.ObservedGeneration >= reads.Generation && s.CurrentReplicas > 0 &&
+		s.CurrentRevision != "" && s.UpdateRevision != "" &&
+		s.CurrentRevision != s.UpdateRevision && pod.Labels[appsv1.StatefulSetRevisionLabel] == s.CurrentRevision
+}
+
+func readerNeedsRegistration(pod *corev1.Pod) bool {
+	if isPodReady(pod) {
+		return true
 	}
-	return isPodReady(pod)
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != constants.ContainerBao {
+			continue
+		}
+		// The wrapper can fail before it starts bao. A failed launch can
+		// leave the container in backoff with no version to register.
+		wait, last := status.State.Waiting, status.LastTerminationState.Terminated
+		if wait != nil && wait.Reason == "CrashLoopBackOff" && last != nil && last.ExitCode != 0 && !status.Ready && status.State.Running == nil {
+			return false
+		}
+		return status.Ready || status.State.Running != nil || status.State.Terminated != nil || last != nil || status.RestartCount > 0
+	}
+	return false
 }
 
 // Status can lag behind a deleted StatefulSet. Only treat a requested pool
