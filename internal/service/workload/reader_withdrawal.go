@@ -22,8 +22,9 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// ReaderWithdrawalRequested identifies a return to the original version before
-// AdminOps starts an upgrade. It does not authorize a template or count change.
+// ReaderWithdrawalRequested identifies a possible return to the original
+// version before AdminOps starts an upgrade. The live pools distinguish a
+// withdrawal from a partition lock that preceded template publication.
 func ReaderWithdrawalRequested(cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, image string) bool {
 	if voters == nil || skipVoterRollout(cluster) || !portworkload.SameServerVersion(cluster) {
 		return false
@@ -57,7 +58,8 @@ func (m *Manager) GuardReaderWithdrawal(ctx context.Context, logger logr.Logger,
 			return fmt.Errorf("sync maintenance during reader recovery: %w", err)
 		}
 	}
-	if err := m.confirmHeldVoters(ctx, cluster, voters, spec.Image); err != nil {
+	original, err := m.confirmHeldVoters(ctx, cluster, voters, spec.Image)
+	if err != nil {
 		return err
 	}
 	if reads != nil && !observedWithdrawalPool(cluster, reads, resourceidentity.ReadReplicaStatefulSetName(cluster)) {
@@ -75,17 +77,17 @@ func (m *Manager) GuardReaderWithdrawal(ctx context.Context, logger logr.Logger,
 	published := reads.Annotations[constants.AnnotationResolvedMainImage]
 	// A second edit can leave the readers on an earlier target. Require
 	// registration on that version before replacing an unrelated image.
-	if published != spec.Image && voters.Annotations[constants.AnnotationResolvedMainImage] == spec.Image {
+	if published != original && voters.Annotations[constants.AnnotationResolvedMainImage] == original {
 		return fmt.Errorf("waiting for readers to match the restored voter publication")
 	}
-	if published == spec.Image || published != voters.Annotations[constants.AnnotationResolvedMainImage] {
+	if published == original || published != voters.Annotations[constants.AnnotationResolvedMainImage] {
 		if reads.Status.CurrentRevision != reads.Status.UpdateRevision {
 			return fmt.Errorf("waiting for readers to converge on a single revision")
 		}
-		if err := m.confirmWithdrawalPods(ctx, reads, published, cluster.Status.CurrentVersion, published != spec.Image); err != nil {
+		if err := m.confirmWithdrawalPods(ctx, reads, published, cluster.Status.CurrentVersion, published != original); err != nil {
 			return err
 		}
-		if published == spec.Image {
+		if published == original {
 			return nil
 		}
 	} else if err := m.checkHeldReaders(ctx, reads, spec.Image, cluster.Status.CurrentVersion); err != nil {
@@ -196,27 +198,48 @@ func observedWithdrawalPool(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
-func (m *Manager) confirmHeldVoters(ctx context.Context, cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, image string) error {
+func (m *Manager) confirmHeldVoters(ctx context.Context, cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, image string) (string, error) {
 	a := voters.Annotations
 	source, err := strconv.ParseInt(a[constants.AnnotationClusterGeneration], 10, 64)
 	if err != nil || source < 1 || source >= cluster.Generation ||
 		!observedWithdrawalPool(cluster, voters, portworkload.StableVoterStatefulSetName(cluster)) ||
 		voters.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType ||
 		a[constants.AnnotationVoterRetryHold] != "" || a[constants.AnnotationVoterTemplateRepair] != "" || image == "" {
-		return fmt.Errorf("cannot confirm an unreleased voter image change")
+		return "", fmt.Errorf("cannot confirm an unreleased voter image change")
 	}
-	if image == a[constants.AnnotationResolvedMainImage] {
-		// The image publication and digest-source cleanup are separate
-		// writes. Only a settled original publication can outlive cleanup.
-		if a[constants.AnnotationVoterDigestSource] != image || a[constants.AnnotationVoterTemplateVersion] != cluster.Spec.Version ||
-			voters.Status.CurrentRevision != voters.Status.UpdateRevision || voters.Status.UpdatedReplicas != *voters.Spec.Replicas {
-			return fmt.Errorf("waiting for the original voter publication to settle")
+	original, err := originalVoterImage(cluster, voters, image)
+	if err != nil {
+		return "", err
+	}
+	return original, m.confirmWithdrawalPods(ctx, voters, original, cluster.Status.CurrentVersion, false)
+}
+
+// Resolve the expected image from an observed publication before checking
+// the Pods. A partition lock alone does not establish which image they run.
+func originalVoterImage(cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, requested string) (string, error) {
+	a, s := voters.Annotations, voters.Status
+	replicas := *voters.Spec.Replicas
+	published := a[constants.AnnotationResolvedMainImage]
+	source := a[constants.AnnotationVoterDigestSource]
+	settled := s.CurrentRevision != "" && s.CurrentRevision == s.UpdateRevision && s.UpdatedReplicas == replicas
+	locked := voterPartition(voters) >= replicas
+	held := locked && portworkload.HasDistinctVoterRevisions(voters) && s.UpdatedReplicas == 0
+	switch {
+	case settled && locked && source == "" && portworkload.HasVoterPrefixHold(voters):
+		// The partition patch landed before the requested template. Only
+		// reduce if the voters and any readers still use the published image.
+		return published, nil
+	case requested == published:
+		// The original digest can be back in the template while a full
+		// partition still holds a configuration change on the same image.
+		if source != requested || a[constants.AnnotationVoterTemplateVersion] != cluster.Spec.Version ||
+			(!settled && !held) {
+			return "", fmt.Errorf("waiting for the original voter publication to settle")
 		}
-	} else if voterPartition(voters) < *voters.Spec.Replicas || !portworkload.HasDistinctVoterRevisions(voters) ||
-		voters.Status.UpdatedReplicas != 0 || !validWithdrawalHold(cluster, voters) {
-		return fmt.Errorf("cannot confirm the voter prefix hold")
+	case !held || !validWithdrawalHold(cluster, voters):
+		return "", fmt.Errorf("cannot confirm the voter prefix hold")
 	}
-	return m.confirmWithdrawalPods(ctx, voters, image, cluster.Status.CurrentVersion, false)
+	return requested, nil
 }
 
 func validWithdrawalHold(cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet) bool {

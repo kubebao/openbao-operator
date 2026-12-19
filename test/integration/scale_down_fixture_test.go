@@ -98,7 +98,9 @@ func newVoterScaleDownFixture(t *testing.T, replicas int32) *voterScaleDownFixtu
 	return newVoterScaleDownFixtureWithSetup(t, replicas, nil)
 }
 
-func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(*api.OpenBaoCluster)) *voterScaleDownFixture {
+func newVoterScaleDownFixtureWithSetup(
+	t *testing.T, replicas int32, setup func(*api.OpenBaoCluster),
+) *voterScaleDownFixture {
 	t.Helper()
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)

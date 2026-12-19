@@ -237,6 +237,11 @@ To withdraw an interrupted prefix edit before an upgrade starts, restore the ori
 Restoring only the version spelling can leave a different image in the request. If the operator has
 locked the original voter for expansion, it waits for the original image or a new upgrade request.
 
+If the operator locked the partition before it published the new image, it can reduce the pool
+while the voters and readers still run the original image. A pending configuration change can
+also leave the original digest under a full partition. In both cases the operator checks the
+StatefulSet revisions and Pod images before it proceeds. The partition stays in place.
+
 If the same edit reduces a pool, the operator first tries to finish any interrupted Raft peer removal.
 Before starting a new reduction, it checks that the partition still protects every voter and that the
 Ready voter Pods still run the original image. It can then restore the reader image at the live replica

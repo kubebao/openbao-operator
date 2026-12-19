@@ -266,21 +266,119 @@ func TestReaderWithdrawalRestoresVerifiedImages(t *testing.T) {
 }
 
 func TestReaderWithdrawalAfterDigestCleanupInterrupted(t *testing.T) {
-	f := newReaderWithdrawalFixture(t)
-	source := "example.org/bao@sha256:" + strings.Repeat("a", 64)
-	f.spec.Image = source
-	f.voters.Spec.Template.Spec.Containers[0].Image = source
-	f.voters.Annotations[constants.AnnotationVoterDigestSource] = source
-	f.voters.Annotations[constants.AnnotationResolvedMainImage] = source
-	f.voters.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Spec.Version
-	f.voters.Status.UpdateRevision = f.voters.Status.CurrentRevision
-	f.voters.Status.UpdatedReplicas = 1
-	f.pod.Spec.Containers[0].Image = source
-	*f.readers.Spec.Replicas = 0
-	f.readers.Status = appsv1.StatefulSetStatus{ObservedGeneration: f.readers.Generation}
-	after, err := f.run(t, interceptor.Funcs{})
-	require.NoError(t, err)
-	require.Equal(t, f.readers.ResourceVersion, after.ResourceVersion)
+	for _, tt := range []struct {
+		name  string
+		allow bool
+	}{
+		{"settled", true},
+		{"configuration held", true},
+		{"voter already released", false},
+		{"partly updated", false},
+		{"missing update revision", false},
+		{"changed Pod image", false},
+		{"old observation", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReaderWithdrawalFixture(t)
+			source := "example.org/bao@sha256:" + strings.Repeat("a", 64)
+			f.spec.Image = source
+			v := f.voters
+			v.Spec.Template.Spec.Containers[0].Image = source
+			v.Annotations[constants.AnnotationVoterDigestSource] = source
+			v.Annotations[constants.AnnotationResolvedMainImage] = source
+			v.Annotations[constants.AnnotationVoterTemplateVersion] = f.cluster.Spec.Version
+			f.pod.Spec.Containers[0].Image = source
+			*f.readers.Spec.Replicas = 0
+			f.readers.Status = appsv1.StatefulSetStatus{ObservedGeneration: f.readers.Generation}
+			switch tt.name {
+			case "settled":
+				v.Status.UpdateRevision = v.Status.CurrentRevision
+				v.Status.UpdatedReplicas = 1
+				*v.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			case "voter already released":
+				*v.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			case "partly updated":
+				v.Status.UpdatedReplicas = 1
+			case "missing update revision":
+				v.Status.UpdateRevision = ""
+			case "changed Pod image":
+				f.pod.Spec.Containers[0].Image = f.cluster.Spec.Image
+			case "old observation":
+				v.Generation++
+			}
+			after, err := f.run(t, interceptor.Funcs{})
+			if tt.allow {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.Equal(t, f.readers.ResourceVersion, after.ResourceVersion)
+		})
+	}
+}
+
+func TestReaderWithdrawalBeforeVoterPublication(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		allow bool
+	}{
+		{"original reader", true},
+		{"same image", true},
+		{"reader image differs", false},
+		{"reader revision pending", false},
+		{"reader version differs", false},
+		{"unobserved reader", false},
+		{"stale partition", false},
+		{"unlocked voter", false},
+		{"recreated voter set", false},
+		{"unknown voter revision", false},
+		{"new voter image", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReaderWithdrawalFixture(t)
+			v, r := f.voters, f.readers
+			v.Status.UpdateRevision = v.Status.CurrentRevision
+			v.Status.UpdatedReplicas = 1
+			f.pod.Spec.Containers[0].Image = v.Annotations[constants.AnnotationResolvedMainImage]
+			r.Status.UpdateRevision = r.Status.CurrentRevision
+			r.Status.CurrentReplicas, r.Status.ReadyReplicas, r.Status.UpdatedReplicas = 1, 1, 1
+			reader := f.pod.DeepCopy()
+			reader.Name, reader.UID = r.Name+"-0", "original-reader"
+			reader.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(r, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+			switch tt.name {
+			case "same image":
+				f.spec.Image = v.Annotations[constants.AnnotationResolvedMainImage]
+			case "reader image differs":
+				r.Annotations[constants.AnnotationResolvedMainImage] = f.spec.Image
+				r.Spec.Template.Spec.Containers[0].Image = f.spec.Image
+				reader.Spec.Containers[0].Image = f.spec.Image
+			case "reader revision pending":
+				r.Status.UpdateRevision = rolloutNewRevision
+			case "reader version differs":
+				reader.Labels[portopenbao.LabelVersion] = "2.7.99"
+			case "unobserved reader":
+				r.Generation++
+			case "stale partition":
+				v.Generation++
+			case "unlocked voter":
+				*v.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			case "recreated voter set":
+				v.Annotations[constants.AnnotationVoterPrefixHold] = "previous-uid"
+			case "unknown voter revision":
+				v.Status.UpdateRevision = ""
+			case "new voter image":
+				f.pod.Spec.Containers[0].Image = f.spec.Image
+			}
+			after, err := f.run(t, interceptor.Funcs{}, reader)
+			if tt.allow {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.Equal(t, r.ResourceVersion, after.ResourceVersion)
+			require.Equal(t, r.Spec, after.Spec)
+		})
+	}
 }
 
 func TestReaderWithdrawalChecksPublishedMounts(t *testing.T) {

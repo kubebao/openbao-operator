@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+const pendingVoterRevision = "pending-voter-revision"
 
 func TestWithdrawPrefixBeforeReaderReduction(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
@@ -49,7 +52,8 @@ func TestWithdrawPrefixBeforeReaderReduction(t *testing.T) {
 			readPool := func() *appsv1.StatefulSet {
 				s := &appsv1.StatefulSet{}
 				require.NoError(t, k8sClient.Get(ctx, key, s))
-				require.Equal(t, portworkload.OpenBaoContainerImage(&s.Spec.Template.Spec), s.Annotations[constants.AnnotationResolvedMainImage])
+				require.Equal(t, portworkload.OpenBaoContainerImage(&s.Spec.Template.Spec),
+					s.Annotations[constants.AnnotationResolvedMainImage])
 				return s
 			}
 			controller := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
@@ -68,7 +72,7 @@ func TestWithdrawPrefixBeforeReaderReduction(t *testing.T) {
 			require.True(t, portworkload.HasVoterPrefixHold(held))
 			require.Equal(t, tt.voters > 1, held.Annotations[constants.AnnotationVoterRolloutTemplate] != "")
 			require.Equal(t, tt.voters, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
-			held.Status.UpdateRevision = "pending"
+			held.Status.UpdateRevision = pendingVoterRevision
 			held.Status.UpdatedReplicas = 0
 			held.Status.ObservedGeneration = held.Generation
 			require.NoError(t, k8sClient.Status().Update(ctx, held))
@@ -78,7 +82,7 @@ func TestWithdrawPrefixBeforeReaderReduction(t *testing.T) {
 			replaceReader(target)
 			markDepartingPodUnavailable(t, target)
 			target.Status.CurrentReplicas = 0
-			target.Status.CurrentRevision = "previous"
+			target.Status.CurrentRevision = "prior-reader-revision"
 			require.NoError(t, k8sClient.Status().Update(ctx, target))
 
 			c.Spec.Version = originalVersion
@@ -107,7 +111,8 @@ func TestWithdrawPrefixBeforeReaderReduction(t *testing.T) {
 				require.Nil(t, c.Status.Upgrade)
 				require.Empty(t, f.raft.steps)
 				restored := readPool()
-				require.Equal(t, original.Annotations[constants.AnnotationResolvedMainImage], restored.Annotations[constants.AnnotationResolvedMainImage])
+				require.Equal(t, original.Annotations[constants.AnnotationResolvedMainImage],
+					restored.Annotations[constants.AnnotationResolvedMainImage])
 				require.EqualValues(t, 1, *restored.Spec.Replicas)
 			}
 			replaceReader(readPool())
@@ -132,7 +137,7 @@ func TestWithdrawPrefixBeforeFirstReadPool(t *testing.T) {
 	require.NoError(t, k8sClient.Update(ctx, c))
 	held := f.reconcile(t)
 	require.True(t, portworkload.HasVoterPrefixHold(held))
-	held.Status.UpdateRevision = "pending"
+	held.Status.UpdateRevision = pendingVoterRevision
 	held.Status.UpdatedReplicas = 0
 	held.Status.ObservedGeneration = held.Generation
 	require.NoError(t, k8sClient.Status().Update(ctx, held))
@@ -170,7 +175,7 @@ func TestWithdrawPrefixWithLegacyReader(t *testing.T) {
 	require.NoError(t, k8sClient.Update(ctx, c))
 	held := f.reconcile(t)
 	require.True(t, portworkload.HasVoterPrefixHold(held))
-	held.Status.UpdateRevision = "pending"
+	held.Status.UpdateRevision = pendingVoterRevision
 	held.Status.UpdatedReplicas = 0
 	held.Status.ObservedGeneration = held.Generation
 	require.NoError(t, k8sClient.Status().Update(ctx, held))
@@ -197,4 +202,58 @@ func TestWithdrawPrefixWithLegacyReader(t *testing.T) {
 	require.Empty(t, f.raft.steps)
 	require.Equal(t, held.Spec, f.reconcile(t).Spec)
 	require.Equal(t, [][2]int32{{1, 0}}, f.raft.steps)
+}
+
+func TestReductionWithInterruptedVoterPublication(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	installStatefulSetMutationPolicy(t)
+	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
+	for _, tt := range []struct {
+		name    string
+		cleanup bool
+	}{
+		{"partition locked before image change", false},
+		{"original digest restored before cleanup", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newVoterScaleDownFixtureWithSetup(t, 3, func(cluster *api.OpenBaoCluster) {
+				cluster.Spec.Image = ""
+				if tt.cleanup {
+					cluster.Spec.Image = "example.org/bao@sha256:" + strings.Repeat("a", 64)
+				}
+			})
+			c, voters := f.cluster, f.original
+			f.reportSettledPool(t, voters)
+			before := voters.DeepCopy()
+			*voters.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+			if tt.cleanup {
+				// The requested image is back, with a pending configuration revision.
+				voters.Annotations[constants.AnnotationVoterDigestSource] = c.Spec.Image
+				voters.Spec.Template.Annotations["example.org/config"] = "updated-while-partitioned"
+			} else {
+				c.Spec.Version = "v" + scaleDownFixtureVersion
+				require.NoError(t, k8sClient.Update(ctx, c))
+				voters.Annotations[constants.AnnotationVoterPrefixHold] = string(voters.UID)
+			}
+			require.NoError(t, f.operator.Patch(ctx, voters, client.MergeFrom(before)))
+			c.Spec.Replicas = 1
+			require.NoError(t, k8sClient.Update(ctx, c))
+
+			// A stale observation cannot prove that the partition still holds.
+			frozen := f.reconcile(t)
+			require.Empty(t, f.raft.steps)
+			require.Equal(t, voters.Spec, frozen.Spec)
+			frozen.Status.ObservedGeneration = frozen.Generation
+			if tt.cleanup {
+				frozen.Status.UpdateRevision = "new-config"
+				frozen.Status.UpdatedReplicas = 0
+			}
+			require.NoError(t, k8sClient.Status().Update(ctx, frozen))
+			reduced := f.reconcile(t)
+			require.Equal(t, [][2]int32{{3, 2}}, f.raft.steps)
+			require.EqualValues(t, 2, *reduced.Spec.Replicas)
+			require.Equal(t, voters.Spec.UpdateStrategy, reduced.Spec.UpdateStrategy)
+			require.Equal(t, voters.Spec.Template, reduced.Spec.Template)
+		})
+	}
 }
