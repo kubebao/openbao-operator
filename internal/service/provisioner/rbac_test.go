@@ -20,19 +20,19 @@ func TestGenerateTenantRole(t *testing.T) {
 			name:      "default namespace",
 			namespace: "default",
 			wantName:  TenantRoleName,
-			wantRules: 18, // Expected number of PolicyRules
+			wantRules: 19, // Expected number of PolicyRules
 		},
 		{
 			name:      "custom namespace",
 			namespace: "tenant-1",
 			wantName:  TenantRoleName,
-			wantRules: 18,
+			wantRules: 19,
 		},
 		{
 			name:      "namespace with special characters",
 			namespace: "my-namespace-123",
 			wantName:  TenantRoleName,
-			wantRules: 18,
+			wantRules: 19,
 		},
 	}
 
@@ -72,6 +72,7 @@ func TestGenerateTenantRole(t *testing.T) {
 			// Verify key rules exist
 			hasOpenBaoClusterRule := false
 			hasOpenBaoClusterDelegationRule := false
+			hasPodRegistrationRule := false
 			hasStatefulSetRule := false
 			hasPodRule := false
 			hasEventsK8sRule := false
@@ -81,6 +82,14 @@ func TestGenerateTenantRole(t *testing.T) {
 			hasQuotaOrLimitRangeRule := false
 
 			for _, rule := range role.Rules {
+				if slices.Contains(rule.Verbs, constants.VerbRegisterPod) {
+					hasPodRegistrationRule = true
+					if !slices.Equal(rule.APIGroups, []string{constants.PodRegistrationAPIGroup}) ||
+						!slices.Equal(rule.Resources, []string{constants.PodRegistrationResource}) ||
+						!slices.Equal(rule.Verbs, []string{constants.VerbRegisterPod}) {
+						t.Errorf("registration marker must use its dedicated RBAC resource: %#v", rule)
+					}
+				}
 				// Check for OpenBaoCluster rule (uses commonVerbs, not "*")
 				if slices.Contains(rule.APIGroups, "kubebao.org") &&
 					slices.Contains(rule.Resources, "openbaoclusters") &&
@@ -161,6 +170,9 @@ func TestGenerateTenantRole(t *testing.T) {
 			}
 			if !hasOpenBaoClusterDelegationRule {
 				t.Error("GenerateTenantRole() missing OpenBaoCluster controller delegation rule")
+			}
+			if !hasPodRegistrationRule {
+				t.Error("GenerateTenantRole() missing workload Pod registration marker delegation")
 			}
 			if !hasStatefulSetRule {
 				t.Error("GenerateTenantRole() missing StatefulSet rule")

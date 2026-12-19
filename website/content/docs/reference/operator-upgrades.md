@@ -82,6 +82,17 @@ and retire the HPA. Check scripts that call `kubectl scale` for the same targets
 Check that responders can obtain the [maintenance grant](../../operate/maintenance/#authorize-direct-maintenance-only-when-required)
 and have the `patch` or `update` permission their client needs on `pods/ephemeralcontainers`.
 
+## Plan for Pod registration when upgrading from 0.7.0
+
+Install the 0.7.1 admission policies, controller and role-based access control (RBAC) rules together.
+Include the provisioner in multi-tenant installations. If you maintain a single-tenant Kustomize overlay,
+check that the controller's ClusterRole includes `register-pod` on `podregistrations.admission.kubebao.org`.
+Kubernetes rejects the workload Role update if the controller lacks that permission.
+
+The controller adds a [registration rule](../../security/admission/#constrain-pod-service-registration)
+to each workload Role during reconciliation. Paused clusters keep their existing Roles until reconciliation
+resumes. Preserve the pause until the cluster administrator approves resuming reconciliation.
+
 ## Check External TLS before upgrading from 0.7.0
 
 If `spec.tls.mode` is `External`, check the `ca.crt` key in **both** `<cluster>-tls-ca` and `<cluster>-tls-server`.
@@ -176,8 +187,34 @@ controller from starting against an older schema.
    kubectl -n <namespace> describe openbaocluster <name>
    ```
 
+4. After reconciliation, check a voter in each cluster. Use the actual Pod name, including any BlueGreen revision.
+   Repeat the check for paused clusters after you resume them.
+
+   ```bash
+   ns='<namespace>'
+   pod='<voter-pod>'
+   sa=$(kubectl -n "$ns" get pod "$pod" -o jsonpath='{.spec.serviceAccountName}')
+   kubectl -n "$ns" get role "${sa}-role" -o yaml
+   kubectl -n "$ns" get rolebinding "${sa}-rolebinding" -o yaml
+   kubectl -n "$ns" get pod "$pod" -L openbao-initialized,openbao-sealed,openbao-active,openbao-version
+   ```
+
+   Check that the Role grants `register-pod` on `podregistrations.admission.kubebao.org` with the ServiceAccount
+   name in `resourceNames`. The RoleBinding must bind that Role to the same ServiceAccount in the Pod's namespace.
+   For an initialized, unsealed voter, expect `openbao-initialized=true`, `openbao-sealed=false` and the running
+   version. If a Service selects `openbao-active=true`, check that its EndpointSlices include the current leader.
+
 ## Recover from a failed operator upgrade
 
 Prefer a forward fix on a newer stable release. If that is not possible, validate the exact older controller and CRD
-combination in staging before changing production. Use backup and restore procedures when the failure affects the
-OpenBao data path; do not assume a chart rollback reverses CRD or workload state.
+combination in staging before changing production. A chart rollback leaves CRDs and workload state in place.
+Use backup and restore procedures when the failure affects the OpenBao data path.
+
+In a 0.7.0 recovery rehearsal, compare the installed admission policies and bindings with the original inventory.
+Reapplying the older Kustomize manifests leaves newer objects in place. Account for the StatefulSet scale and
+workload Pod registration policies and their bindings when restoring the original installation.
+
+With 0.7.0 admission policies, a replacement Pod that uses a custom workload ServiceAccount can become Ready
+while its registration requests fail with HTTP 422. Existing Pods can retain their labels and hide the problem.
+Check registration and Service endpoints after replacement. If registration fails, restore the matching 0.7.1
+components and verify the live endpoints again before replacing more Pods.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -60,7 +62,7 @@ func TestHelmInstallationsMatchReleaseContracts(t *testing.T) {
 			args := append([]string{"template", "sample", filepath.Join("..", "..", "..", "charts", "openbao-operator"), "--namespace", "custom-operator-system"}, tt.args...)
 			rendered, err := exec.Command(installerTool(t, "helm"), args...).CombinedOutput()
 			require.NoError(t, err, "%s", rendered)
-			checkRenderedInstallation(t, rendered)
+			checkRenderedInstallation(t, rendered, slices.Contains(tt.args, "tenancy.mode=single"))
 		})
 	}
 }
@@ -100,15 +102,16 @@ func TestKustomizeInstallationsMatchReleaseContracts(t *testing.T) {
 			}
 			rendered, err := exec.Command(installerTool(t, "kustomize"), "build", "--load-restrictor", "LoadRestrictionsNone", build).Output()
 			require.NoError(t, err)
-			checkRenderedInstallation(t, rendered)
+			checkRenderedInstallation(t, rendered, strings.HasPrefix(variant, "single-tenant"))
 		})
 	}
 }
 
-func checkRenderedInstallation(t *testing.T, rendered []byte) {
+func checkRenderedInstallation(t *testing.T, rendered []byte, singleTenant bool) {
 	t.Helper()
 	var objects []client.Object
 	var deployments []appsv1.Deployment
+	var singleTenantRoles []rbacv1.ClusterRole
 	configMaps := map[string]map[string]string{}
 	decoder := yaml.NewYAMLToJSONDecoder(bytes.NewReader(rendered))
 	for {
@@ -121,6 +124,12 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 		data, err := sigsyaml.Marshal(document)
 		require.NoError(t, err)
 		switch document["kind"] {
+		case "ClusterRole":
+			var role rbacv1.ClusterRole
+			require.NoError(t, sigsyaml.UnmarshalStrict(data, &role))
+			if strings.HasSuffix(role.Name, "-single-tenant") {
+				singleTenantRoles = append(singleTenantRoles, role)
+			}
 		case "ConfigMap":
 			var object corev1.ConfigMap
 			require.NoError(t, sigsyaml.UnmarshalStrict(data, &object))
@@ -140,6 +149,15 @@ func checkRenderedInstallation(t *testing.T, rendered []byte) {
 			require.NoError(t, sigsyaml.UnmarshalStrict(data, &object))
 			deployments = append(deployments, object)
 		}
+	}
+	if singleTenant {
+		// Kubernetes checks that the controller holds the permission it grants to a workload Role.
+		require.Len(t, singleTenantRoles, 1)
+		require.Contains(t, singleTenantRoles[0].Rules, rbacv1.PolicyRule{
+			APIGroups: []string{"admission.kubebao.org"},
+			Resources: []string{"podregistrations"},
+			Verbs:     []string{"register-pod"},
+		})
 	}
 	require.Len(t, objects, 2*len(DefaultDependencies()))
 	require.NotEmpty(t, deployments)

@@ -109,6 +109,11 @@ spec:
               rule.verbs.all(v, v in ['publishnetworking', 'restore', 'usecloudidentities', 'usecustomexecutables', 'useimagetrustroots'])
             ) ||
             (
+              rule.apiGroups == ['admission.kubebao.org'] &&
+              rule.resources == ['podregistrations'] &&
+              rule.verbs == ['register-pod']
+            ) ||
+            (
               rule.apiGroups.size() == 1 &&
               rule.apiGroups[0] == 'apps' &&
               rule.resources != null &&

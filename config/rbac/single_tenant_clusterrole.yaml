@@ -58,6 +58,12 @@ rules:
       - usecustomexecutables
       - useimagetrustroots
   - apiGroups:
+      - admission.kubebao.org
+    resources:
+      - podregistrations
+    verbs:
+      - register-pod
+  - apiGroups:
       - kubebao.org
     resources:
       - openbaorestores

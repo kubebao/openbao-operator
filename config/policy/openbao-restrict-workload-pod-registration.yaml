@@ -1,0 +1,73 @@
+# Keep this guard separate from the managed-resource lock whose validation list API migration edits.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-restrict-workload-pod-registration
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: operator_namespace
+      expression: "'openbao-operator-system'"
+    - name: controller_serviceaccount_name
+      expression: "'openbao-operator-controller'"
+    - name: provisioner_serviceaccount_name
+      expression: "'openbao-operator-provisioner'"
+    - name: serviceaccount_prefix
+      expression: >-
+        "system:serviceaccount:" + request.namespace + ":"
+    - name: workload_principal_name
+      expression: >-
+        request.userInfo.username.startsWith(variables.serviceaccount_prefix) ?
+          request.userInfo.username.substring(variables.serviceaccount_prefix.size()) : ""
+    - name: is_registration_principal
+      expression: >-
+        variables.workload_principal_name != "" &&
+        request.userInfo.username !=
+          "system:serviceaccount:" + variables.operator_namespace + ":" + variables.controller_serviceaccount_name &&
+        request.userInfo.username !=
+          "system:serviceaccount:" + variables.operator_namespace + ":" + variables.provisioner_serviceaccount_name &&
+        authorizer.group("admission.kubebao.org").resource("podregistrations").namespace(request.namespace).
+          name(variables.workload_principal_name).check("register-pod").allowed() &&
+        !authorizer.group("rbac.authorization.k8s.io").resource("roles").namespace(request.namespace).
+          check("escalate").allowed()
+    - name: pod_cluster_name
+      expression: >-
+        oldObject != null && has(oldObject.metadata.labels) && "openbao.org/cluster" in oldObject.metadata.labels ?
+          oldObject.metadata.labels["openbao.org/cluster"] : ""
+    - name: registration_labels
+      expression: >-
+        ["openbao-active", "openbao-initialized", "openbao-sealed", "openbao-perf-standby", "openbao-version"]
+  validations:
+    - expression: >-
+        !variables.is_registration_principal || (
+          oldObject != null && object != null &&
+          variables.pod_cluster_name != "" &&
+          "app.kubernetes.io/managed-by" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["app.kubernetes.io/managed-by"] == "openbao-operator" &&
+          oldObject.spec.serviceAccountName == variables.workload_principal_name &&
+          has(request.userInfo.extra) && "authentication.kubernetes.io/pod-uid" in request.userInfo.extra &&
+          request.userInfo.extra["authentication.kubernetes.io/pod-uid"] == [oldObject.metadata.uid] &&
+          has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(ref,
+            ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" && ref.uid != "" &&
+            has(ref.controller) && ref.controller &&
+            (ref.name == variables.pod_cluster_name || ref.name.startsWith(variables.pod_cluster_name + "-")) &&
+            oldObject.metadata.name.startsWith(ref.name + "-")) &&
+          object.spec == oldObject.spec &&
+          (has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+            (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)) &&
+          object.metadata.ownerReferences == oldObject.metadata.ownerReferences &&
+          (has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
+            (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)) &&
+          has(object.metadata.labels) &&
+          object.metadata.labels.all(k, v, k in variables.registration_labels ||
+            (k in oldObject.metadata.labels && oldObject.metadata.labels[k] == v)) &&
+          oldObject.metadata.labels.all(k, v, k in variables.registration_labels ||
+            (k in object.metadata.labels && object.metadata.labels[k] == v))
+        )
+      message: An OpenBao workload identity may only change service registration labels on its own managed Pod.
