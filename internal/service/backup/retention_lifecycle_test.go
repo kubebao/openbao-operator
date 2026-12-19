@@ -413,6 +413,66 @@ func TestRetentionConflictingReceiptsDoNotHideRunningExecutor(t *testing.T) {
 	require.Nil(t, receipt)
 }
 
+func TestRecordedBackupSizeDuringRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reserved   bool
+		failRepair bool
+	}{
+		{name: "recorded before restart"},
+		{name: "active retention", reserved: true},
+		{name: "repair write unavailable", reserved: true, failRepair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Status.Backup.LastBackupSize = 8192
+			cluster.Status.Backup.LatestSnapshot = &api.BackupSnapshotSummary{
+				ClusterID: "source-id", Version: "2.7.4", Size: 4096,
+				Digest: "sha256:" + strings.Repeat("a", 64),
+			}
+			c := newTestClient(t, cluster, source)
+			m := newBackupManager(c)
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			metrics.SetLastSize(8192)
+			ctx := t.Context()
+			if tc.reserved {
+				require.NoError(t, m.reserveRetention(ctx, cluster, source, time.Now().UTC()))
+			}
+			if tc.failRepair {
+				write := m.adminOpsMutator
+				m.WithAdminOpsStatusMutator(func(ctx context.Context, obj *api.OpenBaoCluster, mutate func(*api.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+					return write(ctx, obj, func(live *api.OpenBaoCluster) error {
+						size := live.Status.Backup.LastBackupSize
+						if err := mutate(live); err != nil {
+							return err
+						}
+						if live.Status.Backup.LastBackupSize != size {
+							return errors.New("size repair unavailable")
+						}
+						return nil
+					}, policy)
+				})
+			}
+			_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			require.NotNil(t, cluster.Status.Backup.Retention)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active)
+			require.NotNil(t, cluster.Status.Backup.Retention.Active.SubmittedAt)
+			assertBackupGaugeValue(t, backupLastSizeBytes, cluster, 4096)
+			if tc.failRepair {
+				require.Equal(t, int64(8192), cluster.Status.Backup.LastBackupSize)
+				_, err = newBackupManager(c).Reconcile(ctx, logr.Discard(), cluster)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			}
+			require.Equal(t, int64(4096), cluster.Status.Backup.LastBackupSize)
+			require.Equal(t, source.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName)
+		})
+	}
+}
+
 func TestAlreadyRecordedSnapshotStillStartsRetentionAfterRestart(t *testing.T) {
 	cluster, source := newRetentionSource(t)
 	c := newTestClient(t, cluster, source)

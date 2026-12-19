@@ -275,6 +275,10 @@ that information. The operator checks that the reporting Pod names the backup Jo
 the Pod and Job template carry the operator's backup labels for the same cluster. If no valid report is
 available, the operator leaves `lastBackupSize` unset. The controller does not query object storage for the size.
 
+If an earlier controller recorded a different size, the operator uses the saved snapshot report to
+repair `lastBackupSize` and refresh the size metric, even while retention is active. A failed size
+update does not block retention.
+
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
 
