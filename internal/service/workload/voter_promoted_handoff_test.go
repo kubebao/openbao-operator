@@ -89,3 +89,50 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 		})
 	}
 }
+
+func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
+	for _, scenario := range []string{
+		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
+		"new image", "restart", "scale", "new version", "already rolling", "repair in progress", "retry in progress",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			_, cluster, sts, _ := voterTemplateFixture(t)
+			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+			sts.Name = cluster.Name + "-promoted"
+			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+			sts.Spec.Template.Annotations = map[string]string{constants.AnnotationConfigHash: "before"}
+			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 3, 3, 3, 3
+			sts.Status.UpdateRevision = sts.Status.CurrentRevision
+			desired := sts.DeepCopy()
+			desired.Spec.Template.Annotations[constants.AnnotationConfigHash] = "after"
+			switch scenario {
+			case "unchanged":
+				desired.Spec.Template = sts.Spec.Template
+			case "missing revisions":
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "", ""
+			case "unobserved":
+				sts.Status.ObservedGeneration = 0
+			case "unready":
+				sts.Status.ReadyReplicas = 2
+			case "not promoted":
+				cluster.Status.BlueGreen = nil
+			case "new image":
+				desired.Spec.Template.Spec.Containers[0].Image = "another-image"
+			case "restart":
+				desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = "2026-01-02T03:04:05Z"
+			case "scale":
+				cluster.Spec.Replicas = 5
+			case "new version":
+				cluster.Spec.Version = "2.7.4"
+			case "already rolling":
+				sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+			case "repair in progress":
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "unfinished-template"
+			case "retry in progress":
+				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			}
+			require.Equal(t, scenario == "configuration drift", readVoterTemplate(sts).isIdlePromotion(cluster, desired))
+		})
+	}
+}
