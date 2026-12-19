@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	"sigs.k8s.io/yaml"
+
+	platformadmission "github.com/kubebao/openbao-operator/internal/platform/admission"
 )
 
 func TestHelmPolicySpecsSurviveKustomizeRoundTrip(t *testing.T) {
@@ -43,7 +45,7 @@ func TestHelmPolicySpecsSurviveKustomizeRoundTrip(t *testing.T) {
 			rendered, err := exec.Command("helm", args...).CombinedOutput()
 			require.NoError(t, err, "%s", rendered)
 			original := policySpecs(t, rendered)
-			require.Len(t, original, 13)
+			require.Len(t, original, len(platformadmission.DefaultDependencies()))
 
 			directory := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(directory, "kustomization.yaml"), []byte(`resources:

@@ -880,8 +880,10 @@ func TestVAP_LockManagedRBAC_DeniesMaintenanceMutationWithoutClusterMaintenanceV
 	grantPodDeleteAccess(t, namespace, editorUsername)
 
 	editorClient := newImpersonatedClient(t, editorUsername)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: namespace}}
 	for attempt := 0; attempt < 25; attempt++ {
-		err := editorClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: namespace}})
+		// Keep the fixture if the binding has not taken effect yet.
+		err := editorClient.Delete(ctx, pod, client.DryRunAll)
 		if err == nil {
 			time.Sleep(100 * time.Millisecond)
 			continue

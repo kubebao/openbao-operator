@@ -7,6 +7,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - config/policy/openbao-lock-managed-statefulset-scale.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
@@ -22,6 +23,8 @@ verifiedBy:
   - test/integration/scale_down_interruption_test.go
   - test/integration/scale_down_maintenance_test.go
   - test/integration/scale_down_restore_test.go
+  - test/integration/vap_managed_pod_debug_test.go
+  - test/integration/vap_managed_statefulset_scale_test.go
   - cmd/bao-wrapper/process_runner.go
   - test/integration/selfinit_upgrade_test.go
 ---
@@ -63,6 +66,11 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 ## Scale with the parent resource
 
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`.
+When the managed-resource admission policies are enabled, they reject writes to the `scale` subresource
+of managed StatefulSets, including requests from a HorizontalPodAutoscaler (HPA) or a maintenance user.
+Before upgrading, [check for HPAs that target these StatefulSets](../../reference/operator-upgrades/#check-scaling-and-debugging-before-upgrading-from-070).
+The 0.7 `OpenBaoCluster` API has no `scale` subresource.
+
 During a voter scale-down, the operator selects the highest ordinal, steps it down if it is the leader,
 removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
 
@@ -159,6 +167,18 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 The operator writes `openbao.org/maintenance=true` to managed voter and read-replica Pods and StatefulSets. Admission
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
+
+Before adding an ephemeral debug container, wait for the operator to set the maintenance annotation on the
+voter or read-replica Pod. The caller needs `patch` or `update` on `pods/ephemeralcontainers`, depending on
+the client. The container must meet the namespace's Pod Security requirements. Cluster maintenance does
+not authorize debugging backup Job Pods.
+
+While reconciliation is paused, the operator cannot add or remove maintenance annotations. Disabling
+maintenance during a pause leaves existing annotations in place. To block new requests while paused,
+revoke the caller's `maintenance` permission. Resume reconciliation when safe and check the annotations.
+
+End any active debug session before you disable maintenance mode. Removing the annotation blocks new debug
+requests from maintenance users but does not stop a running debug container.
 
 Disable maintenance mode as soon as the direct action is complete. During infrastructure reconciliation,
 the operator removes the annotation from verified StatefulSets and their Pods even if scale-down is

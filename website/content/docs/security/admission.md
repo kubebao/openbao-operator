@@ -21,6 +21,8 @@ verifiedBy:
   - internal/service/provisioner/namespace_finalization.go
   - test/integration/provisioner_namespace_finalization_test.go
   - test/integration/terminal_pod_cleanup_test.go
+  - test/integration/vap_managed_pod_debug_test.go
+  - test/integration/vap_managed_statefulset_scale_test.go
   - test/integration/vap_pod_metadata_sync_test.go
   - test/integration/workload_finalization_test.go
 ---
@@ -39,10 +41,10 @@ The required set covers these boundaries:
 
 - `OpenBaoCluster`, `OpenBaoRestore`, and `OpenBaoTenant` validation;
 - safe controller and provisioner RBAC, ServiceAccount, Secret, and namespace mutations;
-- StatefulSet and other managed-resource mutation locks; and
+- managed-resource mutation locks, including `pods/ephemeralcontainers` and `statefulsets/scale`; and
 - digest enforcement for Hardened operator-managed StatefulSets and Jobs.
 
-Startup and periodic runtime checks compare all 13 required policies and their bindings with specifications embedded
+Startup and periodic runtime checks compare all required policies and their bindings with specifications embedded
 in the operator binary. The comparison includes Common Expression Language (CEL) expressions, identity variables, match conditions, resource rules,
 namespace and object selectors, parameter references, and validation actions. Policy annotations do not establish
 integrity. Repository tests keep the dependency inventory aligned with `config/policy`; do not install a hand-selected

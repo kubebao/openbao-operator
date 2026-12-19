@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:66b5891df015eb6070db2b1a160f753d96f946f3f52bd23195cbc9a89eb8100e
+    openbao.org/admission-policy-fingerprint: sha256:c628984787908a59c5f97a92b915ae00f9549478d14e64f4dd503623178916d1
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -15,6 +15,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["secrets", "configmaps", "services", "serviceaccounts", "pods", "endpoints", "persistentvolumeclaims"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
       - apiGroups: ["discovery.k8s.io"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]

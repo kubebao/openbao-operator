@@ -13,6 +13,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/lifecycle.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
+  - config/policy/openbao-lock-managed-statefulset-scale.yaml
+  - hack/ci/operator-upgrade-e2e.sh
   - .github/workflows/release.yml
   - internal/service/init/manager_reconcile.go
   - internal/service/bootstrap/config.go
@@ -61,6 +64,23 @@ differ, verify the original key before changing any workload.
 If a data volume has a pending filesystem resize, [check the Pod and StatefulSet](../../configure/storage/#expand-data-pvcs)
 before relying on an automatic restart. Incomplete ownership records can prevent the restart.
 
+## Check scaling and debugging before upgrading from 0.7.0
+
+With admission enabled, 0.7.1 rejects direct scale requests for managed StatefulSets, including requests from
+a HorizontalPodAutoscaler (HPA). List the targets before you update the policies.
+
+```bash
+kubectl get hpa --all-namespaces \
+  -o custom-columns='NAMESPACE:.metadata.namespace,HPA:.metadata.name,KIND:.spec.scaleTargetRef.kind,TARGET:.spec.scaleTargetRef.name'
+```
+
+For each HPA that targets a managed StatefulSet, set the intended
+[replica counts on the cluster](../../operate/maintenance/#scale-with-the-parent-resource)
+and retire the HPA. Check scripts that call `kubectl scale` for the same targets.
+
+Check that responders can obtain the [maintenance grant](../../operate/maintenance/#authorize-direct-maintenance-only-when-required)
+and have the `patch` or `update` permission their client needs on `pods/ephemeralcontainers`.
+
 ## Check External TLS before upgrading from 0.7.0
 
 If `spec.tls.mode` is `External`, check the `ca.crt` key in **both** `<cluster>-tls-ca` and `<cluster>-tls-server`.
@@ -86,12 +106,24 @@ correction. Update the external issuer configuration before upgrading. Follow
 ## Upgrade a Helm installation
 
 1. Replace `X.Y.Z` with the exact target release.
-2. Apply the release CRDs.
+2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD exceeds the size limit for the
+   client-side `last-applied-configuration` annotation. Check for field ownership conflicts first.
 
    ```bash
-   kubectl apply -f \
-     https://github.com/kubebao/openbao-operator/releases/download/X.Y.Z/crds.yaml
+   crds=https://github.com/kubebao/openbao-operator/releases/download/X.Y.Z/crds.yaml
+   kubectl apply --server-side --dry-run=server -f "$crds"
    ```
+
+   If the check succeeds, run `kubectl apply --server-side -f "$crds"`.
+   If Helm owns `spec.versions`, review the release schema and any local changes. Use the following command
+   only if you intend to replace the conflicting fields with the release schema and transfer ownership to
+   `kubectl`. Resolve any other conflicts with the field owner first.
+
+   ```bash
+   kubectl apply --server-side --force-conflicts -f "$crds"
+   ```
+
+   Confirm that all three CRDs applied successfully before upgrading the chart.
 
 3. When upgrading from 0.7.0, verify that the API server exposes both rolling upgrade fields.
    The controller uses `status.upgrade.completedAt` to record completion and
@@ -105,13 +137,16 @@ correction. Update the external issuer configuration before upgrading. Follow
      -o jsonpath="{${fields}.completedAt.format}{' '}{${fields}.preUpgradeSnapshotJobName.type}{'\\n'}"
    ```
 
-4. Upgrade the chart.
+4. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each file with
+   `--values` to preserve settings such as the tenant namespace and the approved synchronization callers.
+   Omit `--values` for chart defaults.
 
    ```bash
    helm upgrade openbao-operator \
      oci://ghcr.io/kubebao/charts/openbao-operator \
      --version X.Y.Z \
-     --namespace openbao-operator-system
+     --namespace openbao-operator-system \
+     --values operator-values.yaml
    ```
 
 Helm does not upgrade CRDs stored in a chart's `crds/` directory. Applying the release bundle first prevents the new
