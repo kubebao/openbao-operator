@@ -8894,7 +8894,7 @@ spec:
                   Image is the container image to use for restore operations.
                   If omitted, the restore uses the target cluster's spec.backup.image when set.
                   Otherwise, it uses the operator's configured backup executor image.
-                  For GCS or Azure restores that use a static OpenBao token, the selected image must match
+                  For S3, GCS, or Azure restores that use a static OpenBao token, the selected image must match
                   the operator's configured backup executor image. The controller checks this before creating the Job.
                   If the target OpenBaoCluster has image verification enabled, the operator will verify this image and pin the restore Job to the verified digest.
                 minLength: 1
@@ -10562,10 +10562,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-c0fa11e61bca
+          value: edge-db087cc94a4b
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:848fa61fbe2eae45cacb8433d5416c060b961d3a9f3af0f95bfe4bcc8f7a2879
+        image: ghcr.io/kubebao/openbao-operator@sha256:2bd46969b83c045af7a5b815a8f2cc55814e76c6568d894b6983207cd62e5750
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10688,8 +10688,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-c0fa11e61bca
-        image: ghcr.io/kubebao/openbao-operator@sha256:848fa61fbe2eae45cacb8433d5416c060b961d3a9f3af0f95bfe4bcc8f7a2879
+          value: edge-db087cc94a4b
+        image: ghcr.io/kubebao/openbao-operator@sha256:2bd46969b83c045af7a5b815a8f2cc55814e76c6568d894b6983207cd62e5750
         livenessProbe:
           httpGet:
             path: /healthz
@@ -11765,7 +11765,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:7180e85e192c036615227d8de45e6e29cd4708730b55ddade8ca6a7d3da5063e
+    openbao.org/admission-policy-fingerprint: sha256:29d0dff1c8c2341c1b1c34055b553c30d50f90654507248391f522548b452ce7
   name: openbao-operator-openbao-protect-restore-execution
 spec:
   failurePolicy: Fail
@@ -11817,12 +11817,21 @@ spec:
     message: Fresh restore targets require openbao.org/restore-target-approved=true
       on the destination Namespace. Approval does not verify network isolation.
   - expression: |-
-      !variables.is_restore || variables.is_controller || request.operation == 'DELETE' || ((has(object.metadata.annotations) && 'openbao.org/restore-test-source' in object.metadata.annotations ?
+      !variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' && variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
 
-        object.metadata.annotations['openbao.org/restore-test-source'] : '') ==
-       (oldObject != null && has(oldObject.metadata.annotations) && 'openbao.org/restore-test-source' in oldObject.metadata.annotations ?
-        oldObject.metadata.annotations['openbao.org/restore-test-source'] : ''))
-    message: Only the controller can assign or change a restore test source.
+        has(object.metadata.annotations) && key in object.metadata.annotations
+          ? oldObject != null && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations &&
+            object.metadata.annotations[key] == oldObject.metadata.annotations[key]
+          : oldObject == null || !has(oldObject.metadata.annotations) || !(key in oldObject.metadata.annotations))
+    message: Only the controller can assign a restore test source at creation. Its
+      identity and Azure storage profile are immutable.
+  - expression: |-
+      !variables.is_restore || request.operation != 'CREATE' || !variables.is_controller || !has(dyn(object.spec).targetLifecycle) || dyn(object.spec).targetLifecycle != 'Disposable' || !has(dyn(object.spec).source.target.provider) || dyn(object.spec).source.target.provider != 'azure' || (has(object.metadata.annotations) &&
+
+        ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
+          key in object.metadata.annotations && object.metadata.annotations[key] != ''))
+    message: Controller-created disposable Azure restores require the restore test
+      source UID and storage profile.
   - expression: '!variables.is_restore || request.operation != ''UPDATE'' || !has(oldObject.status)
       || !has(dyn(oldObject.status).target) || !has(dyn(oldObject.spec).targetLifecycle)
       || dyn(oldObject.spec).targetLifecycle != ''Disposable'' || (has(dyn(oldObject.status).administratorDisposition)
@@ -11875,6 +11884,12 @@ spec:
   - expression: variables.is_restore || request.operation != 'UPDATE' || variables.old_hold
       == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile
     message: Wait until the restore hold is released before changing the target profile.
+  - expression: variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status)
+      || !has(dyn(oldObject.status).backup) || !has(dyn(oldObject.status).backup.restoreTest)
+      || !has(dyn(oldObject.status).backup.restoreTest.active) || dyn(object.spec).profile
+      == dyn(oldObject.spec).profile
+    message: Wait until the scheduled restore test releases its reservation before
+      changing the source profile.
   - expression: '!variables.is_restore || request.operation != ''UPDATE'' || !has(oldObject.status)
       || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage
       == ''Prepared'' || variables.submission_excluded || dyn(oldObject.status).phase
