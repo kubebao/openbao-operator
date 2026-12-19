@@ -355,17 +355,8 @@ func buildAWSConfig(ctx context.Context, cfg S3ClientConfig) (aws.Config, error)
 		opts = append(opts, config.WithCredentialsProvider(staticCreds))
 	}
 
-	// Configure an HTTP client for config loading and credential discovery. This
-	// path must not apply the storage endpoint guard because ambient credential
-	// providers may legitimately use their own metadata or identity endpoints.
-	httpClient, err := buildHTTPClient(cfg.CACert, cfg.InsecureSkipVerify, false)
-	if err != nil {
-		if operatorerrors.IsTransientConnection(err) {
-			return aws.Config{}, operatorerrors.WrapTransientConnection(fmt.Errorf("failed to create HTTP client: %w", err))
-		}
-		return aws.Config{}, fmt.Errorf("failed to create HTTP client: %w", err)
-	}
-	opts = append(opts, config.WithHTTPClient(httpClient))
+	// Credential providers capture this client during config loading.
+	opts = append(opts, config.WithHTTPClient(newCredentialHTTPClient()))
 
 	// Load AWS config
 	awsCfg, err := config.LoadDefaultConfig(ctx, opts...)
@@ -390,12 +381,7 @@ func buildAWSConfig(ctx context.Context, cfg S3ClientConfig) (aws.Config, error)
 
 // buildHTTPClient creates an HTTP client with optional custom CA certificate.
 func buildHTTPClient(caCert []byte, insecureSkipVerify, validateEndpointRequests bool) (*http.Client, error) {
-	transport := &http.Transport{
-		TLSHandshakeTimeout: 10 * time.Second,
-		DisableKeepAlives:   false,
-		MaxIdleConns:        10,
-		IdleConnTimeout:     90 * time.Second,
-	}
+	transport := newProviderHTTPTransport()
 
 	// Start from the system cert pool when available so that custom CAs are
 	// additive instead of replacing the system roots.

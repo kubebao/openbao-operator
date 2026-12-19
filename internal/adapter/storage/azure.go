@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -114,15 +113,8 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		}
 
 		var cred azcore.TokenCredential
-		credentialHTTPClient, err := buildAzureHTTPClient(AzureClientConfig{
-			InsecureSkipVerify: cfg.InsecureSkipVerify,
-			CACert:             cfg.CACert,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to build Azure credential HTTP client: %w", err)
-		}
 		credentialClientOptions := azcore.ClientOptions{
-			Transport: credentialHTTPClient,
+			Transport: newCredentialHTTPClient(),
 		}
 		if cfg.ManagedIdentityClientID != "" {
 			cred, err = azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{
@@ -167,12 +159,7 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 }
 
 func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
-	transport := &http.Transport{
-		TLSHandshakeTimeout: 10 * time.Second,
-		DisableKeepAlives:   false,
-		MaxIdleConns:        10,
-		IdleConnTimeout:     90 * time.Second,
-	}
+	transport := newProviderHTTPTransport()
 
 	certPool, err := x509.SystemCertPool()
 	if err != nil || certPool == nil {
