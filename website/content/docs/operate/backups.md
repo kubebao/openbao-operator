@@ -20,6 +20,8 @@ verifiedBy:
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
+  - internal/service/backup/snapshot_summary.go
+  - internal/service/backup/manager_metrics.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/credential_http.go
   - internal/adapter/storage/endpoint_request_guard.go
@@ -126,13 +128,12 @@ HTTPS requests to credential providers verify certificates against the system tr
 
 Before upgrading to a release that separates storage and credential trust, check that each HTTPS credential endpoint
 serves a valid certificate for its hostname. If the endpoint uses a private CA, add that CA to the system trust store
-of each backup, restore, or retention Job container that contacts it. Update the controller's trust store if it also
-contacts that endpoint. Changing the controller's trust store does not update the Job containers.
+of each backup, restore, or retention Job container that contacts it. Changing the controller's trust store does not
+update the Job containers.
 
 For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
-and controller-side storage operations. An absent or blank entry uses the configured target region, then `us-east-1`
-when no region is configured. A region-only Secret does not select static authentication; the provider credential
-chain still applies.
+and retention Jobs. An absent or blank entry uses the configured target region, then `us-east-1` when no region is
+configured. A region-only Secret keeps the provider credential chain in use.
 
 For platform workload identity, set `target.workloadIdentity.serviceAccountAnnotations` and, when required,
 `target.workloadIdentity.podLabels`. For S3 web identity, the effective `target.s3.roleArn` or compatibility
@@ -147,7 +148,7 @@ backup Job. Bind the generated backup ServiceAccount or supply storage credentia
 ## Verify HTTPS for Hardened Azure Blob jobs
 
 Starting with 0.7.1, Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
-and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, backup size checks, retention, and restores
+and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, retention, and restores
 into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
 even though the disposable target uses Development. Other Development operations still support HTTP emulators.
 
@@ -258,9 +259,13 @@ kubectl -n <namespace> get job <job-name-from-operation-lock>
 kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
-A successful run advances `lastBackupTime`, `lastBackupName`, `lastBackupSize`, and `lastBackupDuration`. Failure
-details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object independently in
-storage before relying on it.
+A successful run advances `lastBackupTime` and `lastBackupName`. Starting with 0.7.1, the controller records
+`lastBackupSize` in bytes from the same validated Job report as `latestSnapshot.size`. If the report is missing,
+invalid, or conflicts with another successful executor report for that Job, the backup can still succeed. The
+controller clears the previous size and omits the size metric. It does not query object storage for the size.
+
+Check `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime` for failure details. Confirm the object
+independently in storage before relying on it.
 
 If the snapshot stream fails during upload, the executor aborts the write, so the failed snapshot creates no object.
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they

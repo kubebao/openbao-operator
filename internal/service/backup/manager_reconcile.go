@@ -48,7 +48,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		if err := validateBackupHardenedConfiguration(cluster); err != nil {
 			return recon.Result{}, err
 		}
-		if err := m.syncBackupMetrics(ctx, logger, cluster, metrics); err != nil {
+		if err := m.syncBackupMetrics(ctx, cluster, metrics); err != nil {
 			return recon.Result{}, err
 		}
 		if err := m.ensureBackupServiceAccount(ctx, logger, cluster); err != nil {

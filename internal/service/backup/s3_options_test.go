@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -46,18 +45,6 @@ func TestBuildBackupJob_NestedS3Role(t *testing.T) {
 			} else {
 				require.Equal(t, awsWebIdentityTokenFile, env[constants.EnvAWSWebIdentityTokenFile])
 			}
-		})
-	}
-}
-
-func TestControllerStorageReads_UseEffectiveS3Role(t *testing.T) {
-	for _, role := range []string{"nested-role", ""} {
-		t.Run("role="+role, func(t *testing.T) {
-			cluster := newTestClusterWithBackup("nested-role", "default")
-			cluster.Spec.Backup.Target.RoleARN = "legacy-role"
-			cluster.Spec.Backup.Target.S3 = &api.S3TargetConfig{RoleARN: ptr.To(role)}
-			cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "storage-creds"}
-			require.Equal(t, role == "", shouldReadBackupSizeFromObjectStorage(cluster))
 		})
 	}
 }
