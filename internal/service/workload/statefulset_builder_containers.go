@@ -13,6 +13,8 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+const configInitContainerName = "bao-config-init"
+
 func buildInitContainers(cluster *openbaov1alpha1.OpenBaoCluster, verifiedInitContainerDigest string, disableSelfInit bool) ([]corev1.Container, error) {
 	renderedConfigDir := path.Dir(openBaoRenderedConfig)
 
@@ -59,7 +61,7 @@ func buildInitContainers(cluster *openbaov1alpha1.OpenBaoCluster, verifiedInitCo
 
 	return []corev1.Container{
 		{
-			Name:  "bao-config-init",
+			Name:  configInitContainerName,
 			Image: initImage,
 			// The init container is responsible for rendering the final
 			// config.hcl from the template using environment variables

@@ -237,6 +237,32 @@ To withdraw an interrupted prefix edit before an upgrade starts, restore the ori
 Restoring only the version spelling can leave a different image in the request. If the operator has
 locked the original voter for expansion, it waits for the original image or a new upgrade request.
 
+If the same edit reduces a pool, the operator first tries to finish any interrupted Raft peer removal.
+Before starting a new reduction, it checks that the partition still protects every voter and that the
+Ready voter Pods still run the original image. It can then restore the reader image at the live replica
+counts. This also applies if you remove `spec.readReplicas` or set `spec.readReplicas.replicas` to zero.
+
+If the reader template uses an earlier target, each reader must be Ready on that target and report the
+original server version before the operator can restore the image. For Hardened clusters, the operator
+also checks the configuration init image digest. A new reduction waits for the readers to recover or
+the read pool to drain. The operator still checks Raft membership before it reduces the count.
+
+If OpenBao started on the withdrawn image, the operator waits for the reader to report the original
+server version. If the reader reports a different version, use the recovery procedure for that upgrade.
+A reader that could not pull its image can recover without reporting a version.
+
+If the reader template has reverted but a reader Pod still cannot pull the withdrawn image, check
+the Pod and the StatefulSet separately. Kubernetes can leave the failed Pod on the previous revision.
+
+1. Confirm that no upgrade is active, all voters are Ready on the original image, and the read
+   StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.
+2. Follow the [maintenance procedure](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for `openbao.org/maintenance=true` on the failed reader Pod.
+3. Delete only that failed reader Pod. Leave the voter Pods and persistent volume claims in place.
+   Disable maintenance after the deletion request.
+4. Verify that the replacement reader becomes Ready on the original image before the pool shrinks.
+   If the replacement fails, inspect its events and check registry access before you retry.
+
 If the new image has reached the StatefulSet but no voter has been replaced, the operator checks the
 running voters before it publishes the restored image. It keeps the full partition during this write,
 even if the write fails and the controller restarts. An ordinary configuration rollout can then resume.

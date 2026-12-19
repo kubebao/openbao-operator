@@ -19,6 +19,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func (pool guardedStatefulSet) shrinking() bool {
@@ -29,8 +30,12 @@ func (pool guardedStatefulSet) shrinking() bool {
 // an interrupted peer removal in either pool before starting another one.
 func (r *infraReconciler) reconcileReduction(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
 	voters, readers guardedStatefulSet) (recon.Result, error) {
-	if voters.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false) ||
-		readers.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true) {
+	if voters.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false) {
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	}
+	if resumed, err := r.prepareReaderReduction(ctx, logger, cluster, voters, readers); err != nil {
+		return scaleDownWaitResult(logger, err, true), nil
+	} else if resumed {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if voters.shrinking() {
@@ -40,6 +45,35 @@ func (r *infraReconciler) reconcileReduction(ctx context.Context, logger logr.Lo
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	return r.reducePool(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true)
+}
+
+// Finish a proven removal first. Autopilot can also remove an unavailable
+// reader while its image fails to pull. Restoring the template at the live
+// count is independent of membership and never clears a blocked decrement.
+func (r *infraReconciler) prepareReaderReduction(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
+	voters, readers guardedStatefulSet) (bool, error) {
+	var blocked error
+	if readers.shrinking() {
+		var resumed bool
+		resumed, blocked = r.resumeRemovedPeerScaleDown(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true)
+		if resumed {
+			return true, nil
+		}
+	}
+	if !voters.found || !workloadsvc.ReaderWithdrawalRequested(cluster, voters.sts, readers.spec.Image) {
+		return false, blocked
+	}
+	if r.deps.Kubernetes.APIReader == nil {
+		return false, fmt.Errorf("reader image withdrawal requires the API reader")
+	}
+	if !readers.found {
+		readers.sts = nil
+	}
+	manager := r.newWorkloadManager()
+	if err := manager.GuardReaderWithdrawal(ctx, logger, cluster, voters.sts, readers.sts, readers.spec); err != nil {
+		return false, err
+	}
+	return false, blocked
 }
 
 // A successful RemoveRaftPeer in this pass can authorize the final 2-to-1 count
