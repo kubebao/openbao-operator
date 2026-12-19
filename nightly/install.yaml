@@ -8894,7 +8894,7 @@ spec:
                   Image is the container image to use for restore operations.
                   If omitted, the restore uses the target cluster's spec.backup.image when set.
                   Otherwise, it uses the operator's configured backup executor image.
-                  For GCS or Azure restores that use a static OpenBao token, the selected image must match
+                  For S3, GCS, or Azure restores that use a static OpenBao token, the selected image must match
                   the operator's configured backup executor image. The controller checks this before creating the Job.
                   If the target OpenBaoCluster has image verification enabled, the operator will verify this image and pin the restore Job to the verified digest.
                 minLength: 1
@@ -10562,10 +10562,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261218-ab9faf414e25
+          value: nightly-20261219-265dc0f2d903
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:168df1235b1ddf1dbb1cee99741036f7ac22bb7540c9a8ccac686e59e82e55cc
+        image: ghcr.io/kubebao/openbao-operator@sha256:003001a6d4cfb5dbb8af8b59b3c6bf6f1cd875177ec13fdc095b7937615dc659
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10688,8 +10688,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261218-ab9faf414e25
-        image: ghcr.io/kubebao/openbao-operator@sha256:168df1235b1ddf1dbb1cee99741036f7ac22bb7540c9a8ccac686e59e82e55cc
+          value: nightly-20261219-265dc0f2d903
+        image: ghcr.io/kubebao/openbao-operator@sha256:003001a6d4cfb5dbb8af8b59b3c6bf6f1cd875177ec13fdc095b7937615dc659
         livenessProbe:
           httpGet:
             path: /healthz
