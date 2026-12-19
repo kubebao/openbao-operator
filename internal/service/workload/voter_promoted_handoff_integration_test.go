@@ -30,8 +30,23 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
 	live, err := client.NewWithWatch(config, client.Options{Scheme: testScheme})
 	require.NoError(t, err)
+	for _, scenario := range []struct {
+		name           string
+		updateRevision string
+		updated        int32
+	}{
+		{"distinct", "promoted-template", 0},
+		{"matching", "promoted-running", 3},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			testPromotedVoterHandoff(t, live, "promoted-"+scenario.name, scenario.updateRevision, scenario.updated)
+		})
+	}
+}
+
+func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, updateRevision string, updated int32) {
+	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
-	const namespace = "promoted-handoff"
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}}))
 	cluster := newMinimalCluster("bao", namespace)
@@ -50,7 +65,7 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	require.NoError(t, live.Get(ctx, key, sts))
 	uid := sts.UID
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, CurrentReplicas: 3, ReadyReplicas: 3,
-		CurrentRevision: "promoted-running", UpdateRevision: "promoted-template"}
+		CurrentRevision: "promoted-running", UpdateRevision: updateRevision, UpdatedReplicas: updated}
 	require.NoError(t, live.Status().Update(ctx, sts))
 	podUIDs := map[string]types.UID{}
 	for ordinal := 0; ordinal < 3; ordinal++ {
@@ -74,7 +89,7 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 			}
 			return c.Apply(ctx, obj, opts...)
 		}})
-		err = NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec)
+		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec)
 		require.True(t, apierrors.IsServiceUnavailable(err), "publication of %s must fail after locking the strategy: %v", kind, err)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, uid, sts.UID)
@@ -89,8 +104,19 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-	require.NoError(t, NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	// Simulate the StatefulSet controller observing the new template. The
+	// original Pods still run the revision that was current at promotion.
+	sts.Status.ObservedGeneration = sts.Generation
+	sts.Status.UpdateRevision = "rolling-template"
+	sts.Status.UpdatedReplicas = 0
+	require.NoError(t, live.Status().Update(ctx, sts))
+	restarted := NewManager(live, testScheme, "")
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	result, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter, "the strategy change must not start a voter replacement")
 	require.NoError(t, live.Get(ctx, key, sts))
+	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
 	for name, originalUID := range podUIDs {
 		pod := &corev1.Pod{}

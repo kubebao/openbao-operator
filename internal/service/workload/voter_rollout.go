@@ -298,20 +298,30 @@ func voterTemplateScaleAllowed(existing *appsv1.StatefulSet, replicas int32) boo
 }
 
 func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
-	// Strategy-only rendering can change the configuration hash. A settled
-	// promoted workload can still be frozen at its published voter count;
-	// every Pod is at currentRevision, so the full partition preserves it.
+	if cluster.Status.Upgrade != nil || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
+		strings.HasPrefix(existing.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate) ||
+		existing.Annotations[constants.AnnotationVoterRetryHold] != "" || existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+		return false
+	}
 	promoted := cluster.Status.BlueGreen
 	settledPromotion := promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
 		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
 		*existing.Spec.Replicas == cluster.Spec.Replicas && existing.Status.ObservedGeneration >= existing.Generation &&
 		existing.Status.Replicas == *existing.Spec.Replicas && existing.Status.CurrentReplicas == *existing.Spec.Replicas &&
 		existing.Status.ReadyReplicas == *existing.Spec.Replicas
-	return cluster.Status.Upgrade == nil && existing.Annotations[constants.AnnotationVoterTemplateRepair] == "" &&
-		!strings.HasPrefix(existing.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate) &&
-		existing.Annotations[constants.AnnotationVoterRetryHold] == "" && existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
-		existing.Status.CurrentRevision != existing.Status.UpdateRevision &&
-		(apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template) || settledPromotion)
+	if existing.Status.CurrentRevision != existing.Status.UpdateRevision {
+		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
+	}
+
+	// The rolling configuration can create the first distinct revision.
+	// Defer it before publishing the template, even if all promoted voters
+	// still match the OnDelete template. Leave image changes and requested
+	// restarts to their own rollout paths.
+	current, next := &existing.Spec.Template, &desired.Spec.Template
+	return settledPromotion && existing.Status.CurrentRevision != "" &&
+		current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
+		current.Annotations[constants.AnnotationRestartAt] == next.Annotations[constants.AnnotationRestartAt] &&
+		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec)
 }
 
 // Save the source digest with either partition lock. A retained BlueGreen
