@@ -170,6 +170,9 @@ func TestSelfInitAfterRendererUpgrade(t *testing.T) {
 	for _, input := range []struct{ name, path, data, rejection string }{
 		{"auth", "sys/auth/example", `{"type":"jwt"}`, "must use structured authMethod field"},
 		{"structured", "sys/audit/stdout", `{"type":"file"}`, "must use structured auditDevice field"},
+		{"slash", "/sys/audit/stdout", `{"type":"file"}`, "must use structured auditDevice field"},
+		{"field", "sys/config/example", `{"display name":"sample"}`, "top-level data field names must be valid HCL identifiers"},
+		{"profile", "sys/config/example", `{"item":{"eval_source":"file"}}`, "file-backed profile values are not allowed outside dataFrom"},
 	} {
 		request := api.SelfInitRequest{
 			Name: "example", Operation: api.SelfInitOperationUpdate, Path: input.path,

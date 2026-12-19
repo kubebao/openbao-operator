@@ -107,10 +107,22 @@ An existing Pod can still start OpenBao with the earlier file. Restarting only t
 can reuse it. [Pausing reconciliation](../../operate/maintenance/#pause-reconciliation-for-a-bounded-repair)
 does not stop Kubernetes from starting containers.
 
+Version 0.7.1 validates request paths even for requests with `when: false`. Review each pending
+request before you allow startup.
+
+- Use a non-empty API path with at most one leading slash. A slash alone is invalid.
+- For structured endpoints, supply the [corresponding field](#use-the-structured-request-fields).
+  This also applies to slash-prefixed requests with no payload.
+- Use valid HCL identifiers for top-level `data` keys. Do not use file-backed profile values in
+  `data` or `when`.
+- If you configure `spec.auditFileStorage`, set each file audit destination to a path under the mount,
+  `stdout` or `discard`. Do not include leading or trailing whitespace.
+
 1. Confirm that initialization has not started. If it might have started, stop and check which requests
    ran before making changes.
-2. Correct the rejected requests on the `OpenBaoCluster`. Use `authMethod` for auth mounts and
-   `auditDevice` for audit devices.
+2. Correct the rejected requests on the `OpenBaoCluster`. You cannot add `dataFrom` mappings to an
+   existing cluster. If a correction requires a new mapping, defer the upgrade and revise the
+   bootstrap plan.
 3. Check the changed request in the ConfigMap. A new resource version alone does not confirm the change.
 4. When the first voter Pod exists, record its UID. After `bao-config-init` finishes, verify a non-sensitive
    part of the change in the rendered file on that Pod. Keep the full configuration out of logs and support tickets.
@@ -189,8 +201,9 @@ private keys, or unseal material in `data` or other request fields.
 
 ## Use the structured request fields
 
-Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests; request names
-must be unique and paths can contain at most 256 characters.
+Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests and keep each path
+to 256 characters or fewer. Use paths without a leading slash. The renderer removes one optional leading slash from
+requests that pass Kubernetes admission. The admission policy checks JWT mount and configuration paths as submitted.
 
 | Field | Use it for |
 | --- | --- |
@@ -205,6 +218,11 @@ must be unique and paths can contain at most 256 characters.
 | `allowFailure` | Continue initialization after an optional request fails |
 
 Supported operations are `create`, `read`, `update`, `patch`, `delete`, and `list`.
+
+Use valid HCL identifiers, such as `default_role`, for top-level `data` keys. Nested object keys remain strings.
+The operator rejects file-backed profile values in `data` and `when`. On OpenBao 2.6.0 or later, use `dataFrom`
+to supply request data from Secrets. It does not supply conditions. On earlier versions, the operator has no
+equivalent Secret-backed self-init input.
 
 Use `allowFailure` only for genuinely optional state. An authentication, policy, audit, or recovery request that is
 part of the access contract must fail the bootstrap when it cannot be applied.

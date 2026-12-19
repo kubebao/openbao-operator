@@ -52,7 +52,8 @@ the first voter is initialized and unsealed before it confirms self-init. A Read
 insufficient. If initialization is pending, follow the
 [bootstrap checks](../../configure/initialize/#check-bootstrap-before-an-operator-upgrade)
 before replacing the controller. An updated ConfigMap does not prove that the current Pod uses
-the corrected requests.
+the corrected requests. Review [pending self-init requests](../../configure/initialize/#check-pending-requests)
+for path, field and audit mount requirements before allowing the first voter to start.
 
 ## Check ownership before upgrading from 0.7.0
 
