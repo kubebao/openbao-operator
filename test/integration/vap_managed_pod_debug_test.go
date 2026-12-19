@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -42,15 +43,23 @@ func TestVAP_ManagedPodDebugRequiresMaintenance(t *testing.T) {
 	reader := unmanaged.DeepCopy()
 	reader.Name = readerName
 	reader.Labels = resourceidentity.ReadReplicaPodSelectorLabels(cluster)
+	reader.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "apps/v1", Kind: "StatefulSet", Name: resourceidentity.ReadReplicaStatefulSetName(cluster),
+		UID: "reader-uid", Controller: ptr.To(true),
+	}}
 	reader.Annotations = map[string]string{constants.AnnotationMaintenance: testTrueString}
 	require.NoError(t, controller.Create(t.Context(), reader))
 
-	// Backup Job Pods share the cluster identity but do not enter maintenance.
+	// A backup Pod can match the voter selector and retain an old maintenance annotation.
 	backup := unmanaged.DeepCopy()
 	backup.Name = backupName
-	backup.Labels = resourceidentity.Labels(cluster)
-	backup.Labels[constants.LabelOpenBaoComponent] = "backup"
+	backup.Labels = resourceidentity.VoterPodSelectorLabels(cluster)
+	backup.Labels[constants.LabelOpenBaoComponent] = constants.ComponentBackup
 	backup.Labels[constants.LabelOpenBaoBackupType] = constants.BackupTypeScheduled
+	backup.OwnerReferences = []metav1.OwnerReference{
+		{APIVersion: "batch/v1", Kind: "Job", Name: "backup", UID: "job-uid", Controller: ptr.To(true)},
+		{APIVersion: "apps/v1", Kind: "StatefulSet", Name: clusterName, UID: "voter-uid"},
+	}
 	require.NoError(t, controller.Create(t.Context(), backup))
 	require.NoError(t, k8sClient.Create(t.Context(), unmanaged))
 	grantNamespacedResourceVerbs(t, namespace, debugger, "pod-debug", "", "pods/"+debugSubresource,
@@ -72,16 +81,20 @@ func TestVAP_ManagedPodDebugRequiresMaintenance(t *testing.T) {
 	}
 
 	// All requests are dry runs. No debug containers are persisted or started.
-	require.NoError(t, addDebugContainer(unmanagedName))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		err := addDebugContainer(managedName)
 		assert.ErrorContains(c, err, deniedMessage)
 	}, 5*time.Second, 100*time.Millisecond)
+	require.NoError(t, addDebugContainer(unmanagedName))
 
 	grantClusterMaintenanceAccess(t, namespace, clusterName, debugger)
 	waitForResourceAuthorization(t, debugger, namespace, "kubebao.org", "openbaoclusters", clusterName, "maintenance")
 	require.NoError(t, addDebugContainer(managedName))
 	require.NoError(t, addDebugContainer(readerName))
+	require.ErrorContains(t, addDebugContainer(backupName), deniedMessage)
+	unmarked := backup.DeepCopy()
+	backup.Annotations = map[string]string{constants.AnnotationMaintenance: testTrueString}
+	require.NoError(t, controller.Patch(t.Context(), backup, client.MergeFrom(unmarked)))
 	require.ErrorContains(t, addDebugContainer(backupName), deniedMessage)
 
 	// A maintenance grant does not authorize direct mutations outside maintenance mode.

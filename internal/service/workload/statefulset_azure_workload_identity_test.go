@@ -235,6 +235,7 @@ func TestGuardAzureWorkloadIdentityStatefulSet_KeepsMaintenanceAnnotation(t *tes
 		t.Fatalf("buildStatefulSetForSpec() error = %v", err)
 	}
 	existing.OwnerReferences = []metav1.OwnerReference{*workloadOwnershipRef(cluster)}
+	existing.UID = "azure-set"
 	// Admission allows the deletion only with the value "true", so any other value is corrected.
 	existing.Annotations = map[string]string{constants.AnnotationMaintenance: "false"}
 	pod := &corev1.Pod{
@@ -242,6 +243,9 @@ func TestGuardAzureWorkloadIdentityStatefulSet_KeepsMaintenanceAnnotation(t *tes
 			Name:      cluster.Name + "-0",
 			Namespace: cluster.Namespace,
 			Labels:    resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision),
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(existing, appsv1.SchemeGroupVersion.WithKind("StatefulSet")),
+			},
 		},
 	}
 	mgr := workloadOwnershipManager(cluster, existing, pod)

@@ -139,7 +139,8 @@ correction. Update the external issuer configuration before upgrading. Follow
 
 4. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each file with
    `--values` to preserve settings such as the tenant namespace and the approved synchronization callers.
-   Omit `--values` for chart defaults.
+   To discard all previous overrides and use the new chart defaults, replace `--values operator-values.yaml`
+   with `--reset-values`. Omitting `--values` can retain settings from the previous release.
 
    ```bash
    helm upgrade openbao-operator \

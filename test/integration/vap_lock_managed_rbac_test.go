@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -442,6 +443,9 @@ func createManagedMaintenancePod(t *testing.T, c client.Client, namespace, clust
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "StatefulSet", Name: clusterName, UID: "voter-uid", Controller: ptr.To(true),
+			}},
 			Annotations: map[string]string{
 				constants.AnnotationMaintenance:     testTrueString,
 				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),

@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:c628984787908a59c5f97a92b915ae00f9549478d14e64f4dd503623178916d1
+    openbao.org/admission-policy-fingerprint: sha256:1f704950f80955dd52f0e0649cefe535903d6fa79c8d630a1c528330ff4ca5d3
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -435,9 +435,12 @@ spec:
         variables.pod_new_annotations.all(k, v,
           k in variables.pod_metadata_sync_annotation_keys ||
           (k in variables.pod_old_annotations && variables.pod_old_annotations[k] == v))
+    - name: is_pod_debug
+      expression: |-
+        variables.is_pod_request && has(request.subResource) && request.subResource == "ephemeralcontainers"
     - name: maintenance_enabled
       expression: |-
-        request.operation == "DELETE" ?
+        request.operation == "DELETE" || variables.is_pod_debug ?
           (oldObject != null &&
             has(oldObject.metadata) &&
             has(oldObject.metadata.annotations) &&
@@ -472,7 +475,12 @@ spec:
               variables.maintenance_old_labels["app.kubernetes.io/instance"] : ""))
     - name: maintenance_authorized
       expression: |-
-        variables.maintenance_enabled && request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
+        variables.maintenance_enabled && (!variables.is_pod_debug ||
+          (oldObject != null && has(oldObject.metadata.ownerReferences) &&
+            oldObject.metadata.ownerReferences.exists(ref,
+              ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" &&
+              ref.name != "" && ref.uid != "" && has(ref.controller) && ref.controller))) &&
+        request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
           resource("openbaoclusters").
           namespace(request.namespace).
           name(variables.maintenance_cluster_name).

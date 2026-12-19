@@ -169,13 +169,16 @@ allows a caller through only when that annotation is present and the caller has 
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
 
 Before adding an ephemeral debug container, wait for the operator to set the maintenance annotation on the
-voter or read-replica Pod. The caller needs `patch` or `update` on `pods/ephemeralcontainers`, depending on
-the client. The container must meet the namespace's Pod Security requirements. Cluster maintenance does
-not authorize debugging backup Job Pods.
+voter or read-replica Pod. Admission checks that the stored Pod has a StatefulSet controller. A maintenance
+grant does not authorize debugging a backup Job Pod, even if it has an old maintenance annotation.
 
-While reconciliation is paused, the operator cannot add or remove maintenance annotations. Disabling
-maintenance during a pause leaves existing annotations in place. To block new requests while paused,
-revoke the caller's `maintenance` permission. Resume reconciliation when safe and check the annotations.
+The caller needs `patch` or `update` on `pods/ephemeralcontainers`, depending on the client. The container
+must meet the namespace's Pod Security requirements.
+
+After the reconcilers observe a pause and finish any writes in progress, maintenance annotations stop
+changing. Disabling maintenance during the pause leaves existing annotations in place. To block new
+requests while paused, revoke the caller's `maintenance` permission. Resume reconciliation when safe
+and verify that the operator removes the annotations.
 
 End any active debug session before you disable maintenance mode. Removing the annotation blocks new debug
 requests from maintenance users but does not stop a running debug container.
