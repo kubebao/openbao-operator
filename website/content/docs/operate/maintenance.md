@@ -168,12 +168,13 @@ The operator writes `openbao.org/maintenance=true` to managed voter and read-rep
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
 
-Before adding an ephemeral debug container, wait for the operator to set the maintenance annotation on the
-voter or read-replica Pod. Admission checks that the stored Pod has a StatefulSet controller. A maintenance
-grant does not authorize debugging a backup Job Pod, even if it has an old maintenance annotation.
+Before you update, delete, or debug a voter or read-replica Pod, wait for the operator to set its
+maintenance annotation. Admission checks the annotation and StatefulSet controller reference on the
+stored Pod. A maintenance grant does not authorize these actions on a backup Job Pod, even if it
+retains an annotation from an earlier operator version.
 
-The caller needs `patch` or `update` on `pods/ephemeralcontainers`, depending on the client. The container
-must meet the namespace's Pod Security requirements.
+To add an ephemeral debug container, the caller needs `patch` or `update` on `pods/ephemeralcontainers`,
+depending on the client. The container must meet the namespace's Pod Security requirements.
 
 After the reconcilers observe a pause and finish any writes in progress, maintenance annotations stop
 changing. Disabling maintenance during the pause leaves existing annotations in place. To block new
