@@ -19,6 +19,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func (pool guardedStatefulSet) shrinking() bool {
@@ -29,8 +30,12 @@ func (pool guardedStatefulSet) shrinking() bool {
 // an interrupted peer removal in either pool before starting another one.
 func (r *infraReconciler) reconcileReduction(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
 	voters, readers guardedStatefulSet) (recon.Result, error) {
-	if voters.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false) ||
-		readers.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true) {
+	if voters.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false) {
+		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	}
+	if resumed, err := r.prepareReaderReduction(ctx, logger, cluster, voters, readers); err != nil {
+		return scaleDownWaitResult(logger, err, true), nil
+	} else if resumed {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if voters.shrinking() {
@@ -42,6 +47,54 @@ func (r *infraReconciler) reconcileReduction(ctx context.Context, logger logr.Lo
 	return r.reducePool(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true)
 }
 
+// Finish a proven removal first. Autopilot can also remove an unavailable
+// reader while its image fails to pull. Restoring the template at the live
+// count is independent of membership and never clears a blocked decrement.
+func (r *infraReconciler) prepareReaderReduction(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
+	voters, readers guardedStatefulSet) (bool, error) {
+	var blocked error
+	if readers.shrinking() {
+		var resumed bool
+		resumed, blocked = r.resumeRemovedPeerScaleDown(ctx, logger, cluster, readers.sts, readers.spec.Replicas, true)
+		if resumed {
+			return true, nil
+		}
+	}
+	if !voters.found || !workloadsvc.ReaderWithdrawalRequested(cluster, voters.sts, readers.spec.Image) {
+		return false, blocked
+	}
+	if r.deps.Kubernetes.APIReader == nil {
+		return false, fmt.Errorf("reader image withdrawal requires the API reader")
+	}
+	if !readers.found {
+		readers.sts = nil
+	} else if _, stamped := readers.sts.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
+		return true, r.stampLegacyPool(ctx, cluster, readers.sts)
+	}
+	manager := r.newWorkloadManager().WithRaftMembershipReader(r.deps.ScaleDown.Membership)
+	if err := manager.GuardReaderWithdrawal(ctx, logger, cluster, voters.sts, readers.sts, readers.spec); err != nil {
+		return false, err
+	}
+	return false, blocked
+}
+
+// A metadata-only migration must finish before the withdrawal guard
+// verifies the pool or the controller changes Raft membership.
+func (r *infraReconciler) stampLegacyPool(ctx context.Context, cluster *api.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	live, err := r.currentReductionTarget(ctx, cluster, target, false, true)
+	if err != nil {
+		return err
+	}
+	before := live.DeepCopy()
+	if err := resourceownership.SetOwnerUIDAnnotation(live, cluster); err != nil {
+		return err
+	}
+	if err := r.deps.Kubernetes.Client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	return nil
+}
+
 // A successful RemoveRaftPeer in this pass can authorize the final 2-to-1 count
 // across a backup reservation or a prepared restore. A repeat read cannot.
 func (r *infraReconciler) reducePool(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
@@ -49,16 +102,8 @@ func (r *infraReconciler) reducePool(ctx context.Context, logger logr.Logger, cl
 	// Record legacy ownership in a separate pass. Only a subsequent observation
 	// of the stamped pool can authorize a membership change.
 	if _, stamped := target.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
-		live, err := r.currentReductionTarget(ctx, cluster, target, false, true)
-		if err != nil {
+		if err := r.stampLegacyPool(ctx, cluster, target); err != nil {
 			return scaleDownWaitResult(logger, err, read), nil
-		}
-		before := live.DeepCopy()
-		if err := resourceownership.SetOwnerUIDAnnotation(live, cluster); err != nil {
-			return recon.Result{}, err
-		}
-		if err := r.deps.Kubernetes.Client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return recon.Result{}, err
 		}
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}

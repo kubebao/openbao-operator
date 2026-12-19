@@ -95,12 +95,22 @@ type voterScaleDownFixture struct {
 
 func newVoterScaleDownFixture(t *testing.T, replicas int32) *voterScaleDownFixture {
 	t.Helper()
+	return newVoterScaleDownFixtureWithSetup(t, replicas, nil)
+}
+
+func newVoterScaleDownFixtureWithSetup(
+	t *testing.T, replicas int32, setup func(*api.OpenBaoCluster),
+) *voterScaleDownFixture {
+	t.Helper()
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)
 	cluster := newMinimalClusterObj(ns, "voters")
 	cluster.Spec.Replicas = replicas
 	cluster.Spec.Version = scaleDownFixtureVersion
 	cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
+	if setup != nil {
+		setup(cluster)
+	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
 	bootstrapBeforeInitialization(t, cluster)

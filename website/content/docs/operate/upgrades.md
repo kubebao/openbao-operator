@@ -15,6 +15,8 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/reader_confirmation.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/strategy.go
   - internal/service/upgrade/strategy_transition.go
@@ -236,6 +238,65 @@ release the partition.
 To withdraw an interrupted prefix edit before an upgrade starts, restore the original version and image.
 Restoring only the version spelling can leave a different image in the request. If the operator has
 locked the original voter for expansion, it waits for the original image or a new upgrade request.
+
+If the operator locked the partition before it published the new image, it can reduce the pool
+while the voters and readers still run the original image. A pending configuration change can
+also leave the original digest under a full partition. In both cases the operator checks the
+StatefulSet revisions and Pod images before it proceeds. The partition stays in place.
+
+If the same edit reduces a pool, the operator first tries to finish any interrupted Raft peer removal.
+Before starting a new reduction, it checks that the partition still protects every voter and that the
+Ready voter Pods still run the original image. It can then restore the reader image at the live replica
+counts. This also applies if you remove `spec.readReplicas` or set `spec.readReplicas.replicas` to zero.
+
+If the operator restores the voter digest but stops before it updates the readers, the retained
+`openbao.org/voter-digest-source` annotation identifies the original image. The operator can
+restore the readers while the voter partition still holds a configuration change. A partition
+lock alone does not establish that the voter image was restored.
+
+Use the original tag even if OpenBao reports the version without the leading `v`. The operator compares
+the requested version with the held template and verifies the image on the running voters. When
+restoring the reader image, it checks the mounts in the existing reader template. It applies new
+storage settings during normal reconciliation.
+
+If you request a first reader while reducing the voter count, the operator checks for existing reader
+Pods, data claims and Raft peers before starting the reduction. It creates the new pool after the
+reduction. If it finds resources from a previous pool, check their ownership and recovery requirements
+before you proceed.
+
+If the reader template uses an earlier target, each reader must be Ready on that target and report the
+original server version before the operator can restore the image. For Hardened clusters, the operator
+also checks the configuration init image digest. A new reduction waits for the readers to recover or
+the read pool to drain. The operator still checks Raft membership before it reduces the count.
+
+If you change the target again before a reader rollout finishes, some Pods can still use an
+intermediate image. The operator checks that each reader on an earlier image is Ready, belongs
+to the read StatefulSet and reports the original server version. The StatefulSet status must
+also account for the earlier revision.
+
+A running reader on the withdrawn image must report the original server version. If the
+`openbao-version` label contains a hyphen, it can identify a prerelease or a build. The operator
+reads the full version from that reader before restoring the image. If the read fails, check
+connectivity to the reader and its TLS configuration. If the reader reports a different version,
+use the recovery procedure for that upgrade.
+
+A failed image pull or a container in `CrashLoopBackOff` after a nonzero exit can leave a reader
+without a version report. In these cases, the operator can restore the template without the
+report. It rechecks the reader Pods before updating the StatefulSet and retries if it observes a
+change. Kubernetes can still update a Pod independently of the template. Verify the running
+versions after recovery.
+
+Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
+If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.
+
+1. Confirm that no upgrade is active, all voters are Ready on the original image, and the read
+   StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.
+2. Follow the [maintenance procedure](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for `openbao.org/maintenance=true` on the failed reader Pod.
+3. Delete only that failed reader Pod. Leave the voter Pods and persistent volume claims in place.
+   Disable maintenance after the deletion request.
+4. Verify that the replacement reader becomes Ready on the original image before the pool shrinks.
+   If the replacement fails, inspect its events and check registry access before you retry.
 
 If the new image has reached the StatefulSet but no voter has been replaced, the operator checks the
 running voters before it publishes the restored image. It keeps the full partition during this write,
