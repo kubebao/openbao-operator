@@ -56,7 +56,7 @@ func (m *Manager) restoreReaderImage(ctx context.Context, logger logr.Logger, cl
 			init.Image = spec.InitContainerImage
 		}
 	}
-	if err := m.verifyReaderVersions(ctx, cluster, readers); err != nil {
+	if err := m.verifyReaderVersions(ctx, cluster, spec.Image, readers); err != nil {
 		return err
 	}
 	// A lock, restore or voter release can race the earlier observations.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	imagename "github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,9 +27,17 @@ func (m *Manager) WithPodVersionReader(read PodVersionReader) *Manager {
 
 // Registration encodes both a build separator and a prerelease separator
 // as a hyphen. The label alone cannot authorize an image rollback.
-func (m *Manager) verifyReaderVersions(ctx context.Context, cluster *api.OpenBaoCluster, pods []*corev1.Pod) error {
+func (m *Manager) verifyReaderVersions(
+	ctx context.Context, cluster *api.OpenBaoCluster, original string, pods []*corev1.Pod,
+) error {
+	_, digestErr := imagename.NewDigest(original)
 	for _, pod := range pods {
 		if pod == nil || !strings.Contains(pod.Labels[portopenbao.LabelVersion], "-") {
+			continue
+		}
+		// Restoring the confirmed voter digest leaves this reader's image
+		// unchanged. It still has to recover before the pool can shrink.
+		if digestErr == nil && !isPodReady(pod) && portworkload.OpenBaoContainerImage(&pod.Spec) == original {
 			continue
 		}
 		if m.readPodVersion == nil {

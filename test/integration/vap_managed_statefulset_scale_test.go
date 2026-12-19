@@ -91,7 +91,19 @@ func newManagedScalePolicyStatefulSet(namespace, name string, selector map[strin
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: selector},
 				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{{Name: "pause", Image: "registry.k8s.io/pause:3.9"}},
+					// The controller mutation policy compares these fields even on
+					// a replica-only patch. Use a template valid under both policies.
+					AutomountServiceAccountToken: ptr.To(false),
+					SecurityContext:              &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(65532))},
+					Volumes: []corev1.Volume{{
+						Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+					}},
+					Containers: []corev1.Container{{
+						Name: "server", Image: "busybox:1.36",
+						Command: []string{"sleep"}, Args: []string{"3600"},
+						SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false)},
+						VolumeMounts:    []corev1.VolumeMount{{Name: "data", MountPath: "/data"}},
+					}},
 				},
 			},
 		},

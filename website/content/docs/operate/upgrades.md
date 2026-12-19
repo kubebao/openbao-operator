@@ -276,9 +276,13 @@ also account for the earlier revision.
 
 A running reader on the withdrawn image must report the original server version. If the
 `openbao-version` label contains a hyphen, it can identify a prerelease or a build. The operator
-reads the full version from that reader before restoring the image. If the read fails, check
-connectivity to the reader and its TLS configuration. If the reader reports a different version,
-use the recovery procedure for that upgrade.
+reads the full version from that reader before restoring the image. If the reader is unready
+and its image reference matches the original voter image pinned by digest, the operator skips
+this read. Restoring the template leaves that reader's image unchanged. A new scale-down still
+waits for the readers to recover.
+
+If a required version check fails, check connectivity to the reader and its TLS configuration.
+If the reader reports a different version, use the recovery procedure for that upgrade.
 
 A failed image pull or a container in `CrashLoopBackOff` after a nonzero exit can leave a reader
 without a version report. In these cases, the operator can restore the template without the
