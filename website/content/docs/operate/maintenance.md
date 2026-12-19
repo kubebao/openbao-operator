@@ -222,14 +222,21 @@ The operator writes `openbao.org/maintenance=true` to managed voter and read-rep
 allows a caller through only when that annotation is present and the caller has the custom `maintenance` verb on the
 owning `OpenBaoCluster`. The caller still needs ordinary Kubernetes RBAC for the target action.
 
-Before adding an ephemeral debug container to a voter or read-replica Pod, wait for the operator to add the
-maintenance annotation to that Pod. The operator does not annotate managed backup Job Pods for maintenance,
-so enabling maintenance mode does not authorize ephemeral-container updates on those Pods.
+Before adding an ephemeral debug container, wait for the operator to set the maintenance annotation on the
+voter or read-replica Pod. Admission checks that the stored Pod has a StatefulSet controller. A maintenance
+grant does not authorize debugging a backup Job Pod, even if it has an old maintenance annotation.
 
-The operator does not add or remove maintenance annotations while reconciliation is paused. Disable maintenance
-mode as soon as the direct action is complete. If reconciliation is paused, resume it when safe. Before closing the
-maintenance window, verify that `openbao.org/maintenance` is absent from the cluster's voter and read-replica Pods
-and StatefulSets.
+The caller needs `patch` or `update` on `pods/ephemeralcontainers`, depending on the client. The container
+must meet the namespace's Pod Security requirements.
+
+After the reconcilers observe a pause and finish any writes in progress, the operator stops updating
+maintenance annotations. Disabling maintenance during the pause can leave existing annotations in place.
+To block new requests while paused, revoke the caller's `maintenance` permission.
+
+When the direct action is complete, end any active debug session and disable maintenance mode. Removing
+the annotation blocks new debug requests from maintenance users but does not stop a running debug container.
+If reconciliation is paused, resume it when safe. Before closing the maintenance window, verify that
+`openbao.org/maintenance` is absent from the cluster's voter and read-replica Pods and StatefulSets.
 
 ## Pause reconciliation for a bounded repair
 
