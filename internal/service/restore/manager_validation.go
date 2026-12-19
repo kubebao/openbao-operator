@@ -187,6 +187,20 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 	return nil, nil
 }
 
+func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*ctrl.Result, error) {
+	if result, err := m.validatePreparedRestore(ctx, logger, restore, cluster); result != nil || err != nil {
+		return result, err
+	}
+	if err := m.holdTarget(ctx, restore, cluster); err != nil {
+		return nil, err
+	}
+	// The hold protects only the target. Recheck the independent source
+	// after the hold round trip, just before committing the restore.
+	return m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+}
+
 // validatePreparedRestore checks the prerequisites again immediately before the target hold.
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
@@ -209,10 +223,16 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 			return &result, err
 		}
 	}
+	return m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+}
+
+func (m *Manager) validateRestoreSourceAndDeadline(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore,
+) (*ctrl.Result, error) {
 	if result, err := m.validateAzureTestSource(ctx, logger, restore); result != nil || err != nil {
 		return result, err
 	}
-	// Image verification and readiness checks can consume the remaining preparation time.
+	// Verification and the target hold can consume the remaining preparation time.
 	if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
 		result, err := m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
 		return &result, err
