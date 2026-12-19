@@ -91,6 +91,10 @@ a restore lock, it stops new peer removals. A restore can fail before Job creati
 still requests the old count.
 
 If peer removal succeeds but the replica update is interrupted, the removed process can remain Ready.
+When the StatefulSet is still settled at three or more voters and the peer is absent from Raft,
+the operator can finish the count update even if startup inputs are missing or Autopilot settings
+have changed. Restore the original inputs before restarting a retained voter or reducing the count again.
+
 The operator can also recover when the removed Pod is terminating. In that case, the retained voters
 must meet the majority requirement below. Authenticated Raft observations must confirm that the selected
 peer is absent and every retained member has the expected role, address, health, and ready Pod.

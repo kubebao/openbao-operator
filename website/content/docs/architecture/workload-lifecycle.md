@@ -176,7 +176,11 @@ Pod template. The configuration must match the recorded hash. If the Pod mounts 
 ConfigMap, that map must contain the completion marker. The operator reads only metadata for
 static unseal and TLS Secrets. It checks referenced keys for external unseal credentials.
 These checks do not test provider connectivity or guarantee that a future restart will succeed.
-An input failure after confirmed peer removal does not block the corresponding replica count update.
+
+When the StatefulSet still reports all voters Ready after an interrupted decrement, the operator
+checks Raft membership before reconciling Autopilot. If the departing voter is already absent, it
+skips the Autopilot update and startup checks. The usual ownership and restore checks still apply
+to the count update. An absent peer alone cannot authorize a reduction from two voters to one.
 
 ## Reconcile approved policies
 

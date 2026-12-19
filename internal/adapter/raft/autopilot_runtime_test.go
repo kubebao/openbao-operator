@@ -494,8 +494,85 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	if provider.tlsServerName != "openbao-cluster-cluster.local" {
 		t.Fatalf("tlsServerName = %q, want openbao-cluster-cluster.local", provider.tlsServerName)
 	}
-	if want := []string{"read-autopilot", "configure", "read", "remove:cluster-2"}; !slices.Equal(client.calls, want) {
+	if want := []string{"read", "read-autopilot", "configure", "read", "remove:cluster-2"}; !slices.Equal(client.calls, want) {
 		t.Fatalf("calls = %v, want %v", client.calls, want)
+	}
+}
+
+func TestPrepareScaleDown_InterruptedCountWithMissingInput(t *testing.T) {
+	t.Parallel()
+
+	for _, from := range []int32{3, 2} {
+		t.Run(fmt.Sprintf("%d to %d", from, from-1), func(t *testing.T) {
+			client := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{}}
+			for i := range from {
+				client.raftConfig.Config.Servers = append(client.raftConfig.Config.Servers, portopenbao.RaftServer{
+					NodeID: fmt.Sprintf("cluster-%d", i), Voter: true, Leader: i == 0,
+				})
+			}
+			mgr, cluster := newMaintenanceTestManager(client)
+			cluster.Spec.Replicas = from - 1
+			removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", from, from-1, allowScaleDown)
+			require.NoError(t, err)
+			require.True(t, removed)
+			require.Equal(t, []string{fmt.Sprintf("cluster-%d", from-1)}, client.removeCalls)
+
+			// Raft committed the removal, but the StatefulSet count write was
+			// interrupted. Autopilot now differs and a startup input is missing.
+			client.raftConfig.Config.Servers = client.raftConfig.Config.Servers[:from-1]
+			client.autopilotConfig.MinQuorum++
+			client.calls = nil
+			removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", from, from-1,
+				func(context.Context) error { return errors.New("voter configuration unavailable") })
+			require.NoError(t, err)
+			require.False(t, removed, "the retry has no removal acknowledgement of its own")
+			require.Equal(t, []string{"read"}, client.calls)
+		})
+	}
+}
+
+func TestPrepareScaleDown_RefreshesMembershipAfterAutopilot(t *testing.T) {
+	t.Parallel()
+
+	for _, change := range []string{"new leader", "peer removed", "read failed"} {
+		t.Run(change, func(t *testing.T) {
+			client := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
+				Servers: []portopenbao.RaftServer{
+					{NodeID: "cluster-0", Voter: true, Leader: true},
+					{NodeID: "cluster-1", Voter: true},
+					{NodeID: "cluster-2", Voter: true},
+				},
+			}}}
+			mgr, cluster := newMaintenanceTestManager(client)
+			check := func(context.Context) error {
+				if len(client.configureCalls) == 0 {
+					servers := client.raftConfig.Config.Servers
+					switch change {
+					case "new leader":
+						servers[0].Leader, servers[2].Leader = false, true
+					case "peer removed":
+						client.raftConfig.Config.Servers = servers[:2]
+					case "read failed":
+						client.readErr = context.DeadlineExceeded
+					}
+				}
+				return nil
+			}
+			removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+			require.False(t, removed)
+			require.Empty(t, client.removeCalls)
+			want := []string{"read", "read-autopilot", "configure", "read"}
+			switch change {
+			case "new leader":
+				require.ErrorContains(t, err, "waiting for leader step-down")
+				want = append(want, "step-down")
+			case "peer removed":
+				require.NoError(t, err)
+			case "read failed":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+			require.Equal(t, want, client.calls)
+		})
 	}
 }
 
@@ -546,7 +623,7 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	if operatorerrors.IsTransient(err) || operatorerrors.IsPermanent(err) {
 		t.Fatalf("leader wait error gained a classification: %v", err)
 	}
-	if want := []string{"read-autopilot", "configure", "read", "step-down"}; !slices.Equal(client.calls, want) {
+	if want := []string{"read", "read-autopilot", "configure", "read", "step-down"}; !slices.Equal(client.calls, want) {
 		t.Fatalf("calls = %v, want %v", client.calls, want)
 	}
 }
@@ -628,28 +705,35 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 		wantCause   error
 	}{
 		{
-			name: "configure failure stops before membership read", client: &fakeScaleDownClient{configureErr: failure, raftConfig: follower},
-			wantCalls: []string{"read-autopilot", "configure"}, wantError: "transient connection error: failed to configure Raft Autopilot: injected failure",
+			name: "configure failure stops before membership recheck", client: &fakeScaleDownClient{configureErr: failure, raftConfig: follower},
+			wantCalls: []string{"read", "read-autopilot", "configure"}, wantError: "transient connection error: failed to configure Raft Autopilot: injected failure",
 			wantClass: operatorerrors.ErrTransientConnection, wantCause: failure,
 		},
 		{
-			name: "membership failure stops before removal", client: &fakeScaleDownClient{readErr: failure, raftConfig: follower},
-			wantCalls: []string{"read-autopilot", "configure", "read"}, wantError: "failed to read Raft configuration before scale down: injected failure", wantCause: failure,
+			name: "membership failure stops before Autopilot", client: &fakeScaleDownClient{readErr: failure, raftConfig: follower},
+			wantCalls: []string{"read"}, wantError: "failed to read Raft configuration before scale down: injected failure", wantCause: failure,
 		},
 		{
 			name: "step-down failure never removes peer", client: &fakeScaleDownClient{raftConfig: leader, stepDownErr: failure},
-			wantCalls: []string{"read-autopilot", "configure", "read", "step-down"}, wantError: "failed to step down leader cluster-2 before scale down: injected failure", wantCause: failure,
+			wantCalls: []string{"read", "read-autopilot", "configure", "read", "step-down"}, wantError: "failed to step down leader cluster-2 before scale down: injected failure", wantCause: failure,
 		},
 		{
 			name: "successful step-down waits without removal", client: &fakeScaleDownClient{raftConfig: leader},
-			wantCalls: []string{"read-autopilot", "configure", "read", "step-down"}, wantError: "waiting for leader step-down on cluster-2 to complete",
+			wantCalls: []string{"read", "read-autopilot", "configure", "read", "step-down"}, wantError: "waiting for leader step-down on cluster-2 to complete",
 		},
 		{
 			name: "removal failure preserves server id", client: &fakeScaleDownClient{raftConfig: follower, removeErr: failure},
-			wantCalls: []string{"read-autopilot", "configure", "read", "remove:peer-id"}, wantError: `failed to remove Raft peer "peer-id" before scale down: injected failure`, wantCause: failure,
+			wantCalls: []string{"read", "read-autopilot", "configure", "read", "remove:peer-id"}, wantError: `failed to remove Raft peer "peer-id" before scale down: injected failure`, wantCause: failure,
 		},
-		{name: "nil membership still configures autopilot", client: &fakeScaleDownClient{}, wantCalls: []string{"read-autopilot", "configure", "read"}},
-		{name: "absent peer still configures autopilot", client: &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{}}, wantCalls: []string{"read-autopilot", "configure", "read"}},
+		{
+			name: "nil membership blocks scale down", client: &fakeScaleDownClient{},
+			wantCalls: []string{"read"}, wantError: "missing Raft membership before scale down",
+		},
+		{
+			name:      "empty membership blocks scale down",
+			client:    &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{}},
+			wantCalls: []string{"read"}, wantError: "missing Raft membership before scale down",
+		},
 		{
 			name: "read replica membership failure", readReplica: true, client: &fakeScaleDownClient{raftConfig: nonvoter, readErr: failure},
 			wantCalls: []string{"read"}, wantError: "failed to read Raft configuration before read-replica scale down: injected failure", wantCause: failure,
@@ -704,7 +788,7 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 			if !slices.Equal(tt.client.calls, tt.wantCalls) {
 				t.Errorf("calls = %v, want %v", tt.client.calls, tt.wantCalls)
 			}
-			if !tt.readReplica && (len(tt.client.configureCalls) != 1 || tt.client.configureCalls[0].MinQuorum != 2) {
+			if slices.Contains(tt.wantCalls, "configure") && (len(tt.client.configureCalls) != 1 || tt.client.configureCalls[0].MinQuorum != 2) {
 				t.Errorf("configure calls = %+v, want desired replicas quorum 2", tt.client.configureCalls)
 			}
 			if !reflect.DeepEqual(cluster, before) {
@@ -871,6 +955,9 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			target := cluster.DeepCopy()
 			if tt.scaleDown {
 				target.Spec.Replicas = 2
+				c.raftConfig = &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
+					Servers: []portopenbao.RaftServer{{NodeID: "cluster-2", Voter: true}},
+				}}
 			}
 			c.autopilotConfig = portopenbao.BuildAutopilotConfig(target)
 			c.autopilotConfig.DeadServerLastContactThreshold = "300s"
@@ -888,6 +975,9 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
 			}
 			want := []string{"read-autopilot"}
+			if tt.scaleDown {
+				want = []string{"read", "read-autopilot"}
+			}
 			if tt.readFailure {
 				if !errors.Is(err, failure) || !operatorerrors.IsTransient(err) {
 					t.Fatalf("expected transient read failure, got %v", err)
@@ -900,7 +990,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 					want = append(want, "configure")
 				}
 				if tt.scaleDown {
-					want = append(want, "read")
+					want = append(want, "read", "remove:cluster-2")
 				}
 			}
 			if !slices.Equal(c.calls, want) {
@@ -918,7 +1008,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 				}
 				want = []string{"read-autopilot"}
 				if tt.scaleDown {
-					want = append(want, "read")
+					want = []string{"read", "read-autopilot", "read", "remove:cluster-2"}
 				}
 				if !slices.Equal(c.calls, want) {
 					t.Fatalf("repeat calls = %v, want %v", c.calls, want)
@@ -1008,9 +1098,9 @@ func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
 		stopAfter      string
 		want           []string
 	}{
-		{"Autopilot", false, false, "read-autopilot", []string{"read-autopilot"}},
-		{"step down", false, true, "read", []string{"read-autopilot", "configure", "read"}},
-		{"remove voter", false, false, "read", []string{"read-autopilot", "configure", "read"}},
+		{"Autopilot", false, false, "read-autopilot", []string{"read", "read-autopilot"}},
+		{"step down", false, true, "read", []string{"read", "read-autopilot", "configure", "read"}},
+		{"remove voter", false, false, "read", []string{"read", "read-autopilot", "configure", "read"}},
 		{"remove reader", true, false, "read", []string{"read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

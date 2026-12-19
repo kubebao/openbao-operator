@@ -128,9 +128,8 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 	return m.configureAutopilotWithClient(ctx, logger, client, cluster, nil)
 }
 
-// PrepareScaleDown stages a single safe scale-down step by reconciling the
-// target autopilot configuration, stepping the victim leader down when needed,
-// and removing the departing Raft peer before the StatefulSet shrinks.
+// PrepareScaleDown prepares one voter decrement. Only a successful removal
+// in this call returns true. An absent peer requires no further Raft change.
 func (m *Manager) PrepareScaleDown(
 	ctx context.Context,
 	logger logr.Logger,
@@ -158,6 +157,17 @@ func (m *Manager) PrepareScaleDown(
 		return false, fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
 
+	// A previous pass may have removed the peer without updating the replica
+	// count. Autopilot drift must not make that count patch depend on inputs
+	// needed only for a new Raft change.
+	victimPodName := fmt.Sprintf("%s-%d", statefulSetName, currentReplicas-1)
+	readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+	decision, err := m.readVoterRemovalDecision(readCtx, logger, client, cluster, victimPodName)
+	cancelRead()
+	if err != nil || decision.Action == portopenbao.RaftPeerAbsent {
+		return false, err
+	}
+
 	scaleStepCluster := cluster.DeepCopy()
 	scaleStepCluster.Spec.Replicas = desiredReplicas
 	if err := m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, check); err != nil {
@@ -167,19 +177,10 @@ func (m *Manager) PrepareScaleDown(
 	configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	raftConfig, err := client.ReadRaftConfiguration(configCtx)
-	if err != nil {
-		return false, m.wrapScaleDownPermissionError(
-			cluster,
-			fmt.Errorf("failed to read Raft configuration before scale down: %w", err),
-		)
-	}
-
-	victimPodName := fmt.Sprintf("%s-%d", statefulSetName, currentReplicas-1)
-	decision := portopenbao.DecideRaftPeerRemoval(raftConfig, victimPodName)
-	if decision.Action == portopenbao.RaftPeerAbsent {
-		logger.Info("Voter already absent from the Raft configuration", "victim", victimPodName)
-		return false, nil
+	// Membership and leadership can change while reconciling Autopilot.
+	decision, err = m.readVoterRemovalDecision(configCtx, logger, client, cluster, victimPodName)
+	if err != nil || decision.Action == portopenbao.RaftPeerAbsent {
+		return false, err
 	}
 
 	if err := check(configCtx); err != nil {
@@ -202,6 +203,28 @@ func (m *Manager) PrepareScaleDown(
 	}
 
 	return true, nil
+}
+
+func (m *Manager) readVoterRemovalDecision(
+	ctx context.Context, logger logr.Logger, client Client, cluster *openbaov1alpha1.OpenBaoCluster, victim string,
+) (portopenbao.RaftPeerRemovalDecision, error) {
+	if client == nil {
+		return portopenbao.RaftPeerRemovalDecision{}, fmt.Errorf("OpenBao client is required")
+	}
+	config, err := client.ReadRaftConfiguration(ctx)
+	if err != nil {
+		return portopenbao.RaftPeerRemovalDecision{}, m.wrapScaleDownPermissionError(
+			cluster, fmt.Errorf("failed to read Raft configuration before scale down: %w", err),
+		)
+	}
+	if config == nil || len(config.Config.Servers) == 0 {
+		return portopenbao.RaftPeerRemovalDecision{}, fmt.Errorf("missing Raft membership before scale down")
+	}
+	decision := portopenbao.DecideRaftPeerRemoval(config, victim)
+	if decision.Action == portopenbao.RaftPeerAbsent {
+		logger.Info("Voter already absent from the Raft configuration", "victim", victim)
+	}
+	return decision, nil
 }
 
 // PrepareReadReplicaScaleDown stages a single safe steady-state read-replica
