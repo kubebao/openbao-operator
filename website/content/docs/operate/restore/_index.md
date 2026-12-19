@@ -118,8 +118,12 @@ For S3, grant the restore identity read access to the snapshot and its metadata.
 directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
 fails before the executor submits the snapshot to OpenBao.
 
+For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, use an executor
+that supports `restore-azure-https`. The 0.7.0 executor rejects this mode before it reads the snapshot.
+Verify the [image and connection settings](../backups/#verify-https-for-hardened-azure-blob-jobs) for each reader.
+
 The restore Job uses `OpenBaoRestore.spec.image` if set. Otherwise, it inherits the target cluster's
-`spec.backup.image` or falls back to the operator's default backup executor. JWT restores still accept
+`spec.backup.image` or falls back to the operator's default backup executor. S3 JWT restores still accept
 older overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to
 create the source bucket if `HeadBucket` fails, including when S3 denies access. Do not grant
 `s3:CreateBucket` to work around this error.
@@ -197,8 +201,9 @@ A mismatch fails the restore before execution commitment or Job creation. An int
 can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
 and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
 
-Static-token S3 Jobs request `EXECUTOR_MODE=restore-read-only-source`. Static-token GCS and Azure Jobs
-request `EXECUTOR_MODE=restore-guarded-storage`. If the Deployment selects an older bundled executor
+Static-token S3 Jobs request `EXECUTOR_MODE=restore-read-only-source`. Static-token GCS Jobs and Development
+Azure Jobs with static tokens request `EXECUTOR_MODE=restore-guarded-storage`. Hardened Azure restores use
+`EXECUTOR_MODE=restore-azure-https` with either authentication method. If the Deployment selects an older bundled executor
 that does not support the requested mode, it exits at startup before contacting storage.
 
 ## Create the restore request

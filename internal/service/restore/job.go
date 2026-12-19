@@ -50,7 +50,8 @@ func restoreExecutorOverride(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 
 func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	override := restoreExecutorOverride(restore, cluster)
-	guarded := restoreExecutorMode(restore, cluster) != constants.ExecutorModeRestore
+	guarded := restoreUsesStaticTokenAuth(restore, cluster) &&
+		restoreExecutorMode(restore, cluster) != constants.ExecutorModeRestore
 	if override != "" && !guarded {
 		return override, nil
 	}
@@ -304,7 +305,7 @@ func buildRestoreEnvVars(
 		},
 	}
 
-	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, cluster.Spec.Profile)
+	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, restoreStorageProfile(restore, cluster))
 	envVars = storageenv.AppendRestoreProviderEnvVars(envVars, restore.Spec.Source.Target)
 	if destination.Provider == constants.StorageProviderS3 &&
 		!workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
@@ -506,10 +507,14 @@ func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster
 
 // Older bundled executors reject the guarded mode before loading storage credentials.
 func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
+	provider := storageenv.ResolveDestination(restore.Spec.Source.Target).Provider
+	if provider == constants.StorageProviderAzure && restoreStorageProfile(restore, cluster) == openbaov1alpha1.ProfileHardened {
+		return constants.ExecutorModeRestoreAzureHTTPS
+	}
 	if !restoreUsesStaticTokenAuth(restore, cluster) {
 		return constants.ExecutorModeRestore
 	}
-	switch storageenv.ResolveDestination(restore.Spec.Source.Target).Provider {
+	switch provider {
 	case constants.StorageProviderS3:
 		if restore.Spec.ClusterTemplate == nil {
 			return constants.ExecutorModeRestoreReadOnlySource

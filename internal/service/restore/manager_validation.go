@@ -209,6 +209,9 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 			return &result, err
 		}
 	}
+	if result, err := m.validateAzureTestSource(ctx, logger, restore); result != nil || err != nil {
+		return result, err
+	}
 	// Image verification and readiness checks can consume the remaining preparation time.
 	if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
 		result, err := m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)

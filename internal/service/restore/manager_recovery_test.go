@@ -24,6 +24,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
 
 func TestPreparedRestoreRechecksProfileBeforeCommitment(t *testing.T) {
@@ -86,6 +87,18 @@ func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
 	})
 }
 
+func preparedRestoreNetwork() *openbaov1alpha1.NetworkConfig {
+	port := intstr.FromInt32(443)
+	return &openbaov1alpha1.NetworkConfig{
+		EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+			To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"kubernetes.io/metadata.name": "objectstore"},
+			}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+		}},
+	}
+}
+
 func newPreparedS3ProfileFixture(t *testing.T) (*restoreRecoveryFixture, *corev1.Secret) {
 	t.Helper()
 	request := preparedRestoreRequest()
@@ -94,15 +107,7 @@ func newPreparedS3ProfileFixture(t *testing.T) (*restoreRecoveryFixture, *corev1
 	f := newPreparedRestoreFixture(t, request)
 	cluster := f.cluster(t)
 	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
-	port := intstr.FromInt32(443)
-	cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{
-		EgressRules: []networkingv1.NetworkPolicyEgressRule{{
-			To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{"kubernetes.io/metadata.name": "objectstore"},
-			}}},
-			Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
-		}},
-	}
+	cluster.Spec.Network = preparedRestoreNetwork()
 	require.NoError(t, f.base.Update(t.Context(), cluster))
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: request.Namespace},
@@ -695,13 +700,30 @@ func TestPreparedRestoreReleasesLockWhenReadinessDeadlineExpires(t *testing.T) {
 	require.Nil(t, f.cluster(t).Status.OperationLock)
 }
 
+type restoreImageVerifier struct {
+	requested string
+	digest    string
+}
+
+func (v *restoreImageVerifier) Verify(_ context.Context, image string, _ imageverify.VerifyConfig) (string, error) {
+	v.requested = image
+	return v.digest, nil
+}
+
 func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 	const approved = "registry.example/backup@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const older = "registry.example/backup:older"
+	const pinnedOlder = "registry.example/backup@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	t.Setenv(constants.EnvOperatorBackupImage, approved)
 	for _, tt := range []struct {
 		name, provider, restoreImage, backupImage, jwtRole, wantMode string
+		hardened                                                     bool
 	}{
+		{name: "Hardened Azure rejects older static-token override", provider: "azure", hardened: true, restoreImage: older},
+		{name: "Hardened Azure approves matching static-token digest", provider: "azure", hardened: true, backupImage: approved,
+			wantMode: constants.ExecutorModeRestoreAzureHTTPS},
+		{name: "Hardened Azure preserves JWT image selection", provider: "azure", hardened: true, backupImage: older,
+			jwtRole: "restore", wantMode: constants.ExecutorModeRestoreAzureHTTPS},
 		{name: "GCS rejects inherited image", provider: "gcs", backupImage: older},
 		{name: "Azure rejects request override", provider: "azure", restoreImage: older, backupImage: approved},
 		{name: "GCS uses deployment default", provider: "gcs", wantMode: constants.ExecutorModeRestoreGuarded},
@@ -715,8 +737,18 @@ func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 			r.Spec.JWTAuthRole = tt.jwtRole
 			r.Spec.TokenSecretRef = &corev1.LocalObjectReference{Name: "restore-token"}
 			r.Spec.Source.Target.Provider = tt.provider
+			if tt.hardened {
+				r.Spec.Source.Target.Endpoint = "https://example.blob.core.windows.net"
+				r.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "reader"}
+			}
 			f := newPreparedRestoreFixture(t, r)
 			cluster := f.cluster(t)
+			if tt.hardened {
+				addAzureTestSource(t, f, nil)
+				cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+				cluster.Spec.Network = preparedRestoreNetwork()
+				cluster.Spec.OperatorImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: true, PublicKey: "test"}
+			}
 			cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{Image: tt.backupImage}
 			require.NoError(t, f.base.Update(t.Context(), cluster))
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -727,21 +759,33 @@ func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 			}}
 			require.NoError(t, f.base.Create(t.Context(), secret))
 
-			require.NoError(t, f.step(t))
+			verifier := &restoreImageVerifier{digest: approved}
+			if tt.jwtRole != "" {
+				verifier.digest = pinnedOlder
+			}
+			manager := NewManager(f.client, f.scheme, nil, verifier, "")
+			_, err := manager.Reconcile(t.Context(), testLogger(), f.restore(t))
+			require.NoError(t, err)
 			if tt.wantMode == "" {
 				stored := f.restore(t)
 				require.Equal(t, openbaov1alpha1.RestorePhaseFailed, stored.Status.Phase)
 				require.Contains(t, stored.Status.Message, "require the operator's backup executor")
 				require.Nil(t, stored.Status.Execution.CommittedAt)
 				require.Zero(t, f.jobCreates)
+				require.Empty(t, verifier.requested)
 				require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 				require.Nil(t, f.cluster(t).Status.OperationLock)
 				return
 			}
+			require.Equal(t, 1, f.jobCreates, f.restore(t).Status.Message)
 			f.requireCreatedIdentity(t)
 			container := f.job(t).Spec.Template.Spec.Containers[0]
 			require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: tt.wantMode})
-			if tt.wantMode == constants.ExecutorModeRestoreGuarded {
+			if tt.hardened {
+				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAzureRequireHTTPS, Value: "true"})
+				require.Equal(t, tt.backupImage, verifier.requested)
+				require.Equal(t, verifier.digest, container.Image)
+			} else if tt.jwtRole == "" {
 				require.Equal(t, approved, container.Image)
 			} else {
 				require.Equal(t, older, container.Image)

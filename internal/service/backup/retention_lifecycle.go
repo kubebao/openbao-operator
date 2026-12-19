@@ -135,7 +135,7 @@ func (m *Manager) planRetentionSubmission(ctx context.Context, cluster *api.Open
 		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return retentionSubmission{}, err
 	}
-	return m.retentionJobForSource(ctx, cluster.Spec.Profile, source, run)
+	return m.retentionJobForSource(ctx, cluster, source, run)
 }
 
 func (m *Manager) submitRetention(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
