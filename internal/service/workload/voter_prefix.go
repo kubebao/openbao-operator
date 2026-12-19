@@ -119,6 +119,19 @@ func (m *Manager) voterPod(ctx context.Context, sts *appsv1.StatefulSet, name st
 	return pod, nil
 }
 
+// The UID-bound hold permits reader recovery only. AdminOps still requires
+// the normal publication evidence before it can release a voter.
+func (v voterTemplate) canRestoreReaderImage(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if v.hasReplacementHold() || !v.frozenAtCurrentRevision() {
+		return false
+	}
+	if v.singleVoterPrefixHold(cluster) {
+		source, ok := v.observedSourceGeneration(cluster)
+		return ok && source < cluster.Generation && v.hasDistinctRevisions()
+	}
+	return v.heldPrefixImage(cluster) && v.observedFrozen(cluster)
+}
+
 // A prefix edit can reach the readers while every voter still runs the
 // original image. Restore the image and its admission labels without applying
 // a replica edit or releasing a voter. A rollback across versions needs recovery.
@@ -127,7 +140,7 @@ func (m *Manager) restoreReaderImage(
 	desired, reads *appsv1.StatefulSet,
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
-	if !template.heldPrefixImage(cluster) || !template.observedFrozen(cluster) || !template.frozenAtCurrentRevision() ||
+	if !template.canRestoreReaderImage(cluster) ||
 		image == "" || image == template.image || image != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
 		return nil
 	}
@@ -140,6 +153,7 @@ func (m *Manager) restoreReaderImage(
 		return fmt.Errorf("confirm reader image withdrawal: %w", err)
 	}
 	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.OperationLock != nil ||
+		live.Annotations[constants.AnnotationRestoreHold] != "" ||
 		!template.withdrawalRequested(live, image) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
 		return nil
 	}

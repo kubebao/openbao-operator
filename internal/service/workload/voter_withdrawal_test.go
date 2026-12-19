@@ -25,6 +25,46 @@ const (
 	restoreBeforeScaleUp = "drained re-enabled on target"
 )
 
+func TestSingleVoterReaderRecoveryRequiresObservedPrefixHold(t *testing.T) {
+	_, cluster, voters, _ := voterTemplateFixture(t)
+	cluster.Generation = 2
+	cluster.Spec.Replicas = 1
+	voters.Spec.Replicas = ptr.To(int32(1))
+	voters.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+	voters.Status.Replicas, voters.Status.CurrentReplicas, voters.Status.ReadyReplicas = 1, 1, 1
+	voters.Annotations = map[string]string{
+		constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+		constants.AnnotationVoterPrefixHold:      string(voters.UID),
+		constants.AnnotationVoterTemplateVersion: "v" + cluster.Status.CurrentVersion,
+		constants.AnnotationResolvedMainImage:    portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec),
+		constants.AnnotationClusterGeneration:    "1",
+	}
+	held := readVoterTemplate(voters)
+	require.True(t, held.canRestoreReaderImage(cluster))
+	_, published := held.publication(cluster)
+	require.False(t, published, "reader recovery must not authorize voter release")
+	for name, change := range map[string]func(*appsv1.StatefulSet){
+		"retained partition": func(s *appsv1.StatefulSet) { delete(s.Annotations, constants.AnnotationVoterPrefixHold) },
+		"replaced set":       func(s *appsv1.StatefulSet) { s.UID = "next-set-uid" },
+		"stale status":       func(s *appsv1.StatefulSet) { s.Generation++ },
+		"released voter":     func(s *appsv1.StatefulSet) { *s.Spec.UpdateStrategy.RollingUpdate.Partition = 0 },
+		"unready voter":      func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas = 0 },
+		"repair":             func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterTemplateRepair] = "pending-repair" },
+		"other image": func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationResolvedMainImage] = "example.test/other:2.7.2"
+		},
+		"other owner":    func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = otherVoterOwner },
+		"new generation": func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationClusterGeneration] = "2" },
+		"other version":  func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterTemplateVersion] = "1.0.0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := voters.DeepCopy()
+			change(changed)
+			require.False(t, readVoterTemplate(changed).canRestoreReaderImage(cluster))
+		})
+	}
+}
+
 func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 	const restoreHardened = "restore Hardened"
 	const earlierTarget = "earlier target"

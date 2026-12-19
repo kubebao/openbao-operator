@@ -438,11 +438,15 @@ withdrawal when the prefixes differ or `openbao.org/voter-digest-source` records
 With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
 version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
 same edit blocks withdrawal.
-A single voter can keep partition 1 without a deferred fingerprint. In that case, the partition alone
-does not prevent Infrastructure from creating a read pool after it publishes the original voter template.
+
+A single voter can keep partition 1 without a deferred fingerprint. For that path, Workload checks
+`openbao.org/voter-prefix-hold` against the StatefulSet UID, the earlier source generation and the
+running voter's image and revision. The hold permits reader recovery. It grants no authority to release
+a voter. If the read StatefulSet is absent and status has no evidence of prior readers, Infrastructure
+can create the requested pool after it publishes the original voter template.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a deferred prefix or digest change, Workload confirms that all
+  read-replica decrement waits. During withdrawal of a held prefix or digest change, Workload confirms that all
   frozen voters still use the original image. If the read pool still uses an earlier target, Workload checks that each
   reader belongs to the current StatefulSet revision, is ready on that image and reports the original server
   version. It restores the reader image, its annotation and the current profile labels in one patch.

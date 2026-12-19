@@ -57,8 +57,19 @@ func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
 // A held prefix edit has the same semantic version as the running voters.
 // Use the stored version so a later request cannot change who owns the hold.
 func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
+	return v.deferred && v.prefixTarget(cluster)
+}
+
+// A single voter can publish a prefix change without a rollout fingerprint.
+// Only its own prefix hold distinguishes it from a retained BlueGreen voter.
+func (v voterTemplate) singleVoterPrefixHold(cluster *api.OpenBaoCluster) bool {
+	return v.marker == "" && v.sts.Spec.Replicas != nil && *v.sts.Spec.Replicas == 1 &&
+		portworkload.HasVoterPrefixHold(v.sts) && v.prefixTarget(cluster)
+}
+
+func (v voterTemplate) prefixTarget(cluster *api.OpenBaoCluster) bool {
 	current := cluster.Status.CurrentVersion
-	return v.deferred && current != "" && semver.SameVersion(v.version, current) &&
+	return current != "" && semver.SameVersion(v.version, current) &&
 		(v.version != current || v.sts.Annotations[constants.AnnotationVoterDigestSource] != "")
 }
 
@@ -152,28 +163,33 @@ func (m *Manager) CheckVoterUpgradeConfig(ctx context.Context, cluster *api.Open
 }
 
 func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
+	if v.fingerprint == "" || v.retry != "" || v.awaitingRepairTemplate() ||
+		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
+		return portworkload.VoterPublication{}, false
+	}
+	source, ok := v.observedSourceGeneration(cluster)
+	if !ok {
+		return portworkload.VoterPublication{}, false
+	}
+	return portworkload.VoterPublication{
+		ClusterUID: cluster.UID, StatefulSetUID: v.sts.UID, Generation: source, Replicas: *v.sts.Spec.Replicas,
+		Revision: v.sts.Status.UpdateRevision, Fingerprint: v.fingerprint, Image: v.image, Version: v.version,
+	}, true
+}
+
+func (v voterTemplate) observedSourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
 	sts := v.sts
 	if sts.DeletionTimestamp != nil || sts.UID == "" ||
 		sts.Namespace != cluster.Namespace || sts.Name != portworkload.StableVoterStatefulSetName(cluster) ||
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation ||
 		sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" ||
 		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
-		return portworkload.VoterPublication{}, false
-	}
-	if v.fingerprint == "" || v.retry != "" {
-		return portworkload.VoterPublication{}, false
-	}
-	if v.awaitingRepairTemplate() ||
-		(v.repair == "" && sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
-		return portworkload.VoterPublication{}, false
+		return 0, false
 	}
 	source, err := strconv.ParseInt(v.generation, 10, 64)
 	if err != nil || source < 1 || source > cluster.Generation ||
 		v.image == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != v.image {
-		return portworkload.VoterPublication{}, false
+		return 0, false
 	}
-	return portworkload.VoterPublication{
-		ClusterUID: cluster.UID, StatefulSetUID: sts.UID, Generation: source, Replicas: *sts.Spec.Replicas,
-		Revision: sts.Status.UpdateRevision, Fingerprint: v.fingerprint, Image: v.image, Version: v.version,
-	}, true
+	return source, true
 }

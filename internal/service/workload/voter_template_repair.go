@@ -34,7 +34,9 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 			return fmt.Errorf("check read workload before upgrade withdrawal: %w", err)
 		}
 		status := cluster.Status.ReadReplicas
-		if (cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0) ||
+		// With one voter a new pool can still start after withdrawal. No
+		// reader template exists to restore on this pass.
+		if (!template.singleVoterPrefixHold(cluster) && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0) ||
 			(status != nil && (status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.Storage.BoundPVCs > 0)) {
 			return held
 		}

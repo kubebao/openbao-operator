@@ -64,7 +64,7 @@ func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image st
 	if skipVoterRollout(cluster) {
 		return false
 	}
-	if v.heldPrefixImage(cluster) {
+	if v.heldPrefixImage(cluster) || v.singleVoterPrefixHold(cluster) {
 		// A legacy digest change can keep the same version spelling.
 		// Only a return to the original image withdraws that change.
 		if source := v.sts.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
