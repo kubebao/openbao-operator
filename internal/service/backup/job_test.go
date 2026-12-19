@@ -1052,13 +1052,15 @@ func TestProcessBackupJobResult_JobSucceeded(t *testing.T) {
 func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 	report := `{"clusterID":"source-id","version":"2.7.0","size":4096,"digest":"sha256:` + strings.Repeat("a", 64) + `"}`
 	for _, tt := range []struct {
-		name     string
-		messages []string
-		size     int64
+		name      string
+		messages  []string
+		unmanaged bool
+		size      int64
 	}{
 		{name: "validated report", messages: []string{report}, size: 4096},
 		{name: "matching reports", messages: []string{report, report}, size: 4096},
 		{name: "conflicting reports", messages: []string{report, strings.Replace(report, "4096", "2048", 1)}},
+		{name: "unmanaged Pod cannot invalidate a genuine report", messages: []string{report, strings.Replace(report, "4096", "2048", 1)}, unmanaged: true, size: 4096},
 		{name: "legacy Job without report"},
 		{name: "invalid report", messages: []string{"no snapshot report"}},
 	} {
@@ -1070,11 +1072,15 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 			objects := make([]client.Object, 0, 2+len(tt.messages))
 			objects = append(objects, cluster, job)
 			for i, message := range tt.messages {
+				labels := backupExecutorPodLabels(job)
+				if tt.unmanaged && i == 1 {
+					delete(labels, constants.LabelAppManagedBy)
+				}
 				objects = append(objects, &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:            fmt.Sprintf("executor-%d", i),
 						Namespace:       job.Namespace,
-						Labels:          map[string]string{batchv1.JobNameLabel: job.Name},
+						Labels:          labels,
 						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
 					},
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{

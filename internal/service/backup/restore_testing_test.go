@@ -238,16 +238,29 @@ func TestSnapshotSummaryRequiresOwnedSuccessfulExecutor(t *testing.T) {
 	cluster := newTestClusterWithBackup("source", "test")
 	job := newBackupJobForCluster(cluster, "backup", time.Now())
 	good := api.BackupSnapshotSummary{ClusterID: "source-id", Version: "2.7.0", Size: 9 * 1024 * 1024 * 1024, Digest: "sha256:" + strings.Repeat("a", 64)}
-	for _, tc := range []string{"valid", "foreign owner", "failed container", "malformed", "oversized"} {
+	for _, tc := range []string{"valid", "foreign owner", "wrong Job name", "wrong owner kind", "unmanaged Pod", "other cluster", "other backup type", "unmanaged template", "failed container", "malformed", "oversized"} {
 		t.Run(tc, func(t *testing.T) {
+			job := job.DeepCopy()
 			data, err := json.Marshal(good)
 			require.NoError(t, err)
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: job.Namespace, Labels: map[string]string{"batch.kubernetes.io/job-name": job.Name},
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: job.Namespace, Labels: backupExecutorPodLabels(job),
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: ptr.To(true)}}},
 				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: ComponentBackup, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(data)}}}}}}
 			switch tc {
 			case "foreign owner":
 				pod.OwnerReferences[0].UID = "foreign"
+			case "wrong Job name":
+				pod.OwnerReferences[0].Name = "other"
+			case "wrong owner kind":
+				pod.OwnerReferences[0].Kind = "StatefulSet"
+			case "unmanaged Pod":
+				delete(pod.Labels, constants.LabelAppManagedBy)
+			case "other cluster":
+				pod.Labels[constants.LabelOpenBaoCluster] = "other"
+			case "other backup type":
+				pod.Labels[constants.LabelOpenBaoBackupType] = retentionType
+			case "unmanaged template":
+				delete(job.Spec.Template.Labels, constants.LabelAppManagedBy)
 			case "failed container":
 				pod.Status.ContainerStatuses[0].State.Terminated.ExitCode = 1
 			case "malformed":

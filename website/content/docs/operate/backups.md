@@ -260,9 +260,15 @@ kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
 {{< /command >}}
 
 A successful run advances `lastBackupTime` and `lastBackupName`. Starting with 0.7.1, the controller records
-`lastBackupSize` in bytes from the same validated Job report as `latestSnapshot.size`. If the report is missing,
-invalid, or conflicts with another successful executor report for that Job, the backup can still succeed. The
-controller clears the previous size and omits the size metric. It does not query object storage for the size.
+`lastBackupSize` in bytes from the same validated Job report as `latestSnapshot.size`. The reporting Pod must
+name the backup Job as its controller. The Pod and Job template must carry the operator's backup labels
+for the same cluster. If the report is missing, invalid, or conflicts with another successful executor
+report for that Job, the backup can still succeed. The controller clears the previous size and omits the
+size metric. It does not query object storage for the size.
+
+If an earlier controller recorded a different size, the operator uses the saved snapshot report to
+repair `lastBackupSize` and refresh the size metric, even while retention is active. A failed size
+update does not block retention.
 
 Check `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime` for failure details. Confirm the object
 independently in storage before relying on it.

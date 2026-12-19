@@ -29,6 +29,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 	now := time.Now().UTC()
 
 	if retentionActive(cluster) {
+		m.syncBackupSizeForRetention(ctx, logger, cluster, metrics)
 		result, err := m.reconcileRetention(ctx, logger, cluster, now)
 		if err != nil {
 			return result, err
