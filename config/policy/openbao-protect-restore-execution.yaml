@@ -2,7 +2,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:24b7f43c4710190c5434542ef656693d64d0f0610a99cc71510f6a69cb6d0835
+    openbao.org/admission-policy-fingerprint: sha256:29d0dff1c8c2341c1b1c34055b553c30d50f90654507248391f522548b452ce7
   name: openbao-protect-restore-execution
 spec:
   failurePolicy: Fail
@@ -118,10 +118,10 @@ spec:
         !variables.is_restore || request.operation == 'DELETE' ||
         (request.operation == 'CREATE' && variables.is_controller) ||
         ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
-          (has(object.metadata.annotations) && key in object.metadata.annotations ?
-            object.metadata.annotations[key] : null) ==
-          (oldObject != null && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations ?
-            oldObject.metadata.annotations[key] : null))
+          has(object.metadata.annotations) && key in object.metadata.annotations
+            ? oldObject != null && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations &&
+              object.metadata.annotations[key] == oldObject.metadata.annotations[key]
+            : oldObject == null || !has(oldObject.metadata.annotations) || !(key in oldObject.metadata.annotations))
       message: "Only the controller can assign a restore test source at creation. Its identity and Azure storage profile are immutable."
     - expression: >-
         !variables.is_restore || request.operation != 'CREATE' || !variables.is_controller ||

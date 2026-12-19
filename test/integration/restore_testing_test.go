@@ -145,9 +145,24 @@ func TestAzureRestoreTestSourceAdmission(t *testing.T) {
 	ordinary := request.DeepCopy()
 	ordinary.Annotations = nil
 	require.NoError(t, k8sClient.Create(ctx, ordinary.DeepCopy(), client.DryRunAll))
+	// An empty value still assigns a protected key. Older requests can
+	// retain an empty source UID, but writers cannot add or remove it.
+	for _, key := range []string{constants.AnnotationRestoreTestSource, constants.AnnotationRestoreTestAzureSource} {
+		empty := ordinary.DeepCopy()
+		empty.Annotations = map[string]string{key: ""}
+		requireAdmissionDenied(t, k8sClient.Create(ctx, empty, client.DryRunAll))
+	}
+	legacy := newFreshRestoreRequest(namespace, "legacy-empty-source")
+	legacy.Annotations = map[string]string{constants.AnnotationRestoreTestSource: ""}
+	require.NoError(t, controller.Create(ctx, legacy))
 	requireAdmissionDenied(t, controller.Create(ctx, ordinary, client.DryRunAll))
 	require.NoError(t, controller.Create(ctx, request))
 	for _, writer := range []client.Client{k8sClient, controller} {
+		updated := legacy.DeepCopy()
+		updated.Annotations["example.test/note"] = "unchanged legacy source"
+		require.NoError(t, writer.Patch(ctx, updated, client.MergeFrom(legacy), client.DryRunAll))
+		delete(updated.Annotations, constants.AnnotationRestoreTestSource)
+		requireAdmissionDenied(t, writer.Patch(ctx, updated, client.MergeFrom(legacy), client.DryRunAll))
 		for _, key := range []string{constants.AnnotationRestoreTestSource, constants.AnnotationRestoreTestAzureSource} {
 			changed := request.DeepCopy()
 			delete(changed.Annotations, key)
@@ -163,6 +178,7 @@ func TestAzureRestoreTestSourceAdmission(t *testing.T) {
 		require.NoError(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
 	}
 	require.NoError(t, controller.Delete(ctx, request))
+	require.NoError(t, controller.Delete(ctx, legacy))
 }
 
 func TestRestoreTestSourceProfileAdmission(t *testing.T) {
