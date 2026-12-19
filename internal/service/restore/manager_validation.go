@@ -200,6 +200,20 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 	return nil, nil
 }
 
+func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*ctrl.Result, error) {
+	if result, err := m.validatePreparedRestore(ctx, logger, restore, cluster); result != nil || err != nil {
+		return result, err
+	}
+	if err := m.holdTarget(ctx, restore, cluster); err != nil {
+		return nil, err
+	}
+	// The hold protects only the target. Recheck the independent source
+	// after the hold round trip, just before committing the restore.
+	return m.validateAzureTestSource(ctx, logger, restore)
+}
+
 // validatePreparedRestore checks prerequisites again immediately before the target hold.
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
@@ -216,7 +230,10 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 	}
 	// A retry can select a different authentication method. Refresh the
 	// readiness condition for the Job we are about to commit.
-	return m.validateExecutionReadiness(ctx, logger, restore, cluster)
+	if result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
+		return result, err
+	}
+	return m.validateAzureTestSource(ctx, logger, restore)
 }
 
 // ensureRestoreResources ensures the ServiceAccount and RBAC resources exist for the restore operation.

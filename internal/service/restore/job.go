@@ -50,7 +50,7 @@ func restoreExecutorOverride(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 
 func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	override := restoreExecutorOverride(restore, cluster)
-	guarded := restoreExecutorMode(restore, cluster) != constants.ExecutorModeRestore
+	guarded := restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreReadOnlySource
 	if override != "" && !guarded {
 		return override, nil
 	}
@@ -305,7 +305,7 @@ func buildRestoreEnvVars(
 		},
 	}
 
-	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target)
+	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, restoreStorageProfile(restore, cluster))
 	envVars = storageenv.AppendRestoreProviderEnvVars(envVars, restore.Spec.Source.Target)
 	if destination.Provider == constants.StorageProviderS3 &&
 		!workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
@@ -506,10 +506,13 @@ func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster
 	return restore.Spec.TokenSecretRef != nil && effectiveRestoreJWTRole(restore, cluster) == ""
 }
 
-// Request a distinct mode so a stale Deployment default cannot provision a source bucket.
+// A stale executor must reject the operation before contacting storage.
 func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if restore.Spec.ClusterTemplate == nil && restoreUsesStaticTokenAuth(restore, cluster) &&
-		storageenv.ResolveDestination(restore.Spec.Source.Target).Provider == constants.StorageProviderS3 {
+	provider := storageenv.ResolveDestination(restore.Spec.Source.Target).Provider
+	if provider == constants.StorageProviderAzure && restoreStorageProfile(restore, cluster) == openbaov1alpha1.ProfileHardened {
+		return constants.ExecutorModeRestoreAzureHTTPS
+	}
+	if provider == constants.StorageProviderS3 && restore.Spec.ClusterTemplate == nil && restoreUsesStaticTokenAuth(restore, cluster) {
 		return constants.ExecutorModeRestoreReadOnlySource
 	}
 	return constants.ExecutorModeRestore

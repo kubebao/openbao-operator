@@ -21,6 +21,7 @@ verifiedBy:
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
   - internal/service/backup/storage_endpoint_guard.go
+  - internal/adapter/storage/credential_http.go
   - internal/adapter/storage/endpoint_request_guard.go
   - test/integration/backup_manager_test.go
   - test/integration/backup_submission_test.go
@@ -120,6 +121,13 @@ roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify`
 
 The Secret can contain only `caCert` when authentication uses workload identity or the provider credential chain.
 Adding storage trust does not select static credentials; retain the required role or workload-identity configuration.
+For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
+HTTPS requests to credential providers verify certificates against the system trust store.
+
+Before upgrading to a release that separates storage and credential trust, check that each HTTPS credential endpoint
+serves a valid certificate for its hostname. If the endpoint uses a private CA, add that CA to the system trust store
+of each backup, restore, or retention Job container that contacts it. Update the controller's trust store if it also
+contacts that endpoint. Changing the controller's trust store does not update the Job containers.
 
 For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
 and controller-side storage operations. An absent or blank entry uses the configured target region, then `us-east-1`
@@ -135,6 +143,34 @@ Job explicitly.
 Backup Jobs use their own ServiceAccount. A cloud identity attached to the OpenBao workload is not inherited by the
 backup Job. Bind the generated backup ServiceAccount or supply storage credentials deliberately.
 {{< /callout >}}
+
+## Verify HTTPS for Hardened Azure Blob jobs
+
+Starting with 0.7.1, Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
+and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, backup size checks, retention, and restores
+into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
+even though the disposable target uses Development. Other Development operations still support HTTP emulators.
+
+Retention inherits the backup Job's executor and connection settings. If a Hardened Azure backup lacks evidence of
+HTTPS enforcement, the operator records `SourceAzureHTTPSRequired`, releases the reservation and keeps the successful
+snapshot. Check storage capacity until the next compliant backup runs retention.
+
+Before upgrading a Hardened installation or creating an Azure restore request, complete these checks.
+
+1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
+   derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
+   connection string or target if it selects HTTP. Check the scheduled test reader's Secret separately. Disable
+   `insecureSkipVerify`.
+2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
+   HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
+   Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
+3. Finish active operations before upgrading. Existing Job templates do not change. Check the operator's backup
+   image, any registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. Upgrade all selected
+   images to the matching executor. A scheduled test copies the source backup image override.
+4. If you build your own executor, verify that it enforces certificate verification and HTTPS on every Blob
+   request and redirect in `backup-azure-https`, `restore-azure-https` and `retention-azure-https` modes. The bundled
+   0.7.0 executor rejects these modes before accessing storage. The operator cannot verify the behavior of a custom
+   binary from its image name.
 
 ## Use a static OpenBao token only when needed
 

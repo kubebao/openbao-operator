@@ -11,9 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
+	"net/url"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
@@ -40,6 +41,8 @@ type AzureClientConfig struct {
 	UseManagedIdentity bool
 	// ManagedIdentityClientID optionally selects a user-assigned managed identity.
 	ManagedIdentityClientID string
+	// RequireHTTPS requires verified HTTPS for all Blob requests.
+	RequireHTTPS bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
 	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
@@ -67,10 +70,24 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 	if err != nil {
 		return nil, fmt.Errorf("failed to build Azure HTTP client: %w", err)
 	}
+	store, err := openAzureBucket(ctx, cfg, httpClient)
+	if !cfg.RequireHTTPS {
+		return store, err
+	}
+	if err != nil {
+		return nil, azureOperationError(err)
+	}
+	return azureHTTPSStore{store}, nil
+}
+
+func openAzureBucket(ctx context.Context, cfg AzureClientConfig, httpClient *http.Client) (blobstore.BlobStore, error) {
 	clientOpts := &azblob.ClientOptions{
 		ClientOptions: azcore.ClientOptions{
 			Transport: httpClient,
 		},
+	}
+	if cfg.RequireHTTPS {
+		clientOpts.Transport = azureHTTPSOnlyClient{httpClient}
 	}
 
 	var containerClient *container.Client
@@ -114,15 +131,9 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		}
 
 		var cred azcore.TokenCredential
-		credentialHTTPClient, err := buildAzureHTTPClient(AzureClientConfig{
-			InsecureSkipVerify: cfg.InsecureSkipVerify,
-			CACert:             cfg.CACert,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to build Azure credential HTTP client: %w", err)
-		}
+		var err error
 		credentialClientOptions := azcore.ClientOptions{
-			Transport: credentialHTTPClient,
+			Transport: newCredentialHTTPClient(),
 		}
 		if cfg.ManagedIdentityClientID != "" {
 			cred, err = azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{
@@ -148,6 +159,14 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		return nil, fmt.Errorf("azure credentials not provided")
 	}
 
+	// Check the SDK's effective URL, including URLs resolved from the connection string.
+	if cfg.RequireHTTPS {
+		endpoint, err := url.Parse(containerClient.URL())
+		if err != nil || !isAzureHTTPSEndpoint(endpoint) {
+			return nil, errAzureHTTPSRequired
+		}
+	}
+
 	// Open container using Go CDK azureblob driver
 	bucket, err := azureblob.OpenBucket(ctx, containerClient, nil)
 	if err != nil {
@@ -167,12 +186,10 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 }
 
 func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
-	transport := &http.Transport{
-		TLSHandshakeTimeout: 10 * time.Second,
-		DisableKeepAlives:   false,
-		MaxIdleConns:        10,
-		IdleConnTimeout:     90 * time.Second,
+	if cfg.RequireHTTPS && cfg.InsecureSkipVerify {
+		return nil, fmt.Errorf("cannot disable Azure Blob certificate verification in the Hardened profile")
 	}
+	transport := newProviderHTTPTransport()
 
 	certPool, err := x509.SystemCertPool()
 	if err != nil || certPool == nil {
@@ -200,7 +217,49 @@ func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 		Timeout:   DefaultUploadTimeout,
 	}
 	applyStorageEndpointRequestGuard(client, transport, cfg.ValidateEndpointRequests)
+	if cfg.RequireHTTPS {
+		checkAddress := client.CheckRedirect
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			// Reject non-HTTPS redirects before the address guard resolves their hosts.
+			if !isAzureHTTPSEndpoint(req.URL) {
+				return errAzureHTTPSRequired
+			}
+			if checkAddress != nil {
+				return checkAddress(req, via)
+			}
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
 	return client, nil
+}
+
+var errAzureHTTPSRequired = errors.New("the Hardened profile requires an HTTPS Azure Blob endpoint")
+
+func isAzureHTTPSEndpoint(endpoint *url.URL) bool {
+	return endpoint != nil && endpoint.Scheme == "https" && endpoint.Hostname() != ""
+}
+
+type azureHTTPSOnlyClient struct {
+	policy.Transporter
+}
+
+func (c azureHTTPSOnlyClient) Do(req *http.Request) (*http.Response, error) {
+	if !isAzureHTTPSEndpoint(req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errAzureHTTPSRequired
+	}
+	resp, err := c.Transporter.Do(req)
+	if errors.Is(err, errAzureHTTPSRequired) {
+		// http.Client attaches the redirect URL to CheckRedirect errors. Do not
+		// pass that URL, which can contain a SAS, to the SDK or executor logs.
+		return nil, errAzureHTTPSRequired
+	}
+	return resp, err
 }
 
 func ensureAzureContainer(ctx context.Context, c *container.Client) error {

@@ -144,6 +144,12 @@ func (m *Manager) submitRetention(ctx context.Context, logger logr.Logger, clust
 		return skip("UnsupportedExecutor",
 			"Retention needs a supported backup executor template; update the backup executor before the next backup")
 	}
+	azure, guarded := azureBackupPolicy(source.Spec.Template.Spec.Containers[0].Env)
+	azureTarget := cluster.Spec.Backup != nil && cluster.Spec.Backup.Target.Provider == constants.StorageProviderAzure
+	if cluster.Spec.Profile == api.ProfileHardened && (azure || azureTarget) && !guarded {
+		return skip("SourceAzureHTTPSRequired",
+			"Retention skipped because the source backup Job lacks verified Azure HTTPS settings. The next compliant backup can run retention.")
+	}
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
 		return retentionPollResult(), err
 	}

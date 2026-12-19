@@ -64,6 +64,7 @@ func TestOpenBackupStorageClientDestinationMatchesJobEnv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.target.Endpoint = "https://storage.example.test/service/path/"
 			cluster := newTestClusterWithBackup("storage-target", "default")
+			cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
 			cluster.Spec.Backup.Target = tt.target
 			var captured storage.Config
 			originalOpen := openBlobStoreFn
@@ -89,6 +90,10 @@ func TestOpenBackupStorageClientDestinationMatchesJobEnv(t *testing.T) {
 			assert.Equal(t, captured.Region, env[constants.EnvBackupRegion])
 			assert.False(t, captured.EnsureExists, "retention must not acquire bucket creation behavior")
 			assert.True(t, captured.ValidateEndpointRequests)
+			if captured.Azure != nil {
+				assert.True(t, captured.Azure.RequireHTTPS, "controller size reads must use the backup transport policy")
+				assert.Equal(t, "true", env[constants.EnvBackupAzureRequireHTTPS])
+			}
 			if captured.S3 != nil {
 				assert.False(t, captured.S3.EnsureExists)
 				assert.Equal(t, tt.target.EffectiveS3UsePathStyle(), captured.S3.UsePathStyle)

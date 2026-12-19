@@ -108,6 +108,8 @@ type AzureOptions struct {
 	UseManagedIdentity bool
 	// ManagedIdentityClientID optionally selects a user-assigned managed identity.
 	ManagedIdentityClientID string
+	// RequireHTTPS requires verified HTTPS for all Blob requests.
+	RequireHTTPS bool
 	// InsecureSkipVerify allows skipping TLS verification (useful for emulators).
 	InsecureSkipVerify bool
 	// CACert is an optional PEM-encoded CA certificate for custom TLS verification.
@@ -202,6 +204,7 @@ func openAzure(ctx context.Context, cfg Config) (blobstore.BlobStore, error) {
 		azureCfg.ConnectionString = cfg.Azure.ConnectionString
 		azureCfg.UseManagedIdentity = cfg.Azure.UseManagedIdentity
 		azureCfg.ManagedIdentityClientID = cfg.Azure.ManagedIdentityClientID
+		azureCfg.RequireHTTPS = cfg.Azure.RequireHTTPS
 		azureCfg.InsecureSkipVerify = cfg.Azure.InsecureSkipVerify
 		azureCfg.CACert = cfg.Azure.CACert
 	}

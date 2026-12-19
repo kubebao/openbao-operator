@@ -262,15 +262,12 @@ func (m *Manager) createRestoreJob(
 	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
 	}
-	result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
+	result, err := m.prepareRestoreCommit(ctx, logger, restore, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if result != nil {
 		return *result, nil
-	}
-	if err := m.holdTarget(ctx, restore, cluster); err != nil {
-		return ctrl.Result{}, err
 	}
 	if err := m.markRestoreExecutionCommitted(ctx, restore); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to persist restore Job creation commitment: %w", err)

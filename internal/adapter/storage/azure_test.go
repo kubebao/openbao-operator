@@ -2,6 +2,9 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,6 +107,58 @@ func TestOpenAzureContainer_Validation(t *testing.T) {
 	}
 }
 
+func TestOpenAzureContainer_RequiresHTTPSForEffectiveEndpoint(t *testing.T) {
+	const connectionCredentials = "AccountName=test;AccountKey=U29tZUtleQ==;"
+	for _, tt := range []struct {
+		name             string
+		endpoint         string
+		connectionString string
+		reject           bool
+	}{
+		{name: "default service endpoint"},
+		{name: "explicit HTTPS endpoint", endpoint: "https://blob.example.test"},
+		{name: "explicit HTTP endpoint", endpoint: "http://blob.example.test", reject: true},
+		{
+			name:             "connection string supplies HTTPS",
+			connectionString: connectionCredentials + "BlobEndpoint=https://blob.example.test",
+		},
+		{
+			name:             "connection string takes precedence over configured HTTPS",
+			endpoint:         "https://blob.example.test",
+			connectionString: connectionCredentials + "BlobEndpoint=http://blob.example.test",
+			reject:           true,
+		},
+		{
+			name:             "connection string derives HTTPS endpoint",
+			connectionString: connectionCredentials + "DefaultEndpointsProtocol=https",
+		},
+		{
+			name:             "connection string derives HTTP endpoint",
+			connectionString: connectionCredentials + "DefaultEndpointsProtocol=http",
+			reject:           true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Client construction does not contact the endpoint.
+			store, err := OpenAzureContainer(t.Context(), AzureClientConfig{
+				StorageAccount:   "test",
+				Container:        "snapshots",
+				AccountKey:       "U29tZUtleQ==",
+				Endpoint:         tt.endpoint,
+				ConnectionString: tt.connectionString,
+				RequireHTTPS:     true,
+			})
+			if tt.reject {
+				require.ErrorIs(t, err, errAzureHTTPSRequired)
+				require.Nil(t, store)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+		})
+	}
+}
+
 func TestBuildAzureHTTPClient(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -119,6 +174,14 @@ func TestBuildAzureHTTPClient(t *testing.T) {
 			config: AzureClientConfig{
 				InsecureSkipVerify: true,
 			},
+		},
+		{
+			name: "HTTPS policy requires certificate verification",
+			config: AzureClientConfig{
+				RequireHTTPS:       true,
+				InsecureSkipVerify: true,
+			},
+			wantErr: true,
 		},
 		{
 			name: "Invalid CA Cert",
@@ -141,4 +204,65 @@ func TestBuildAzureHTTPClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAzureHTTPClient_RequiresHTTPSForRedirects(t *testing.T) {
+	client, err := buildAzureHTTPClient(AzureClientConfig{RequireHTTPS: true, ValidateEndpointRequests: true})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://blob.example.test", nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, client.CheckRedirect(req, nil), errAzureHTTPSRequired)
+
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://192.0.2.1", nil)
+	require.NoError(t, err)
+	require.NoError(t, client.CheckRedirect(req, nil))
+	require.ErrorContains(t, client.CheckRedirect(req, make([]*http.Request, 10)), "stopped after 10 redirects")
+}
+
+func TestAzureHTTPSOnlyClient_DoesNotExposeRejectedURL(t *testing.T) {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://blob.example.test", nil)
+	require.NoError(t, err)
+	errOrdinary := errors.New("request failed")
+	for _, tt := range []struct {
+		name         string
+		transportErr error
+		want         error
+	}{
+		{
+			name: "HTTPS policy error",
+			transportErr: &url.Error{
+				Op: "Get", URL: "http://blob.example.test?query=placeholder", Err: errAzureHTTPSRequired,
+			},
+			want: errAzureHTTPSRequired,
+		},
+		{name: "unrelated error", transportErr: errOrdinary, want: errOrdinary},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := azureHTTPSOnlyClient{azureTestTransporter(func(*http.Request) (*http.Response, error) {
+				return nil, tt.transportErr
+			})}
+			resp, err := client.Do(req)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
+			require.Equal(t, tt.want, err)
+			require.Nil(t, resp)
+		})
+	}
+
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "http://blob.example.test", nil)
+	require.NoError(t, err)
+	// No underlying transport is needed to reject the initial request.
+	resp, err := (azureHTTPSOnlyClient{}).Do(req)
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	require.ErrorIs(t, err, errAzureHTTPSRequired)
+	require.Nil(t, resp)
+}
+
+type azureTestTransporter func(*http.Request) (*http.Response, error)
+
+func (f azureTestTransporter) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

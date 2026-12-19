@@ -3,6 +3,7 @@ package backup
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -34,9 +35,13 @@ func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batch
 	executor := &template.Spec.Containers[0]
 	executor.Name = retentionComponent
 	executor.EnvFrom = nil
+	mode := retentionType
+	if _, guarded := azureBackupPolicy(executor.Env); guarded {
+		mode = constants.ExecutorModeRetentionAzureHTTPS
+	}
 	executor.Env = retentionStorageEnv(executor.Env)
 	executor.Env = append(executor.Env,
-		corev1.EnvVar{Name: "EXECUTOR_MODE", Value: retentionType},
+		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: mode},
 		corev1.EnvVar{Name: EnvRetentionPrefix, Value: run.Prefix},
 		corev1.EnvVar{Name: EnvRetentionKey, Value: run.Key},
 		corev1.EnvVar{Name: EnvRetentionRestoreTestKey, Value: run.RestoreTestKey},
@@ -77,11 +82,30 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 			constants.EnvBackupPathPrefix, constants.EnvBackupRegion, constants.EnvBackupUsePathStyle,
 			constants.EnvBackupInsecureSkipVerify, constants.EnvBackupGCSProject,
 			constants.EnvBackupAzureStorageAccount, constants.EnvBackupAzureContainer,
+			constants.EnvBackupAzureRequireHTTPS,
 			constants.EnvBackupCredentialsPath, constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile:
 			env = append(env, value)
 		}
 	}
 	return env
+}
+
+// Retention inherits the successful Job's image. The flag alone does not
+// establish that the image understood the Azure HTTPS operation.
+func azureBackupPolicy(env []corev1.EnvVar) (azure, guarded bool) {
+	var provider, httpsPolicy, mode string
+	for _, value := range env {
+		switch value.Name {
+		case constants.EnvBackupProvider:
+			provider = strings.TrimSpace(value.Value)
+		case constants.EnvBackupAzureRequireHTTPS:
+			httpsPolicy = value.Value
+		case constants.EnvExecutorMode:
+			mode = value.Value
+		}
+	}
+	azure = provider == constants.StorageProviderAzure
+	return azure, azure && httpsPolicy == "true" && mode == constants.ExecutorModeBackupAzureHTTPS
 }
 
 func retentionStorageVolume(name string) bool {

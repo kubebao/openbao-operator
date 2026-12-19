@@ -44,6 +44,7 @@ func (m *Manager) openBackupStorageClient(ctx context.Context, cluster *openbaov
 		configureGCSStorageConfig(&storageConfig, target, credsSecret)
 	case storage.ProviderAzure:
 		configureAzureStorageConfig(&storageConfig, target, credsSecret)
+		storageConfig.Azure.RequireHTTPS = cluster.Spec.Profile == openbaov1alpha1.ProfileHardened
 	default:
 		return nil, fmt.Errorf("unsupported backup storage provider %q", target.Provider)
 	}

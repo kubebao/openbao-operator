@@ -106,6 +106,7 @@ func TestStorageCustomCA_MountedFilesToSDKRequest(t *testing.T) {
 					require.False(t, storageCfg.GCS.InsecureSkipVerify)
 				} else {
 					require.False(t, storageCfg.Azure.InsecureSkipVerify)
+					require.True(t, storageCfg.Azure.RequireHTTPS)
 				}
 				store, err := storage.OpenBlobStore(t.Context(), storageCfg)
 				require.NoError(t, err)
@@ -128,6 +129,72 @@ func TestStorageCustomCA_MountedFilesToSDKRequest(t *testing.T) {
 				require.Positive(t, requests.Load())
 			})
 		}
+	}
+}
+
+func TestAzureHTTPSReaderNeverUsesPlaintextOrLogsProviderDetails(t *testing.T) {
+	var plaintext atomic.Int32
+	httpServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		plaintext.Add(1)
+	}))
+	t.Cleanup(httpServer.Close)
+	for _, tc := range []string{"direct HTTP", "redirect", "untrusted CA", "denied", "invalid URL"} {
+		t.Run(tc, func(t *testing.T) {
+			const sensitive = "private-query-value"
+			var attempts atomic.Int32
+			server, ca := newStorageCATestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				if tc == "redirect" {
+					http.Redirect(w, r, httpServer.URL+"/blob?sig="+sensitive, http.StatusTemporaryRedirect)
+					return
+				}
+				http.Error(w, sensitive, http.StatusForbidden)
+			}))
+			endpoint := server.URL
+			switch tc {
+			case "direct HTTP":
+				endpoint = httpServer.URL
+			case "invalid URL":
+				endpoint += "/%zz?sig=" + sensitive
+			}
+			creds := t.TempDir()
+			configureStorageCATestEnv(t, "azure", "https://declared.example.test", creds)
+			t.Setenv(constants.EnvExecutorMode, constants.ExecutorModeRestoreAzureHTTPS)
+			require.NoError(t, os.Remove(filepath.Join(creds, "accountKey")))
+			connection := "AccountName=reader;AccountKey=U29tZUtleQ==;BlobEndpoint=" + endpoint
+			require.NoError(t, os.WriteFile(filepath.Join(creds, "connectionString"), []byte(connection), 0o600))
+			if tc != "untrusted CA" {
+				require.NoError(t, os.WriteFile(filepath.Join(creds, "caCert"), ca, 0o600))
+			}
+			cfg, err := backupconfig.LoadExecutorConfig()
+			require.NoError(t, err)
+			config, err := buildStorageConfig(cfg, existingBucket)
+			require.NoError(t, err)
+			require.True(t, config.ValidateEndpointRequests)
+			config.ValidateEndpointRequests = false // Permit the local fixture only.
+			ctx := policy.WithRetryOptions(t.Context(), policy.RetryOptions{MaxRetries: -1})
+			store, err := storage.OpenBlobStore(ctx, config)
+			if err == nil {
+				t.Cleanup(func() { _ = store.Close() })
+				_, err = store.Head(ctx, "snapshot")
+			}
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), sensitive)
+			require.NotContains(t, err.Error(), server.URL)
+			require.NotContains(t, err.Error(), httpServer.URL)
+			if tc == "denied" {
+				require.ErrorContains(t, err, "HTTP 403")
+			}
+			if tc == "untrusted CA" {
+				require.ErrorContains(t, err, "certificate verification")
+			}
+			require.Zero(t, plaintext.Load())
+			if tc == "redirect" || tc == "denied" {
+				require.Positive(t, attempts.Load())
+			} else {
+				require.Zero(t, attempts.Load())
+			}
+		})
 	}
 }
 
@@ -165,6 +232,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 	t.Setenv(constants.EnvJWTTokenPath, filepath.Join(credsPath, "missing-jwt"))
 	for _, name := range []string{constants.EnvRestoreEndpoint, constants.EnvRestoreBucket, constants.EnvRestoreRegion,
 		constants.EnvRestoreUsePathStyle, constants.EnvBackupAzureContainer, constants.EnvBackupAzureStorageAccount,
+		constants.EnvBackupAzureRequireHTTPS,
 		constants.EnvBackupGCSProject, constants.EnvBackupPartSize, constants.EnvBackupConcurrency,
 		constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile,
 	} {
@@ -193,6 +261,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 		t.Setenv(constants.EnvBackupEndpoint, endpoint+"/fake-gcs-server")
 	case "azure":
 		t.Setenv(constants.EnvBackupProvider, constants.StorageProviderAzure)
+		t.Setenv(constants.EnvBackupAzureRequireHTTPS, "true")
 		t.Setenv(constants.EnvBackupAzureStorageAccount, "testaccount")
 		key := base64.StdEncoding.EncodeToString([]byte("test-account-key"))
 		require.NoError(t, os.WriteFile(filepath.Join(credsPath, "accountKey"), []byte(key), 0o600))

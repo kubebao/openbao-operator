@@ -12,10 +12,12 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -120,6 +122,137 @@ func TestSourceDeletionDuringRejectedRestoreTestReleasesReservation(t *testing.T
 	cluster.Finalizers = nil
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)))
+}
+
+func TestAzureRestoreTestSourceAdmission(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	namespace := newTestNamespace(t)
+	setRestoreDestinationApproval(t, namespace, "true")
+	controller := newPrivilegedImpersonatedClient(t, controllerUsername)
+	request := newFreshRestoreRequest(namespace, "azure-test")
+	request.Spec.TargetLifecycle = api.RestoreTargetLifecycleDisposable
+	request.Spec.Source.Target.Provider = constants.StorageProviderAzure
+	request.Spec.Source.Target.Azure = &api.AzureTargetConfig{StorageAccount: "primary"}
+	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "reader"}
+	request.Annotations = map[string]string{
+		constants.AnnotationRestoreTestSource:      "source-uid",
+		constants.AnnotationRestoreTestAzureSource: "primary/source/Hardened",
+	}
+	require.Eventually(t, func() bool {
+		err := k8sClient.Create(ctx, request.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "Only the controller can assign a restore test source")
+	}, 10*time.Second, 100*time.Millisecond)
+	ordinary := request.DeepCopy()
+	ordinary.Annotations = nil
+	require.NoError(t, k8sClient.Create(ctx, ordinary.DeepCopy(), client.DryRunAll))
+	// An empty value still assigns a protected key. Older requests can
+	// retain an empty source UID, but writers cannot add or remove it.
+	for _, key := range []string{constants.AnnotationRestoreTestSource, constants.AnnotationRestoreTestAzureSource} {
+		empty := ordinary.DeepCopy()
+		empty.Annotations = map[string]string{key: ""}
+		requireAdmissionDenied(t, k8sClient.Create(ctx, empty, client.DryRunAll))
+	}
+	legacy := newFreshRestoreRequest(namespace, "legacy-empty-source")
+	legacy.Annotations = map[string]string{constants.AnnotationRestoreTestSource: ""}
+	require.NoError(t, controller.Create(ctx, legacy))
+	requireAdmissionDenied(t, controller.Create(ctx, ordinary, client.DryRunAll))
+	require.NoError(t, controller.Create(ctx, request))
+	for _, writer := range []client.Client{k8sClient, controller} {
+		updated := legacy.DeepCopy()
+		updated.Annotations["example.test/note"] = "unchanged legacy source"
+		require.NoError(t, writer.Patch(ctx, updated, client.MergeFrom(legacy), client.DryRunAll))
+		delete(updated.Annotations, constants.AnnotationRestoreTestSource)
+		requireAdmissionDenied(t, writer.Patch(ctx, updated, client.MergeFrom(legacy), client.DryRunAll))
+		for _, key := range []string{constants.AnnotationRestoreTestSource, constants.AnnotationRestoreTestAzureSource} {
+			changed := request.DeepCopy()
+			delete(changed.Annotations, key)
+			requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+			changed.Annotations[key] = "primary/source/Development"
+			requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+		}
+		changed := request.DeepCopy()
+		changed.Annotations = nil
+		requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+		changed = request.DeepCopy()
+		changed.Annotations["example.test/note"] = "unchanged source"
+		require.NoError(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+	}
+	require.NoError(t, controller.Delete(ctx, request))
+	require.NoError(t, controller.Delete(ctx, legacy))
+}
+
+func TestRestoreTestSourceProfileAdmission(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	namespace := newTestNamespace(t)
+	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
+	for _, provider := range []string{constants.StorageProviderAzure, constants.StorageProviderS3, constants.StorageProviderGCS} {
+		t.Run(provider, func(t *testing.T) {
+			source := newValidHardenedAdmissionCluster(namespace, "source-"+provider)
+			source.Spec.Profile = api.ProfileDevelopment
+			source.Spec.Network = &api.NetworkConfig{
+				EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+					To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "192.0.2.10/32"}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(443))}},
+				}},
+			}
+			target := api.BackupTarget{Provider: provider, Bucket: "snapshots",
+				CredentialsSecretRef: &corev1.LocalObjectReference{Name: "writer"}}
+			switch provider {
+			case constants.StorageProviderAzure:
+				target.Azure = &api.AzureTargetConfig{StorageAccount: "primary"}
+			case constants.StorageProviderS3:
+				target.Endpoint = "https://storage.example.com"
+			case constants.StorageProviderGCS:
+				source.Spec.Profile = api.ProfileHardened
+			}
+			source.Spec.Backup = &api.BackupSchedule{Schedule: "0 0 1 1 *", JWTAuthRole: "backup", Target: target}
+			require.NoError(t, k8sClient.Create(ctx, source))
+			// Wait for policy activation independently of the source profile check.
+			require.Eventually(t, func() bool {
+				held := source.DeepCopy()
+				held.Annotations = map[string]string{constants.AnnotationRestoreHold: "unrelated"}
+				err := k8sClient.Patch(ctx, held, client.MergeFrom(source), client.DryRunAll)
+				return err != nil && strings.Contains(err.Error(), "Only the controller can change a restore hold")
+			}, 10*time.Second, 100*time.Millisecond)
+
+			// A patch prepared before reservation still sees the live reservation
+			// at admission, even after the restore controller's final source read.
+			changed := source.DeepCopy()
+			changed.Spec.Profile = api.ProfileHardened
+			if source.Spec.Profile == api.ProfileHardened {
+				changed.Spec.Profile = api.ProfileDevelopment
+			}
+			patch := client.MergeFrom(source.DeepCopy())
+			require.NoError(t, k8sClient.Patch(ctx, changed.DeepCopy(), patch, client.DryRunAll))
+			updateClusterStatus(t, source, func(status *api.OpenBaoClusterStatus) {
+				status.Backup = &api.BackupStatus{RestoreTest: &api.RestoreTestStatus{Active: &api.RestoreTestRun{
+					Namespace: "destination", Name: "restore-test", Key: "snapshot", StartedAt: metav1.Now(),
+				}}}
+			})
+			const denial = "before changing the source profile"
+			err := k8sClient.Patch(ctx, changed.DeepCopy(), patch)
+			requireAdmissionDenied(t, err)
+			require.ErrorContains(t, err, denial)
+
+			// Removing the schedule must neither cancel the run nor unlock the source.
+			disabled := source.DeepCopy()
+			disabled.Spec.Backup = nil
+			require.NoError(t, k8sClient.Patch(ctx, disabled, client.MergeFrom(source)))
+			updateClusterStatus(t, source, func(status *api.OpenBaoClusterStatus) {
+				status.Backup.RestoreTest.Active.UID = "child-uid"
+			})
+			for _, writer := range []client.Client{k8sClient, newControllerClient(t)} {
+				err = writer.Patch(ctx, changed.DeepCopy(), patch)
+				requireAdmissionDenied(t, err)
+				require.ErrorContains(t, err, denial)
+			}
+			updateClusterStatus(t, source, func(status *api.OpenBaoClusterStatus) {
+				status.Backup.RestoreTest.Active = nil
+			})
+			require.NoError(t, k8sClient.Patch(ctx, changed, patch))
+			require.Nil(t, changed.Spec.Backup)
+		})
+	}
 }
 
 func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {

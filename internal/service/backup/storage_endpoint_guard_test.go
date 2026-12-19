@@ -245,6 +245,15 @@ func TestValidateStorageEndpointAccessChecksS3VirtualHostedEndpoint(t *testing.T
 	require.NoError(t, err)
 }
 
+func TestAzureInvalidConnectionEndpointDoesNotExposeURL(t *testing.T) {
+	cfg := storage.Config{Azure: &storage.AzureOptions{RequireHTTPS: true,
+		ConnectionString: "AccountName=test;BlobEndpoint=https://blob.example.test/%zz?sig=private-value"}}
+	err := ValidateStorageEndpointAccess(t.Context(), cfg)
+	require.ErrorContains(t, err, "BlobEndpoint")
+	require.NotContains(t, err.Error(), "blob.example.test")
+	require.NotContains(t, err.Error(), "private-value")
+}
+
 func TestValidateStorageEndpointAccessChecksAzureConnectionStringEndpoints(t *testing.T) {
 	t.Parallel()
 

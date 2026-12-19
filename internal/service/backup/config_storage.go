@@ -14,6 +14,17 @@ import (
 // loadStorageConfig loads backup storage endpoint, bucket, and path configuration.
 func loadStorageConfig(cfg *ExecutorConfig) error {
 	cfg.BackupProvider = blobstore.EffectiveProvider(strings.TrimSpace(os.Getenv(constants.EnvBackupProvider)))
+	switch os.Getenv(constants.EnvExecutorMode) {
+	case constants.ExecutorModeBackupAzureHTTPS, constants.ExecutorModeRestoreAzureHTTPS, constants.ExecutorModeRetentionAzureHTTPS:
+		if cfg.BackupProvider != constants.StorageProviderAzure || os.Getenv(constants.EnvBackupAzureRequireHTTPS) != "true" {
+			return fmt.Errorf("the Azure HTTPS executor requires Azure storage and %s=true", constants.EnvBackupAzureRequireHTTPS)
+		}
+		if value := strings.TrimSpace(os.Getenv(constants.EnvBackupInsecureSkipVerify)); value != "" {
+			if skip, err := strconv.ParseBool(value); err != nil || skip {
+				return fmt.Errorf("the Azure HTTPS executor requires certificate verification")
+			}
+		}
+	}
 
 	cfg.BackupEndpoint = strings.TrimSpace(os.Getenv(constants.EnvBackupEndpoint))
 	cfg.BackupBucket = strings.TrimSpace(os.Getenv(constants.EnvBackupBucket))
@@ -130,6 +141,13 @@ func loadGCSStorageConfig(cfg *ExecutorConfig) error {
 func loadAzureStorageConfig(cfg *ExecutorConfig) error {
 	cfg.AzureStorageAccount = strings.TrimSpace(os.Getenv(constants.EnvBackupAzureStorageAccount))
 	cfg.AzureContainer = strings.TrimSpace(os.Getenv(constants.EnvBackupAzureContainer))
+	if value := strings.TrimSpace(os.Getenv(constants.EnvBackupAzureRequireHTTPS)); value != "" {
+		required, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%s must be a boolean", constants.EnvBackupAzureRequireHTTPS)
+		}
+		cfg.AzureRequireHTTPS = required
+	}
 
 	credsPath := backupCredentialsPath()
 
