@@ -1671,7 +1671,7 @@
           "message": "Fresh restore targets require openbao.org/restore-target-approved=true on the destination Namespace. Approval does not verify network isolation."
         },
         {
-          "expression": "!variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' \u0026\u0026 variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,\n  (has(object.metadata.annotations) \u0026\u0026 key in object.metadata.annotations ?\n    object.metadata.annotations[key] : null) ==\n  (oldObject != null \u0026\u0026 has(oldObject.metadata.annotations) \u0026\u0026 key in oldObject.metadata.annotations ?\n    oldObject.metadata.annotations[key] : null))",
+          "expression": "!variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' \u0026\u0026 variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,\n  has(object.metadata.annotations) \u0026\u0026 key in object.metadata.annotations\n    ? oldObject != null \u0026\u0026 has(oldObject.metadata.annotations) \u0026\u0026 key in oldObject.metadata.annotations \u0026\u0026\n      object.metadata.annotations[key] == oldObject.metadata.annotations[key]\n    : oldObject == null || !has(oldObject.metadata.annotations) || !(key in oldObject.metadata.annotations))",
           "message": "Only the controller can assign a restore test source at creation. Its identity and Azure storage profile are immutable."
         },
         {
@@ -1861,7 +1861,7 @@
             "message": "Fresh restore targets require openbao.org/restore-target-approved=true on the destination Namespace. Approval does not verify network isolation."
           },
           {
-            "expression": "!variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' \u0026\u0026 variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,\n\n  (has(object.metadata.annotations) \u0026\u0026 key in object.metadata.annotations ?\n    object.metadata.annotations[key] : null) ==\n  (oldObject != null \u0026\u0026 has(oldObject.metadata.annotations) \u0026\u0026 key in oldObject.metadata.annotations ?\n    oldObject.metadata.annotations[key] : null))",
+            "expression": "!variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' \u0026\u0026 variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,\n\n  has(object.metadata.annotations) \u0026\u0026 key in object.metadata.annotations\n    ? oldObject != null \u0026\u0026 has(oldObject.metadata.annotations) \u0026\u0026 key in oldObject.metadata.annotations \u0026\u0026\n      object.metadata.annotations[key] == oldObject.metadata.annotations[key]\n    : oldObject == null || !has(oldObject.metadata.annotations) || !(key in oldObject.metadata.annotations))",
             "message": "Only the controller can assign a restore test source at creation. Its identity and Azure storage profile are immutable."
           },
           {
