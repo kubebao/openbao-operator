@@ -40,6 +40,26 @@ add the directory to `GO_SOURCE_DIRS` in `mk/development.mk`.
 
 Before review, run the [local pull-request baseline](../setup/#establish-the-local-baseline).
 
+## Functional test versions
+
+The E2E suite defaults to OpenBao 2.7.4 on Kubernetes 1.37.0. The release matrix includes 1.35.8 and 1.36.4.
+Run `make e2e-release-matrix` to inspect the selected scenarios. Single-step upgrades start at OpenBao 2.7.2.
+The two-step scenarios also test migration from 2.6. The SoftHSM image stays on OpenBao 2.6.5 for
+the API migration test that uses 2.6 plugin registration. If you rebuild this image with a different
+OpenBao version, set `E2E_OPENBAO_VERSION` to match.
+
+The release candidate checks operator upgrades on 1.37.0 and 1.34.11. The second check uses the
+[Kind 0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0) image for the oldest minor that
+the Helm chart accepts. To repeat the 1.34 check locally, use kubectl 1.35.12 to stay within the
+[supported client version skew](https://kubernetes.io/releases/version-skew-policy/#kubectl).
+Put Helm 4 on `PATH` and set `HELM_INSTALL` to the Helm 3 executable for the initial installation.
+Clear any Kind image override so the test uses the selected Kubernetes version.
+
+```sh
+unset KIND_NODE_IMAGE
+HELM_INSTALL=/path/to/helm3 OPERATOR_UPGRADE_E2E_KUBERNETES_VERSION=1.34.11 make test-e2e-operator-upgrade
+```
+
 ## Run E2E tests
 
 E2E tests create a Kind cluster. Select scenarios with a Ginkgo label filter, fail on an empty selection, and write

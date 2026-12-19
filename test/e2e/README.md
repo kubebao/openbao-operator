@@ -17,7 +17,7 @@ verify that Workload confirmed self-init before the handoff.
 ## Upgrade version sequences
 
 The consecutive rolling and idle strategy-switch scenarios perform two upgrades. `E2E_UPGRADE_SEQUENCE` selects their
-initial, intermediate, and final OpenBao versions, for example `2.6.4,2.7.0,2.7.2`. It must contain exactly three
+initial, intermediate, and final OpenBao versions, for example `2.6.4,2.7.0,2.7.4`. It must contain exactly three
 increasing versions without build metadata, which the tests use as image tags. The default is
 `DefaultSequence` in `test/e2e/upgradeversions/versions.go`; the release gate adds rows ending at the current 2.7 target
 (see `suites.yaml`).

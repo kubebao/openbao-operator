@@ -366,7 +366,19 @@ jobs:
           registry-token: ${{ secrets.GITHUB_TOKEN }}
 
   operator-upgrade-e2e:
-    name: Operator Upgrade E2E
+    name: Operator Upgrade E2E (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Empty overrides use the primary version in suites.yaml and the shared kubectl pin.
+          - target: primary
+            kubernetes: ""
+            kubectl: ""
+          # Check upgrades at the chart minimum without adding 1.34 to the full release matrix.
+          - target: Kubernetes 1.34
+            kubernetes: "1.34.11"
+            kubectl: v1.35.12
     runs-on: *runner
     needs: [prepare, build]
     permissions:
@@ -398,6 +410,7 @@ jobs:
         uses: ./.github/actions/setup-kubernetes-tools
         with:
           install-dir: bin/
+          kubectl-version: ${{ matrix.kubectl }}
 
       - name: Login to GHCR (pull)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -411,6 +424,7 @@ jobs:
           E2E_CANDIDATE_PR: ${{ github.event.pull_request.number }}
           HELM: ${{ steps.helm4.outputs.helm-path }}
           HELM_INSTALL: ${{ steps.helm3.outputs.helm-path }}
+          OPERATOR_UPGRADE_E2E_KUBERNETES_VERSION: ${{ matrix.kubernetes }}
           OPERATOR_UPGRADE_E2E_TARGET_VERSION: ${{ needs.prepare.outputs.version }}
           OPERATOR_UPGRADE_E2E_TARGET_RELEASE: ${{ needs.prepare.outputs.version }}
           OPERATOR_UPGRADE_E2E_MANAGER_SOURCE: >-

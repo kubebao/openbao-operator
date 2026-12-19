@@ -58,7 +58,7 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 		var storageService *corev1.Service
 		var stopped bool
 		password := uuid.NewString()
-		const image = "openbao/openbao:2.7.2"
+		const image = "openbao/openbao:" + defaultRestoreOpenBaoVersion
 
 		BeforeAll(func() {
 			path := os.Getenv("E2E_CROSS_CLUSTER_SOURCE_KUBECONFIG")
@@ -153,7 +153,7 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 				ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: sourceFW.Namespace},
 				Spec: api.OpenBaoClusterSpec{
 					Profile:           api.ProfileDevelopment,
-					Version:           "2.7.2",
+					Version:           defaultRestoreOpenBaoVersion,
 					Image:             image,
 					Replicas:          1,
 					ControllerJWTMode: api.ControllerJWTModeTarget,

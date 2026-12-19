@@ -3,14 +3,14 @@
 The `restore-cross-cluster` suite backs up a source OpenBao cluster, stops its
 single Kind node, and restores into an independent recovery Kubernetes cluster.
 It tests Disposable cleanup and Retain recovery with administrator repair of
-restored JWT trust. The suite uses OpenBao 2.7.2 and a shared Transit unseal key.
+restored JWT trust. The suite uses OpenBao 2.7.4 and a shared Transit unseal key.
 
 Run this suite only against disposable test environments. It stops the source
 node, installs the operator in the recovery cluster, and removes that operator
 after a successful run. It does not qualify remote scheduling or production
 traffic cutover.
 
-The 2026-10-05 qualification passes both cases with Kubernetes 1.36.1 and a
+The 2026-10-05 qualification passed both cases with OpenBao 2.7.2, Kubernetes 1.36.1, and a
 Cilium 1.20.2 recovery cluster. The Retain case checks normal service registration,
 30 seconds of Pod stability with zero container restarts, and a post-handoff data
 read. These assertions cover a regression where `Completed` preceded a crash loop
@@ -42,12 +42,12 @@ nodes:
         value: https://kubernetes.default.svc/openid/v1/jwks
 ```
 
-This example uses the kubeadm configuration format in the Kubernetes 1.36.1 Kind
+This example uses the kubeadm configuration format in the Kubernetes 1.37.0 Kind
 image. Create the source with a separate kubeconfig:
 
 ```sh
 kind create cluster --name restore-source-qualification \
-  --image kindest/node:v1.36.1 --config source-kind.yaml \
+  --image kindest/node:v1.37.0 --config source-kind.yaml \
   --kubeconfig "$PWD/source.kubeconfig"
 ```
 

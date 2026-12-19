@@ -1,23 +1,23 @@
 version: 1
 versions:
   openbao:
-    defaultImage: "ghcr.io/openbao/openbao:2.6.5"
+    defaultImage: "ghcr.io/openbao/openbao:2.7.4"
   storageEmulators:
     rustfsImage: "docker.io/rustfs/rustfs@sha256:3c2d55977829620284ece8593901bf776bcfc0fc9972784352de4dcffdb92416"
     fakeGCSImage: "docker.io/fsouza/fake-gcs-server@sha256:3730da0e31f7e5186a90ec4899dc2c336104e7599df400411392ef17e684c31f"
     azuriteImage: "mcr.microsoft.com/azure-storage/azurite@sha256:647c63a91102a9d8e8000aab803436e1fc85fbb285e7ce830a82ee5d6661cf37"
   kubernetes:
-    primary: "1.36.1"
+    primary: "1.37.0"
     compatibility:
-      - "1.34.3"
-      - "1.35.1"
+      - "1.35.8"
+      - "1.36.4"
     releaseGate:
-      - "1.34.3"
-      - "1.35.1"
-      - "1.36.1"
-    # Kubernetes 1.37.0 is the next candidate once controller-runtime,
-    # k8s.io dependencies, Kind images, and release-gate coverage are ready.
-    nextCandidate: "1.37.0"
+      - "1.35.8"
+      - "1.36.4"
+      - "1.37.0"
+    # The release candidate checks the 1.34 installation floor only during operator upgrades.
+    # Track 1.38 until a Kind image and release qualification are available.
+    nextCandidate: "1.38.0"
 
 parallelism:
   defaultNodes: 1
@@ -436,12 +436,12 @@ nightly:
           kubernetes: "@primary"
           coverage: upgrade-sequence-latest
           labelFilter: "case:rolling-consecutive-execution-identity"
-          upgradeSequence: "2.6.4,2.6.5,2.7.2"
+          upgradeSequence: "2.6.4,2.6.5,2.7.4"
         - lane: upgrade-bluegreen-core
           kubernetes: "@primary"
           coverage: upgrade-sequence-latest
           labelFilter: "case:idle-upgrade-strategy-switch"
-          upgradeSequence: "2.6.4,2.7.0,2.7.2"
+          upgradeSequence: "2.6.4,2.7.0,2.7.4"
         - lane: core
           kubernetes: "@primary"
           coverage: network-ipv6
