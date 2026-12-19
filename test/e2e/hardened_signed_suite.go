@@ -24,11 +24,10 @@ const (
 func requireHardenedSignedSuite() {
 	if !strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableHardenedSignedSuite)), "true") {
 		ginkgo.Skip(fmt.Sprintf(
-			"requires signed hardened suite; set %s=true and provide %s and %s "+
-				"(for example ghcr.io/openbao/openbao:2.6.2 and ghcr.io/kubebao/openbao-init:edge)",
-			envEnableHardenedSignedSuite,
-			envOpenBaoImage,
-			envHardenedConfigInitImage,
+			"Set E2E_OPENBAO_VERSION to match the signed OpenBao image. "+
+				"For example, use %s=true E2E_OPENBAO_VERSION=%s %s=ghcr.io/openbao/openbao:%s %s=ghcr.io/kubebao/openbao-init:edge",
+			envEnableHardenedSignedSuite, defaultOpenBaoVersion,
+			envOpenBaoImage, defaultOpenBaoVersion, envHardenedConfigInitImage,
 		))
 	}
 
