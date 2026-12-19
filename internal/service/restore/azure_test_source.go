@@ -16,9 +16,10 @@ import (
 )
 
 func isAzureRestoreTest(request *api.OpenBaoRestore) bool {
-	_, uid := request.Annotations[constants.AnnotationRestoreTestSource]
+	// Legacy admission allowed an empty source UID on ordinary restores.
+	uid := request.Annotations[constants.AnnotationRestoreTestSource]
 	_, source := request.Annotations[constants.AnnotationRestoreTestAzureSource]
-	return source || (uid && request.Spec.Source.Target.Provider == constants.StorageProviderAzure)
+	return source || (uid != "" && request.Spec.Source.Target.Provider == constants.StorageProviderAzure)
 }
 
 func restoreStorageProfile(request *api.OpenBaoRestore, target *api.OpenBaoCluster) api.Profile {

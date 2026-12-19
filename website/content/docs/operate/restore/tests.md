@@ -54,10 +54,14 @@ The source must record the Azure test request UID before the target validation d
 reports `AwaitingSourceBinding`, check whether source reconciliation is paused. If the deadline expires, the
 request fails with `TargetBootstrapTimedOut` without creating a target.
 
-The operator verifies the source identity, profile and
-reserved snapshot before provisioning the Azure test target and before submitting the Job. If the source changed
-or a legacy request lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
+The operator checks the source identity, profile and reserved snapshot before provisioning the Azure test
+target. It checks them again before and after confirming the target hold. If a check detects a change or an
+older scheduled test lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
 source reservation and let the updated operator schedule a new test. The source annotations are immutable.
+
+Wait for the test to finish before changing the source profile. The target hold does not lock the source.
+The Job uses the profile verified by the final source read, even if the source changes between that read and
+Job creation.
 
 For cloud workload identity, create a dedicated storage-reader ServiceAccount in the destination namespace and
 configure its federation before enabling the test. Select it with `serviceAccountName`. The account name stays the

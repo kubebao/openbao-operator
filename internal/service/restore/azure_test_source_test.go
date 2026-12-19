@@ -1,6 +1,7 @@
 package restore
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -130,15 +132,65 @@ func TestAzureRestoreModeFollowsStoragePolicyAcrossImageOverrides(t *testing.T) 
 	}
 }
 
+func TestAzureRestoreAcceptsEmptyLegacySourceUID(t *testing.T) {
+	r, _ := azureTestRequest(api.ProfileDevelopment)
+	r.Spec.ClusterTemplate = nil
+	r.Spec.TargetLifecycle = ""
+	r.Annotations = map[string]string{constants.AnnotationRestoreTestSource: ""}
+	f := newPreparedRestoreFixture(t, r)
+	addAzureTestSource(t, f, nil)
+	require.NoError(t, f.step(t))
+	require.Equal(t, api.RestorePhaseRunning, f.restore(t).Status.Phase, f.restore(t).Status.Message)
+	f.requireCreatedIdentity(t)
+	require.Contains(t, f.job(t).Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: constants.ExecutorModeRestore})
+}
+
+func TestAzureRestoreTestRechecksProfileAfterTargetHold(t *testing.T) {
+	r, source := azureTestRequest(api.ProfileDevelopment)
+	f := newPreparedRestoreFixture(t, r)
+	addAzureTestSource(t, f, source)
+	changed := false
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			// Change the source while the controller confirms the target hold.
+			if !changed && key == f.clusterKey &&
+				meta.IsStatusConditionTrue(f.restore(t).Status.Conditions, RestoreConfigurationConditionType) {
+				changed = true
+				source.Spec.Profile = api.ProfileHardened
+				return c.Update(ctx, source)
+			}
+			return nil
+		},
+	})
+	require.NoError(t, f.step(t))
+	require.True(t, changed)
+	got := f.restore(t)
+	require.Equal(t, api.RestorePhaseFailed, got.Status.Phase, got.Status.Message)
+	condition := meta.FindStatusCondition(got.Status.Conditions, constants.RestoreConditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, "AzureRestoreTestSourceInvalid", condition.Reason)
+	require.Nil(t, got.Status.Execution.CommittedAt)
+	require.Zero(t, f.jobCreates)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+}
+
 func TestAzureRestoreTestRejectsUnverifiedSourceBeforeCommit(t *testing.T) {
 	for _, tc := range []string{"legacy", "bad name", "bad profile", "missing UID", "missing source", "replaced source",
-		"profile changed", "missing run", "wrong key", "wrong child", "wrong namespace"} {
+		"profile changed", "missing run", "wrong key", "wrong child", "wrong namespace", "empty evidence"} {
 		t.Run(tc, func(t *testing.T) {
 			r, source := azureTestRequest(api.ProfileHardened)
 			run := source.Status.Backup.RestoreTest.Active
 			switch tc {
 			case "legacy":
 				delete(r.Annotations, constants.AnnotationRestoreTestAzureSource)
+			case "empty evidence":
+				r.Annotations[constants.AnnotationRestoreTestSource] = ""
+				r.Annotations[constants.AnnotationRestoreTestAzureSource] = ""
 			case "bad name":
 				r.Annotations[constants.AnnotationRestoreTestAzureSource] = "primary/../Development"
 			case "bad profile":
