@@ -25,7 +25,7 @@ type retentionSubmission struct {
 // A reservation can outlive the controller that created it. Only the successful
 // source executor can report its supported mode, including for mirrored images
 // and images pinned to a digest during verification.
-func (m *Manager) retentionJobForSource(ctx context.Context, profile api.Profile,
+func (m *Manager) retentionJobForSource(ctx context.Context, cluster *api.OpenBaoCluster,
 	source *batchv1.Job, run *api.BackupRetentionRun) (retentionSubmission, error) {
 	containers := source.Spec.Template.Spec.Containers
 	if len(containers) != 1 || containers[0].Name != ComponentBackup || containers[0].Image == "" {
@@ -33,7 +33,8 @@ func (m *Manager) retentionJobForSource(ctx context.Context, profile api.Profile
 			message: "Retention needs a supported backup executor template. Update the executor before the next backup."}, nil
 	}
 	provider, https := retentionStorageSettings(containers[0].Env)
-	if profile == api.ProfileHardened && provider == constants.StorageProviderAzure && !https {
+	azureTarget := cluster.Spec.Backup != nil && cluster.Spec.Backup.Target.Provider == constants.StorageProviderAzure
+	if cluster.Spec.Profile == api.ProfileHardened && (provider == constants.StorageProviderAzure || azureTarget) && !https {
 		return retentionSubmission{reason: "SourceAzureHTTPSRequired",
 			message: "Retention skipped because the source backup Job does not enforce HTTPS for Azure Blob Storage. The next compliant backup can run retention."}, nil
 	}
@@ -46,11 +47,11 @@ func (m *Manager) retentionJobForSource(ctx context.Context, profile api.Profile
 		if err != nil {
 			return retentionSubmission{}, fmt.Errorf("observe source backup executor: %w", err)
 		}
-		if report == nil || report.RetentionMode != constants.ExecutorModeRetentionGuarded {
+		mode = GuardedRetentionMode(provider, https)
+		if report == nil || report.RetentionMode != mode {
 			return retentionSubmission{reason: "RetentionModeUnsupported",
 				message: "The source backup did not confirm support for guarded retention. Use an updated backup executor for the next backup."}, nil
 		}
-		mode = constants.ExecutorModeRetentionGuarded
 	default:
 		return retentionSubmission{reason: "UnsupportedExecutor",
 			message: "Retention needs a known storage provider in the source backup Job."}, nil
@@ -130,7 +131,7 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 }
 
 func retentionStorageSettings(env []corev1.EnvVar) (string, bool) {
-	var provider, httpsPolicy string
+	var provider, httpsPolicy, mode string
 	for _, value := range env {
 		switch value.Name {
 		case constants.EnvBackupProvider:
@@ -140,9 +141,13 @@ func retentionStorageSettings(env []corev1.EnvVar) (string, bool) {
 			provider = strings.TrimSpace(value.Value)
 		case constants.EnvBackupAzureRequireHTTPS:
 			httpsPolicy = value.Value
+		case constants.EnvExecutorMode:
+			mode = value.Value
 		}
 	}
-	return blobstore.EffectiveProvider(provider), httpsPolicy == "true"
+	provider = blobstore.EffectiveProvider(provider)
+	return provider, provider == constants.StorageProviderAzure &&
+		httpsPolicy == "true" && mode == constants.ExecutorModeBackupAzureHTTPS
 }
 
 func retentionStorageVolume(name string) bool {

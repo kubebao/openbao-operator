@@ -51,3 +51,7 @@ const AnnotationMigrationSourceUID = "migration.kubebao.org/source-uid"
 
 // AnnotationRestoreTestSource binds a scheduled restore to the source cluster UID.
 const AnnotationRestoreTestSource = "openbao.org/restore-test-source"
+
+// AnnotationRestoreTestAzureSource records the scheduled source namespace,
+// name and storage profile alongside the existing source UID.
+const AnnotationRestoreTestAzureSource = "openbao.org/restore-test-azure-source"

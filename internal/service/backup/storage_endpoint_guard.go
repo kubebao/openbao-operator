@@ -103,9 +103,7 @@ func validateEndpointURLAccess(ctx context.Context, resolver endpointResolver, d
 
 	parsed, err := url.Parse(rawEndpoint)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		if err != nil {
-			return fmt.Errorf("%s must be an absolute URL with host: %w", description, err)
-		}
+		// A parse error includes the raw URL, which can contain a signed query.
 		return fmt.Errorf("%s must be an absolute URL with host", description)
 	}
 

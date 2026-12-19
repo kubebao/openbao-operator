@@ -92,7 +92,7 @@ func (m *Manager) reconcileRestoreTest(ctx context.Context, logger logr.Logger, 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
 			Namespace:   config.Namespace,
-			Annotations: map[string]string{constants.AnnotationRestoreTestSource: string(cluster.UID)},
+			Annotations: restoreTestSourceAnnotations(cluster),
 		},
 		Spec: api.OpenBaoRestoreSpec{
 			Cluster:             name,
@@ -145,6 +145,15 @@ func (m *Manager) reconcileRestoreTest(ctx context.Context, logger logr.Logger, 
 	}
 	logger.Info("Created disposable restore test", "namespace", child.Namespace, "restore", child.Name)
 	return nil
+}
+
+func restoreTestSourceAnnotations(cluster *api.OpenBaoCluster) map[string]string {
+	annotations := map[string]string{constants.AnnotationRestoreTestSource: string(cluster.UID)}
+	if cluster.Spec.Backup.Target.Provider == constants.StorageProviderAzure {
+		source := portrestore.AzureTestSource{Key: client.ObjectKeyFromObject(cluster), Profile: cluster.Spec.Profile}
+		annotations[constants.AnnotationRestoreTestAzureSource] = source.String()
+	}
+	return annotations
 }
 
 func restoreTestSnapshotBudget(maxBytes, snapshotSize int64) (portrestore.SnapshotBudget, string, error) {

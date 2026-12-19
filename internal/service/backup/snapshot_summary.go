@@ -25,6 +25,15 @@ type SnapshotReport struct {
 	RetentionMode string `json:"retentionMode,omitempty"`
 }
 
+// GuardedRetentionMode identifies the capability the backup executor reports
+// and the controller checks before it starts Azure or GCS retention.
+func GuardedRetentionMode(provider string, azureRequireHTTPS bool) string {
+	if provider == constants.StorageProviderAzure && azureRequireHTTPS {
+		return constants.ExecutorModeRetentionAzureHTTPS
+	}
+	return constants.ExecutorModeRetentionGuarded
+}
+
 func (m *Manager) snapshotSummary(ctx context.Context, job *batchv1.Job) (*api.BackupSnapshotSummary, error) {
 	report, err := m.snapshotReport(ctx, job)
 	if report == nil {

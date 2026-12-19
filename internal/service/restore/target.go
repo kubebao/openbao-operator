@@ -32,6 +32,19 @@ func targetBootstrapDeadline(request *api.OpenBaoRestore) time.Duration {
 	return targetBootstrapTimeout + targetApplicationDeadline(request) - targetApplicationTimeout
 }
 
+// Initial validation starts with the request. After reservation the new
+// cluster has its own startup budget, independent of the source binding wait.
+func freshTargetTimeout(request *api.OpenBaoRestore, now time.Time) string {
+	if target := request.Status.Target; target != nil {
+		if now.After(target.ReservedAt.Add(targetBootstrapDeadline(request))) {
+			return "Fresh target bootstrap deadline exceeded"
+		}
+	} else if request.Status.StartTime != nil && now.After(request.Status.StartTime.Add(targetBootstrapDeadline(request))) {
+		return "Fresh target validation deadline exceeded"
+	}
+	return ""
+}
+
 func projectRestoreTarget(request *api.OpenBaoRestore) *api.OpenBaoCluster {
 	template := request.Spec.ClusterTemplate.DeepCopy()
 	var configuration *api.OpenBaoConfiguration
@@ -121,8 +134,8 @@ func (m *Manager) prepareTarget(ctx context.Context, logger logr.Logger, request
 		target.UID = cluster.UID
 		return false, ctrl.Result{RequeueAfter: restoreRequeueImmediately}, m.patchStatus(ctx, request, before)
 	}
-	if time.Now().After(target.ReservedAt.Add(targetBootstrapDeadline(request))) {
-		result, err := m.failRestore(ctx, logger, request, "Fresh target bootstrap deadline exceeded", ReasonTargetBootstrapTimedOut)
+	if message := freshTargetTimeout(request, time.Now()); message != "" {
+		result, err := m.failRestore(ctx, logger, request, message, ReasonTargetBootstrapTimedOut)
 		return false, result, err
 	}
 
@@ -164,8 +177,8 @@ func (m *Manager) prepareTarget(ctx context.Context, logger logr.Logger, request
 }
 
 func (m *Manager) createFreshTarget(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore, targetExists bool) (ctrl.Result, error) {
-	if request.Status.StartTime != nil && time.Now().After(request.Status.StartTime.Add(targetBootstrapDeadline(request))) {
-		result, err := m.failRestore(ctx, logger, request, "Fresh target validation deadline exceeded", ReasonTargetBootstrapTimedOut)
+	if message := freshTargetTimeout(request, time.Now()); message != "" {
+		result, err := m.failRestore(ctx, logger, request, message, ReasonTargetBootstrapTimedOut)
 		return result, err
 	}
 	if targetExists {

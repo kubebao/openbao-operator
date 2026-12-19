@@ -4,6 +4,7 @@ description: Restore the latest backup into a disposable target on a schedule an
 weight: 5
 verifiedBy:
   - api/v1alpha1/restore_test_types.go
+  - config/policy/openbao-protect-restore-execution.yaml
   - internal/service/backup/restore_testing.go
   - internal/service/backup/restore_test_child.go
   - internal/service/backup/restore_test_result.go
@@ -40,6 +41,21 @@ cluster and exported as metrics.
 3. Give the person configuring the test permission in the destination namespace to create restores and clusters,
    perform restores, `get` the referenced Secrets, and `use` the StorageClass and any ServiceAccount. Custom images
    and workload identities need their usual delegation permissions there.
+
+For Azure, [verify the reader's effective endpoint, certificate chain and executor image](../../backups/#verify-https-for-hardened-azure-blob-jobs).
+A Hardened source requires verified HTTPS even when the disposable target uses Development. The reader's
+`connectionString` can select a different endpoint from the writer's. For shared keys and connection strings, add the reader's private CA to
+its own Secret under `caCert`. Token credentials use the executor's system trust store and require a supported
+Azure endpoint.
+
+The source must record the Azure test request UID before the target validation deadline. While the request
+reports `AwaitingSourceBinding`, check whether source reconciliation is paused. If the deadline expires, the
+request fails with `TargetBootstrapTimedOut` without creating a target.
+
+The operator checks the source identity, profile and reserved snapshot before provisioning the Azure test
+target. It checks them again before and after confirming the target hold. If a check detects a change or an
+older scheduled test lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
+source reservation and let the updated operator schedule a new test. The source annotations are immutable.
 
 For cloud workload identity, create a dedicated storage-reader ServiceAccount in the destination namespace and
 configure its federation before enabling the test. Select it with `serviceAccountName`. The account name stays the
@@ -134,6 +150,15 @@ must [resolve blocked cleanup](../new-cluster/#resolve-blocked-cleanup).
 
 Removing `restoreTest` stops new runs and removes the metrics. A running test still finishes cleanup, and the last
 result stays in status.
+
+## Change the source profile
+
+For Azure, S3 and GCS, the restore execution admission policy blocks changes to the source cluster's
+`spec.profile` while `status.backup.restoreTest.active` exists. The reservation starts before the operator
+creates the restore request. Removing the schedule or the backup configuration does not release it.
+
+Wait for cleanup to clear `active` before changing the profile. For `RequestMissing` or `RequestReplaced`,
+follow [Release an uncertain run](#release-an-uncertain-run).
 
 ## Read the result
 

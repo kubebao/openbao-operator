@@ -22,6 +22,8 @@ func TestRestoreTestSummaryPreservesIdentityWithoutProviderText(t *testing.T) {
 		status       api.OpenBaoRestoreStatus
 	}{
 		{"preparation", "PreparationFailed", api.OpenBaoRestoreStatus{Phase: api.RestorePhaseFailed}},
+		{"Azure source", "AzureRestoreTestSourceInvalid", api.OpenBaoRestoreStatus{Phase: api.RestorePhaseFailed,
+			Conditions: []metav1.Condition{{Type: constants.RestoreConditionType, Reason: "AzureRestoreTestSourceInvalid"}}}},
 		{"executor", "ExecutorFailed", api.OpenBaoRestoreStatus{Phase: api.RestorePhaseFailed, Execution: &api.RestoreExecutionStatus{}}},
 		{"unconfirmed", "ApplicationUnconfirmed", api.OpenBaoRestoreStatus{Phase: api.RestorePhaseFailed, SubmissionClaim: &api.RestoreSubmissionClaim{}}},
 		{"abandoned", "AdministratorAbandoned", api.OpenBaoRestoreStatus{Phase: api.RestorePhaseFailed, AdministratorDisposition: api.RestoreAdministratorAbandon}},

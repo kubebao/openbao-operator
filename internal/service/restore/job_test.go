@@ -707,6 +707,7 @@ func TestBuildRestoreEnvVars_Azure_NoContainer(t *testing.T) {
 	assert.Equal(t, "myaccount", envMap[constants.EnvBackupAzureStorageAccount])
 	assert.Empty(t, envMap[constants.EnvBackupAzureContainer])
 	assert.Equal(t, "true", envMap[constants.EnvBackupAzureRequireHTTPS])
+	assert.Equal(t, "restore-azure-https", envMap[constants.EnvExecutorMode])
 	assert.Equal(t, constants.StorageProviderAzure, envMap[constants.EnvBackupProvider])
 }
 

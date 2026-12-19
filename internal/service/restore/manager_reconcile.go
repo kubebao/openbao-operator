@@ -118,6 +118,12 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 	if restore.Spec.Source.ExpectedSize > budget.MaxBytes {
 		return m.failRestore(ctx, logger, restore, "Expected snapshot size exceeds maxSnapshotSizeBytes")
 	}
+	if result, err := m.validateAzureTestSource(ctx, logger, restore); result != nil || err != nil {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return *result, nil
+	}
 	if ready, result, err := m.prepareTarget(ctx, logger, restore); !ready || err != nil {
 		return result, err
 	}

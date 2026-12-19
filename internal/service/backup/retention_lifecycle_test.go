@@ -109,12 +109,16 @@ func TestStaleBackupStatusPreservesRetention(t *testing.T) {
 
 func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		profile api.Profile
-		legacy  bool
-		skip    bool
+		name      string
+		profile   api.Profile
+		remove    string
+		skip      bool
+		oldReport bool
 	}{
-		{name: "legacy Hardened Azure", profile: api.ProfileHardened, legacy: true, skip: true},
+		{name: "legacy Hardened Azure", profile: api.ProfileHardened, remove: "both", skip: true},
+		{name: "flag without mode", profile: api.ProfileHardened, remove: constants.EnvExecutorMode, skip: true},
+		{name: "mode without flag", profile: api.ProfileHardened, remove: constants.EnvBackupAzureRequireHTTPS, skip: true},
+		{name: "Hardened Azure with older retention report", profile: api.ProfileHardened, oldReport: true, skip: true},
 		{name: "current Hardened Azure", profile: api.ProfileHardened},
 		{name: "Development Azure", profile: api.ProfileDevelopment},
 	} {
@@ -128,14 +132,24 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			template, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
 			require.NoError(t, err)
 			source.Spec.Template = template.Spec.Template
-			if tc.legacy {
-				executor := &source.Spec.Template.Spec.Containers[0]
+			executor := &source.Spec.Template.Spec.Containers[0]
+			if tc.profile == api.ProfileHardened {
+				require.Equal(t, []string{"backup-azure-https"}, executorModes(executor.Env))
+			} else {
+				require.Empty(t, executorModes(executor.Env))
+			}
+			if tc.remove != "" {
 				executor.Env = slices.DeleteFunc(executor.Env, func(value corev1.EnvVar) bool {
-					return value.Name == constants.EnvBackupAzureRequireHTTPS
+					return value.Name == tc.remove || (tc.remove == "both" &&
+						(value.Name == constants.EnvBackupAzureRequireHTTPS || value.Name == constants.EnvExecutorMode))
 				})
 			}
 
-			c := newTestClient(t, cluster, source, retentionSourcePod(t, source, constants.ExecutorModeRetentionGuarded))
+			reportedMode := constants.ExecutorModeRetentionGuarded
+			if tc.profile == api.ProfileHardened && tc.remove == "" && !tc.oldReport {
+				reportedMode = constants.ExecutorModeRetentionAzureHTTPS
+			}
+			c := newTestClient(t, cluster, source, retentionSourcePod(t, source, reportedMode))
 			now := time.Now().UTC()
 			require.NoError(t, newBackupManager(c).reserveRetention(t.Context(), cluster, source, now))
 			run := cluster.Status.Backup.Retention.Active
@@ -151,16 +165,35 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 				require.Nil(t, status.Active)
 				require.NotNil(t, status.Last)
 				require.Equal(t, api.BackupRetentionSkipped, status.Last.Outcome)
-				require.Equal(t, "SourceAzureHTTPSRequired", status.Last.Reason)
+				reason := "SourceAzureHTTPSRequired"
+				if tc.oldReport {
+					reason = "RetentionModeUnsupported"
+				}
+				require.Equal(t, reason, status.Last.Reason)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 				require.Nil(t, cluster.Status.OperationLock)
 				return
 			}
 			require.NoError(t, c.Get(t.Context(), workerKey, worker))
+			mode := constants.ExecutorModeRetentionGuarded
+			if tc.profile == api.ProfileHardened {
+				mode = "retention-azure-https"
+			}
+			require.Equal(t, []string{mode}, executorModes(worker.Spec.Template.Spec.Containers[0].Env))
 			require.NotNil(t, status.Active)
 			require.NotNil(t, status.Active.SubmittedAt)
 		})
 	}
+}
+
+func executorModes(env []corev1.EnvVar) []string {
+	var modes []string
+	for _, v := range env {
+		if v.Name == constants.EnvExecutorMode {
+			modes = append(modes, v.Value)
+		}
+	}
+	return modes
 }
 
 func TestRetentionLostSubmissionReadBackNeverCreates(t *testing.T) {

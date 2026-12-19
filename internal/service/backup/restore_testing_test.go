@@ -23,6 +23,7 @@ import (
 	controllermetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
 )
 
@@ -112,6 +113,30 @@ func TestRestoreTestPreservesPluginConfiguration(t *testing.T) {
 			require.Equal(t, template.Plugins, child.Spec.ClusterTemplate.Plugins)
 			*child.Spec.ClusterTemplate.Configuration.Plugin.AutoDownload = !enabled
 			require.Equal(t, enabled, *template.Configuration.Plugin.AutoDownload)
+		})
+	}
+}
+
+func TestAzureRestoreTestBindsSourceWithIndependentReader(t *testing.T) {
+	for _, profile := range []api.Profile{api.ProfileDevelopment, api.ProfileHardened} {
+		t.Run(string(profile), func(t *testing.T) {
+			cluster := newRestoreTestSource("source")
+			cluster.Spec.Profile = profile
+			cluster.Spec.Backup.Target = api.BackupTarget{Provider: constants.StorageProviderAzure,
+				Bucket: "snapshots", CredentialsSecretRef: &corev1.LocalObjectReference{Name: "writer"}}
+			c := newTestClient(t, cluster)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+			require.NoError(t, newBackupManager(c).reconcileRestoreTest(t.Context(), logr.Discard(), cluster, time.Now()))
+			run := cluster.Status.Backup.RestoreTest.Active
+			require.NotNil(t, run)
+			child := &api.OpenBaoRestore{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: run.Namespace, Name: run.Name}, child))
+			require.Equal(t, "test/source/"+string(profile), child.Annotations[constants.AnnotationRestoreTestAzureSource])
+			require.Equal(t, string(cluster.UID), child.Annotations[constants.AnnotationRestoreTestSource])
+			require.Equal(t, "storage-reader", child.Spec.Source.Target.CredentialsSecretRef.Name)
+			require.Equal(t, "writer", cluster.Spec.Backup.Target.CredentialsSecretRef.Name)
+			require.Equal(t, api.RestoreTargetLifecycleDisposable, child.Spec.TargetLifecycle)
+			require.Equal(t, cluster.Spec.Backup.Image, child.Spec.Image)
 		})
 	}
 }
