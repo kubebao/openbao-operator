@@ -31,6 +31,7 @@ type Manager struct {
 	scheme         *runtime.Scheme
 	platform       string
 	raftMembership portopenbao.RaftMembershipReader
+	readPodVersion PodVersionReader
 	recorder       events.EventRecorder
 	checkScaleDown func(context.Context, *openbaov1alpha1.OpenBaoCluster) error
 }

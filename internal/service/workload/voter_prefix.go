@@ -119,15 +119,28 @@ func (m *Manager) voterPod(ctx context.Context, sts *appsv1.StatefulSet, name st
 	return pod, nil
 }
 
+// The UID-bound hold permits reader recovery only. AdminOps still requires
+// the normal publication evidence before it can release a voter.
+func (v voterTemplate) canRestoreReaderImage(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if v.hasReplacementHold() || !v.frozenAtCurrentRevision() {
+		return false
+	}
+	if v.singleVoterPrefixHold(cluster) {
+		source, ok := v.observedSourceGeneration(cluster)
+		return ok && source < cluster.Generation && v.hasDistinctRevisions()
+	}
+	return v.heldPrefixImage(cluster) && v.observedFrozen(cluster)
+}
+
 // A prefix edit can reach the readers while every voter still runs the
 // original image. Restore the image and its admission labels without applying
 // a replica edit or releasing a voter. A rollback across versions needs recovery.
 func (m *Manager) restoreReaderImage(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
-	desired, reads *appsv1.StatefulSet,
+	desired, reads *appsv1.StatefulSet, readers []*corev1.Pod,
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
-	if !template.heldPrefixImage(cluster) || !template.observedFrozen(cluster) || !template.frozenAtCurrentRevision() ||
+	if !template.canRestoreReaderImage(cluster) ||
 		image == "" || image == template.image || image != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
 		return nil
 	}
@@ -135,11 +148,15 @@ func (m *Manager) restoreReaderImage(
 	if err != nil || published != portworkload.PrefixUpgrade || requested != portworkload.PrefixUnchanged {
 		return err
 	}
+	if err := m.verifyReaderVersions(ctx, cluster, readers); err != nil {
+		return err
+	}
 	live := &openbaov1alpha1.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
 		return fmt.Errorf("confirm reader image withdrawal: %w", err)
 	}
 	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.OperationLock != nil ||
+		live.Annotations[constants.AnnotationRestoreHold] != "" ||
 		!template.withdrawalRequested(live, image) || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
 		return nil
 	}
@@ -176,6 +193,9 @@ func (m *Manager) restoreReaderImage(
 			}
 			init.Image = verified.Image
 		}
+	}
+	if err := m.recheckReaderPods(ctx, before, readers); err != nil {
+		return err
 	}
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, reads, patch); err != nil {

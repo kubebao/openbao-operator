@@ -18,6 +18,8 @@ verifiedBy:
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/reader_confirmation.go
+  - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
@@ -30,6 +32,7 @@ verifiedBy:
   - internal/service/upgrade/rolling_job_identity.go
   - internal/service/upgrade/rolling_publication.go
   - test/integration/rolling_execution_retirement_test.go
+  - test/integration/single_voter_reader_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/bluegreen
   - internal/service/upgrade/version_compatibility_test.go
@@ -249,21 +252,50 @@ and either of these conditions applies.
 - `openbao.org/voter-digest-source` records the original image. Restoring that image withdraws the
   change even when `spec.version` and `status.currentVersion` are identical.
 
-A cluster that keeps one voter throughout the edit can hold partition 1 without deferring the template.
-In that case, if the read StatefulSet is absent, you can request a new read pool in the same update
-that restores the original version and image.
+A single voter can hold partition 1 without a deferred template. If `openbao.org/voter-prefix-hold`
+matches the voter StatefulSet UID, the operator also checks the existing read pool before reducing it.
+If you also request a new pool and the read StatefulSet is absent, the operator checks for reader Pods,
+data claims and earlier reader activity in status. It waits until those checks are clear and Raft
+confirms that the held voter is the only member.
 
-For either deferred change, the operator checks the retained voters and the read pool before restoring
+For both types of hold, the operator checks the retained voters and the read pool before restoring
 the voter template. If all voters still run the original image, the operator can restore the reader image
 first. If you changed the target again, the readers might still use the first target image. The operator
 waits for every reader to be ready on that image and report the original server version before restoring it.
 
 When you return to Hardened, the operator restores the digest-pinned configuration init image with the
 server image. It holds both replica counts until the reader Pods are ready on the original image.
-If a reader has already moved to a newer server version, use the recovery procedure for that upgrade.
+If you change the target again before a reader rollout finishes, some Pods can still use an
+intermediate image. The operator checks that each reader on an earlier image is Ready, belongs
+to the read StatefulSet and reports the original server version. The StatefulSet status must
+also account for the earlier revision.
+
+A running reader on the withdrawn image must report the original server version. If the
+`openbao-version` label contains a hyphen, it can identify a prerelease or a build. The operator
+reads the full version from that reader before restoring the image. If the read fails, check
+connectivity to the reader and its TLS configuration. If the reader reports a different version,
+use the recovery procedure for that upgrade.
+
+A failed image pull or a container in `CrashLoopBackOff` after a nonzero exit can leave a reader
+without a version report. In these cases, the operator can restore the template without the
+report. It rechecks the reader Pods before updating the StatefulSet and retries if it observes a
+change. Kubernetes can still update a Pod independently of the template. Verify the running
+versions after recovery.
 
 After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
 image in that template before scaling up.
+
+Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
+If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.
+
+1. Confirm that no upgrade is active, all voters are Ready on the original image, and the read
+   StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.
+2. Follow the [maintenance procedure](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for `openbao.org/maintenance=true` on the failed reader Pod.
+3. Delete only that failed reader Pod. Leave the voter Pods and persistent volume claims in place.
+   Disable maintenance after the deletion request.
+4. Verify that the replacement reader becomes Ready on the original image before the pool shrinks.
+   If the replacement fails, inspect its events and check registry access before you retry.
 
 If the read StatefulSet is absent and the operator has deferred either change, requesting
 readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
