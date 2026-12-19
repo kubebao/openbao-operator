@@ -45,6 +45,7 @@ const (
 	dependencyOpenBaoValidateOpenBaoRestore             = "openbao-validate-openbaorestore"
 	dependencyOpenBaoLockControllerStatefulSetMutations = "openbao-lock-controller-statefulset-mutations"
 	dependencyOpenBaoLockManagedResourceMutations       = "openbao-lock-managed-resource-mutations"
+	dependencyOpenBaoLockManagedStatefulSetScale        = "openbao-lock-managed-statefulset-scale"
 	dependencyOpenBaoEnforceManagedImageDigests         = "openbao-enforce-managed-image-digests"
 	dependencyOpenBaoRestrictProvisionerRBAC            = "openbao-restrict-provisioner-rbac"
 	dependencyOpenBaoRestrictProvisionerNamespace       = "openbao-restrict-provisioner-namespace-mutations"
@@ -57,6 +58,7 @@ const (
 	dependencyBindingValidateOpenBaoRestore             = "openbao-validate-openbaorestore-binding"
 	dependencyBindingLockControllerStatefulSetMutations = "openbao-lock-controller-statefulset-mutations-binding"
 	dependencyBindingLockManagedResourceMutations       = "openbao-lock-managed-resource-mutations-binding"
+	dependencyBindingLockManagedStatefulSetScale        = "openbao-lock-managed-statefulset-scale-binding"
 	dependencyBindingEnforceManagedImageDigests         = "openbao-enforce-managed-image-digests-binding"
 	dependencyBindingRestrictProvisionerRBAC            = "openbao-restrict-provisioner-rbac-binding"
 	dependencyBindingRestrictProvisionerNamespace       = "openbao-restrict-provisioner-namespace-mutations-binding"
@@ -146,6 +148,11 @@ func DefaultDependencies() []Dependency {
 			Name:        dependencyOpenBaoLockManagedResourceMutations,
 			PolicyName:  dependencyOpenBaoLockManagedResourceMutations,
 			BindingName: dependencyBindingLockManagedResourceMutations,
+		},
+		{
+			Name:        dependencyOpenBaoLockManagedStatefulSetScale,
+			PolicyName:  dependencyOpenBaoLockManagedStatefulSetScale,
+			BindingName: dependencyBindingLockManagedStatefulSetScale,
 		},
 		{
 			Name:        dependencyOpenBaoEnforceManagedImageDigests,
