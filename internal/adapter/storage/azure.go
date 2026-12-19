@@ -70,6 +70,17 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 	if err != nil {
 		return nil, fmt.Errorf("failed to build Azure HTTP client: %w", err)
 	}
+	store, err := openAzureBucket(ctx, cfg, httpClient)
+	if !cfg.RequireHTTPS {
+		return store, err
+	}
+	if err != nil {
+		return nil, azureOperationError(err)
+	}
+	return azureHTTPSStore{store}, nil
+}
+
+func openAzureBucket(ctx context.Context, cfg AzureClientConfig, httpClient *http.Client) (blobstore.BlobStore, error) {
 	clientOpts := &azblob.ClientOptions{
 		ClientOptions: azcore.ClientOptions{
 			Transport: httpClient,
@@ -120,6 +131,7 @@ func OpenAzureContainer(ctx context.Context, cfg AzureClientConfig) (blobstore.B
 		}
 
 		var cred azcore.TokenCredential
+		var err error
 		credentialClientOptions := azcore.ClientOptions{
 			Transport: newCredentialHTTPClient(),
 		}

@@ -45,6 +45,16 @@ cluster and exported as metrics.
    perform restores, `get` the referenced Secrets, and `use` the StorageClass and any ServiceAccount. Custom images
    and workload identities need their usual delegation permissions there.
 
+For Azure, [verify the reader's effective endpoint, certificate chain and executor image](../../backups/#verify-https-for-hardened-azure-blob-jobs).
+A Hardened source requires verified HTTPS even when the disposable target uses Development. The reader's
+`connectionString` can select a different endpoint from the writer's. Supply the reader's private CA in its
+own Secret under `caCert`.
+
+The operator waits for the source to record the test request UID. It verifies the source identity, profile and
+reserved snapshot before provisioning the Azure test target and before submitting the Job. If the source changed
+or a legacy request lacks the source profile, the test fails with `AzureRestoreTestSourceInvalid`. Check the
+source reservation and let the updated operator schedule a new test. The source annotations are immutable.
+
 For cloud workload identity, create a dedicated storage-reader ServiceAccount in the destination namespace and
 configure its federation before enabling the test. Select it with `serviceAccountName`. The account name stays the
 same across generated targets. The operator reads this account but does not create, modify, adopt, or delete it.

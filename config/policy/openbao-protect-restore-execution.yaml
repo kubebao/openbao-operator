@@ -2,7 +2,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:7180e85e192c036615227d8de45e6e29cd4708730b55ddade8ca6a7d3da5063e
+    openbao.org/admission-policy-fingerprint: sha256:56080923a266f591b68cce1976afbf4cd9fd1cd7049fed02351c9b032e8a1131
   name: openbao-protect-restore-execution
 spec:
   failurePolicy: Fail
@@ -115,12 +115,22 @@ spec:
          namespaceObject.metadata.labels['openbao.org/restore-target-approved'] == 'true')
       message: "Fresh restore targets require openbao.org/restore-target-approved=true on the destination Namespace. Approval does not verify network isolation."
     - expression: >-
-        !variables.is_restore || variables.is_controller || request.operation == 'DELETE' ||
-        ((has(object.metadata.annotations) && 'openbao.org/restore-test-source' in object.metadata.annotations ?
-          object.metadata.annotations['openbao.org/restore-test-source'] : '') ==
-         (oldObject != null && has(oldObject.metadata.annotations) && 'openbao.org/restore-test-source' in oldObject.metadata.annotations ?
-          oldObject.metadata.annotations['openbao.org/restore-test-source'] : ''))
-      message: "Only the controller can assign or change a restore test source."
+        !variables.is_restore || request.operation == 'DELETE' ||
+        (request.operation == 'CREATE' && variables.is_controller) ||
+        ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
+          (has(object.metadata.annotations) && key in object.metadata.annotations ?
+            object.metadata.annotations[key] : null) ==
+          (oldObject != null && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations ?
+            oldObject.metadata.annotations[key] : null))
+      message: "Only the controller can assign a restore test source at creation. Its identity and Azure storage profile are immutable."
+    - expression: >-
+        !variables.is_restore || request.operation != 'CREATE' || !variables.is_controller ||
+        !has(dyn(object.spec).targetLifecycle) || dyn(object.spec).targetLifecycle != 'Disposable' ||
+        !has(dyn(object.spec).source.target.provider) || dyn(object.spec).source.target.provider != 'azure' ||
+        (has(object.metadata.annotations) &&
+          ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
+            key in object.metadata.annotations && object.metadata.annotations[key] != ''))
+      message: "Controller-created disposable Azure restores require the restore test source UID and storage profile."
     - expression: >-
         !variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status) ||
         !has(dyn(oldObject.status).target) || !has(dyn(oldObject.spec).targetLifecycle) || dyn(oldObject.spec).targetLifecycle != 'Disposable' ||

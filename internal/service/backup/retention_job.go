@@ -35,9 +35,13 @@ func buildRetentionJob(source *batchv1.Job, run *api.BackupRetentionRun) (*batch
 	executor := &template.Spec.Containers[0]
 	executor.Name = retentionComponent
 	executor.EnvFrom = nil
+	mode := retentionType
+	if _, guarded := azureBackupPolicy(executor.Env); guarded {
+		mode = constants.ExecutorModeRetentionAzureHTTPS
+	}
 	executor.Env = retentionStorageEnv(executor.Env)
 	executor.Env = append(executor.Env,
-		corev1.EnvVar{Name: "EXECUTOR_MODE", Value: retentionType},
+		corev1.EnvVar{Name: constants.EnvExecutorMode, Value: mode},
 		corev1.EnvVar{Name: EnvRetentionPrefix, Value: run.Prefix},
 		corev1.EnvVar{Name: EnvRetentionKey, Value: run.Key},
 		corev1.EnvVar{Name: EnvRetentionRestoreTestKey, Value: run.RestoreTestKey},
@@ -86,22 +90,22 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 	return env
 }
 
-// A legacy backup template predates HTTPS enforcement in the executor.
-// Setting the flag on its retention worker would not update the inherited image.
-func retentionMissingAzureHTTPS(profile api.Profile, env []corev1.EnvVar) bool {
-	if profile != api.ProfileHardened {
-		return false
-	}
-	var provider, httpsPolicy string
+// Retention inherits the successful Job's image. The flag alone does not
+// establish that the image understood the Azure HTTPS operation.
+func azureBackupPolicy(env []corev1.EnvVar) (azure, guarded bool) {
+	var provider, httpsPolicy, mode string
 	for _, value := range env {
 		switch value.Name {
 		case constants.EnvBackupProvider:
 			provider = strings.TrimSpace(value.Value)
 		case constants.EnvBackupAzureRequireHTTPS:
 			httpsPolicy = value.Value
+		case constants.EnvExecutorMode:
+			mode = value.Value
 		}
 	}
-	return provider == constants.StorageProviderAzure && httpsPolicy != "true"
+	azure = provider == constants.StorageProviderAzure
+	return azure, azure && httpsPolicy == "true" && mode == constants.ExecutorModeBackupAzureHTTPS
 }
 
 func retentionStorageVolume(name string) bool {

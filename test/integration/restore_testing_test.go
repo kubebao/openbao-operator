@@ -122,6 +122,47 @@ func TestSourceDeletionDuringRejectedRestoreTestReleasesReservation(t *testing.T
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)))
 }
 
+func TestAzureRestoreTestSourceAdmission(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	namespace := newTestNamespace(t)
+	setRestoreDestinationApproval(t, namespace, "true")
+	controller := newPrivilegedImpersonatedClient(t, controllerUsername)
+	request := newFreshRestoreRequest(namespace, "azure-test")
+	request.Spec.TargetLifecycle = api.RestoreTargetLifecycleDisposable
+	request.Spec.Source.Target.Provider = constants.StorageProviderAzure
+	request.Spec.Source.Target.Azure = &api.AzureTargetConfig{StorageAccount: "primary"}
+	request.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "reader"}
+	request.Annotations = map[string]string{
+		constants.AnnotationRestoreTestSource:      "source-uid",
+		constants.AnnotationRestoreTestAzureSource: "primary/source/Hardened",
+	}
+	require.Eventually(t, func() bool {
+		err := k8sClient.Create(ctx, request.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "Only the controller can assign a restore test source")
+	}, 10*time.Second, 100*time.Millisecond)
+	ordinary := request.DeepCopy()
+	ordinary.Annotations = nil
+	require.NoError(t, k8sClient.Create(ctx, ordinary.DeepCopy(), client.DryRunAll))
+	requireAdmissionDenied(t, controller.Create(ctx, ordinary, client.DryRunAll))
+	require.NoError(t, controller.Create(ctx, request))
+	for _, writer := range []client.Client{k8sClient, controller} {
+		for _, key := range []string{constants.AnnotationRestoreTestSource, constants.AnnotationRestoreTestAzureSource} {
+			changed := request.DeepCopy()
+			delete(changed.Annotations, key)
+			requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+			changed.Annotations[key] = "primary/source/Development"
+			requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+		}
+		changed := request.DeepCopy()
+		changed.Annotations = nil
+		requireAdmissionDenied(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+		changed = request.DeepCopy()
+		changed.Annotations["example.test/note"] = "unchanged source"
+		require.NoError(t, writer.Patch(ctx, changed, client.MergeFrom(request), client.DryRunAll))
+	}
+	require.NoError(t, controller.Delete(ctx, request))
+}
+
 func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	namespace := newTestNamespace(t)

@@ -107,6 +107,10 @@ Before you submit a request, check `OpenBaoRestore.spec.image`. If it is empty, 
 `OpenBaoCluster.spec.backup.image` from the target. If both fields are empty, the Job uses the
 operator's default backup executor.
 
+For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, use an executor
+that supports `restore-azure-https`. The 0.7.0 executor rejects this mode before it reads the snapshot.
+Verify the [image and connection settings](../backups/#verify-https-for-hardened-azure-blob-jobs) for each reader.
+
 For an S3 restore with a static OpenBao token, configure the 0.7.1 backup executor in the operator
 Deployment. This includes mirrored images. Remove overrides or set the selected override to the exact
 same image reference.
@@ -116,7 +120,7 @@ can leave a hold from an earlier attempt. The operator retries cleanup if it can
 and operation lock. Wait for both to clear, correct the image and create a new `OpenBaoRestore`.
 
 These Jobs request `EXECUTOR_MODE=restore-read-only-source`. If the Deployment still selects the
-0.7.0 executor, it rejects this mode at startup before contacting S3. JWT restores still accept older
+0.7.0 executor, it rejects this mode at startup before contacting S3. S3 JWT restores still accept older
 overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to create
 the source bucket if `HeadBucket` fails, including when S3 denies access. Do not grant
 `s3:CreateBucket` to work around this error.

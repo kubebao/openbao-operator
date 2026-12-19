@@ -1,0 +1,175 @@
+package restore
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+)
+
+func azureTestRequest(profile api.Profile) (*api.OpenBaoRestore, *api.OpenBaoCluster) {
+	r := preparedRestoreRequest()
+	r.Spec.TargetLifecycle = api.RestoreTargetLifecycleDisposable
+	r.Spec.ClusterTemplate = &api.RestoreClusterTemplate{}
+	r.Spec.Source.Target = api.BackupTarget{Provider: constants.StorageProviderAzure, Bucket: "snapshots",
+		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"}}
+	r.Spec.JWTAuthRole = "azure-reader"
+	r.Annotations = map[string]string{
+		constants.AnnotationRestoreTestSource:      "source-uid",
+		constants.AnnotationRestoreTestAzureSource: "primary/source/" + string(profile),
+	}
+	source := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "primary", UID: "source-uid"}}
+	source.Spec.Profile = profile
+	source.Status.Backup = &api.BackupStatus{RestoreTest: &api.RestoreTestStatus{Active: &api.RestoreTestRun{
+		Namespace: r.Namespace, Name: r.Name, Key: r.Spec.Source.Key, UID: r.UID,
+	}}}
+	return r, source
+}
+
+func addAzureTestSource(t *testing.T, f *restoreRecoveryFixture, source *api.OpenBaoCluster) {
+	t.Helper()
+	reader := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: "reader"},
+		Data: map[string][]byte{"connectionString": []byte("independent-reader")}}
+	require.NoError(t, f.base.Create(t.Context(), reader))
+	if source != nil {
+		status := source.Status.DeepCopy()
+		require.NoError(t, f.base.Create(t.Context(), source))
+		source.Status = *status
+		require.NoError(t, f.base.Status().Update(t.Context(), source))
+	}
+}
+
+func TestAzureRestoreTestWaitsForSourceBindingAcrossRestarts(t *testing.T) {
+	for _, profile := range []api.Profile{api.ProfileHardened, api.ProfileDevelopment} {
+		t.Run(string(profile), func(t *testing.T) {
+			r, source := azureTestRequest(profile)
+			source.Status.Backup.RestoreTest.Active.UID = ""
+			f := newPreparedRestoreFixture(t, r)
+			addAzureTestSource(t, f, source)
+			require.NoError(t, f.step(t))
+			require.Zero(t, f.jobCreates)
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, "AwaitingSourceBinding", condition.Reason)
+			require.NoError(t, f.base.Get(t.Context(), client.ObjectKeyFromObject(source), source))
+			source.Status.Backup.RestoreTest.Active.UID = r.UID
+			require.NoError(t, f.base.Status().Update(t.Context(), source))
+			require.NoError(t, f.step(t))
+			f.requireCreatedIdentity(t)
+			require.Equal(t, api.ProfileDevelopment, f.cluster(t).Spec.Profile)
+			pod := f.job(t).Spec.Template.Spec
+			container := pod.Containers[0]
+			require.Equal(t, r.Spec.Image, container.Image)
+			var modes, flags []string
+			for _, env := range container.Env {
+				switch env.Name {
+				case constants.EnvExecutorMode:
+					modes = append(modes, env.Value)
+				case constants.EnvBackupAzureRequireHTTPS:
+					flags = append(flags, env.Value)
+				}
+			}
+			if profile == api.ProfileHardened {
+				require.Equal(t, []string{"restore-azure-https"}, modes)
+				require.Equal(t, []string{"true"}, flags)
+			} else {
+				require.Equal(t, []string{"restore"}, modes)
+				require.Empty(t, flags)
+			}
+			var reader string
+			for _, volume := range pod.Volumes {
+				if volume.Name == restoreCredentialsVolume {
+					reader = volume.Secret.SecretName
+				}
+			}
+			require.Equal(t, "reader", reader)
+		})
+	}
+}
+
+func TestAzureRestoreModeFollowsStoragePolicyAcrossImageOverrides(t *testing.T) {
+	const mirror = "mirror.example.test/executor:0.7.1"
+	const previous = "example.test/executor:0.7.0"
+	t.Setenv(constants.EnvOperatorBackupImage, mirror)
+	for _, tc := range []struct {
+		name, inherited, override, wantImage string
+	}{
+		{"default mirror", "", "", mirror},
+		{"inherited", previous, "", previous},
+		{"request", mirror, previous, previous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := preparedRestoreRequest()
+			r.Spec.Source.Target.Provider = constants.StorageProviderAzure
+			r.Spec.Image = tc.override
+			r.Status.Execution = newRestoreExecutionStatus(r)
+			cluster := newRestoreObservationCluster(r)
+			cluster.Spec.Backup = &api.BackupSchedule{Image: tc.inherited}
+			for _, profile := range []api.Profile{api.ProfileDevelopment, api.ProfileHardened} {
+				cluster.Spec.Profile = profile
+				job, err := (&Manager{}).buildRestoreJob(r, cluster, "")
+				require.NoError(t, err)
+				container := job.Spec.Template.Spec.Containers[0]
+				require.Equal(t, tc.wantImage, container.Image)
+				mode := constants.ExecutorModeRestore
+				if profile == api.ProfileHardened {
+					mode = constants.ExecutorModeRestoreAzureHTTPS
+				}
+				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: mode})
+			}
+		})
+	}
+}
+
+func TestAzureRestoreTestRejectsUnverifiedSourceBeforeCommit(t *testing.T) {
+	for _, tc := range []string{"legacy", "bad name", "bad profile", "missing UID", "missing source", "replaced source",
+		"profile changed", "missing run", "wrong key", "wrong child", "wrong namespace"} {
+		t.Run(tc, func(t *testing.T) {
+			r, source := azureTestRequest(api.ProfileHardened)
+			run := source.Status.Backup.RestoreTest.Active
+			switch tc {
+			case "legacy":
+				delete(r.Annotations, constants.AnnotationRestoreTestAzureSource)
+			case "bad name":
+				r.Annotations[constants.AnnotationRestoreTestAzureSource] = "primary/../Development"
+			case "bad profile":
+				r.Annotations[constants.AnnotationRestoreTestAzureSource] = "primary/source/unknown"
+			case "missing UID":
+				delete(r.Annotations, constants.AnnotationRestoreTestSource)
+			case "missing source":
+				source = nil
+			case "replaced source":
+				source.UID = "another-source-uid"
+			case "profile changed":
+				r.Annotations[constants.AnnotationRestoreTestAzureSource] = "primary/source/Development"
+			case "missing run":
+				source.Status.Backup.RestoreTest.Active = nil
+			case "wrong key":
+				run.Key = "different"
+			case "wrong child":
+				run.UID = "another-child-uid"
+			case "wrong namespace":
+				run.Namespace = "another-destination"
+			}
+			f := newPreparedRestoreFixture(t, r)
+			addAzureTestSource(t, f, source)
+			require.NoError(t, f.step(t))
+			got := f.restore(t)
+			require.Equal(t, api.RestorePhaseFailed, got.Status.Phase, got.Status.Message)
+			condition := meta.FindStatusCondition(got.Status.Conditions, constants.RestoreConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, "AzureRestoreTestSourceInvalid", condition.Reason)
+			require.Zero(t, f.jobCreates)
+			require.Nil(t, got.Status.Execution.CommittedAt)
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Nil(t, f.cluster(t).Status.OperationLock)
+		})
+	}
+}

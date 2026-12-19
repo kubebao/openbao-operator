@@ -146,23 +146,31 @@ backup Job. Bind the generated backup ServiceAccount or supply storage credentia
 
 ## Verify HTTPS for Hardened Azure Blob jobs
 
-The bundled executor requires verified HTTPS for Azure Blob Storage in new backup and pre-upgrade snapshot Jobs
-on Hardened clusters and in new restore Jobs targeting Hardened clusters. Development still supports HTTP endpoints
-for emulators.
+Starting with 0.7.1, Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
+and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, backup size checks, retention, and restores
+into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
+even though the disposable target uses Development. Other Development operations still support HTTP emulators.
 
-Retention Jobs inherit the source backup Job's executor and connection settings. The operator skips submitting
-retention for a Hardened Azure backup Job created before HTTPS enforcement was enabled. The successful snapshot
-remains available, and the next compliant backup can run retention.
+Retention inherits the backup Job's executor and connection settings. If a Hardened Azure backup lacks evidence of
+HTTPS enforcement, the operator records `SourceAzureHTTPSRequired`, releases the reservation and keeps the successful
+snapshot. Check storage capacity until the next compliant backup runs retention.
 
-Before upgrading a Hardened installation or creating an Azure restore request:
+Before upgrading a Hardened installation or creating an Azure restore request, complete these checks.
 
 1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
    derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
-   connection string or target if it selects HTTP.
+   connection string or target if it selects HTTP. Check the scheduled test reader's Secret separately. Disable
+   `insecureSkipVerify`.
 2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
    HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
    Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
-3. If you use a custom executor image, update it to a build that enforces this requirement.
+3. Finish active operations before upgrading. Existing Job templates do not change. Check the operator's backup
+   image, any registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. Upgrade all selected
+   images to the matching executor. A scheduled test copies the source backup image override.
+4. If you build your own executor, verify that it enforces certificate verification and HTTPS on every Blob
+   request and redirect in `backup-azure-https`, `restore-azure-https` and `retention-azure-https` modes. The bundled
+   0.7.0 executor rejects these modes before accessing storage. The operator cannot verify the behavior of a custom
+   binary from its image name.
 
 ## Use a static OpenBao token only when needed
 

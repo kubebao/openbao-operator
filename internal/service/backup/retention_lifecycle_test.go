@@ -108,10 +108,12 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		profile api.Profile
-		legacy  bool
+		remove  string
 		skip    bool
 	}{
-		{name: "legacy Hardened Azure", profile: api.ProfileHardened, legacy: true, skip: true},
+		{name: "legacy Hardened Azure", profile: api.ProfileHardened, remove: "both", skip: true},
+		{name: "flag without mode", profile: api.ProfileHardened, remove: constants.EnvExecutorMode, skip: true},
+		{name: "mode without flag", profile: api.ProfileHardened, remove: constants.EnvBackupAzureRequireHTTPS, skip: true},
 		{name: "current Hardened Azure", profile: api.ProfileHardened},
 		{name: "Development Azure", profile: api.ProfileDevelopment},
 	} {
@@ -125,10 +127,16 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			template, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
 			require.NoError(t, err)
 			source.Spec.Template = template.Spec.Template
-			if tc.legacy {
-				executor := &source.Spec.Template.Spec.Containers[0]
+			executor := &source.Spec.Template.Spec.Containers[0]
+			if tc.profile == api.ProfileHardened {
+				require.Equal(t, []string{"backup-azure-https"}, executorModes(executor.Env))
+			} else {
+				require.Empty(t, executorModes(executor.Env))
+			}
+			if tc.remove != "" {
 				executor.Env = slices.DeleteFunc(executor.Env, func(value corev1.EnvVar) bool {
-					return value.Name == constants.EnvBackupAzureRequireHTTPS
+					return value.Name == tc.remove || (tc.remove == "both" &&
+						(value.Name == constants.EnvBackupAzureRequireHTTPS || value.Name == constants.EnvExecutorMode))
 				})
 			}
 
@@ -154,10 +162,25 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 				return
 			}
 			require.NoError(t, c.Get(t.Context(), workerKey, worker))
+			mode := "retention"
+			if tc.profile == api.ProfileHardened {
+				mode = "retention-azure-https"
+			}
+			require.Equal(t, []string{mode}, executorModes(worker.Spec.Template.Spec.Containers[0].Env))
 			require.NotNil(t, status.Active)
 			require.NotNil(t, status.Active.SubmittedAt)
 		})
 	}
+}
+
+func executorModes(env []corev1.EnvVar) []string {
+	var modes []string
+	for _, v := range env {
+		if v.Name == constants.EnvExecutorMode {
+			modes = append(modes, v.Value)
+		}
+	}
+	return modes
 }
 
 func TestRetentionLostSubmissionReadBackNeverCreates(t *testing.T) {

@@ -121,11 +121,15 @@ const (
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"
 )
 
-// Older executors must reject the read-only mode before they open the S3 source.
+// Older executors reject unfamiliar modes before accessing storage. A flag
+// alone cannot require a storage policy that the executor predates.
 const (
 	EnvExecutorMode                   = "EXECUTOR_MODE"
 	ExecutorModeRestore               = "restore"
 	ExecutorModeRestoreReadOnlySource = "restore-read-only-source"
+	ExecutorModeBackupAzureHTTPS      = "backup-azure-https"
+	ExecutorModeRestoreAzureHTTPS     = "restore-azure-https"
+	ExecutorModeRetentionAzureHTTPS   = "retention-azure-https"
 )
 
 // Backup authentication method values.

@@ -55,12 +55,13 @@ func summarizeRestoreTest(run *api.RestoreTestRun, child *api.OpenBaoRestore, no
 	// These reasons are part of the restore condition contract. The whitelist
 	// preserves useful preparation failures without copying arbitrary status text.
 	messages := map[string]string{
-		"TargetBootstrapTimedOut": "Fresh target bootstrap exceeded its deadline; check scheduling, storage, unseal access, and readiness",
-		"TargetIdentityMismatch":  "Fresh target did not report the expected version and a distinct bootstrap identity",
-		"DestinationRejected":     "Destination admission rejected the fresh target; check namespace approval and configured resources",
-		"TargetCollision":         "A cluster or data PVC already used the requested fresh target name",
-		"TargetStorageChanged":    "Fresh target data PVC was replaced or lacked original ownership proof",
-		"TargetUnavailable":       "The reserved fresh target was missing, replaced, or deleting",
+		"AzureRestoreTestSourceInvalid": "The operator could not verify the Azure source and its profile. Check the source reservation and schedule a new test with the updated operator.",
+		"TargetBootstrapTimedOut":       "Fresh target bootstrap exceeded its deadline; check scheduling, storage, unseal access, and readiness",
+		"TargetIdentityMismatch":        "Fresh target did not report the expected version and a distinct bootstrap identity",
+		"DestinationRejected":           "Destination admission rejected the fresh target; check namespace approval and configured resources",
+		"TargetCollision":               "A cluster or data PVC already used the requested fresh target name",
+		"TargetStorageChanged":          "Fresh target data PVC was replaced or lacked original ownership proof",
+		"TargetUnavailable":             "The reserved fresh target was missing, replaced, or deleting",
 	}
 	if message, known := messages[condition.Reason]; known {
 		result.Reason, result.Message = condition.Reason, message

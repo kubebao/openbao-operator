@@ -29,17 +29,17 @@ func main() {
 	var err error
 
 	switch mode {
-	case "retention":
+	case "retention", constants.ExecutorModeRetentionAzureHTTPS:
 		err = runRetention(ctx)
-	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreReadOnlySource:
+	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreReadOnlySource,
+		constants.ExecutorModeRestoreAzureHTTPS:
 		prefix = "bao-restore"
 		err = runRestore(ctx)
-	case "backup", "":
+	case "backup", "", constants.ExecutorModeBackupAzureHTTPS:
 		// Default to backup mode for backward compatibility
 		err = run(ctx)
 	default:
-		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s (expected backup, restore, %s, or retention)\n",
-			mode, constants.ExecutorModeRestoreReadOnlySource)
+		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s\n", mode)
 		os.Exit(exitConfigError)
 	}
 
