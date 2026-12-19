@@ -457,8 +457,10 @@ Only then can Infrastructure publish the original voter template and create a re
   version. Workload checks the Pod owner and revision against the observed read StatefulSet.
   If successive target changes leave a Pod on an intermediate revision, the replica counts must
   account for a Pod outside the current and update revisions. For a version label with a hyphen,
-  Workload reads the full version from the Pod without following redirects. It checks each reader's
-  UID and resource version again before it patches the image, annotation and profile labels.
+  Workload reads the full version from the Pod without following redirects. It skips this read
+  for an unready reader whose image reference already matches the original voter image pinned by
+  digest. Workload rechecks each reader's UID and resource version before it patches the image,
+  annotation and profile labels.
   The optimistic lock covers the StatefulSet. Pod updates can still race the patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
   digest for the configuration init container. Workload waits for the readers to converge before it publishes

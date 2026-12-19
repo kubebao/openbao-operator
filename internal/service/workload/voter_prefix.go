@@ -148,7 +148,7 @@ func (m *Manager) restoreReaderImage(
 	if err != nil || published != portworkload.PrefixUpgrade || requested != portworkload.PrefixUnchanged {
 		return err
 	}
-	if err := m.verifyReaderVersions(ctx, cluster, readers); err != nil {
+	if err := m.verifyReaderVersions(ctx, cluster, image, readers); err != nil {
 		return err
 	}
 	live := &openbaov1alpha1.OpenBaoCluster{}
