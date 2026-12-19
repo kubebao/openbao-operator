@@ -413,7 +413,8 @@ func TestRecordedBackupSizeDuringRetention(t *testing.T) {
 	}{
 		{name: "recorded before restart"},
 		{name: "active retention", reserved: true},
-		{name: "repair write unavailable", reserved: true, failRepair: true},
+		{name: "repair write fails with backup lock held", failRepair: true},
+		{name: "repair write fails during retention", reserved: true, failRepair: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster, source := newRetentionSource(t)
