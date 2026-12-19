@@ -452,9 +452,11 @@ Only then can Infrastructure publish the original voter template and create a re
   frozen voters still use the original image. Workload rejects a conflicting
   reader version. A running reader on the held target must report the original version. A failed
   pull or a container in `CrashLoopBackOff` after a nonzero exit can recover without registration.
-  During a partial rollout, a reader on an earlier image must be Ready, belong to the observed
-  current revision and report the original version. Workload restores the reader image, its
-  annotation and the current profile labels in one patch.
+  During a partial rollout, a reader on an earlier image must be Ready and report the original
+  version. Workload checks the Pod owner and revision against the observed read StatefulSet.
+  If successive target changes leave a Pod on an intermediate revision, the replica counts must
+  account for a Pod outside the current and update revisions. Workload restores the reader image,
+  its annotation and the current profile labels in one patch.
   Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
   digest for the configuration init container. Workload waits for the readers to converge before it publishes
   the voter template at the live replica count.
