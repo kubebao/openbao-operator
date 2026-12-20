@@ -222,33 +222,40 @@ func (m *Manager) applyStatefulSet(
 	if err != nil {
 		return err
 	}
-	if err := m.clearRetiredVoterDigest(ctx, sts, response); err != nil {
+	if err := m.clearRetiredVoterAnnotations(ctx, sts, response); err != nil {
 		return err
 	}
 	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
 }
 
-// A partition patch can own the source even after the workload manager
-// omits it from server-side apply. Clear it only after the template commits,
-// using the returned resource version to protect a subsequent handoff.
-func (m *Manager) clearRetiredVoterDigest(ctx context.Context, desired *appsv1.StatefulSet, applied client.Object) error {
-	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" ||
-		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+// The partition patch can own annotations that the workload manager omits
+// from server-side apply. Clear them after the template commits. The returned
+// resource version protects any subsequent handoff.
+func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired *appsv1.StatefulSet, applied client.Object) error {
+	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" {
 		return nil
 	}
 	annotations := applied.GetAnnotations()
-	if _, ok := annotations[constants.AnnotationVoterDigestSource]; !ok {
+	var retired []string
+	for _, key := range []string{constants.AnnotationVoterDigestSource, constants.AnnotationVoterHandoffGeneration} {
+		if _, ok := annotations[key]; ok && desired.Annotations[key] == "" {
+			retired = append(retired, key)
+		}
+	}
+	if len(retired) == 0 {
 		return nil
 	}
 	before, ok := applied.DeepCopyObject().(client.Object)
 	if !ok {
 		return fmt.Errorf("cannot copy applied voter StatefulSet %T", applied)
 	}
-	delete(annotations, constants.AnnotationVoterDigestSource)
+	for _, key := range retired {
+		delete(annotations, key)
+	}
 	applied.SetAnnotations(annotations)
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, applied, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
-		return fmt.Errorf("clear retired voter digest: %w", err)
+		return fmt.Errorf("clear retired voter annotations: %w", err)
 	}
 	return nil
 }

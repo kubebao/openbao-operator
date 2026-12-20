@@ -120,6 +120,13 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// API-defaulted rollingUpdate payload while switching to OnDelete.
 	patched := existing.DeepCopy()
 	patched.Spec.UpdateStrategy = decision.strategy
+	// Return ownership to BlueGreen in the same write as the strategy.
+	// The rolling field manager also owns the marker, so omitting it from
+	// the next StatefulSet apply would leave it on the OnDelete template.
+	if decision.strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && portworkload.DeferredVoterPromotion(cluster, existing) {
+		delete(patched.Annotations, constants.AnnotationVoterRolloutTemplate)
+		delete(patched.Annotations, constants.AnnotationVoterHandoffGeneration)
+	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)

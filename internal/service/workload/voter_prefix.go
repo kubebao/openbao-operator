@@ -99,14 +99,33 @@ func (m *Manager) reconcileSingleVoterPartition(
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		return wait, nil
 	}
-	// A switch from BlueGreen retains the running voter even when only
-	// configuration differs. Matching images cannot release that partition.
-	if portworkload.RetainedBlueVoter(cluster, sts) {
+	// Matching images alone cannot release the handoff partition. A later
+	// ordinary rollout also needs an observed publication and the live Pod.
+	retained := portworkload.RetainedBlueVoter(cluster, sts)
+	if retained && !portworkload.ActiveSingleVoterRollout(cluster, sts) {
 		return recon.Result{}, nil
 	}
 	pod, err := m.voterPod(ctx, sts, sts.Name+"-0")
-	if err != nil || portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
+	if err != nil {
 		return wait, err
+	}
+	switch portworkload.CompareVoterImage(sts, pod) {
+	case portworkload.PrefixUnchanged:
+		// The voter already runs the requested image.
+	case portworkload.PrefixUpgrade:
+		// Only the prior image recorded with this ordinary template is
+		// eligible. Prefix changes and unconfirmed images stay held.
+		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
+			return wait, nil
+		}
+	default:
+		return wait, nil
+	}
+	// Require consistent observations before releasing the partition.
+	// OrderedReady can still wait for an unready Pod after release.
+	if retained && (pod.UID == "" || isPodReady(pod) != (sts.Status.ReadyReplicas == 1) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
+		return wait, nil
 	}
 	return m.advanceVoterPartition(ctx, logger, sts, 0)
 }

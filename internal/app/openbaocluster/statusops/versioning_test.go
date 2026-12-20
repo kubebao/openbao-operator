@@ -236,6 +236,14 @@ func TestReconcileCurrentVersion_RecognizesLegacyBlueGreenCompletion(t *testing.
 		},
 	}
 
+	// A RollingUpdate can reuse the pool name. Returning to BlueGreen
+	// with that name does not prove that the old request completed.
+	returned := cluster.DeepCopy()
+	returned.Status.BlueGreen.BlueControllerRevision = "rolling-version"
+	returned.Status.BlueGreen.BlueImage = "openbao/openbao:2.4.3"
+	ReconcileCurrentVersion(logr.Discard(), returned, &StatusState{}, "")
+	assert.Equal(t, "2.4.3", returned.Status.CurrentVersion)
+
 	ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
 	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }
@@ -392,6 +400,31 @@ func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {
 			c.Status.CurrentVersion = tc.current
 			ReconcileCurrentVersion(logr.Discard(), c, &StatusState{StatefulSet: observed}, tc.observed)
 			assert.Equal(t, tc.want, c.Status.CurrentVersion)
+		})
+	}
+}
+
+func TestBlueGreenSpellingRequiresCurrentImageRequest(t *testing.T) {
+	const target = "v2.7.4"
+	const previous = "2.7.4"
+	const original = "openbao/openbao:2.7.4"
+	for _, tt := range []struct{ name, image, want string }{
+		{"unchanged", original, target},
+		{"retarget", "openbao/openbao:v2.7.4", previous},
+		{"removed override", "", previous},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Version, cluster.Spec.Image = target, tt.image
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.CurrentVersion = previous
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "running",
+				GreenVersion: target, GreenImage: original,
+			}
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, previous)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
 		})
 	}
 }

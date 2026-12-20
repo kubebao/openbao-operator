@@ -15,11 +15,13 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // InferActiveRevisionFromPods attempts to infer the currently running revision for a cluster
 // from Pods controlled by verified StatefulSets. It looks up the revision and image
-// in the owning StatefulSet template rather than trusting values from Pods.
+// in the owning StatefulSet. After an idle handoff, the retained voters
+// can still run the previous image recorded on that StatefulSet.
 func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (string, string, error) {
 	if c == nil {
 		return "", "", fmt.Errorf("client is required")
@@ -76,6 +78,7 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 	candidates := make([]*candidate, 0, len(bySet))
 	for _, entry := range bySet {
 		if entry.total > 0 {
+			entry.image = inferredBlueImageReference(cluster, entry.set, pods.Items, entry.image)
 			candidates = append(candidates, entry)
 		}
 	}
@@ -120,6 +123,42 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 	})
 
 	return candidates[0].rev, candidates[0].image, nil
+}
+
+// A return to BlueGreen can leave a new digest in the template while
+// the promoted voters run the previous image. Require all ordinals to
+// confirm that reference. A partial or mixed pool proves neither image.
+func inferredBlueImageReference(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, pods []corev1.Pod, published string) string {
+	previous := reversedVoterImage(cluster, set)
+	if previous == "" || previous == published {
+		return published
+	}
+	if set.Spec.Replicas == nil || *set.Spec.Replicas < 1 {
+		return ""
+	}
+	// OnDelete can leave CurrentRevision on the old template after
+	// every Pod has been recreated from UpdateRevision.
+	var retained, updated int32
+	for i := range pods {
+		pod := &pods[i]
+		if !resourceownership.IsStatefulSetPod(pod, set) || pod.UID == "" || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if portworkload.MatchesPromotedVoter(set, pod) {
+			retained++
+		} else if set.Status.UpdateRevision != "" && pod.Labels[appsv1.StatefulSetRevisionLabel] == set.Status.UpdateRevision &&
+			portworkload.OpenBaoContainerImage(&pod.Spec) == published {
+			updated++
+		}
+	}
+	switch *set.Spec.Replicas {
+	case retained:
+		return previous
+	case updated:
+		return published
+	default:
+		return ""
+	}
 }
 
 func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) (string, string) {

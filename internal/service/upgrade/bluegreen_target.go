@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -17,6 +18,12 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return ""
 	}
 	if bg.BlueRevision != "" && bg.GreenVersion != "" {
+		// A completed promotion clears GreenImage and still needs to
+		// publish its version after a later edit. A verified spelling
+		// change keeps the tag until Status consumes that exact request.
+		if bg.GreenImage != "" && (bg.GreenImage != cluster.Spec.Image || bg.GreenVersion != cluster.Spec.Version) {
+			return ""
+		}
 		return bg.GreenVersion
 	}
 
@@ -24,14 +31,20 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if current == "" || current == requested {
 		return ""
 	}
-	// A prefix edit also applies to the original unrevisioned voters after
-	// switching from RollingUpdate. Let Status update the spelling first.
 	if semver.SameVersion(current, requested) {
+		// After a promoted pool returns to BlueGreen, its voters can
+		// still run the original tag. A different image needs a Green
+		// deployment. The original, unrevisioned pool has no promotion.
+		if bg.BlueRevision != "" && bg.BlueControllerRevision != "" && bg.BlueImage != resourceidentity.OpenBaoSpecImage(cluster) {
+			return ""
+		}
 		return requested
 	}
-	// Older operators cleared GreenVersion at cleanup. Only the exact active
-	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision != "" && bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	// A rolling update can keep the pool name while changing the image.
+	// Only a legacy promotion without a recorded return to BlueGreen
+	// can use the exact revision as evidence of completion.
+	if bg.BlueControllerRevision == "" && bg.BlueRevision != "" &&
+		bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""

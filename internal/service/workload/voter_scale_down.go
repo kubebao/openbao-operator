@@ -27,6 +27,7 @@ const (
 	waitForVoterPublication
 	continueVoterRollout
 	verifyCurrentVoterImage
+	checkDeferredVoterInputs
 )
 
 // VoterPublicationReplicas keeps the live count for retry or revalidation.
@@ -129,8 +130,8 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 			logger.Info("Waiting for voters to confirm the published OpenBao version", "statefulset", sts.Name)
 			return VoterScaleDownWaitForRollout, err
 		}
-	case continueVoterRollout:
-		// Continue the published template under its existing rollout strategy.
+	case continueVoterRollout, checkDeferredVoterInputs:
+		// Check the configuration published at the current replica count.
 	default:
 		return 0, fmt.Errorf("unknown voter scale-down action %d", action)
 	}
@@ -152,7 +153,15 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	if err != nil || !ready {
 		return VoterScaleDownWaitForRollout, err
 	}
-	if finishingRepair {
+	if action == checkDeferredVoterInputs {
+		// Matching revisions need no replacement before the Raft checks.
+		return VoterScaleDownCheckSafety, nil
+	}
+	if template := readVoterTemplate(sts); template.deferred {
+		// Activate the published configuration at the original count. The
+		// next pass uses the normal repair and Raft checks before any removal.
+		err = m.holdVoterTemplate(ctx, cluster, sts, constants.AnnotationVoterTemplateRepair, template.fingerprint)
+	} else if finishingRepair {
 		// Never select a replacement after skipping its startup checks.
 		_, err = m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
 	} else {
@@ -207,10 +216,20 @@ func planVoterScaleDown(
 		return checkScaleDownSafety
 	}
 	template := readVoterTemplate(sts)
-	if portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate ||
-		(!template.hasReplacementHold() && sts.Status.CurrentRevision == sts.Status.UpdateRevision) {
+	rolling := portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate
+	if !rolling || (!template.hasReplacementHold() && sts.Status.CurrentRevision == sts.Status.UpdateRevision) {
 		if needsVoterOwnerUID(spec, sts) {
 			return backfillVoterOwnerUID
+		}
+		// The partition and deferred marker can precede the template.
+		// Check inputs before a new removal, but leave an interrupted
+		// decrement recoverable when the departing peer is already gone.
+		if rolling && template.deferred && sts.Spec.Replicas != nil &&
+			sts.Status.Replicas == *sts.Spec.Replicas && allReplicasCurrentAndReady(sts) {
+			if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" {
+				return waitForVoterPublication
+			}
+			return checkDeferredVoterInputs
 		}
 		return checkScaleDownSafety
 	}
@@ -220,6 +239,9 @@ func planVoterScaleDown(
 	}
 	sameImage := template.image == getContainerImage(cluster, spec.Image)
 	if !template.workloadOwnsRollout(cluster) {
+		if portworkload.SettledVoterPromotion(cluster, sts) {
+			return verifyCurrentVoterImage
+		}
 		// Only an observed upgrade with no voters released can proceed to safety checks.
 		if sameImage && template.frozenUpgrade(cluster) {
 			return checkScaleDownSafety
@@ -321,6 +343,9 @@ func (m *Manager) currentVotersMatchPublication(
 		}
 		image, registered := observedPodImage(sts, pod, currentVersion)
 		if image == "" {
+			return false, nil
+		}
+		if template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !isPodReady(pod)) {
 			return false, nil
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {

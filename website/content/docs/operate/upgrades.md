@@ -15,6 +15,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/statusops/versioning.go
   - internal/platform/constants/annotations.go
+  - internal/port/workload/promotion.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
@@ -126,6 +127,44 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
 {{< /command >}}
+
+When you switch a settled BlueGreen cluster to `RollingUpdate`, the operator keeps the promoted voters
+running. The rolling configuration can create a new StatefulSet revision. In that case, the operator
+can hold the partition at the voter count even when the cluster has only one voter. A strategy change alone
+does not request a Pod replacement.
+
+Leave the partition under operator control. To restart the voters after the switch, submit a separate
+[restart request](../maintenance/) with `spec.runtime.restartAt`. If a single voter later becomes
+unready, you can still submit a corrected template. The operator waits for the Pod and StatefulSet to
+agree on readiness before it lowers the partition to zero.
+
+With the default [`OrderedReady` policy](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback),
+Kubernetes can wait for an unready Pod even after the operator releases the partition.
+If the original Pod stays unready, use the following procedure only for a single voter.
+
+1. Confirm that no upgrade or restore is in progress. Check that the StatefulSet has the corrected
+   template, `status.observedGeneration` matches
+   `metadata.generation`, and `spec.updateStrategy.rollingUpdate.partition` is `0`.
+2. Check that the Pod still runs the old revision. Compare its `controller-revision-hash` label with
+   `status.currentRevision` and `status.updateRevision`. Continue only if it matches the current
+   revision and differs from the update revision.
+3. [Authorize maintenance](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for the maintenance annotation. Confirm that the same Pod UID is still unready.
+4. Delete only that Pod with a UID precondition. Keep its persistent volume claim. The cluster
+   remains unavailable until the replacement becomes ready.
+5. Disable maintenance after the deletion request. Check that the operator removes the maintenance
+   annotation. Verify that the replacement has a new UID, runs `status.updateRevision` and is ready.
+
+On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
+the operator. Wait for the replacement Pod to become ready on the StatefulSet's `status.updateRevision`.
+If you downgrade while the partition is still `1`, an older controller can keep the original Pod
+running and leave the change pending. Reinstall the controller version that started the change so it
+can finish the rollout.
+
+After a return to `BlueGreen`, a version-prefix change can select a different image.
+If the operator reports that the target matches the active Blue revision, check the image running on
+each voter. To deploy a different image, set `spec.image` to a distinct reference, such as the
+intended image digest. The operator keeps the active voter pool while you correct the request.
 
 Before switching to `BlueGreen`, configure `spec.upgrade.jwtAuthRole` or use the default
 `openbao-operator-upgrade` role created by self-init OIDC bootstrap. Without policy reconciliation, a role created for
