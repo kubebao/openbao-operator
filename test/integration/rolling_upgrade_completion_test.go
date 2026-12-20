@@ -30,7 +30,7 @@ func TestRollingCompletionHandoffAfterManagerRestart(t *testing.T) {
 	cluster.Status.Initialized = true
 	require.NoError(t, k8sClient.Status().Patch(ctx, cluster, client.MergeFrom(original)))
 	cluster.Status.CurrentVersion = "2.4.3"
-	require.NoError(t, appopenbaocluster.PatchStatusOwnedFields(ctx, operator, cluster))
+	require.NoError(t, appopenbaocluster.PatchStatusOwnedFields(ctx, operator, operator, cluster))
 
 	mutateStatus := adminopsstatus.NewMutator(operator, operator)
 	completedAt := metav1.Now()
@@ -57,7 +57,7 @@ func TestRollingCompletionHandoffAfterManagerRestart(t *testing.T) {
 	require.Equal(t, "2.4.3", cluster.Status.CurrentVersion)
 
 	statusops.ReconcileCurrentVersion(logger, cluster, &statusops.StatusState{RollingUpgradeInProgress: true}, "")
-	require.NoError(t, appopenbaocluster.PatchStatusOwnedFields(ctx, operator, cluster))
+	require.NoError(t, appopenbaocluster.PatchStatusOwnedFields(ctx, operator, operator, cluster))
 	require.NoError(t, operator.Get(ctx, key, cluster))
 	require.Equal(t, expected, cluster.Status.Upgrade)
 	require.Equal(t, cluster.Spec.Version, cluster.Status.CurrentVersion)

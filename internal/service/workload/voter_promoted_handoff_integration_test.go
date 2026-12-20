@@ -23,11 +23,13 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
 	rollingHandoffConfig  = "after-strategy-handoff"
+	handoffLibraryPath    = "/usr/local/lib"
 	blueHandoffConfig     = "before-strategy-handoff"
 	laterVoterImage       = "later-image"
 	imageThenEdit         = "image-then-edit"
@@ -45,6 +47,8 @@ const (
 	delayedRestart        = "delayed-restart"
 	externalMetadata      = "external-metadata"
 	externalEnv           = "external-env"
+	sharedEnvName         = "shared-env-name"
+	sharedEnvValue        = "shared-env-value"
 	laterVoterRestart     = "later-restart"
 	editBeforeObservation = "two-edits-before-observation"
 	editAfterObservation  = "two-edits-after-observation"
@@ -85,6 +89,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{delayedRestart, "promoted-running", 1, 1},
 		{externalMetadata, "promoted-running", 1, 1},
 		{externalEnv, "promoted-running", 1, 1},
+		{sharedEnvName, "promoted-running", 1, 1},
+		{sharedEnvValue, "promoted-running", 1, 1},
 		{editBeforeObservation, "promoted-running", 1, 1},
 		{editAfterObservation, "promoted-running", 1, 1},
 		{"unready-after-acceptance", "promoted-running", 3, 3},
@@ -95,33 +101,46 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	}
 }
 
-func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, updateRevision string, replicas, updated int32) {
+// Create the promoted template before removing any inputs. A second
+// field manager can retain all or part of the original request.
+func createPromotedTemplate(t *testing.T, live client.WithWatch, m *Manager, cluster *api.OpenBaoCluster, spec StatefulSetSpec, scenario string) *appsv1.StatefulSet {
 	t.Helper()
-	namespace := "promoted-" + scenario
-	ctx, logger := t.Context(), logr.Discard()
-	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
-	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}}))
-	cluster := newMinimalCluster("bao", namespace)
-	cluster.Generation = 1
-	cluster.Spec.Replicas = replicas
-	cluster.Spec.TLS.Enabled = false
-	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
-	cluster.Status.Initialized = true
-	cluster.Status.CurrentVersion = cluster.Spec.Version
-	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+	ctx, logger, namespace := t.Context(), logr.Discard(), cluster.Namespace
+	if scenario == sharedEnvName || scenario == sharedEnvValue {
+		cluster.Spec.Unseal = &api.UnsealConfig{
+			Type:                 portopenbao.SealTypePKCS11,
+			CredentialsSecretRef: &corev1.LocalObjectReference{Name: "provider"},
+			PKCS11: &api.PKCS11SealConfig{
+				Lib: "/usr/local/lib/provider.so", TokenLabel: "OpenBao", KeyLabel: "test", Mechanism: "AES_GCM",
+				Runtime: &api.PKCS11RuntimeConfig{LibraryPath: handoffLibraryPath},
+			},
+		}
+	}
 	if scenario == removedPullSecret || scenario == externalMetadata {
 		cluster.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "retired"}}
 	}
 	if scenario == externalMetadata {
 		cluster.Spec.PodMetadata = &api.PodMetadataConfig{Labels: map[string]string{"example.org/team": "storage"}}
 	}
-	m := NewManager(live, testScheme, "")
-	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
 	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
+	if scenario == sharedEnvName || scenario == sharedEnvValue {
+		// Sharing the merge key keeps the entry. Only sharing the value
+		// also preserves the existing runtime setting after an omission.
+		entry := coreapply.EnvVar().WithName(portopenbao.EnvLDLibraryPath)
+		if scenario == sharedEnvValue {
+			entry.WithValue(handoffLibraryPath)
+		}
+		server := coreapply.Container().WithName(constants.ContainerBao).WithEnv(entry)
+		pod := coreapply.PodTemplateSpec().WithSpec(coreapply.PodSpec().WithContainers(server))
+		apply := appsapply.StatefulSet(sts.Name, namespace).WithSpec(appsapply.StatefulSetSpec().WithTemplate(pod))
+		require.NoError(t, live.Apply(ctx, apply, client.FieldOwner("environment-manager")))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Contains(t, sts.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: portopenbao.EnvLDLibraryPath, Value: handoffLibraryPath})
+		cluster.Spec.Unseal.PKCS11.Runtime.LibraryPath = ""
+	}
 	if scenario == externalEnv {
 		// Another manager owns the additional variable. Omitting it from
 		// Workload's apply does not remove it or request a restart.
@@ -150,6 +169,28 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		cluster.Spec.PodMetadata = nil
 		cluster.Spec.ImagePullSecrets = nil
 	}
+	return sts
+}
+
+func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, updateRevision string, replicas, updated int32) {
+	t.Helper()
+	namespace := "promoted-" + scenario
+	ctx, logger := t.Context(), logr.Discard()
+	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
+	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}}))
+	cluster := newMinimalCluster("bao", namespace)
+	cluster.Generation = 1
+	cluster.Spec.Replicas = replicas
+	cluster.Spec.TLS.Enabled = false
+	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+	m := NewManager(live, testScheme, "")
+	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
+	sts := createPromotedTemplate(t, live, m, cluster, spec, scenario)
+	key := client.ObjectKeyFromObject(sts)
 	uid := sts.UID
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: replicas, CurrentReplicas: replicas, ReadyReplicas: replicas,
 		CurrentRevision: "promoted-running", UpdateRevision: updateRevision, UpdatedReplicas: updated}
@@ -175,6 +216,14 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
 	}
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	if scenario == sharedEnvName {
+		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Contains(t, sts.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: portopenbao.EnvLDLibraryPath})
+		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+		require.Zero(t, voterPartition(sts))
+		return
+	}
 	if scenario == removedPullSecret {
 		require.Len(t, sts.Spec.Template.Spec.ImagePullSecrets, 1)
 		cluster.Spec.ImagePullSecrets = nil
@@ -281,6 +330,8 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		spec.Image = ""
 		testSingleVoterRequest(t, live, cluster, spec, sts, laterVoterImage)
 		return
+	case sharedEnvValue:
+		require.Contains(t, sts.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: portopenbao.EnvLDLibraryPath, Value: handoffLibraryPath})
 	case externalEnv:
 		server := sts.Spec.Template.Spec.Containers[0]
 		require.Contains(t, server.Env, corev1.EnvVar{Name: "EXTERNAL_INPUT", Value: "west"})

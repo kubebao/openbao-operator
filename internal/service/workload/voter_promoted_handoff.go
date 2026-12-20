@@ -84,30 +84,61 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
 }
 
-// Compare the template the operator owns. A separate manager can own
-// labels, annotations or keyed list entries that survive an apply even
-// when the operator omits them. Only filter the private comparison copy.
-func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
-	from, to := &expected.Spec.Template, &desired.Spec.Template
-	others := fieldpath.NewSet()
-	for _, entry := range expected.ManagedFields {
-		if entry.Manager == constants.FieldOwnerOpenBaoOperator || entry.Subresource != "" || entry.FieldsV1 == nil {
+type promotionFieldOwners struct {
+	applied, others *fieldpath.Set
+}
+
+func readPromotionFieldOwners(sts *appsv1.StatefulSet) promotionFieldOwners {
+	owners := promotionFieldOwners{applied: fieldpath.NewSet(), others: fieldpath.NewSet()}
+	for _, entry := range sts.ManagedFields {
+		if entry.Subresource != "" || entry.FieldsV1 == nil {
 			continue
 		}
 		fields := fieldpath.NewSet()
-		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err == nil {
-			others = others.Union(fields)
+		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err != nil {
+			continue
+		}
+		if entry.Manager == constants.FieldOwnerOpenBaoOperator && entry.Operation == metav1.ManagedFieldsOperationApply {
+			owners.applied = owners.applied.Union(fields)
+		} else {
+			owners.others = owners.others.Union(fields)
 		}
 	}
+	return owners
+}
+
+// A shared merge key can survive while server-side apply removes an
+// operator-owned value. Check each applied leaf under the omitted entry.
+func (owners promotionFieldOwners) retainsEntry(path fieldpath.Path) bool {
+	if !owners.others.Has(path) {
+		return false
+	}
+	applied, others := owners.applied, owners.others
+	for _, part := range path {
+		applied, others = applied.WithPrefix(part), others.WithPrefix(part)
+	}
+	for leaf := range applied.Leaves().All() {
+		if !others.Has(leaf) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only filter the private comparison copy. Other managers can retain
+// fields that Workload omits from its next apply.
+func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
+	from, to := &expected.Spec.Template, &desired.Spec.Template
+	owners := readPromotionFieldOwners(expected)
 	a, b := &from.Spec, &to.Spec
 	refs := fieldpath.MakePathOrDie("spec", "template", "spec", "imagePullSecrets")
 	volumes := fieldpath.MakePathOrDie("spec", "template", "spec", "volumes")
-	a.ImagePullSecrets = promotionEntries(a.ImagePullSecrets, b.ImagePullSecrets, others, refs, "name",
+	a.ImagePullSecrets = promotionEntries(a.ImagePullSecrets, b.ImagePullSecrets, owners, refs, "name",
 		func(ref corev1.LocalObjectReference) string { return ref.Name })
-	a.Volumes = promotionEntries(a.Volumes, b.Volumes, others, volumes, "name", func(v corev1.Volume) string { return v.Name })
+	a.Volumes = promotionEntries(a.Volumes, b.Volumes, owners, volumes, "name", func(v corev1.Volume) string { return v.Name })
 	if len(a.ImagePullSecrets) != len(b.ImagePullSecrets) || len(a.Volumes) != len(b.Volumes) ||
-		!retainsContainerInputs(a.Containers, b.Containers, "containers", others) ||
-		!retainsContainerInputs(a.InitContainers, b.InitContainers, "initContainers", others) {
+		!retainsContainerInputs(a.Containers, b.Containers, "containers", owners) ||
+		!retainsContainerInputs(a.InitContainers, b.InitContainers, "initContainers", owners) {
 		return false
 	}
 	same := func(field string, current, next map[string]string) bool {
@@ -117,7 +148,7 @@ func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
 			}
 		}
 		for key := range current {
-			if _, ok := next[key]; !ok && !others.Has(fieldpath.MakePathOrDie("spec", "template", "metadata", field, key)) {
+			if _, ok := next[key]; !ok && !owners.others.Has(fieldpath.MakePathOrDie("spec", "template", "metadata", field, key)) {
 				return false
 			}
 		}
@@ -126,7 +157,7 @@ func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
 	return same("labels", from.Labels, to.Labels) && same("annotations", from.Annotations, to.Annotations)
 }
 
-func retainsContainerInputs(current, desired []corev1.Container, field string, others *fieldpath.Set) bool {
+func retainsContainerInputs(current, desired []corev1.Container, field string, owners promotionFieldOwners) bool {
 	if len(current) != len(desired) {
 		return false
 	}
@@ -135,8 +166,8 @@ func retainsContainerInputs(current, desired []corev1.Container, field string, o
 		container := fieldpath.KeyByFields("name", from.Name)
 		env := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "env")
 		mounts := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "volumeMounts")
-		from.Env = promotionEntries(from.Env, to.Env, others, env, "name", func(e corev1.EnvVar) string { return e.Name })
-		from.VolumeMounts = promotionEntries(from.VolumeMounts, to.VolumeMounts, others, mounts, "mountPath",
+		from.Env = promotionEntries(from.Env, to.Env, owners, env, "name", func(e corev1.EnvVar) string { return e.Name })
+		from.VolumeMounts = promotionEntries(from.VolumeMounts, to.VolumeMounts, owners, mounts, "mountPath",
 			func(m corev1.VolumeMount) string { return m.MountPath })
 		if len(from.Env) != len(to.Env) || len(from.VolumeMounts) != len(to.VolumeMounts) || len(from.Args) != len(to.Args) {
 			return false
@@ -146,15 +177,15 @@ func retainsContainerInputs(current, desired []corev1.Container, field string, o
 }
 
 // DeepDerivative alone accepts removed entries at the end of a list.
-// Keep every omitted entry unless another manager retains its merge key.
-func promotionEntries[T any](current, desired []T, others *fieldpath.Set, path fieldpath.Path, key string, id func(T) string) []T {
+// Ignore omitted entries only if another manager preserves the full input.
+func promotionEntries[T any](current, desired []T, owners promotionFieldOwners, path fieldpath.Path, key string, id func(T) string) []T {
 	if len(current) <= len(desired) {
 		return current
 	}
 	return slices.DeleteFunc(current, func(entry T) bool {
 		value := id(entry)
 		return !slices.ContainsFunc(desired, func(v T) bool { return id(v) == value }) &&
-			others.Has(append(path, fieldpath.PathElement{Key: fieldpath.KeyByFields(key, value)}))
+			owners.retainsEntry(append(path, fieldpath.PathElement{Key: fieldpath.KeyByFields(key, value)}))
 	})
 }
 

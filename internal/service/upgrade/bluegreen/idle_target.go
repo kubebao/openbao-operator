@@ -47,11 +47,11 @@ func (m *Manager) checkIdleBlueTarget(ctx context.Context, logger logr.Logger, c
 			return false, err
 		}
 		if match {
-			running, err := m.blueVoterImage(ctx, cluster)
-			if err != nil || running == "" {
+			allMatch, complete, err := m.checkBlueVoterImages(ctx, cluster)
+			if err != nil || !complete {
 				return true, err
 			}
-			if running == bg.BlueImage {
+			if allMatch {
 				// Bind the acknowledgement to the tag that was verified.
 				bg.GreenVersion, bg.GreenImage = requested, cluster.Spec.Image
 				return true, nil
@@ -83,14 +83,16 @@ func (m *Manager) matchesVerifiedBlueTag(ctx context.Context, logger logr.Logger
 	return digest == cluster.Status.BlueGreen.BlueImage, err
 }
 
-// blueVoterImage returns an image only when all owned ordinals agree.
-// An unrelated Pod with the same labels cannot confirm or block the pool.
-func (m *Manager) blueVoterImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	sts, pods, err := m.readPromotedVoters(ctx, cluster, cluster.Status.BlueGreen.BlueRevision)
+// checkBlueVoterImages distinguishes a missing observation from a complete
+// pool where some OnDelete voters still run the old image. Even after an
+// image mismatch, verify the remaining ordinals before starting an upgrade.
+func (m *Manager) checkBlueVoterImages(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (allMatch, complete bool, err error) {
+	bg := cluster.Status.BlueGreen
+	sts, pods, err := m.readPromotedVoters(ctx, cluster, bg.BlueRevision)
 	if err != nil || sts == nil {
-		return "", err
+		return false, false, err
 	}
-	var image string
+	allMatch = true
 	var observed int32
 	for i := range pods {
 		pod := &pods[i]
@@ -99,15 +101,15 @@ func (m *Manager) blueVoterImage(ctx context.Context, cluster *openbaov1alpha1.O
 		}
 		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
 		actual := portworkload.OpenBaoContainerImage(&pod.Spec)
-		if pod.UID == "" || pod.DeletionTimestamp != nil || actual == "" || (image != "" && image != actual) ||
+		if pod.UID == "" || pod.DeletionTimestamp != nil || actual == "" ||
 			revision == "" || (revision != sts.Status.CurrentRevision && revision != sts.Status.UpdateRevision) {
-			return "", nil
+			return false, false, nil
 		}
-		image = actual
+		allMatch = allMatch && actual == bg.BlueImage
 		observed++
 	}
 	if observed != *sts.Spec.Replicas {
-		return "", nil
+		return false, false, nil
 	}
-	return image, nil
+	return allMatch, true, nil
 }
