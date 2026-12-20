@@ -23,7 +23,11 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-const laterVoterRestart = "later-restart"
+const (
+	laterVoterRestart     = "later-restart"
+	editBeforeObservation = "two-edits-before-observation"
+	editAfterObservation  = "two-edits-after-observation"
+)
 
 func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	environment := &envtest.Environment{}
@@ -44,6 +48,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{"single-distinct", "promoted-template", 1, 0},
 		{"later-configuration", "promoted-running", 1, 1},
 		{laterVoterRestart, "promoted-running", 1, 1},
+		{editBeforeObservation, "promoted-running", 1, 1},
+		{editAfterObservation, "promoted-running", 1, 1},
 		{"unready-after-acceptance", "promoted-running", 3, 3},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -136,45 +142,9 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
-	if scenario == "later-configuration" || scenario == laterVoterRestart {
-		// A later request must not inherit the promotion hold. Act only
-		// after the StatefulSet controller observes the new publication.
-		cluster.Generation++
-		content := "independent-edit"
-		if scenario == laterVoterRestart {
-			cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
-			spec.RestartAt = &cluster.Spec.Runtime.RestartAt
-			content = "after-strategy-handoff"
-		}
-		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
-		require.NoError(t, live.Get(ctx, key, sts))
-		require.EqualValues(t, 1, voterPartition(sts))
-		require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
-		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
-		require.NoError(t, err)
-		require.NoError(t, live.Get(ctx, key, sts))
-		require.EqualValues(t, 1, voterPartition(sts))
-		sts.Status.ObservedGeneration = sts.Generation
-		sts.Status.UpdateRevision = "new-request"
-		require.NoError(t, live.Status().Update(ctx, sts))
-		// The StatefulSet counters can lag the voter. Check the Pod as well.
-		pod := &corev1.Pod{}
-		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sts.Name + "-0"}, pod))
-		pod.Status.Conditions[0].Status = corev1.ConditionFalse
-		require.NoError(t, live.Status().Update(ctx, pod))
-		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
-		require.NoError(t, err)
-		require.NoError(t, live.Get(ctx, key, sts))
-		require.EqualValues(t, 1, voterPartition(sts))
-		pod.Status.Conditions[0].Status = corev1.ConditionTrue
-		require.NoError(t, live.Status().Update(ctx, pod))
-		restarted = NewManager(live, testScheme, "")
-		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
-		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
-		require.NoError(t, err)
-		require.NoError(t, live.Get(ctx, key, sts))
-		require.Zero(t, voterPartition(sts))
-		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+	switch scenario {
+	case "later-configuration", laterVoterRestart, editBeforeObservation, editAfterObservation:
+		testSingleVoterRequest(t, live, cluster, spec, sts, scenario)
 		return
 	}
 	// Accept the reverse strategy switch with the same promoted voters.
@@ -198,4 +168,69 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod))
 		require.Equal(t, originalUID, pod.UID)
 	}
+}
+
+func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, scenario string) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	key := client.ObjectKeyFromObject(sts)
+	restarted := NewManager(live, testScheme, "")
+	// A later request must not inherit the promotion hold. Act only
+	// after the StatefulSet controller observes the new publication.
+	cluster.Generation++
+	content := "independent-edit"
+	if scenario == laterVoterRestart {
+		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
+		spec.RestartAt = &cluster.Spec.Runtime.RestartAt
+		content = "after-strategy-handoff"
+	}
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 1, voterPartition(sts))
+	require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
+	if scenario == editBeforeObservation || scenario == editAfterObservation {
+		first := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
+		require.Len(t, first, 64)
+		if scenario == editAfterObservation {
+			sts.Status.ObservedGeneration = sts.Generation
+			sts.Status.UpdateRevision = "first-request"
+			require.NoError(t, live.Status().Update(ctx, sts))
+		}
+		// A second request can arrive before Workload releases the first.
+		cluster.Generation++
+		content = "second-edit"
+		restarted = NewManager(live, testScheme, "")
+		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.EqualValues(t, 1, voterPartition(sts))
+		require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
+		latest := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
+		require.Len(t, latest, 64)
+		require.NotEqual(t, first, latest)
+	}
+	_, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 1, voterPartition(sts))
+	sts.Status.ObservedGeneration = sts.Generation
+	sts.Status.UpdateRevision = "new-request"
+	require.NoError(t, live.Status().Update(ctx, sts))
+	// The StatefulSet counters can lag the voter. Check the Pod as well.
+	pod := &corev1.Pod{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, live.Status().Update(ctx, pod))
+	_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 1, voterPartition(sts))
+	pod.Status.Conditions[0].Status = corev1.ConditionTrue
+	require.NoError(t, live.Status().Update(ctx, pod))
+	restarted = NewManager(live, testScheme, "")
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+	_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Zero(t, voterPartition(sts))
+	require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 }
