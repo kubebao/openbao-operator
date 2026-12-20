@@ -7178,8 +7178,11 @@ spec:
                       cluster.
                     type: string
                   greenImage:
-                    description: GreenImage is the image selected for the in-flight
-                      target.
+                    description: |-
+                      GreenImage records the Green target image or the verified tag for a
+                      version spelling change. In Idle, Status accepts the new spelling
+                      only if spec.image and spec.version still match GreenImage and
+                      GreenVersion.
                     type: string
                   greenReplicas:
                     description: GreenReplicas is the replica count selected for the
@@ -7193,8 +7196,11 @@ spec:
                     type: string
                   greenVersion:
                     description: |-
-                      GreenVersion is the version selected for Green. After promotion it
-                      remains set in Idle until status.currentVersion records that version.
+                      GreenVersion records the Green target version or a verified change
+                      to the spelling of the running version. After promotion, it remains
+                      set in Idle until status.currentVersion records the promoted version.
+                      In Idle with GreenImage set, AdminOps clears both fields after Status
+                      accepts the spelling or the request changes.
                     type: string
                   jobFailureCount:
                     description: |-
@@ -10562,10 +10568,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-a6a83514b6b2
+          value: edge-f5d148c61b23
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:58076bf214c7badf84c522668e94df390e11c69762f668a5246910f63ffdcf9f
+        image: ghcr.io/kubebao/openbao-operator@sha256:992853e6c75aefb629e240a833023abc205ba69193bf9afe1ea69ab182589e85
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10688,8 +10694,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: edge-a6a83514b6b2
-        image: ghcr.io/kubebao/openbao-operator@sha256:58076bf214c7badf84c522668e94df390e11c69762f668a5246910f63ffdcf9f
+          value: edge-f5d148c61b23
+        image: ghcr.io/kubebao/openbao-operator@sha256:992853e6c75aefb629e240a833023abc205ba69193bf9afe1ea69ab182589e85
         livenessProbe:
           httpGet:
             path: /healthz
