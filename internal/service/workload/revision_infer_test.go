@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -202,5 +203,78 @@ func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
 	for _, ordinal := range []int32{4, 5, 6, 7} {
 		pod := newRevisionInferencePod(set, ordinal, true)
 		require.Equal(t, ordinal == 5 || ordinal == 6, resourceownership.IsStatefulSetPod(pod, set), pod.Name)
+	}
+}
+
+func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
+	const revision = "promoted"
+	const currentChanged = "new current revision"
+	const allUpdated = "all voters replaced under OnDelete"
+	const mixedRevisions = "one voter replaced under OnDelete"
+	for _, tc := range []string{"retained", "wrong revision", "different image", "stale voter owner", "incomplete retained pool", "no evidence", currentChanged, allUpdated, mixedRevisions} {
+		t.Run(tc, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "tenant")
+			cluster.UID = "cluster"
+			original := cluster.Spec.Image
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueControllerRevision: "running", BlueImage: original,
+			}
+			cluster.Spec.Version = "v" + cluster.Spec.Version
+			cluster.Spec.Image = "openbao/openbao@sha256:" + computeConfigHash("resolved")
+			set := newRevisionInferenceStatefulSet(cluster, revision, cluster.Spec.Image, 3)
+			set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+			set.Status.CurrentRevision, set.Status.UpdateRevision = "running", "held-digest-template"
+			set.Annotations[constants.AnnotationVoterPreviousImage] = original
+			switch tc {
+			case "no evidence":
+				delete(set.Annotations, constants.AnnotationVoterPreviousImage)
+			case currentChanged:
+				set.Status.CurrentRevision = set.Status.UpdateRevision
+			}
+			objects := make([]client.Object, 0, 1+*set.Spec.Replicas)
+			objects = append(objects, set)
+			for i := range *set.Spec.Replicas {
+				pod := newRevisionInferencePod(set, i, true)
+				pod.UID = types.UID(pod.Name)
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.CurrentRevision
+				if tc == allUpdated || (tc == mixedRevisions && i == 2) {
+					// OnDelete can leave CurrentRevision on the old voters.
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.UpdateRevision
+				} else if tc != currentChanged {
+					pod.Spec.Containers[0].Image = original
+				}
+				if i == 2 {
+					switch tc {
+					case "wrong revision":
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = "other-revision"
+					case "different image":
+						pod.Spec.Containers[0].Image = cluster.Spec.Image
+					case "stale voter owner":
+						pod.OwnerReferences[0].UID = "stale-set"
+					case "incomplete retained pool":
+						continue
+					}
+				}
+				objects = append(objects, pod)
+			}
+			c := revisionInferenceTestClient(t, objects...)
+			EnsureBlueGreenStatus(t.Context(), logr.Discard(), c, cluster)
+			require.Equal(t, revision, cluster.Status.BlueGreen.BlueRevision)
+			_, inferred, err := InferActiveRevisionFromPods(t.Context(), c, cluster)
+			require.NoError(t, err)
+			switch tc {
+			case "no evidence", currentChanged, allUpdated:
+				require.Equal(t, cluster.Spec.Image, inferred)
+				require.Equal(t, inferred, cluster.Status.BlueGreen.BlueImage)
+			case "retained":
+				require.Equal(t, original, inferred)
+				require.Equal(t, original, cluster.Status.BlueGreen.BlueImage)
+			default:
+				require.Empty(t, inferred)
+				require.Equal(t, original, cluster.Status.BlueGreen.BlueImage)
+			}
+		})
 	}
 }

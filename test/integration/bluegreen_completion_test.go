@@ -57,7 +57,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	cluster.Status.Initialized = true
 	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, operator, logger, original, cluster, "fixture"))
 	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, cluster))
+	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
 	target := cluster.Spec.Version
 	revision := upgrade.OpenBaoClusterRevision(target, cluster.Spec.Image, cluster.Spec.Replicas)
 	// Cleanup promoted Green. The read pool is no longer requested, so the
@@ -98,7 +98,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 
 	current := read()
 	statusops.ReconcileCurrentVersion(logger, current, &statusops.StatusState{}, "")
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, current))
+	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, current))
 	require.Equal(t, target, read().Status.CurrentVersion)
 	require.Positive(t, reconcile())
 	current = read()
@@ -151,4 +151,73 @@ func TestBlueGreenCompletionRejectsSupersededAttempt(t *testing.T) {
 	require.NoError(t, operator.Get(ctx, client.ObjectKeyFromObject(cluster), current))
 	require.Equal(t, "later", current.Status.BlueGreen.OperationID)
 	require.Equal(t, openbaov1alpha1.PhaseCleanup, current.Status.BlueGreen.Phase)
+}
+
+func TestBlueGreenSpellingStatusConflict(t *testing.T) {
+	for _, change := range []string{"image", "version", "unrelated annotation"} {
+		t.Run(change, func(t *testing.T) {
+			cluster := newMinimalClusterObj(newTestNamespace(t), "spelling")
+			previous := cluster.Spec.Version
+			target := "v" + previous
+			cluster.Spec.Version = target
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
+				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade",
+			}
+			require.NoError(t, k8sClient.Create(ctx, cluster))
+			operator := newControllerClient(t)
+			read := func() *openbaov1alpha1.OpenBaoCluster {
+				t.Helper()
+				current := &openbaov1alpha1.OpenBaoCluster{}
+				require.NoError(t, operator.Get(ctx, client.ObjectKeyFromObject(cluster), current))
+				return current
+			}
+
+			original := cluster.DeepCopy()
+			cluster.Status.Initialized = true
+			require.NoError(t, app.PatchWorkloadOwnedFields(
+				ctx, operator, operator, logr.Discard(), original, cluster, "fixture"))
+			cluster.Status.CurrentVersion = previous
+			require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
+			mutate := adminopsstatus.NewMutator(operator, operator)
+			require.NoError(t, mutate(ctx, cluster, func(c *openbaov1alpha1.OpenBaoCluster) error {
+				c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+				c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+					Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "running",
+					GreenVersion: target, GreenImage: c.Spec.Image,
+				}
+				return nil
+			}, adminops.RespectOwnership))
+
+			// Status selected the verified spelling. Change the object
+			// after that decision but before the API server applies it.
+			observation := read()
+			statusops.ReconcileCurrentVersion(logr.Discard(), observation, &statusops.StatusState{}, previous)
+			require.Equal(t, target, observation.Status.CurrentVersion)
+			current := read()
+			switch change {
+			case "image":
+				current.Spec.Image = "mirror.example/openbao:" + previous
+			case "version":
+				current.Spec.Version = "2.5.0"
+			default:
+				if current.Annotations == nil {
+					current.Annotations = make(map[string]string)
+				}
+				current.Annotations["example.org/test"] = "unrelated"
+			}
+			require.NoError(t, k8sClient.Update(ctx, current))
+			err := app.PatchStatusOwnedFields(ctx, operator, operator, observation)
+			live := read()
+			if change == "unrelated annotation" {
+				require.NoError(t, err)
+				require.Equal(t, target, live.Status.CurrentVersion)
+				require.Equal(t, "unrelated", live.Annotations["example.org/test"])
+				return
+			}
+			require.Equal(t, previous, live.Status.CurrentVersion)
+			require.ErrorContains(t, err, "generation changed")
+			statusops.ReconcileCurrentVersion(logr.Discard(), live, &statusops.StatusState{}, previous)
+			require.Equal(t, previous, live.Status.CurrentVersion)
+		})
+	}
 }

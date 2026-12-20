@@ -27,8 +27,10 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "status-owned",
-			Namespace: "default",
+			Name:            "status-owned",
+			UID:             "observed",
+			ResourceVersion: "11",
+			Namespace:       "default",
 		},
 	}
 
@@ -53,7 +55,7 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		}).
 		Build()
 
-	if err := PatchStatusOwnedFields(context.Background(), k8sClient, cluster); err != nil {
+	if err := PatchStatusOwnedFields(context.Background(), k8sClient, k8sClient, cluster); err != nil {
 		t.Fatalf("PatchStatusOwnedFields() error = %v", err)
 	}
 
@@ -64,6 +66,9 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		t.Fatalf("FieldManager = %q, want %q", capturedOptions.FieldManager, constants.FieldOwnerStatus)
 	}
 	gotPayload := string(payload)
+	if !strings.Contains(gotPayload, `"resourceVersion":"11"`) {
+		t.Fatalf("apply payload missing observed resource version: %s", gotPayload)
+	}
 	want := `"readReplicas":null`
 	if !strings.Contains(gotPayload, want) {
 		t.Fatalf("apply payload missing %s: %s", want, gotPayload)

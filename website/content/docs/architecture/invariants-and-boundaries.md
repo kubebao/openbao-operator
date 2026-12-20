@@ -95,8 +95,11 @@ and the read after a successful write. If a new cluster has the same name, the w
 copying its status to the caller. Read directly from the API when the next decision depends on the
 committed value. A failed read after a write does not mean that Kubernetes rejected the write.
 
-Workload includes the observed resource version in status writes. After a conflict it reads the cluster
-again and rejects a different UID. A new initialization confirmation can survive a generation change
+Status and Workload include the observed resource version in status writes. After a conflict, each
+controller reads the cluster again and rejects a different UID. If the generation changed, Status
+must recompute its fields. This prevents a version update from acknowledging a different image request.
+
+Workload can preserve a new initialization confirmation across a generation change
 for the same cluster. The retry preserves current workload progress and any initialization method
 another writer has already recorded. A stale progress update alone cannot cross a generation change.
 

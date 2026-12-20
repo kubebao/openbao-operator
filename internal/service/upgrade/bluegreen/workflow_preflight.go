@@ -62,6 +62,9 @@ func (m *Manager) prepareBlueGreenReconcile(
 	// A restart can deliver the completion to AdminOps before Status. Avoid
 	// inferring a different Blue from Pods while the handoff is pending.
 	completed := upgrade.BlueGreenCompletionVersion(cluster)
+	if reconcileVerifiedSpelling(cluster, completed) {
+		return requeueShort(), true, nil
+	}
 	if completed == "" {
 		m.ensureBlueGreenStatus(ctx, logger, cluster)
 		completed = upgrade.BlueGreenCompletionVersion(cluster)
@@ -72,6 +75,12 @@ func (m *Manager) prepareBlueGreenReconcile(
 		}
 		// Let AdminOps persist the acknowledgement before a backup status
 		// write can read the previous GreenVersion back into this object.
+		return requeueShort(), true, nil
+	}
+
+	if waiting, err := m.checkIdleBlueTarget(ctx, logger, cluster); err != nil {
+		return recon.Result{}, true, err
+	} else if waiting {
 		return requeueShort(), true, nil
 	}
 

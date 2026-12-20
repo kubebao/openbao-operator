@@ -13,15 +13,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
 )
 
-// patchStatusSSA updates the cluster status using Server-Side Apply.
-// SSA eliminates race conditions by having the API server merge changes,
-// rather than requiring the client to refresh and merge manually.
-// This function patches only the fields owned by the Status controller:
-// observedGeneration, phase, activeLeader, readyReplicas, readReplicas,
-// currentVersion, and conditions.
+// patchStatusSSA publishes the Status controller's observation for this generation.
 func (r *OpenBaoClusterReconciler) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cluster.Status.ObservedGeneration = cluster.Generation
-	return appopenbaocluster.PatchStatusOwnedFields(ctx, r.Client, cluster)
+	return appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster)
 }
 
 func (r *OpenBaoClusterReconciler) updateStatusForPaused(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
