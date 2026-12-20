@@ -19,6 +19,12 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return ""
 	}
 	if bg.BlueRevision != "" && bg.GreenVersion != "" {
+		// A completed promotion clears GreenImage and still needs to
+		// publish its version after a later edit. A verified spelling
+		// change keeps the tag until Status consumes that exact request.
+		if bg.GreenImage != "" && (bg.GreenImage != cluster.Spec.Image || bg.GreenVersion != cluster.Spec.Version) {
+			return ""
+		}
 		return bg.GreenVersion
 	}
 

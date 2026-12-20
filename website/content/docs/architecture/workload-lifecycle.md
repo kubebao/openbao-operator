@@ -178,8 +178,9 @@ Workload preserves the original reference across later edits. A restart that wai
 can proceed when image resolution changes. Before releasing the voter, Workload checks that
 Kubernetes observed the latest template. The live Pod must belong to the StatefulSet, use the
 current revision and run the published image or the recorded previous image. If the Pod and
-StatefulSet agree that the voter is unready, a separate correction can still replace it.
-Workload clears the previous image when it releases the partition.
+StatefulSet agree that the voter is unready, Workload can still lower the partition to zero for a
+separate correction. It clears the previous image when it releases the partition. Kubernetes can
+wait for the old Pod to become ready under `OrderedReady`. Workload does not delete the sole voter.
 
 To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
 are still held and ready. It records the image that the voters run in `status.blueGreen.blueImage`.
@@ -193,10 +194,15 @@ on the update revision, the operator can recover that image even when `status.cu
 still identifies the previous template. A partial or mixed pool cannot confirm either image.
 
 A rolling image change can preserve the name of the promoted StatefulSet. When a version-prefix
-edit selects a tag and Blue runs a verified digest, AdminOps verifies the tag again. If the digest
-matches, AdminOps checks every voter before it records the requested spelling in
-`status.blueGreen.greenVersion` for Status to publish. A different digest requires a new pool.
-AdminOps rejects a target that would reuse the active Blue revision before it takes the upgrade lock.
+edit selects a tag and Blue runs a verified digest, AdminOps verifies the tag again. If every owned
+voter runs that digest, AdminOps records the requested version and tag in `status.blueGreen.greenVersion`
+and `status.blueGreen.greenImage`. Status publishes that spelling only while both inputs still match.
+AdminOps clears the pair after publication or a new request. An actual promotion clears `greenImage`
+at completion so Status can still report the promoted version after an edit.
+
+AdminOps waits for a complete view of the voters. If all voters run another image, the change needs
+a new pool even when the template already specifies the requested digest. AdminOps rejects a target
+that would reuse the active Blue revision before it takes the upgrade lock.
 
 ### Autopilot and scale-out
 

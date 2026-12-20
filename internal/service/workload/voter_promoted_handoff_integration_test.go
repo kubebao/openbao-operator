@@ -428,8 +428,8 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 1, voterPartition(sts))
 	if scenario == unreadyCorrection {
-		// Once both observations agree that the old voter is unready,
-		// allow the requested correction to replace that exact Pod.
+		// Once both observations agree, release the partition for the
+		// corrected template. Kubernetes manages Pod replacement.
 		sts.Status.ReadyReplicas = 0
 		require.NoError(t, live.Status().Update(ctx, sts))
 	} else {
@@ -442,6 +442,14 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Zero(t, voterPartition(sts))
+	if scenario == unreadyCorrection {
+		// The operator must not delete the only Pod, even if the
+		// StatefulSet controller waits for it to become ready.
+		original := &corev1.Pod{}
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(pod), original))
+		require.Equal(t, pod.UID, original.UID)
+		require.Nil(t, original.DeletionTimestamp)
+	}
 	if scenario == delayedRestart {
 		require.Equal(t, cluster.Spec.Runtime.RestartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
 	}
