@@ -21,14 +21,27 @@ const (
 	defaultSignedUpgradeExecutorImage = "ghcr.io/kubebao/openbao-upgrade:edge"
 )
 
+func hardenedSignedSuiteHint() string {
+	if softHSMSuiteEnabled() {
+		return fmt.Sprintf(
+			"Run the Hardened signed suite separately. For SoftHSM, set %s to a custom SoftHSM image. "+
+				"Leave E2E_OPENBAO_VERSION unset for the default %s build. "+
+				"For other builds, set it to the OpenBao version in the image.",
+			envOpenBaoImage, softHSMOpenBaoVersion,
+		)
+	}
+
+	return fmt.Sprintf(
+		"For the Hardened signed suite, set E2E_OPENBAO_VERSION to match the signed OpenBao image. "+
+			"For example, use %s=true E2E_OPENBAO_VERSION=%s %s=ghcr.io/openbao/openbao:%s %s=ghcr.io/kubebao/openbao-init:edge",
+		envEnableHardenedSignedSuite, defaultOpenBaoVersion,
+		envOpenBaoImage, defaultOpenBaoVersion, envHardenedConfigInitImage,
+	)
+}
+
 func requireHardenedSignedSuite() {
 	if !strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableHardenedSignedSuite)), "true") {
-		ginkgo.Skip(fmt.Sprintf(
-			"Set E2E_OPENBAO_VERSION to match the signed OpenBao image. "+
-				"For example, use %s=true E2E_OPENBAO_VERSION=%s %s=ghcr.io/openbao/openbao:%s %s=ghcr.io/kubebao/openbao-init:edge",
-			envEnableHardenedSignedSuite, defaultOpenBaoVersion,
-			envOpenBaoImage, defaultOpenBaoVersion, envHardenedConfigInitImage,
-		))
+		ginkgo.Skip(hardenedSignedSuiteHint())
 	}
 
 	if strings.TrimSpace(os.Getenv(envOpenBaoImage)) == "" ||

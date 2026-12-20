@@ -33,7 +33,7 @@ var (
 )
 
 func suiteOpenBaoVersion() string {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableSoftHSMSuite)), "true") {
+	if softHSMSuiteEnabled() {
 		return envOrDefault("E2E_OPENBAO_VERSION", softHSMOpenBaoVersion)
 	}
 	return envOrDefault("E2E_OPENBAO_VERSION", defaultOpenBaoVersion)
