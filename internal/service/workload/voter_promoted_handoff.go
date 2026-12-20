@@ -205,6 +205,20 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 }
 
+// A return to BlueGreen removes the rolling hold, but does not replace
+// the Pods. Carry their recorded image through OnDelete applies and the
+// next switch only while the same promoted revision remains current.
+func keepReversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
+	blue := cluster.Status.BlueGreen
+	if blue == nil || blue.BlueControllerRevision != existing.Status.CurrentRevision ||
+		!portworkload.HasDistinctVoterRevisions(existing) || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
+		return
+	}
+	if previous := existing.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
+	}
+}
+
 // The current revision can outlive several image resolutions. Keep the
 // original reference until the template returns to it or the hold ends.
 func preservePromotedVoterImage(existing, desired *appsv1.StatefulSet) {
@@ -223,16 +237,23 @@ func preservePromotedVoterImage(existing, desired *appsv1.StatefulSet) {
 func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
 	if *existing.Spec.Replicas > 1 && existing.Annotations[constants.AnnotationVoterPreviousImage] != "" &&
 		cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired) {
-		if !portworkload.SettledVoterPromotion(cluster, existing) {
+		if !portworkload.RepairableVoterPromotion(cluster, existing) {
 			return false, portworkload.ErrVoterTemplateRolloutPending
 		}
+		var unavailable bool
 		for ordinal := range *existing.Spec.Replicas {
 			pod, err := m.voterPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
 			if err != nil {
 				return false, err
 			}
-			if !portworkload.MatchesPromotedVoter(existing, pod) || !isPodReady(pod) {
+			if !portworkload.MatchesPromotedVoter(existing, pod) {
 				return false, portworkload.ErrVoterTemplateRolloutPending
+			}
+			if !isPodReady(pod) {
+				if unavailable {
+					return false, portworkload.ErrVoterTemplateRolloutPending
+				}
+				unavailable = true
 			}
 		}
 		return true, nil

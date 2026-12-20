@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -24,9 +25,13 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 	if current == "" || current == requested {
 		return ""
 	}
-	// A prefix edit also applies to the original unrevisioned voters after
-	// switching from RollingUpdate. Let Status update the spelling first.
 	if semver.SameVersion(current, requested) {
+		// After a promoted pool returns to BlueGreen, its voters can
+		// still run the original tag. A different image needs a Green
+		// deployment. The original, unrevisioned pool has no promotion.
+		if bg.BlueRevision != "" && bg.BlueControllerRevision != "" && bg.BlueImage != resourceidentity.OpenBaoSpecImage(cluster) {
+			return ""
+		}
 		return requested
 	}
 	// Older operators cleared GreenVersion at cleanup. Only the exact active

@@ -358,8 +358,10 @@ If another field manager owns the key, server-side apply retains it when the ope
 If image resolution changes during a retry, Workload records the original image reference in
 `openbao.org/voter-previous-image`. For example, the new template can use a digest while the
 retained Pods still use the tag. Before a repair, a reduction or a return to BlueGreen, the operator
-checks that every retained Pod belongs to the StatefulSet, is ready on the current revision and runs
-the recorded image. Mixed references keep the operation pending.
+checks that every retained Pod belongs to the StatefulSet, uses the current revision and runs the
+recorded image. Mixed references keep the operation pending. Reductions and strategy changes also
+require all voters to be ready. If only one voter is unavailable, Workload can stage a corrected
+template under `OnDelete`. The operator still checks Raft health before replacing a Pod.
 
 A later restart or image request at the same version can supersede the hold. For a single voter,
 Workload preserves the original reference across later edits. A restart that waits for read replicas
@@ -369,8 +371,13 @@ The Pod must run the published image or the recorded previous image. Workload cl
 image when it releases the partition.
 
 To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
-are still held and ready. Workload removes the deferred marker in the same write that restores
-`OnDelete`, even if a voter loses readiness after acceptance.
+are still held and ready. It records the image that the voters run in `status.blueGreen.blueImage`.
+If a later version-prefix edit requests a different image, BlueGreen must deploy it before Status
+can report the new version. Workload removes the deferred marker in the same write that restores
+`OnDelete`, even if a voter loses readiness after acceptance. The original image reference stays
+on the StatefulSet while the retained revision remains current and differs from the template.
+A later switch to RollingUpdate can then verify the same voters. Once the current revision changes,
+Workload stops carrying that reference forward.
 
 ### Change the version prefix during a rolling update
 

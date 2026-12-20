@@ -29,7 +29,24 @@ func SettledVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet)
 	return DeferredVoterPromotion(cluster, sts) && allPromotedVotersHeld(sts)
 }
 
-// MatchesPromotedVoter checks a Pod below a settled promotion partition.
+// RepairableVoterPromotion permits one unavailable repair target. The
+// caller checks the original Pods before staging a correction. The Raft
+// disruption check still runs before each replacement.
+func RepairableVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return DeferredVoterPromotion(cluster, sts) && observedVoterPartition(sts) &&
+		*sts.Spec.Replicas > 1 && sts.Status.ReadyReplicas >= *sts.Spec.Replicas-1
+}
+
+// PromotedVoterImage returns the reference that every voter below the
+// promotion partition must use. The template can already contain a digest.
+func PromotedVoterImage(sts *appsv1.StatefulSet) string {
+	if previous := sts.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+		return previous
+	}
+	return OpenBaoContainerImage(&sts.Spec.Template.Spec)
+}
+
+// MatchesPromotedVoter checks a Pod below an observed promotion partition.
 // A retry can publish a digest while the retained revision still uses the
 // original tag. Require the same recorded reference on every retained Pod.
 // Callers also check readiness and the complete set of voter ordinals.
@@ -39,10 +56,7 @@ func MatchesPromotedVoter(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
 		return false
 	}
-	image := sts.Annotations[constants.AnnotationVoterPreviousImage]
-	if image == "" {
-		image = OpenBaoContainerImage(&sts.Spec.Template.Spec)
-	}
+	image := PromotedVoterImage(sts)
 	return image != "" && OpenBaoContainerImage(&pod.Spec) == image
 }
 
@@ -92,7 +106,11 @@ func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fi
 }
 
 func allPromotedVotersHeld(sts *appsv1.StatefulSet) bool {
+	return observedVoterPartition(sts) && sts.Status.ReadyReplicas == *sts.Spec.Replicas
+}
+
+func observedVoterPartition(sts *appsv1.StatefulSet) bool {
 	count := *sts.Spec.Replicas
 	return HasDistinctVoterRevisions(sts) && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdatedReplicas == 0 &&
-		sts.Status.Replicas == count && sts.Status.CurrentReplicas == count && sts.Status.ReadyReplicas == count
+		sts.Status.Replicas == count && sts.Status.CurrentReplicas == count
 }

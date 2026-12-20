@@ -36,10 +36,11 @@ func (m *Manager) prepareVoterTemplateRollout(
 	existing, desired *appsv1.StatefulSet,
 ) error {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
 		return nil
 	}
-	if existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
+	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		keepReversedVoterImage(cluster, existing, desired)
 		return nil
 	}
 	if err := prepareLegacyVoterDigest(cluster, existing, desired); err != nil {
@@ -305,6 +306,7 @@ func (m *Manager) deferPromotedVoterTemplate(
 	if err := resourceownership.RequireOwnerProof("defer promoted voter template", existing, cluster); err != nil {
 		return err
 	}
+	keepReversedVoterImage(cluster, existing, desired)
 	locked := existing.DeepCopy()
 	partition := frozenVoterPartition(cluster, existing)
 	locked.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
