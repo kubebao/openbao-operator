@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -17,9 +15,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -47,11 +43,17 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		return err
 	}
 	heldScaleUp := scaleUpWithHeldVoter(cluster, existing)
-	data, err := json.Marshal(desired.Spec.Template)
+	fingerprint, err := voterTemplateFingerprint(&desired.Spec.Template)
 	if err != nil {
 		return err
 	}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
+	if samePromotionWithResolvedImage(cluster, existing, desired) {
+		if existing.Status.ObservedGeneration < existing.Generation {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+		return nil
+	}
 	if *existing.Spec.Replicas == 1 {
 		// Keep publishing replica and generation changes during an upgrade.
 		if cluster.Status.Upgrade != nil {
@@ -128,43 +130,12 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	return nil
 }
 
-// A later request at the same version supersedes a configuration hold. Publish the
-// ordinary fingerprint with the new template, keeping partition one until
-// Kubernetes observes that write. A retry of the switch itself stays held.
-func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) {
-	if cluster.Spec.Replicas != 1 || cluster.Spec.Version != cluster.Status.CurrentVersion ||
-		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
-		return
+func voterTemplateFingerprint(template *corev1.PodTemplateSpec) (string, error) {
+	data, err := json.Marshal(template)
+	if err != nil {
+		return "", err
 	}
-	current := existing.Annotations[constants.AnnotationResolvedMainImage]
-	next := desired.Annotations[constants.AnnotationResolvedMainImage]
-	if next == "" {
-		return
-	}
-	if portworkload.DeferredVoterPromotion(cluster, existing) {
-		// Resolving a tag again cannot activate a promotion. Reader ordering
-		// can delay an actual restart until a second write in this generation.
-		restart := desired.Spec.Template.Annotations[constants.AnnotationRestartAt]
-		sameRequest := existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
-		if sameRequest && (current != next || restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
-			fingerprint = deferredVoterTemplate + fingerprint
-		}
-	} else if !portworkload.SingleVoterRolloutHeld(cluster, existing) {
-		return
-	}
-
-	// Either the hold or an active rollout can span several resolutions.
-	// Keep the original reference until the voter can actually be replaced.
-	previous := existing.Annotations[constants.AnnotationVoterPreviousImage]
-	if previous == "" {
-		previous = current
-	}
-	if previous != next {
-		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
-	}
-	// Include the latest fingerprint on every apply under this hold.
-	// Omitting it deletes the receipt when a second edit arrives.
-	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 func (m *Manager) prepareVoterPublication(
@@ -344,106 +315,6 @@ func voterTemplateScaleAllowed(existing *appsv1.StatefulSet, replicas int32) boo
 		(existing.Annotations[constants.AnnotationVoterTemplateRepair] == "" && existing.Status.CurrentRevision == existing.Status.UpdateRevision)
 }
 
-func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
-	if cluster.Status.Upgrade != nil || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" ||
-		strings.HasPrefix(existing.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate) ||
-		existing.Annotations[constants.AnnotationVoterRetryHold] != "" || existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return false
-	}
-	promoted := cluster.Status.BlueGreen
-	settledPromotion := promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
-		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
-		*existing.Spec.Replicas == cluster.Spec.Replicas && existing.Status.ObservedGeneration >= existing.Generation &&
-		existing.Status.Replicas == *existing.Spec.Replicas && existing.Status.CurrentReplicas == *existing.Spec.Replicas &&
-		existing.Status.ReadyReplicas == *existing.Spec.Replicas
-	if existing.Status.CurrentRevision != existing.Status.UpdateRevision {
-		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
-	}
-
-	// Workload can render the request on OnDelete before AdminOps accepts it.
-	// In that case even one further generation is a separate request.
-	source := existing.Annotations[constants.AnnotationClusterGeneration]
-	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
-		if pending != source || pending != strconv.FormatInt(cluster.Generation, 10) {
-			return false
-		}
-	} else if source != strconv.FormatInt(cluster.Generation-1, 10) {
-		return false
-	}
-
-	// The rolling configuration can create the first distinct revision.
-	// Defer it before publishing the template, even if all promoted voters
-	// still match the OnDelete template. Leave image changes and requested
-	// restarts to their own rollout paths.
-	current, next := &existing.Spec.Template, &desired.Spec.Template
-	return settledPromotion && existing.Status.CurrentRevision != "" &&
-		current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
-		current.Annotations[constants.AnnotationRestartAt] == next.Annotations[constants.AnnotationRestartAt] &&
-		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec) &&
-		onlyPromotionConfigChanged(existing, desired)
-}
-
-// Ignore API defaults, but never defer a separate request such as a resource change.
-func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
-	// DeepDerivative tolerates missing fields, including removed requests.
-	// Compare resource requirements in both directions before defaulting.
-	sameResources := func(a, b corev1.Container) bool {
-		return a.Name == b.Name && apiequality.Semantic.DeepEqual(a.Resources, b.Resources)
-	}
-	from, to := &existing.Spec.Template.Spec, &desired.Spec.Template.Spec
-	if !slices.EqualFunc(from.Containers, to.Containers, sameResources) ||
-		!slices.EqualFunc(from.InitContainers, to.InitContainers, sameResources) {
-		return false
-	}
-	expected := existing.DeepCopy()
-	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
-	if !samePromotionMetadata(expected, desired) {
-		return false
-	}
-	// Compare the fields we send to the API. For example, an omitted
-	// probe success threshold is zero in Go and defaults to one on read.
-	next, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired.Spec.Template)
-	if err != nil {
-		return false
-	}
-	current, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&expected.Spec.Template)
-	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
-}
-
-// Server-side apply retains an omitted label or annotation if another
-// manager owns the key. An omission without that evidence is a removal.
-func samePromotionMetadata(existing, desired *appsv1.StatefulSet) bool {
-	from, to := &existing.Spec.Template, &desired.Spec.Template
-	if maps.Equal(from.Labels, to.Labels) && maps.Equal(from.Annotations, to.Annotations) {
-		return true
-	}
-
-	others := fieldpath.NewSet()
-	for _, entry := range existing.ManagedFields {
-		if entry.Manager == constants.FieldOwnerOpenBaoOperator || entry.Subresource != "" || entry.FieldsV1 == nil {
-			continue
-		}
-		fields := fieldpath.NewSet()
-		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err == nil {
-			others = others.Union(fields)
-		}
-	}
-	same := func(field string, current, next map[string]string) bool {
-		for key, value := range next {
-			if old, ok := current[key]; !ok || old != value {
-				return false
-			}
-		}
-		for key := range current {
-			if _, ok := next[key]; !ok && !others.Has(fieldpath.MakePathOrDie("spec", "template", "metadata", field, key)) {
-				return false
-			}
-		}
-		return true
-	}
-	return same("labels", from.Labels, to.Labels) && same("annotations", from.Annotations, to.Annotations)
-}
-
 // Save the source digest with either partition lock. A retained BlueGreen
 // revision has no prefix hold to identify the original image if publication
 // stops before the new template reaches the API server.
@@ -470,6 +341,9 @@ func (m *Manager) deferPromotedVoterTemplate(
 		locked.Annotations = map[string]string{}
 	}
 	locked.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	// The template still records its previous generation if publication fails.
+	// Keep the request with the lock until the new template commits.
+	locked.Annotations[constants.AnnotationVoterHandoffGeneration] = strconv.FormatInt(cluster.Generation, 10)
 	prepareLockedVoterAnnotations(locked, desired)
 	if err := m.client.Patch(ctx, locked, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return fmt.Errorf("defer promoted voter template: %w", err)

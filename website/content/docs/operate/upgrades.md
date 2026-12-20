@@ -130,6 +130,12 @@ does not request a Pod replacement.
 Leave the partition under operator control. To restart the voters after the switch, submit a separate
 [restart request](../maintenance/) with `spec.runtime.restartAt`.
 
+On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
+the operator. Wait for the replacement Pod to become ready on the StatefulSet's `status.updateRevision`.
+If you downgrade while the partition is still `1`, an older controller can keep the original Pod
+running and leave the change pending. Reinstall the controller version that started the change so it
+can finish the rollout.
+
 Before switching to `BlueGreen`, configure `spec.upgrade.jwtAuthRole` or use the default
 `openbao-operator-upgrade` role created by self-init OIDC bootstrap. Without policy reconciliation, a role created for
 a rolling-only cluster might need its policy expanded before the switch; self-init requests are not replayed later.

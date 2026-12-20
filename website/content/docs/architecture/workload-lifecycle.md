@@ -156,15 +156,18 @@ renders the pending request under `OnDelete`, it records the request generation 
 `openbao.org/voter-handoff-generation` on the StatefulSet. This distinguishes the switch from a later
 configuration edit.
 
-When only the rolling configuration changes, Workload records the deferred template fingerprint and
-sets the partition to the voter count in one write. It then publishes the configuration and template.
-A retry can recover the hold even if Kubernetes reported identical revisions before the switch.
+When only the rolling configuration changes, Workload records the request generation and the deferred
+template fingerprint in the same write that sets the partition to the voter count. It then publishes
+the configuration and template. Once the template records the new generation, Workload clears the
+handoff annotation. A retry can recover the hold even if the image resolves to a different reference.
+For multiple voters, Workload checks that substituting the prior image reproduces the deferred template.
 Removing a Pod label or annotation that only the operator owns is a separate template change.
 If another field manager owns the key, server-side apply retains it when the operator omits it.
 
 A later restart or image request at the same version can supersede the hold. For a single voter,
 Workload records the previous image in `openbao.org/voter-previous-image` when it publishes a
 different image. Workload preserves this reference across later edits and changes in image resolution.
+A restart that waits for read replicas can still proceed when the image resolves differently.
 Before releasing the voter, Workload checks that Kubernetes observed the latest template
 and that the Pod is ready on the current revision. The Pod must run the published image or the
 recorded previous image. Workload clears the previous image when it releases the partition.

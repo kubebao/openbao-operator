@@ -13,8 +13,8 @@ const (
 	// AnnotationVoterPreviousImage records the image a retained single voter
 	// can still run while a later image request waits under partition one.
 	AnnotationVoterPreviousImage = "openbao.org/voter-previous-image"
-	// AnnotationVoterHandoffGeneration records a RollingUpdate request
-	// rendered on the BlueGreen StatefulSet before strategy acceptance.
+	// AnnotationVoterHandoffGeneration records the requested switch until
+	// Workload publishes the rolling template and its cluster generation.
 	AnnotationVoterHandoffGeneration = "openbao.org/voter-handoff-generation"
 	// AnnotationVoterTemplateVersion records the declared OpenBao version of the published voter template.
 	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
