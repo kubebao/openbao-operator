@@ -106,8 +106,20 @@ func (m *Manager) reconcileSingleVoterPartition(
 		return recon.Result{}, nil
 	}
 	pod, err := m.voterPod(ctx, sts, sts.Name+"-0")
-	if err != nil || portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
+	if err != nil {
 		return wait, err
+	}
+	switch portworkload.CompareVoterImage(sts, pod) {
+	case portworkload.PrefixUnchanged:
+		// The voter already runs the requested image.
+	case portworkload.PrefixUpgrade:
+		// Only the prior image recorded with this ordinary template is
+		// eligible. Prefix changes and unconfirmed images stay held.
+		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
+			return wait, nil
+		}
+	default:
+		return wait, nil
 	}
 	if retained && (pod.UID == "" || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {

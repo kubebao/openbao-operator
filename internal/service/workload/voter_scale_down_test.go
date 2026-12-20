@@ -502,6 +502,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	for _, scenario := range []string{
 		"activate", "missing input", "stale image", "foreign voter", "pending version", "pending image",
 		"mixed revisions", "unready voter", "different config", "wrong published version",
+		"matching ready", "matching missing input", "matching unobserved", "matching interrupted",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			cluster := newMinimalCluster("bao", "ns")
@@ -524,6 +525,17 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 2}
 			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			matching := strings.HasPrefix(scenario, "matching ")
+			if matching {
+				sts.Status.UpdateRevision = sts.Status.CurrentRevision
+				sts.Status.UpdatedReplicas = 3
+				switch scenario {
+				case "matching unobserved":
+					sts.Generation++
+				case "matching interrupted":
+					sts.Status.ReadyReplicas--
+				}
+			}
 			if scenario == "wrong published version" {
 				sts.Annotations[constants.AnnotationVoterTemplateVersion] = "2.8.0"
 			}
@@ -563,15 +575,19 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				checked = true
 				require.False(t, finishing)
 				require.Equal(t, published, content)
-				return scenario != "missing input", nil
+				return scenario != "missing input" && scenario != "matching missing input", nil
 			}
 			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
 			require.NoError(t, err)
-			require.Equal(t, VoterScaleDownWaitForRollout, result)
+			if scenario == "matching ready" || scenario == "matching interrupted" {
+				require.Equal(t, VoterScaleDownCheckSafety, result)
+			} else {
+				require.Equal(t, VoterScaleDownWaitForRollout, result)
+			}
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 3, *sts.Spec.Replicas)
 			activate := scenario == "activate" || scenario == "pending version" || scenario == "pending image"
-			require.Equal(t, activate || scenario == "missing input", checked)
+			require.Equal(t, activate || scenario == "missing input" || scenario == "matching ready" || scenario == "matching missing input", checked)
 			if activate {
 				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])

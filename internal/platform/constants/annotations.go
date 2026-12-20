@@ -10,6 +10,9 @@ const (
 	AnnotationClusterGeneration = "openbao.org/cluster-generation"
 	// AnnotationResolvedMainImage records the main image published with the StatefulSet template.
 	AnnotationResolvedMainImage = "openbao.org/resolved-main-image"
+	// AnnotationVoterPreviousImage records the image a retained single voter
+	// can still run while a later image request waits under partition one.
+	AnnotationVoterPreviousImage = "openbao.org/voter-previous-image"
 	// AnnotationVoterHandoffGeneration records a RollingUpdate request
 	// rendered on the BlueGreen StatefulSet before strategy acceptance.
 	AnnotationVoterHandoffGeneration = "openbao.org/voter-handoff-generation"

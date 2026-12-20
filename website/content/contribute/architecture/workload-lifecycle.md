@@ -350,9 +350,14 @@ configuration edit.
 When only the rolling configuration changes, Workload records the deferred template fingerprint and
 sets the partition to the voter count in one write. It then publishes the configuration and template.
 A retry can recover the hold even if Kubernetes reported identical revisions before the switch.
-A separate restart request can supersede the hold. Before releasing the only voter, Workload checks
-that Kubernetes observed the new template and that the live Pod is ready on the expected revision
-and image.
+Removing a Pod label or annotation is a separate template change.
+
+A later restart or image request at the same version can supersede the hold. For a single voter,
+Workload records the previous image in `openbao.org/voter-previous-image` when it publishes a
+different image. If another edit arrives before release, Workload preserves the original image
+reference. Before releasing the voter, Workload checks that Kubernetes observed the latest template
+and that the Pod is ready on the current revision. The Pod must run the published image or the
+recorded previous image. Workload clears the previous image when it releases the partition.
 
 To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
 are still held and ready. Workload removes the deferred marker in the same write that restores
@@ -447,6 +452,10 @@ replica count and StatefulSet identity before it restores `RollingUpdate`. This 
 
 During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.
+
+If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
+Workload verifies the published startup inputs before a new reduction. Matching revisions need no repair.
+An interrupted decrement can still finish when the departing peer is already absent.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps

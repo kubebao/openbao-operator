@@ -24,6 +24,8 @@ import (
 )
 
 const (
+	laterVoterImage       = "later-image"
+	imageThenEdit         = "image-then-edit"
 	laterVoterRestart     = "later-restart"
 	editBeforeObservation = "two-edits-before-observation"
 	editAfterObservation  = "two-edits-after-observation"
@@ -48,6 +50,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{"single-distinct", "promoted-template", 1, 0},
 		{"later-configuration", "promoted-running", 1, 1},
 		{laterVoterRestart, "promoted-running", 1, 1},
+		{laterVoterImage, "promoted-running", 1, 1},
+		{imageThenEdit, "promoted-running", 1, 1},
 		{editBeforeObservation, "promoted-running", 1, 1},
 		{editAfterObservation, "promoted-running", 1, 1},
 		{"unready-after-acceptance", "promoted-running", 3, 3},
@@ -143,7 +147,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
 	switch scenario {
-	case "later-configuration", laterVoterRestart, editBeforeObservation, editAfterObservation:
+	case "later-configuration", laterVoterRestart, laterVoterImage, imageThenEdit, editBeforeObservation, editAfterObservation:
 		testSingleVoterRequest(t, live, cluster, spec, sts, scenario)
 		return
 	}
@@ -179,6 +183,11 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	// after the StatefulSet controller observes the new publication.
 	cluster.Generation++
 	content := "independent-edit"
+	imageEdit := scenario == laterVoterImage || scenario == imageThenEdit
+	if imageEdit {
+		cluster.Spec.Image = "mirror.example.org/openbao:" + cluster.Spec.Version
+		content = "after-strategy-handoff"
+	}
 	if scenario == laterVoterRestart {
 		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
 		spec.RestartAt = &cluster.Spec.Runtime.RestartAt
@@ -188,7 +197,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 1, voterPartition(sts))
 	require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
-	if scenario == editBeforeObservation || scenario == editAfterObservation {
+	if scenario == editBeforeObservation || scenario == editAfterObservation || scenario == imageThenEdit {
 		first := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.Len(t, first, 64)
 		if scenario == editAfterObservation {
@@ -215,6 +224,10 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	sts.Status.ObservedGeneration = sts.Generation
 	sts.Status.UpdateRevision = "new-request"
 	require.NoError(t, live.Status().Update(ctx, sts))
+	if imageEdit {
+		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+		testUnexpectedVoterImage(t, live, cluster, sts)
+	}
 	// The StatefulSet counters can lag the voter. Check the Pod as well.
 	pod := &corev1.Pod{}
 	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
@@ -233,4 +246,25 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Zero(t, voterPartition(sts))
 	require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
+}
+
+func testUnexpectedVoterImage(t *testing.T, live client.Client, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) {
+	t.Helper()
+	ctx := t.Context()
+	pod := &corev1.Pod{}
+	key := client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}
+	require.NoError(t, live.Get(ctx, key, pod))
+	before := pod.Spec.Containers[0].Image
+	require.NotEqual(t, cluster.Spec.Image, before)
+	require.Equal(t, before, sts.Annotations[constants.AnnotationVoterPreviousImage])
+	pod.Spec.Containers[0].Image = "another.example.org/openbao:unexpected"
+	require.NoError(t, live.Update(ctx, pod))
+	m := NewManager(live, testScheme, "")
+	_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, voterPartition(sts), "an unrelated image is not the previous publication")
+	pod.Spec.Containers[0].Image = before
+	require.NoError(t, live.Update(ctx, pod))
 }

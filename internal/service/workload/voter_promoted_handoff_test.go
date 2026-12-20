@@ -94,7 +94,8 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 	for _, scenario := range []string{
 		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
-		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "new image", "concurrent restart request", "scale",
+		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "removed annotation", "removed label",
+		"new image", "concurrent restart request", "scale",
 		"new version", "already rolling", "repair in progress", "retry in progress",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -137,6 +138,10 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 				desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 			case "removed request":
 				sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
+			case "removed annotation":
+				sts.Spec.Template.Annotations["example.org/owner"] = "storage-team"
+			case "removed label":
+				sts.Spec.Template.Labels = map[string]string{"example.org/role": "archived"}
 			case "new image":
 				desired.Spec.Template.Spec.Containers[0].Image = "another-image"
 			case "concurrent restart request":
