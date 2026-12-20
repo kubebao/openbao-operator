@@ -37,6 +37,29 @@ while read -r line ref; do
   mv "${line_dir}/website/data/navigation.yaml" "${OUT_DIR}/data/navigation_${line//./_}.yaml"
   rm -rf "${line_dir}/website"
   echo "Documentation line ${line}: ${ref} (${commit:0:12})"
+
+  # Hugo cannot read Git history for extracted files. Look up each page at
+  # the pinned commit without changing its Markdown or using the build date.
+  if [[ "$(git -C "${REPO_DIR}" rev-parse --is-shallow-repository)" == true ]]; then
+    echo "Skipping page dates for ${line} because the checkout has incomplete history."
+    continue
+  fi
+  python3 - "${REPO_DIR}" "${line_dir}/content" "${commit}" > "${OUT_DIR}/data/lastmod_${line//./_}.json" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+repo, content, commit = sys.argv[1:]
+dates = {}
+for page in Path(content).rglob("*.md"):
+    path = page.relative_to(content).as_posix()
+    dates[path] = subprocess.check_output(
+        ["git", "--literal-pathspecs", "log", "-1", "--format=%cI", commit, "--", "website/content/" + path],
+        cwd=repo, text=True,
+    ).strip()
+json.dump(dates, sys.stdout, sort_keys=True)
+PY
 done <<<"${lines}"
 
 exit "${status}"

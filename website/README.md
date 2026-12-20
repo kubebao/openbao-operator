@@ -4,8 +4,8 @@ This directory contains the OpenBao Operator documentation site. Hugo builds the
 without a JavaScript package or browser-bundle dependency graph.
 
 - `content/` is the `next` line and the shared project, release, and contributor pages. It tracks `main`.
-- From 0.8 on, each stable minor line is read from git at its release tag. Lines released earlier are frozen snapshots
-  under `snapshots/` until they are retired or moved to a git ref.
+- The build reads the 0.7.x manual from the tag or commit pinned in `data/version_lines.yaml`.
+  The 0.6.x manual remains a snapshot under `snapshots/0.6.x/`.
 - Repository-owned Hugo layouts, CSS, and a small search script; no theme, Node.js, or npm.
 
 ## Run locally
@@ -34,11 +34,14 @@ The build:
 4. writes the compatibility redirects described in `redirects/`;
 5. checks links, fragments, navigation, and duplicate IDs in the rendered HTML.
 
+With a full Git history, the build uses each page's last commit date at the pinned revision.
+In a shallow clone, extracted pages show the reading time and omit the Git date.
+
 ## Version policy
 
 | Route | Source |
 | --- | --- |
-| `/` and `/docs/` | Current stable line, `0.7.x`: snapshot in `snapshots/0.7.x/` |
+| `/` and `/docs/` | Current stable manual from the pinned revision of `release-0.7` |
 | `/0.6.x/` | Previous stable line: snapshot in `snapshots/0.6.x/` |
 | `/next/` | `content/` on `main`; unreleased behavior, never a stable contract |
 | `/releases/`, `/project/`, `/contribute/` | `content/` on `main`, rendered once |
