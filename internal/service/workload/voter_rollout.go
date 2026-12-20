@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -43,6 +45,11 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 		return err
 	}
 	heldScaleUp := scaleUpWithHeldVoter(cluster, existing)
+	data, err := json.Marshal(desired.Spec.Template)
+	if err != nil {
+		return err
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
 	if *existing.Spec.Replicas == 1 {
 		// Keep publishing replica and generation changes during an upgrade.
 		if cluster.Status.Upgrade != nil {
@@ -52,20 +59,16 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 			if portworkload.PrefixChangesImage(cluster, existing, desired) {
 				return m.lockVoterTemplate(ctx, cluster, existing, desired)
 			}
-			return nil
-		}
-		// An interrupted expansion needs a fingerprint. A retained OnDelete
-		// voter also needs a partition before the larger count is published.
-		if !portworkload.NeedsVoterImageCheck(cluster, desired) &&
+			// A promotion must protect even the only voter. On retry the
+			// strategy is already rolling, so match the saved fingerprint.
+			if !isIdlePromotedVoterTemplate(cluster, existing, desired) && existing.Annotations[constants.AnnotationVoterRolloutTemplate] != deferredVoterTemplate+fingerprint {
+				return nil
+			}
+		} else if !portworkload.NeedsVoterImageCheck(cluster, desired) &&
 			(cluster.Status.CurrentVersion != cluster.Spec.Version || (!heldScaleUp && voterPartition(existing) == 0)) {
 			return nil
 		}
 	}
-	data, err := json.Marshal(desired.Spec.Template)
-	if err != nil {
-		return err
-	}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
 	if repairingOriginal {
 		marker := existing.Annotations[constants.AnnotationVoterRolloutTemplate]
 		if existing.Annotations[constants.AnnotationVoterTemplateRepair] == marker &&
@@ -313,6 +316,13 @@ func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existi
 		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
 	}
 
+	// The strategy edit can advance the published generation once. A
+	// subsequent request must use the ordinary rollout path.
+	source := existing.Annotations[constants.AnnotationClusterGeneration]
+	if source != "" && source != strconv.FormatInt(cluster.Generation, 10) && source != strconv.FormatInt(cluster.Generation-1, 10) {
+		return false
+	}
+
 	// The rolling configuration can create the first distinct revision.
 	// Defer it before publishing the template, even if all promoted voters
 	// still match the OnDelete template. Leave image changes and requested
@@ -321,7 +331,32 @@ func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existi
 	return settledPromotion && existing.Status.CurrentRevision != "" &&
 		current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
 		current.Annotations[constants.AnnotationRestartAt] == next.Annotations[constants.AnnotationRestartAt] &&
-		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec)
+		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec) &&
+		onlyPromotionConfigChanged(existing, desired)
+}
+
+// Ignore API defaults, but never defer a separate request such as a resource change.
+func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
+	// DeepDerivative tolerates missing fields, including removed requests.
+	// Compare resource requirements in both directions before defaulting.
+	sameResources := func(a, b corev1.Container) bool {
+		return a.Name == b.Name && apiequality.Semantic.DeepEqual(a.Resources, b.Resources)
+	}
+	from, to := &existing.Spec.Template.Spec, &desired.Spec.Template.Spec
+	if !slices.EqualFunc(from.Containers, to.Containers, sameResources) ||
+		!slices.EqualFunc(from.InitContainers, to.InitContainers, sameResources) {
+		return false
+	}
+	expected := existing.DeepCopy()
+	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
+	// Compare the fields we send to the API. For example, an omitted
+	// probe success threshold is zero in Go and defaults to one on read.
+	next, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired.Spec.Template)
+	if err != nil {
+		return false
+	}
+	current, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&expected.Spec.Template)
+	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
 }
 
 // Save the source digest with either partition lock. A retained BlueGreen

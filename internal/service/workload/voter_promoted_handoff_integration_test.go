@@ -31,26 +31,29 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	live, err := client.NewWithWatch(config, client.Options{Scheme: testScheme})
 	require.NoError(t, err)
 	for _, scenario := range []struct {
-		name           string
-		updateRevision string
-		updated        int32
+		name              string
+		updateRevision    string
+		replicas, updated int32
 	}{
-		{"distinct", "promoted-template", 0},
-		{"matching", "promoted-running", 3},
+		{"distinct", "promoted-template", 3, 0},
+		{"matching", "promoted-running", 3, 3},
+		{"single", "promoted-running", 1, 1},
+		{"single-distinct", "promoted-template", 1, 0},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			testPromotedVoterHandoff(t, live, "promoted-"+scenario.name, scenario.updateRevision, scenario.updated)
+			testPromotedVoterHandoff(t, live, "promoted-"+scenario.name, scenario.updateRevision, scenario.replicas, scenario.updated)
 		})
 	}
 }
 
-func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, updateRevision string, updated int32) {
+func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, updateRevision string, replicas, updated int32) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}}))
 	cluster := newMinimalCluster("bao", namespace)
 	cluster.Generation = 1
+	cluster.Spec.Replicas = replicas
 	cluster.Spec.TLS.Enabled = false
 	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
 	cluster.Status.Initialized = true
@@ -58,17 +61,17 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
 	m := NewManager(live, testScheme, "")
-	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
 	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
 	uid := sts.UID
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, CurrentReplicas: 3, ReadyReplicas: 3,
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: replicas, CurrentReplicas: replicas, ReadyReplicas: replicas,
 		CurrentRevision: "promoted-running", UpdateRevision: updateRevision, UpdatedReplicas: updated}
 	require.NoError(t, live.Status().Update(ctx, sts))
 	podUIDs := map[string]types.UID{}
-	for ordinal := 0; ordinal < 3; ordinal++ {
+	for ordinal := range replicas {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", sts.Name, ordinal), Namespace: namespace,
 			Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: sts.Status.CurrentRevision},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
@@ -94,7 +97,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, uid, sts.UID)
 		require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 		require.Equal(t, publishedTemplate, &sts.Spec.Template, "failed publication retains the existing Pod template")
 	}
@@ -102,7 +105,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, uid, sts.UID)
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	// Simulate the StatefulSet controller observing the new template. The
 	// original Pods still run the revision that was current at promotion.
@@ -117,7 +120,18 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 	require.Zero(t, result.RequeueAfter, "the strategy change must not start a voter replacement")
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
+	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
+	// Accept the reverse strategy switch with the same promoted voters.
+	// A later switch must not inherit the obsolete rolling hold.
+	cluster.Generation++
+	cluster.Spec.Upgrade.Strategy = api.UpdateStrategyBlueGreen
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, uid, sts.UID)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Nil(t, sts.Spec.UpdateStrategy.RollingUpdate)
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 	for name, originalUID := range podUIDs {
 		pod := &corev1.Pod{}
 		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod))
