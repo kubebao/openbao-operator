@@ -98,7 +98,9 @@ func readPromotionFieldOwners(sts *appsv1.StatefulSet) promotionFieldOwners {
 		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err != nil {
 			continue
 		}
-		if entry.Manager == constants.FieldOwnerOpenBaoOperator && entry.Operation == metav1.ManagedFieldsOperationApply {
+		// If reconciliation stopped after Create, ApplyObserved converts
+		// this manager's Update fields to Apply before removing omissions.
+		if entry.Manager == constants.FieldOwnerOpenBaoOperator {
 			owners.applied = owners.applied.Union(fields)
 		} else {
 			owners.others = owners.others.Union(fields)

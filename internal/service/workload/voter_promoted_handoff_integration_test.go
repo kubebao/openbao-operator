@@ -39,6 +39,8 @@ const (
 	initOnRetry           = "init-on-retry"
 	bothOnRetry           = "both-on-retry"
 	removedPullSecret     = "removed-pull-secret"
+	pendingPullRemoval    = "pending-pull-removal"
+	pendingCreate         = "pending-create"
 	unreadyCorrection     = "unready-correction"
 	temporaryConvergence  = "temporary-convergence"
 	repeatedHandoff       = "repeated-handoff"
@@ -83,6 +85,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{initOnRetry, "promoted-running", 3, 3},
 		{bothOnRetry, "promoted-running", 3, 3},
 		{removedPullSecret, "promoted-running", 1, 1},
+		{pendingPullRemoval, "promoted-running", 1, 1},
+		{pendingCreate, "promoted-running", 1, 1},
 		{unreadyCorrection, "promoted-running", 1, 1},
 		{replacedAfterReverse, "promoted-running", 3, 3},
 		{failedHandoffCleanup, "promoted-running", 1, 1},
@@ -116,13 +120,27 @@ func createPromotedTemplate(t *testing.T, live client.WithWatch, m *Manager, clu
 			},
 		}
 	}
-	if scenario == removedPullSecret || scenario == externalMetadata {
+	if scenario == removedPullSecret || scenario == pendingPullRemoval || scenario == externalMetadata {
 		cluster.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "retired"}}
 	}
 	if scenario == externalMetadata {
 		cluster.Spec.PodMetadata = &api.PodMetadataConfig{Labels: map[string]string{"example.org/team": "storage"}}
 	}
-	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
+	if scenario == pendingPullRemoval || scenario == pendingCreate {
+		// The StatefulSet exists even when the ownership patch after Create fails.
+		blocked := interceptor.NewClient(live, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*appsv1.StatefulSet); ok {
+					return apierrors.NewServiceUnavailable("interrupted ownership conversion")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec)
+		require.ErrorContains(t, err, "interrupted ownership conversion")
+	} else {
+		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
+	}
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
@@ -224,7 +242,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Zero(t, voterPartition(sts))
 		return
 	}
-	if scenario == removedPullSecret {
+	if scenario == removedPullSecret || scenario == pendingPullRemoval {
 		require.Len(t, sts.Spec.Template.Spec.ImagePullSecrets, 1)
 		cluster.Spec.ImagePullSecrets = nil
 		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
