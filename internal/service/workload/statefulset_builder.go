@@ -14,6 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -75,6 +76,10 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
 		statefulSetAnnotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+		if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
+			portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
+			statefulSetAnnotations[constants.AnnotationVoterHandoffGeneration] = statefulSetAnnotations[constants.AnnotationClusterGeneration]
+		}
 	}
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
 		statefulSetAnnotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue

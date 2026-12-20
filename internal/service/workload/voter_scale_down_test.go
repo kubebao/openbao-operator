@@ -495,3 +495,120 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestScaleDownAfterDeferredPromotion(t *testing.T) {
+	const published = "published"
+	const revision = "blue"
+	const resolvedImage = "resolved image"
+	for _, scenario := range []string{
+		"activate", "missing input", resolvedImage, "mixed image references", "stale image", "foreign voter", "pending version", "pending image",
+		"mixed revisions", "unready voter", "different config", "wrong published version",
+		"matching ready", "matching missing input", "matching unobserved", "matching interrupted",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "ns")
+			cluster.Generation = 2
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: revision, Phase: api.PhaseIdle}
+			sts, err := buildStatefulSetWithRevision(cluster, published, true, "", "", revision, "")
+			require.NoError(t, err)
+			require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
+			sts.UID = "promoted-scale-down"
+			fingerprint := strings.Repeat("a", 64)
+			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+			partition := int32(3)
+			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3, CurrentRevision: "current", UpdateRevision: "next"}
+			if scenario == resolvedImage || scenario == "mixed image references" {
+				sts.Annotations[constants.AnnotationVoterPreviousImage] = "openbao/openbao:retained"
+			}
+			cluster.Spec.Replicas = 2
+			cluster.Generation++
+			spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 2}
+			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
+			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			matching := strings.HasPrefix(scenario, "matching ")
+			if matching {
+				sts.Status.UpdateRevision = sts.Status.CurrentRevision
+				sts.Status.UpdatedReplicas = 3
+				switch scenario {
+				case "matching unobserved":
+					sts.Generation++
+				case "matching interrupted":
+					sts.Status.ReadyReplicas--
+				}
+			}
+			if scenario == "wrong published version" {
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = "2.8.0"
+			}
+			if scenario == "pending image" {
+				spec.Image = "openbao/openbao:next"
+			}
+			if scenario == "pending version" {
+				cluster.Spec.Version = "2.8.0"
+			}
+			if scenario == "different config" {
+				cm.Data[configFileName] = "unexpected-bytes"
+			}
+			objects := make([]client.Object, 0, 2+*sts.Spec.Replicas)
+			objects = append(objects, sts, cm)
+			for i := range *sts.Spec.Replicas {
+				pod := newRevisionInferencePod(sts, i, true)
+				pod.UID = types.UID(pod.Name)
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				if previous := sts.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+					pod.Spec.Containers[0].Image = previous
+				}
+				if i == 1 {
+					switch scenario {
+					case "mixed image references":
+						pod.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
+					case "stale image":
+						pod.Spec.Containers[0].Image = "prior-server-image"
+					case "foreign voter":
+						pod.OwnerReferences[0].UID = otherVoterOwner
+					case "mixed revisions":
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+					case "unready voter":
+						pod.Status.Conditions[0].Status = corev1.ConditionFalse
+					}
+				}
+				objects = append(objects, pod)
+			}
+			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			checked := false
+			check := func(content string, finishing bool) (bool, error) {
+				checked = true
+				require.False(t, finishing)
+				require.Equal(t, published, content)
+				return scenario != "missing input" && scenario != "matching missing input", nil
+			}
+			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
+			require.NoError(t, err)
+			if scenario == "matching ready" || scenario == "matching interrupted" {
+				require.Equal(t, VoterScaleDownCheckSafety, result)
+			} else {
+				require.Equal(t, VoterScaleDownWaitForRollout, result)
+			}
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			require.EqualValues(t, 3, *sts.Spec.Replicas)
+			activate := scenario == "activate" || scenario == resolvedImage || scenario == "pending version" || scenario == "pending image"
+			require.Equal(t, activate || scenario == "missing input" || scenario == "matching ready" || scenario == "matching missing input", checked)
+			if activate {
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+				require.Equal(t, cluster.Status.CurrentVersion, sts.Annotations[constants.AnnotationVoterTemplateVersion])
+				require.Equal(t, cluster.Spec.Image, readVoterTemplate(sts).image)
+				sts.Status.ObservedGeneration = sts.Generation
+				require.Equal(t, continueVoterRollout, planVoterScaleDown(cluster, spec, sts))
+				return
+			}
+			require.Equal(t, deferredVoterTemplate+fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+			require.EqualValues(t, 3, voterPartition(sts))
+		})
+	}
+}

@@ -29,8 +29,7 @@ import (
 // reject the first apply so the retry has to decide what is still current.
 func conflictOnFirstAdminOpsApply(t *testing.T, before func()) client.Client {
 	t.Helper()
-	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
-	require.NoError(t, err)
+	base := newControllerClient(t)
 	first := true
 	return interceptor.NewClient(base, interceptor.Funcs{
 		SubResourceApply: func(ctx context.Context, c client.Client, sub string,
@@ -113,7 +112,7 @@ func startAdminOpsRollbackJob(
 	})
 	key := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
-	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, cluster))
+	require.NoError(t, reconcileAdminOpsStatusPass(newControllerClient(t), cluster))
 	job := findUpgradeJobByAction(t, cluster.Namespace, string(action))
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
 	return cluster, job
@@ -143,9 +142,9 @@ func requireRollbackFailureHold(
 	require.Equal(t, reason, stored.Status.BreakGlass.Reason)
 	require.NotEmpty(t, stored.Status.BreakGlass.Nonce)
 	// Simulate Job expiry and restart AdminOps without a hold acknowledgement.
-	require.NoError(t, k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	require.NoError(t, writer.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})))
-	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, stored))
+	require.NoError(t, reconcileAdminOpsStatusPass(newControllerClient(t), stored))
 	jobs := &batchv1.JobList{}
 	require.NoError(t, k8sClient.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
 	require.Empty(t, jobs.Items, "AdminOps must wait for the hold acknowledgement")
@@ -208,12 +207,13 @@ func TestAdminOpsRecordsRollbackFailureAfterInputRecovery(t *testing.T) {
 
 	// Both passes start with the same missing count. The first saves it while the
 	// Job is running. The other recovers the same count and sees the Job fail.
-	require.NoError(t, reconcileAdminOpsStatusPass(k8sClient, observed.DeepCopy()))
+	controller := newControllerClient(t)
+	require.NoError(t, reconcileAdminOpsStatusPass(controller, observed.DeepCopy()))
 	live := &api.OpenBaoCluster{}
 	require.NoError(t, k8sClient.Get(ctx, key, live))
 	require.Equal(t, expected, live.Status.BlueGreen)
 	require.Nil(t, live.Status.BreakGlass)
-	stored := requireRollbackFailureHold(t, k8sClient, observed, job, api.BreakGlassReasonRollbackConsensusRepairFailed)
+	stored := requireRollbackFailureHold(t, controller, observed, job, api.BreakGlassReasonRollbackConsensusRepairFailed)
 	require.Equal(t, expected, stored.Status.BlueGreen)
 }
 

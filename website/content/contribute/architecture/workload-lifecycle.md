@@ -11,6 +11,10 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/port/workload/promotion.go
+  - internal/service/upgrade/strategy_transition.go
+  - internal/service/workload/statefulset_builder.go
+  - internal/service/workload/voter_rollout.go
   - internal/app/openbaocluster/infra_statefulset.go
   - internal/app/openbaocluster/statusops/observe_test.go
   - internal/port/workload/strategy.go
@@ -336,6 +340,65 @@ Once initialization status is durable, the infrastructure path removes the one-p
 replica pods join through the rendered Raft configuration. Safe scale-down and restart ordering are computed before the
 StatefulSets are applied.
 
+### Preserve promoted voters during a strategy change
+
+AdminOps accepts a strategy change before Workload converts the voter StatefulSet. If Workload first
+renders the pending request under `OnDelete`, it records the request generation in
+`openbao.org/voter-handoff-generation` on the StatefulSet. This distinguishes the switch from a later
+configuration edit.
+
+When only the rolling configuration changes, Workload records the request generation and the deferred
+template fingerprint in the same write that sets the partition to the voter count. It then publishes
+the configuration and template. Once the template records the new generation, Workload clears the
+handoff annotation. A retry can recover the hold even if the image resolves to a different reference.
+For multiple voters, Workload substitutes the previous OpenBao and init container images and checks
+that the result matches the deferred template fingerprint. Removing an operator-owned input is a
+separate template change. Workload accounts for Pod labels, annotations, image pull Secrets,
+environment variables, volumes and mounts that another field manager retains through server-side apply.
+For a list entry, that manager must retain each field Workload previously applied. For example, sharing
+only an environment variable's name still allows Kubernetes to remove its value.
+
+If image resolution changes during a retry, Workload records the original image reference in
+`openbao.org/voter-previous-image`. For example, the new template can use a digest while the
+retained Pods still use the tag. Before a repair, a reduction or a return to BlueGreen, the operator
+checks that every retained Pod belongs to the StatefulSet, uses the current revision and runs the
+recorded image. Mixed references keep the operation pending. Reductions and strategy changes also
+require all voters to be ready. If only one voter is unavailable, Workload can stage a corrected
+template under `OnDelete`. The operator still checks Raft health before replacing a Pod.
+
+A later restart or image request at the same version can supersede the hold. For a single voter,
+Workload preserves the original reference across later edits. A restart that waits for read replicas
+can proceed when image resolution changes. Before releasing the voter, Workload checks that
+Kubernetes observed the latest template. The live Pod must belong to the StatefulSet, use the
+current revision and run the published image or the recorded previous image. If the Pod and
+StatefulSet agree that the voter is unready, Workload can still lower the partition to zero for a
+separate correction. It clears the previous image when it releases the partition. Kubernetes can
+wait for the old Pod to become ready under `OrderedReady`. Workload does not delete the sole voter.
+
+To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
+are still held and ready. It records the image that the voters run in `status.blueGreen.blueImage`.
+If a later version-prefix edit requests a different image, BlueGreen must deploy it before Status
+can report the new version. Workload removes the deferred marker in the same write that restores
+`OnDelete`, even if a voter loses readiness after acceptance. The original image reference stays
+on the StatefulSet until the current revision changes. A temporary return to the original tag can
+make the revisions match without replacing the voters. During status recovery, the operator checks
+every retained Pod before it infers the running image. If every owned Pod runs the published image
+on the update revision, the operator can recover that image even when `status.currentRevision`
+still identifies the previous template. A partial or mixed pool cannot confirm either image.
+
+A rolling image change can preserve the name of the promoted StatefulSet. When a version-prefix
+edit selects a tag and Blue runs a verified digest, AdminOps verifies the tag again. If every owned
+voter runs that digest, AdminOps records the requested version and tag in `status.blueGreen.greenVersion`
+and `status.blueGreen.greenImage`. Status publishes that spelling only while both inputs still match.
+AdminOps clears the pair after publication or a new request. An actual promotion clears `greenImage`
+at completion so Status can still report the promoted version after an edit.
+
+AdminOps waits for a complete view of the voters. If any voter runs another image, the change needs
+a new pool even when the template already specifies the requested digest. AdminOps rejects a target
+that would reuse the active Blue revision before it takes the upgrade lock. After a return to
+BlueGreen, the pool name alone cannot confirm a version change. A rolling upgrade can change the
+running version while preserving that name.
+
 ### Change the version prefix during a rolling update
 
 A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Status uses
@@ -425,6 +488,10 @@ replica count and StatefulSet identity before it restores `RollingUpdate`. This 
 
 During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.
+
+If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
+Workload verifies the published startup inputs before a new reduction. Matching revisions need no repair.
+An interrupted decrement can still finish when the departing peer is already absent.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
