@@ -415,13 +415,19 @@ func normalizeStrategyTransitionStatus(
 ) {
 	cluster.Status.Upgrade = nil
 	if desired == openbaov1alpha1.UpdateStrategyBlueGreen {
+		image := containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao)
+		if portworkload.SettledVoterPromotion(cluster, activeStatefulSet) {
+			// validateVoterPodsSteady matched every voter against this
+			// reference. The held template may never have run.
+			image = portworkload.PromotedVoterImage(activeStatefulSet)
+		}
 		if cluster.Status.BlueGreen == nil {
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{}
 		}
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		cluster.Status.BlueGreen.BlueRevision = strings.TrimSpace(activeStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision])
 		cluster.Status.BlueGreen.BlueControllerRevision = strings.TrimSpace(activeStatefulSet.Status.CurrentRevision)
-		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao))
+		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(image)
 	}
 	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
 }

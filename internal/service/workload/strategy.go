@@ -126,7 +126,6 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// the next StatefulSet apply would leave it on the OnDelete template.
 	if decision.strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && portworkload.DeferredVoterPromotion(cluster, existing) {
 		delete(patched.Annotations, constants.AnnotationVoterRolloutTemplate)
-		delete(patched.Annotations, constants.AnnotationVoterPreviousImage)
 		delete(patched.Annotations, constants.AnnotationVoterHandoffGeneration)
 	}
 	// Resizing a rolling partition keeps the original hold until AdminOps

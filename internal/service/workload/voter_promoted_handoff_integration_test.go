@@ -27,11 +27,15 @@ import (
 )
 
 const (
+	rollingHandoffConfig  = "after-strategy-handoff"
+	blueHandoffConfig     = "before-strategy-handoff"
 	laterVoterImage       = "later-image"
 	imageThenEdit         = "image-then-edit"
 	imageResolutionChange = "image-resolution-change"
 	changedOnRetry        = "changed-on-retry"
 	changedPoolOnRetry    = "changed-pool-on-retry"
+	repeatedHandoff       = "repeated-handoff"
+	replacedAfterReverse  = "replaced-after-reverse"
 	failedHandoffCleanup  = "failed-handoff-cleanup"
 	delayedRestart        = "delayed-restart"
 	externalMetadata      = "external-metadata"
@@ -64,6 +68,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{imageResolutionChange, "promoted-running", 1, 1},
 		{changedOnRetry, "promoted-running", 1, 1},
 		{changedPoolOnRetry, "promoted-running", 3, 3},
+		{repeatedHandoff, "promoted-running", 3, 3},
+		{replacedAfterReverse, "promoted-running", 3, 3},
 		{failedHandoffCleanup, "promoted-running", 1, 1},
 		{delayedRestart, "promoted-running", 1, 1},
 		{externalMetadata, "promoted-running", 1, 1},
@@ -97,7 +103,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	}
 	m := NewManager(live, testScheme, "")
 	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
-	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
+	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
@@ -134,7 +140,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	cluster.Generation++
 	if scenario == "published-before-acceptance" {
 		// Workload sees the request before AdminOps accepts it.
-		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
+		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
@@ -148,7 +154,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 			}
 			return c.Apply(ctx, obj, opts...)
 		}})
-		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec)
+		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec)
 		require.True(t, apierrors.IsServiceUnavailable(err), "publication of %s must fail after locking the strategy: %v", kind, err)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, uid, sts.UID)
@@ -166,23 +172,24 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		}})
-		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec)
+		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec)
 		require.True(t, apierrors.IsServiceUnavailable(err), "cleanup failure: %v", err)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationClusterGeneration])
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
 	}
-	if scenario == changedOnRetry || scenario == changedPoolOnRetry {
+	switch scenario {
+	case changedOnRetry, changedPoolOnRetry, repeatedHandoff, replacedAfterReverse:
 		// The lock committed but the cluster generation on the template
 		// still predates the switch. Resolution now returns a digest.
 		require.Equal(t, "1", sts.Annotations[constants.AnnotationClusterGeneration])
 		spec.Image = "openbao/openbao@sha256:" + computeConfigHash("retry")
-		if scenario == changedPoolOnRetry {
+		if replicas > 1 {
 			sts.Status.ObservedGeneration = sts.Generation
 			require.NoError(t, live.Status().Update(ctx, sts))
 		}
 	}
-	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, uid, sts.UID)
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
@@ -196,7 +203,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	sts.Status.UpdatedReplicas = 0
 	require.NoError(t, live.Status().Update(ctx, sts))
 	restarted := NewManager(live, testScheme, "")
-	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
 	result, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.Zero(t, result.RequeueAfter, "the strategy change must not start a voter replacement")
@@ -214,7 +221,10 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	switch scenario {
 	case changedPoolOnRetry:
 		require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
-		testRestartAfterPoolResolution(t, live, cluster, spec, sts)
+		testRestartAfterPoolResolution(t, live, cluster, spec, sts, true)
+		return
+	case repeatedHandoff, replacedAfterReverse:
+		testRepeatedHandoff(t, live, cluster, spec, sts, scenario == replacedAfterReverse)
 		return
 	case changedOnRetry:
 		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
@@ -238,7 +248,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		sts.Status.ReadyReplicas--
 		require.NoError(t, live.Status().Update(ctx, sts))
 	}
-	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
+	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, blueHandoffConfig, spec))
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, uid, sts.UID)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
@@ -263,7 +273,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 		resolved := spec
 		resolved.Image = "openbao/openbao@sha256:" + computeConfigHash("before-edit")
 		for range 2 {
-			require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", resolved))
+			require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, resolved))
 			require.NoError(t, live.Get(ctx, key, sts))
 			require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
 			require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
@@ -283,14 +293,14 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	imageEdit := scenario == laterVoterImage || scenario == imageThenEdit || scenario == imageResolutionChange
 	if imageEdit {
 		cluster.Spec.Image = "mirror.example.org/openbao:" + cluster.Spec.Version
-		content = "after-strategy-handoff"
+		content = rollingHandoffConfig
 	}
 	if scenario == imageResolutionChange {
 		spec.Image = "mirror.example.org/openbao@sha256:" + computeConfigHash("verified")
 	}
 	if scenario == laterVoterRestart || scenario == delayedRestart {
 		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
-		content = "after-strategy-handoff"
+		content = rollingHandoffConfig
 		if scenario == delayedRestart {
 			// Publish the generation while read replicas still need to restart.
 			spec.RestartAt = new(string)
@@ -396,7 +406,56 @@ func testUnexpectedVoterImage(t *testing.T, live client.Client, cluster *api.Ope
 	require.NoError(t, live.Update(ctx, pod))
 }
 
-func testRestartAfterPoolResolution(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet) {
+// AdminOps accepts a return to BlueGreen while the promoted voters still
+// run the original tag. The active template already contains the digest.
+func testRepeatedHandoff(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, replace bool) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	key := client.ObjectKeyFromObject(sts)
+	cluster.Status.BlueGreen.BlueControllerRevision = sts.Status.CurrentRevision
+	cluster.Status.BlueGreen.BlueImage = cluster.Spec.Image
+	for _, strategy := range []api.UpdateStrategyType{api.UpdateStrategyBlueGreen, api.UpdateStrategyRollingUpdate} {
+		cluster.Generation++
+		cluster.Spec.Upgrade.Strategy = strategy
+		cluster.Status.AcceptedUpgradeStrategy = strategy
+		config := blueHandoffConfig
+		if strategy == api.UpdateStrategyRollingUpdate {
+			config = rollingHandoffConfig
+		}
+		for range 2 {
+			m := NewManager(live, testScheme, "").WithReader(live)
+			require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, config, spec))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+			require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
+			if strategy == api.UpdateStrategyBlueGreen {
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+				require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+				sts.Status.UpdateRevision = "blue-template"
+			} else {
+				require.EqualValues(t, 3, voterPartition(sts))
+				require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+				sts.Status.UpdateRevision = "rolling-template"
+			}
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, live.Status().Update(ctx, sts))
+		}
+		if replace {
+			// A later revision cannot inherit the original image as proof,
+			// even if the StatefulSet has another update pending.
+			sts.Status.CurrentRevision = "new-running"
+			require.NoError(t, live.Status().Update(ctx, sts))
+			m := NewManager(live, testScheme, "").WithReader(live)
+			require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, config, spec))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
+			return
+		}
+	}
+	testRestartAfterPoolResolution(t, live, cluster, spec, sts, false)
+}
+
+func testRestartAfterPoolResolution(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, unavailable bool) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	m := NewManager(live, testScheme, "").WithReader(live)
@@ -411,22 +470,45 @@ func testRestartAfterPoolResolution(t *testing.T, live client.WithWatch, cluster
 	require.Equal(t, previous, sts.Annotations[constants.AnnotationVoterPreviousImage])
 	pod.Spec.Containers[0].Image = "other.example.org/bao:unknown"
 	require.NoError(t, live.Update(ctx, pod))
-	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec), portworkload.ErrVoterTemplateRolloutPending)
+	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec), portworkload.ErrVoterTemplateRolloutPending)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 3, voterPartition(sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 
 	pod.Spec.Containers[0].Image = previous
 	require.NoError(t, live.Update(ctx, pod))
-	pod.Status.Conditions[0].Status = corev1.ConditionFalse
-	require.NoError(t, live.Status().Update(ctx, pod))
-	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec), portworkload.ErrVoterTemplateRolloutPending)
-	pod.Status.Conditions[0].Status = corev1.ConditionTrue
-	require.NoError(t, live.Status().Update(ctx, pod))
-	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	if unavailable {
+		// The voter that needs the correction cannot first become ready.
+		// A second unavailable Pod must still prevent repair.
+		pod.Status.Conditions[0].Status = corev1.ConditionFalse
+		require.NoError(t, live.Status().Update(ctx, pod))
+		sts.Status.ReadyReplicas = 2
+		require.NoError(t, live.Status().Update(ctx, sts))
+		other := &corev1.Pod{}
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, other))
+		other.Status.Conditions[0].Status = corev1.ConditionFalse
+		require.NoError(t, live.Status().Update(ctx, other))
+		require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec), portworkload.ErrVoterTemplateRolloutPending)
+		other.Status.Conditions[0].Status = corev1.ConditionTrue
+		require.NoError(t, live.Status().Update(ctx, other))
+	}
+	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 	require.Equal(t, cluster.Spec.Runtime.RestartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
 	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
+
+	// Staging the correction does not authorize Pod deletion. Without
+	// fresh Raft observations the original target must remain in place.
+	sts.Status.ObservedGeneration = sts.Generation
+	sts.Status.UpdateRevision = "repair-template"
+	require.NoError(t, live.Status().Update(ctx, sts))
+	result, err := m.ReconcileVoterRollout(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	original := pod.UID
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+	require.Equal(t, original, pod.UID)
+	require.Nil(t, pod.DeletionTimestamp)
 }

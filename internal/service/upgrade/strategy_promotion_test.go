@@ -72,7 +72,10 @@ func TestReverseDeferredPromotion(t *testing.T) {
 			}
 			resolved := scenario == "resolved image" || scenario == "mixed images"
 			if resolved {
-				sts.Annotations[constants.AnnotationVoterPreviousImage] = "openbao/openbao:retained"
+				sts.Annotations[constants.AnnotationVoterPreviousImage] = cluster.Spec.Image
+				digest := "quay.io/openbao/openbao@sha256:" + strings.Repeat("a", 64)
+				sts.Annotations[constants.AnnotationResolvedMainImage] = digest
+				sts.Spec.Template.Spec.Containers[0].Image = digest
 			}
 			objects := make([]client.Object, 0, 1+cluster.Spec.Replicas)
 			objects = append(objects, sts)
@@ -113,6 +116,15 @@ func TestReverseDeferredPromotion(t *testing.T) {
 			require.Equal(t, api.UpdateStrategyBlueGreen, cluster.Status.AcceptedUpgradeStrategy)
 			require.Equal(t, sts.Name, portworkload.StableVoterStatefulSetName(cluster))
 			require.Equal(t, sts.Status.CurrentRevision, cluster.Status.BlueGreen.BlueControllerRevision)
+			if resolved {
+				// The digest was published under a full partition. The original
+				// voters still run the tag, so it remains the active Blue image.
+				require.Equal(t, cluster.Spec.Image, cluster.Status.BlueGreen.BlueImage)
+				cluster.Spec.Version = "v" + cluster.Spec.Version
+				require.Equal(t, cluster.Spec.Version, BlueGreenCompletionVersion(cluster))
+				cluster.Spec.Image = sts.Annotations[constants.AnnotationResolvedMainImage]
+				require.Empty(t, BlueGreenCompletionVersion(cluster))
+			}
 		})
 	}
 }

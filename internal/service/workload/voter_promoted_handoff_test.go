@@ -56,7 +56,7 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 			case "scale":
 				cluster.Spec.Replicas = 1
 			case "version":
-				cluster.Spec.Version = "2.7.3"
+				cluster.Spec.Version = "2.7.4"
 			}
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(objects...).Build()
 			m := NewManager(c, testScheme, "")
