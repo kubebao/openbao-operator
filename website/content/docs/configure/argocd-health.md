@@ -24,7 +24,8 @@ verifiedBy:
 Use these optional checks to make Argo CD wait for an available `OpenBaoCluster` that reports the requested
 version and flag failed or uncertain `OpenBaoRestore` operations. The operator does not install these checks.
 They use the `kubebao.org` API group. The scripts and fixtures are under `config/argocd/kubebao.org/` in the
-operator source tree. The 0.7.0 tag does not include them.
+operator source tree. Use the [0.7.1 scripts](https://github.com/kubebao/openbao-operator/tree/0.7.1/config/argocd/kubebao.org)
+for this release.
 
 ## Add the health checks
 

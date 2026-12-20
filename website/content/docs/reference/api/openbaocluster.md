@@ -4,13 +4,13 @@ description: Fields, defaults, and validation for the OpenBaoCluster API.
 eyebrow: Reference · Generated API
 weight: 1
 verifiedBy:
-  - api/v1alpha1 at 0.7.0
-  - website/generated/api-reference.md at 0.7.0
+  - api/v1alpha1 at 0.7.1
+  - website/generated/api-reference.md at 0.7.1
 ---
 
 {{< callout type="note" title="Generated reference" >}}
 
-This page is synchronized from the generated API reference at `0.7.0` for the `0.7.x` documentation line.
+This page is synchronized from the generated API reference at `0.7.1` for the `0.7.x` documentation line.
 {{< /callout >}}
 
 
@@ -578,8 +578,8 @@ _Appears in:_
 | `blueControllerRevision` _string_ | BlueControllerRevision is the Kubernetes StatefulSet controller revision<br />of Blue. It identifies an unrevisioned rolling workload after switching to<br />BlueGreen without requiring the existing Pods to be restarted or relabeled. |  | Optional: \{\} <br /> |
 | `blueImage` _string_ | BlueImage is the container image used by the Blue cluster.<br />This ensures the Blue cluster is not actively upgraded when spec.image changes. |  |  |
 | `blueReplicas` _integer_ | BlueReplicas is the voter population captured when the upgrade starts.<br />It remains fixed until Green becomes the stable workload. |  | Minimum: 1 <br />Optional: \{\} <br /> |
-| `greenImage` _string_ | GreenImage is the image selected for the in-flight target. |  | Optional: \{\} <br /> |
-| `greenVersion` _string_ | GreenVersion is the version selected for the in-flight target. |  | Optional: \{\} <br /> |
+| `greenImage` _string_ | GreenImage records the Green target image or the verified tag for a<br />version spelling change. In Idle, Status accepts the new spelling<br />only if spec.image and spec.version still match GreenImage and<br />GreenVersion. |  | Optional: \{\} <br /> |
+| `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, AdminOps clears both fields after Status<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
 | `greenReplicas` _integer_ | GreenReplicas is the replica count selected for the in-flight target. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenRevision` _string_ | GreenRevision is the hash/name of the next cluster (if upgrade in progress). |  |  |
 | `manualPromotionRequired` _boolean_ | ManualPromotionRequired snapshots whether the current in-flight blue/green<br />upgrade requires an explicit spec.upgrade.requests.promote request before<br />promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote<br />when the upgrade starts. |  | Optional: \{\} <br /> |
@@ -2756,9 +2756,11 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `executionID` _string_ | ExecutionID identifies the current rolling upgrade attempt.<br />It remains stable across controller restarts and changes when a retry is accepted.<br />Older in-flight upgrades can omit it until an explicit retry is accepted. |  | Optional: \{\} <br /> |
+| `preUpgradeSnapshotJobName` _string_ | PreUpgradeSnapshotJobName identifies the successful snapshot Job for this<br />rolling upgrade. The controller can resume after Kubernetes removes the Job. |  | Optional: \{\} <br /> |
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
+| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />AdminOps retains this checkpoint until the status controller publishes the target version. |  | Optional: \{\} <br /> |
 | `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the last leader step-down was performed. |  | Optional: \{\} <br /> |
@@ -2778,7 +2780,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests a retry of the current failed rolling upgrade when changed<br />to a new non-empty value.<br />The operator compares this value against status.upgradeRequests.lastHandledRetry<br />and acts only when the value changes. Recommended value is an RFC3339<br />timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt at a failed rolling upgrade.<br />For an older attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `promote` _string_ | Promote requests promotion of a held blue/green upgrade when changed to a<br />new non-empty value while spec.upgrade.blueGreen.autoPromote=false.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledPromote and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 

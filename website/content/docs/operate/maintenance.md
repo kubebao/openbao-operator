@@ -2,7 +2,7 @@
 title: Run planned maintenance
 description: Drain, scale, restart, or pause a cluster without bypassing quorum and admission safeguards.
 eyebrow: Operate · Maintenance
-weight: 4
+weight: 14
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
@@ -68,7 +68,7 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`.
 When the managed-resource admission policies are enabled, they reject writes to the `scale` subresource
 of managed StatefulSets, including requests from a HorizontalPodAutoscaler (HPA) or a maintenance user.
-Before upgrading, [check for HPAs that target these StatefulSets](../../reference/operator-upgrades/#check-scaling-and-debugging-before-upgrading-from-070).
+Before upgrading, [check for HPAs that target these StatefulSets](../upgrade-operator/#check-scaling-and-debugging-before-upgrading-from-070).
 The 0.7 `OpenBaoCluster` API has no `scale` subresource.
 
 During a voter scale-down, the operator selects the highest ordinal, steps it down if it is the leader,

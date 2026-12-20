@@ -1,8 +1,10 @@
 ---
 title: Configure operator authentication
 description: Align Kubernetes identities, projected JWTs, OpenBao roles, and human access during bootstrap.
-eyebrow: Get started · Supporting decision
-weight: 7
+weight: 4
+aliases:
+  - /docs/get-started/operator-authentication/
+  - /docs/operate/controller-jwt-mode/
 verifiedBy:
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/values.yaml
@@ -16,6 +18,8 @@ verifiedBy:
   - internal/app/openbaocluster/infra_oidc.go
   - internal/service/bootstrap/config.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
+  - config/policy/openbao-validate-openbaocluster.yaml
+  - test/integration/controller_jwt_creation_test.go
 ---
 
 The controller, OpenBao Pods, and lifecycle Jobs use different identities. Keep each Kubernetes ServiceAccount aligned
@@ -63,6 +67,19 @@ On existing clusters, `Shared`, or an omitted field, preserves the projected ins
 mutating webhook that changes existing objects. An operator upgrade does not migrate OpenBao roles. Use the
 [migration procedure](../../operate/controller-jwt-migration/) before selecting `Target` on an initialized cluster.
 Enforced admission prevents removing `Target` or changing it to `Shared`. Authentication failures never trigger shared fallback.
+
+The shipped admission policies apply these rules. The field stays optional in the CRD schema so that updates to
+existing clusters keep working:
+
+| Request | Admission behavior |
+| --- | --- |
+| CREATE with the mode omitted or set to `Shared` | Reject the request for either profile |
+| CREATE with `Target` | Require self-init and self-init OIDC |
+| UPDATE an existing cluster with an omitted or `Shared` mode | Preserve Shared compatibility; other validation still applies |
+| UPDATE a `Target` cluster to `Shared` or remove its mode | Reject the request |
+
+Existing GitOps manifests can keep omitting the field when they update the same object. Deleting and recreating the
+object is a CREATE and requires `Target` with self-init OIDC.
 
 The installation grants `create` on `serviceaccounts/token` only for the controller ServiceAccount in the operator
 namespace. Custom installations must also provide `POD_NAME` and `POD_UID` through the Downward API, alongside

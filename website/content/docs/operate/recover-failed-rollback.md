@@ -2,7 +2,7 @@
 title: Recover a failed rollback
 description: Repair a blue-green rollback failure, acknowledge the current nonce, and retry or restore safely.
 eyebrow: Operate · Recovery
-weight: 9
+weight: 33
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaocluster_types.go

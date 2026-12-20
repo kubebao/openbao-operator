@@ -2,7 +2,7 @@
 title: Upgrade a cluster
 description: Select an upgrade strategy, create a recovery point, request a version change, and verify the rollout.
 eyebrow: Operate · Change management
-weight: 3
+weight: 12
 verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
@@ -539,7 +539,7 @@ stops cleanup and preserves the StatefulSet. For an unrevisioned Blue workload, 
 After the final rolling checks pass, the operator records `status.upgrade.completedAt`. It keeps the target
 version in `status.upgrade` until the status controller publishes that version in `status.currentVersion`.
 This step can span a controller restart. If the checkpoint cannot be saved, verify that the
-[installed CRD matches the controller](../../reference/operator-upgrades/#upgrade-a-helm-installation).
+[installed CRD matches the controller](../upgrade-operator/#upgrade-a-helm-installation).
 
 {{< command label="verify" title="Watch upgrade state" >}}
 kubectl -n <namespace> get openbaocluster <name> -w

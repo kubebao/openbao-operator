@@ -350,8 +350,8 @@ aligned:
   per-cluster audience. Use `spec.controllerJWTMode: Target` for target-specific controller credentials.
 - Manually managed roles must bind the rendered controller and Job ServiceAccount identities, not guessed defaults.
 
-Review [operator authentication](../../get-started/operator-authentication/) and
-[operator authorization](../../get-started/operator-authorization/) before replacing any generated role.
+Review [operator authentication](../operator-authentication/) and
+[operator authorization](../operator-authorization/) before replacing any generated role.
 
 If the controller reports `response body exceeds`, check the endpoint and any proxy between the controller and
 OpenBao. The controller accepts up to 1 MiB for a JWT login response and 64 KiB for a Raft Autopilot configuration
