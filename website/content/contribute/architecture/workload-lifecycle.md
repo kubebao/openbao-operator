@@ -350,12 +350,13 @@ configuration edit.
 When only the rolling configuration changes, Workload records the deferred template fingerprint and
 sets the partition to the voter count in one write. It then publishes the configuration and template.
 A retry can recover the hold even if Kubernetes reported identical revisions before the switch.
-Removing a Pod label or annotation is a separate template change.
+Removing a Pod label or annotation that only the operator owns is a separate template change.
+If another field manager owns the key, server-side apply retains it when the operator omits it.
 
 A later restart or image request at the same version can supersede the hold. For a single voter,
 Workload records the previous image in `openbao.org/voter-previous-image` when it publishes a
-different image. If another edit arrives before release, Workload preserves the original image
-reference. Before releasing the voter, Workload checks that Kubernetes observed the latest template
+different image. Workload preserves this reference across later edits and changes in image resolution.
+Before releasing the voter, Workload checks that Kubernetes observed the latest template
 and that the Pod is ready on the current revision. The Pod must run the published image or the
 recorded previous image. Workload clears the previous image when it releases the partition.
 

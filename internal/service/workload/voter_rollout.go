@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -72,11 +73,13 @@ func (m *Manager) prepareVoterTemplateRollout(
 			if portworkload.PrefixChangesImage(cluster, existing, desired) {
 				return m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 			}
-			// A promotion must protect even the only voter. On retry the
-			// strategy is already rolling, so match the saved fingerprint.
-			if !template.isIdlePromotion(cluster, desired) && template.marker != deferredVoterTemplate+fingerprint {
+			if !template.isIdlePromotion(cluster, desired) {
 				prepareSingleVoterChange(cluster, existing, desired, fingerprint)
-				return nil
+				// Retry an interrupted promotion through the normal publication
+				// path, including the partition and configuration checks.
+				if template.marker != deferredVoterTemplate+fingerprint {
+					return nil
+				}
 			}
 		} else if !pendingVersionUpgrade(cluster) && !portworkload.NeedsVoterImageCheck(cluster, desired) &&
 			!template.expandingHeldVoter(cluster) && voterPartition(existing) == 0 {
@@ -98,24 +101,28 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
 		return
 	}
-	previous := existing.Annotations[constants.AnnotationResolvedMainImage]
+	current := existing.Annotations[constants.AnnotationResolvedMainImage]
 	next := desired.Annotations[constants.AnnotationResolvedMainImage]
-	sameRequest := existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
-	if next == "" || (previous != next && sameRequest) {
+	if next == "" {
 		return
 	}
 	if portworkload.DeferredVoterPromotion(cluster, existing) {
-		// Reader ordering can delay a requested restart until a second
-		// publication in the same generation.
+		// Resolving a tag again cannot activate a promotion. Reader ordering
+		// can delay an actual restart until a second write in this generation.
 		restart := desired.Spec.Template.Annotations[constants.AnnotationRestartAt]
-		if sameRequest && (restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
-			return
+		sameRequest := existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
+		if sameRequest && (current != next || restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
+			fingerprint = deferredVoterTemplate + fingerprint
 		}
 	} else if !portworkload.SingleVoterRolloutHeld(cluster, existing) {
 		return
-	} else if original := existing.Annotations[constants.AnnotationVoterPreviousImage]; original != "" {
-		// A second edit can supersede an image the voter never ran.
-		previous = original
+	}
+
+	// Either the hold or an active rollout can span several resolutions.
+	// Keep the original reference until the voter can actually be replaced.
+	previous := existing.Annotations[constants.AnnotationVoterPreviousImage]
+	if previous == "" {
+		previous = current
 	}
 	if previous != next {
 		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
@@ -380,9 +387,7 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 		}
 		bindVoterConfig(existing, expected, volume.ConfigMap.Name)
 	}
-	// A removed Pod label or annotation is a separate template edit.
-	if !maps.Equal(expected.Spec.Template.Labels, desired.Spec.Template.Labels) ||
-		!maps.Equal(expected.Spec.Template.Annotations, desired.Spec.Template.Annotations) {
+	if !samePromotionMetadata(expected, desired) {
 		return false
 	}
 	// Compare the fields we send to the API. For example, an omitted
@@ -393,6 +398,40 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	}
 	current, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&expected.Spec.Template)
 	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
+}
+
+// Server-side apply retains an omitted label or annotation if another
+// manager owns the key. An omission without that evidence is a removal.
+func samePromotionMetadata(existing, desired *appsv1.StatefulSet) bool {
+	from, to := &existing.Spec.Template, &desired.Spec.Template
+	if maps.Equal(from.Labels, to.Labels) && maps.Equal(from.Annotations, to.Annotations) {
+		return true
+	}
+
+	others := fieldpath.NewSet()
+	for _, entry := range existing.ManagedFields {
+		if entry.Manager == constants.FieldOwnerOpenBaoOperator || entry.Subresource != "" || entry.FieldsV1 == nil {
+			continue
+		}
+		fields := fieldpath.NewSet()
+		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err == nil {
+			others = others.Union(fields)
+		}
+	}
+	same := func(field string, current, next map[string]string) bool {
+		for key, value := range next {
+			if old, ok := current[key]; !ok || old != value {
+				return false
+			}
+		}
+		for key := range current {
+			if _, ok := next[key]; !ok && !others.Has(fieldpath.MakePathOrDie("spec", "template", "metadata", field, key)) {
+				return false
+			}
+		}
+		return true
+	}
+	return same("labels", from.Labels, to.Labels) && same("annotations", from.Annotations, to.Annotations)
 }
 
 // Save the source digest with either partition lock. A retained BlueGreen

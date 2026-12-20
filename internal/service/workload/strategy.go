@@ -125,6 +125,7 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// the next StatefulSet apply would leave it on the OnDelete template.
 	if decision.strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && portworkload.DeferredVoterPromotion(cluster, existing) {
 		delete(patched.Annotations, constants.AnnotationVoterRolloutTemplate)
+		delete(patched.Annotations, constants.AnnotationVoterPreviousImage)
 	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
 	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {

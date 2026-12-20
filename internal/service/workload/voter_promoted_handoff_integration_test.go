@@ -15,6 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	appsapply "k8s.io/client-go/applyconfigurations/apps/v1"
+	coreapply "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -26,6 +28,8 @@ import (
 const (
 	laterVoterImage       = "later-image"
 	imageThenEdit         = "image-then-edit"
+	imageResolutionChange = "image-resolution-change"
+	externalMetadata      = "external-metadata"
 	laterVoterRestart     = "later-restart"
 	editBeforeObservation = "two-edits-before-observation"
 	editAfterObservation  = "two-edits-after-observation"
@@ -52,6 +56,8 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{laterVoterRestart, "promoted-running", 1, 1},
 		{laterVoterImage, "promoted-running", 1, 1},
 		{imageThenEdit, "promoted-running", 1, 1},
+		{imageResolutionChange, "promoted-running", 1, 1},
+		{externalMetadata, "promoted-running", 1, 1},
 		{editBeforeObservation, "promoted-running", 1, 1},
 		{editAfterObservation, "promoted-running", 1, 1},
 		{"unready-after-acceptance", "promoted-running", 3, 3},
@@ -77,12 +83,29 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+	if scenario == externalMetadata {
+		cluster.Spec.PodMetadata = &api.PodMetadataConfig{Labels: map[string]string{"example.org/team": "storage"}}
+	}
 	m := NewManager(live, testScheme, "")
 	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
 	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
+	if scenario == externalMetadata {
+		// The other manager shares a label and owns an annotation. Both
+		// keys survive when the operator omits them from the next apply.
+		pod := coreapply.PodTemplateSpec().WithLabels(cluster.Spec.PodMetadata.Labels).
+			WithAnnotations(map[string]string{"example.org/region": "west"})
+		apply := appsapply.StatefulSet(sts.Name, namespace).WithSpec(appsapply.StatefulSetSpec().WithTemplate(pod))
+		require.NoError(t, live.Apply(ctx, apply, client.FieldOwner("metadata-manager")))
+		require.NoError(t, live.Get(ctx, key, sts))
+		// An unrelated manager does not preserve operator-only keys.
+		withoutHash := sts.DeepCopy()
+		delete(withoutHash.Spec.Template.Annotations, constants.AnnotationConfigHash)
+		require.False(t, samePromotionMetadata(sts, withoutHash))
+		cluster.Spec.PodMetadata = nil
+	}
 	uid := sts.UID
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: replicas, CurrentReplicas: replicas, ReadyReplicas: replicas,
 		CurrentRevision: "promoted-running", UpdateRevision: updateRevision, UpdatedReplicas: updated}
@@ -147,7 +170,10 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
 	switch scenario {
-	case "later-configuration", laterVoterRestart, laterVoterImage, imageThenEdit, editBeforeObservation, editAfterObservation:
+	case externalMetadata:
+		require.Equal(t, "storage", sts.Spec.Template.Labels["example.org/team"])
+		require.Equal(t, "west", sts.Spec.Template.Annotations["example.org/region"])
+	case "later-configuration", laterVoterRestart, laterVoterImage, imageThenEdit, imageResolutionChange, editBeforeObservation, editAfterObservation:
 		testSingleVoterRequest(t, live, cluster, spec, sts, scenario)
 		return
 	}
@@ -167,6 +193,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.Nil(t, sts.Spec.UpdateStrategy.RollingUpdate)
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
 	for name, originalUID := range podUIDs {
 		pod := &corev1.Pod{}
 		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod))
@@ -179,14 +206,36 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	ctx, logger := t.Context(), logr.Discard()
 	key := client.ObjectKeyFromObject(sts)
 	restarted := NewManager(live, testScheme, "")
+	if scenario == imageResolutionChange {
+		// Re-resolving the image of the idle cluster must neither release the
+		// voter nor forget the image it still runs. Retry the same publication.
+		resolved := spec
+		resolved.Image = "openbao/openbao@sha256:" + computeConfigHash("before-edit")
+		for range 2 {
+			require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", resolved))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
+			require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+			sts.Status.ObservedGeneration = sts.Generation
+			sts.Status.UpdateRevision = "resolved-template"
+			require.NoError(t, live.Status().Update(ctx, sts))
+			_, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
+			require.NoError(t, err)
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.EqualValues(t, 1, voterPartition(sts))
+		}
+	}
 	// A later request must not inherit the promotion hold. Act only
 	// after the StatefulSet controller observes the new publication.
 	cluster.Generation++
 	content := "independent-edit"
-	imageEdit := scenario == laterVoterImage || scenario == imageThenEdit
+	imageEdit := scenario == laterVoterImage || scenario == imageThenEdit || scenario == imageResolutionChange
 	if imageEdit {
 		cluster.Spec.Image = "mirror.example.org/openbao:" + cluster.Spec.Version
 		content = "after-strategy-handoff"
+	}
+	if scenario == imageResolutionChange {
+		spec.Image = "mirror.example.org/openbao@sha256:" + computeConfigHash("verified")
 	}
 	if scenario == laterVoterRestart {
 		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
@@ -197,7 +246,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 1, voterPartition(sts))
 	require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
-	if scenario == editBeforeObservation || scenario == editAfterObservation || scenario == imageThenEdit {
+	if scenario == editBeforeObservation || scenario == editAfterObservation || scenario == imageThenEdit || scenario == imageResolutionChange {
 		first := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.Len(t, first, 64)
 		if scenario == editAfterObservation {
@@ -205,9 +254,15 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 			sts.Status.UpdateRevision = "first-request"
 			require.NoError(t, live.Status().Update(ctx, sts))
 		}
-		// A second request can arrive before Workload releases the first.
-		cluster.Generation++
-		content = "second-edit"
+		if scenario == imageResolutionChange {
+			// A Warn fallback can return the requested tag for the same generation.
+			require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+			spec.Image = ""
+		} else {
+			// A second request can arrive before Workload releases the first.
+			cluster.Generation++
+			content = "second-edit"
+		}
 		restarted = NewManager(live, testScheme, "")
 		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
 		require.NoError(t, live.Get(ctx, key, sts))
@@ -216,6 +271,14 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 		latest := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.Len(t, latest, 64)
 		require.NotEqual(t, first, latest)
+		if scenario == imageResolutionChange {
+			// Verification recovers before the controller releases the voter.
+			require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+			spec.Image = "mirror.example.org/openbao@sha256:" + computeConfigHash("verified")
+			require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, first, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+		}
 	}
 	_, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
 	require.NoError(t, err)
@@ -225,7 +288,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	sts.Status.UpdateRevision = "new-request"
 	require.NoError(t, live.Status().Update(ctx, sts))
 	if imageEdit {
-		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+		require.Equal(t, getContainerImage(cluster, spec.Image), sts.Annotations[constants.AnnotationResolvedMainImage])
 		testUnexpectedVoterImage(t, live, cluster, sts)
 	}
 	// The StatefulSet counters can lag the voter. Check the Pod as well.
