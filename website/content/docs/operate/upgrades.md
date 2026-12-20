@@ -136,7 +136,24 @@ does not request a Pod replacement.
 Leave the partition under operator control. To restart the voters after the switch, submit a separate
 [restart request](../maintenance/) with `spec.runtime.restartAt`. If a single voter later becomes
 unready, you can still submit a corrected template. The operator waits for the Pod and StatefulSet to
-agree on readiness before releasing the replacement.
+agree on readiness before it lowers the partition to zero.
+
+With the default [`OrderedReady` policy](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback),
+Kubernetes can wait for an unready Pod even after the operator releases the partition.
+If the original Pod stays unready, use the following procedure only for a single voter.
+
+1. Confirm that no upgrade or restore is in progress. Check that the StatefulSet has the corrected
+   template, `status.observedGeneration` matches
+   `metadata.generation`, and `spec.updateStrategy.rollingUpdate.partition` is `0`.
+2. Check that the Pod still runs the old revision. Compare its `controller-revision-hash` label with
+   `status.currentRevision` and `status.updateRevision`. Continue only if it matches the current
+   revision and differs from the update revision.
+3. [Authorize maintenance](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for the maintenance annotation. Confirm that the same Pod UID is still unready.
+4. Delete only that Pod with a UID precondition. Keep its persistent volume claim. The cluster
+   remains unavailable until the replacement becomes ready.
+5. Disable maintenance after the deletion request. Check that the operator removes the maintenance
+   annotation. Verify that the replacement has a new UID, runs `status.updateRevision` and is ready.
 
 On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
 the operator. Wait for the replacement Pod to become ready on the StatefulSet's `status.updateRevision`.

@@ -302,8 +302,10 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 		collision = "target already names Blue"
 		missing   = "missing voter"
 		mixed     = "mixed pool"
+		fallback  = "retained fallback tag"
+		retarget  = "image edit before status"
 	)
-	for _, scenario := range []string{first, again, changed, collision, missing, mixed} {
+	for _, scenario := range []string{first, again, changed, collision, missing, mixed, fallback, retarget} {
 		t.Run(scenario, func(t *testing.T) {
 			cluster := newBlueGreenCluster()
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
@@ -328,6 +330,9 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			} else {
 				cluster.Spec.Version = "v" + cluster.Spec.Version
 			}
+			if scenario == fallback {
+				cluster.Spec.Image = "openbao/openbao:v2.5.0"
+			}
 			sts := executionTestStatefulSet(cluster, bg.BlueRevision, cluster.Spec.Replicas, bg.BlueImage)
 			sts.UID = promotedSetUID
 			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
@@ -345,6 +350,12 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 				pod.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = bg.BlueControllerRevision
 				pod.Spec = *sts.Spec.Template.Spec.DeepCopy()
+				if scenario == fallback {
+					// Under OnDelete a new digest in the template does not
+					// replace voters that still run the original tag.
+					pod.Spec.Containers[0].Image = "openbao/openbao:2.5.0"
+					sts.Status.UpdateRevision = "published-digest"
+				}
 				if scenario == mixed && i == 2 {
 					pod.Spec.Containers[0].Image = different
 				}
@@ -355,9 +366,9 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			result, done, err := m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 			require.Equal(t, cluster.Spec.Image, verifier.imageRef)
 			require.Empty(t, bg.GreenRevision)
-			if scenario == changed {
+			if scenario == changed || scenario == fallback {
 				require.NoError(t, err)
-				require.False(t, done, "a different verified digest requires a new Green pool")
+				require.False(t, done, "different running and requested images require a new Green pool")
 				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
 				return
 			}
@@ -375,6 +386,27 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 				return
 			}
 			require.Equal(t, cluster.Spec.Version, upgrade.BlueGreenCompletionVersion(cluster))
+			// A second AdminOps pass can run before Status sees the request.
+			pending := cluster.DeepCopy()
+			_, done, err = m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), pending, &upgrade.RequestAcknowledgements{})
+			require.NoError(t, err)
+			require.True(t, done)
+			require.Equal(t, cluster.Spec.Image, pending.Status.BlueGreen.GreenImage)
+			require.Equal(t, cluster.Spec.Version, pending.Status.BlueGreen.GreenVersion)
+			pending.Spec.Version = "2.7.4"
+			require.Empty(t, upgrade.BlueGreenCompletionVersion(pending))
+			if scenario == retarget {
+				cluster.Spec.Image = different
+				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
+			} else {
+				cluster.Status.CurrentVersion = cluster.Spec.Version
+			}
+			_, done, err = m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
+			require.NoError(t, err)
+			require.True(t, done)
+			require.Nil(t, cluster.Status.OperationLock)
+			require.Empty(t, bg.GreenVersion)
+			require.Empty(t, bg.GreenImage)
 		})
 	}
 }

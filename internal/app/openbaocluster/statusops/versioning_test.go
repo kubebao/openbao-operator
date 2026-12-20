@@ -395,3 +395,28 @@ func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {
 		})
 	}
 }
+
+func TestBlueGreenSpellingRequiresCurrentImageRequest(t *testing.T) {
+	const target = "v2.7.4"
+	const previous = "2.7.4"
+	const original = "openbao/openbao:2.7.4"
+	for _, tt := range []struct{ name, image, want string }{
+		{"unchanged", original, target},
+		{"retarget", "openbao/openbao:v2.7.4", previous},
+		{"removed override", "", previous},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Version, cluster.Spec.Image = target, tt.image
+			cluster.Status.Initialized = true
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.CurrentVersion = previous
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "running",
+				GreenVersion: target, GreenImage: original,
+			}
+			ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, previous)
+			assert.Equal(t, tt.want, cluster.Status.CurrentVersion)
+		})
+	}
+}

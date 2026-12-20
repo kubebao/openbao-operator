@@ -15,6 +15,22 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+// reconcileVerifiedSpelling waits for Status to publish a verified spelling.
+// Persist removal of a consumed or superseded request before another
+// operation can read back the old status. Promotions clear GreenImage at
+// completion and follow the regular completion path.
+func reconcileVerifiedSpelling(cluster *openbaov1alpha1.OpenBaoCluster, completed string) bool {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle ||
+		bg.GreenRevision != "" || bg.GreenImage == "" || bg.GreenVersion == "" {
+		return false
+	}
+	if completed == "" || completed == cluster.Status.CurrentVersion {
+		bg.GreenVersion, bg.GreenImage = "", ""
+	}
+	return true
+}
+
 // A promoted pool keeps its name when RollingUpdate changes its image.
 // Recheck the requested tag before a spelling change. The pool name
 // alone proves neither the current image nor the tag's current digest.
@@ -31,15 +47,18 @@ func (m *Manager) checkIdleBlueTarget(ctx context.Context, logger logr.Logger, c
 			return false, err
 		}
 		if match {
-			confirmed, err := m.confirmBlueVoterImage(ctx, cluster)
-			if err != nil {
-				return false, err
+			running, err := m.blueVoterImage(ctx, cluster)
+			if err != nil || running == "" {
+				return true, err
 			}
-			if confirmed {
-				// Status consumes the same durable acknowledgement as a promotion.
-				bg.GreenVersion = requested
+			if running == bg.BlueImage {
+				// Bind the acknowledgement to the tag that was verified.
+				bg.GreenVersion, bg.GreenImage = requested, cluster.Spec.Image
+				return true, nil
 			}
-			return true, nil
+			// A complete OnDelete pool can still run an older tag. A
+			// different target needs a real upgrade, even when the new
+			// digest has already reached the StatefulSet template.
 		}
 	}
 
@@ -64,20 +83,31 @@ func (m *Manager) matchesVerifiedBlueTag(ctx context.Context, logger logr.Logger
 	return digest == cluster.Status.BlueGreen.BlueImage, err
 }
 
-func (m *Manager) confirmBlueVoterImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	bg := cluster.Status.BlueGreen
-	sts, pods, err := m.readPromotedVoters(ctx, cluster, bg.BlueRevision)
-	if err != nil || sts == nil || len(pods) != int(*sts.Spec.Replicas) {
-		return false, err
+// blueVoterImage returns an image only when all owned ordinals agree.
+// An unrelated Pod with the same labels cannot confirm or block the pool.
+func (m *Manager) blueVoterImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	sts, pods, err := m.readPromotedVoters(ctx, cluster, cluster.Status.BlueGreen.BlueRevision)
+	if err != nil || sts == nil {
+		return "", err
 	}
+	var image string
+	var observed int32
 	for i := range pods {
 		pod := &pods[i]
-		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if pod.UID == "" || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) ||
-			revision == "" || (revision != sts.Status.CurrentRevision && revision != sts.Status.UpdateRevision) ||
-			portworkload.OpenBaoContainerImage(&pod.Spec) != bg.BlueImage {
-			return false, nil
+		if !resourceownership.IsStatefulSetPod(pod, sts) {
+			continue
 		}
+		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
+		actual := portworkload.OpenBaoContainerImage(&pod.Spec)
+		if pod.UID == "" || pod.DeletionTimestamp != nil || actual == "" || (image != "" && image != actual) ||
+			revision == "" || (revision != sts.Status.CurrentRevision && revision != sts.Status.UpdateRevision) {
+			return "", nil
+		}
+		image = actual
+		observed++
 	}
-	return true, nil
+	if observed != *sts.Spec.Replicas {
+		return "", nil
+	}
+	return image, nil
 }
