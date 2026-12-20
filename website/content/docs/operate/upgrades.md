@@ -134,7 +134,9 @@ can hold the partition at the voter count even when the cluster has only one vot
 does not request a Pod replacement.
 
 Leave the partition under operator control. To restart the voters after the switch, submit a separate
-[restart request](../maintenance/) with `spec.runtime.restartAt`.
+[restart request](../maintenance/) with `spec.runtime.restartAt`. If a single voter later becomes
+unready, you can still submit a corrected template. The operator waits for the Pod and StatefulSet to
+agree on readiness before releasing the replacement.
 
 On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
 the operator. Wait for the replacement Pod to become ready on the StatefulSet's `status.updateRevision`.

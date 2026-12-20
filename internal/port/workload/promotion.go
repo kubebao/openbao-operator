@@ -70,9 +70,10 @@ func SingleVoterRolloutHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet
 }
 
 // ActiveSingleVoterRollout also requires Kubernetes to observe the latest
-// publication and report the original revision as current and ready.
+// publication and report the original revision as current. A correction
+// can replace an unready voter when the live Pod confirms that state.
 func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return SingleVoterRolloutHeld(cluster, sts) && allPromotedVotersHeld(sts)
+	return SingleVoterRolloutHeld(cluster, sts) && observedVoterPartition(sts)
 }
 
 func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {

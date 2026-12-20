@@ -34,6 +34,11 @@ const (
 	imageResolutionChange = "image-resolution-change"
 	changedOnRetry        = "changed-on-retry"
 	changedPoolOnRetry    = "changed-pool-on-retry"
+	initOnRetry           = "init-on-retry"
+	bothOnRetry           = "both-on-retry"
+	removedPullSecret     = "removed-pull-secret"
+	unreadyCorrection     = "unready-correction"
+	temporaryConvergence  = "temporary-convergence"
 	repeatedHandoff       = "repeated-handoff"
 	replacedAfterReverse  = "replaced-after-reverse"
 	failedHandoffCleanup  = "failed-handoff-cleanup"
@@ -69,6 +74,11 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{changedOnRetry, "promoted-running", 1, 1},
 		{changedPoolOnRetry, "promoted-running", 3, 3},
 		{repeatedHandoff, "promoted-running", 3, 3},
+		{temporaryConvergence, "promoted-running", 3, 3},
+		{initOnRetry, "promoted-running", 3, 3},
+		{bothOnRetry, "promoted-running", 3, 3},
+		{removedPullSecret, "promoted-running", 1, 1},
+		{unreadyCorrection, "promoted-running", 1, 1},
 		{replacedAfterReverse, "promoted-running", 3, 3},
 		{failedHandoffCleanup, "promoted-running", 1, 1},
 		{delayedRestart, "promoted-running", 1, 1},
@@ -98,6 +108,9 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+	if scenario == removedPullSecret || scenario == externalMetadata {
+		cluster.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "retired"}}
+	}
 	if scenario == externalMetadata {
 		cluster.Spec.PodMetadata = &api.PodMetadataConfig{Labels: map[string]string{"example.org/team": "storage"}}
 	}
@@ -111,15 +124,17 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		// The other manager shares a label and owns an annotation. Both
 		// keys survive when the operator omits them from the next apply.
 		pod := coreapply.PodTemplateSpec().WithLabels(cluster.Spec.PodMetadata.Labels).
-			WithAnnotations(map[string]string{"example.org/region": "west"})
+			WithAnnotations(map[string]string{"example.org/region": "west"}).
+			WithSpec(coreapply.PodSpec().WithImagePullSecrets(coreapply.LocalObjectReference().WithName("retired")))
 		apply := appsapply.StatefulSet(sts.Name, namespace).WithSpec(appsapply.StatefulSetSpec().WithTemplate(pod))
 		require.NoError(t, live.Apply(ctx, apply, client.FieldOwner("metadata-manager")))
 		require.NoError(t, live.Get(ctx, key, sts))
 		// An unrelated manager does not preserve operator-only keys.
 		withoutHash := sts.DeepCopy()
 		delete(withoutHash.Spec.Template.Annotations, constants.AnnotationConfigHash)
-		require.False(t, samePromotionMetadata(sts, withoutHash))
+		require.False(t, retainsPromotionInputs(sts, withoutHash))
 		cluster.Spec.PodMetadata = nil
+		cluster.Spec.ImagePullSecrets = nil
 	}
 	uid := sts.UID
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: replicas, CurrentReplicas: replicas, ReadyReplicas: replicas,
@@ -146,6 +161,16 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
 	}
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	if scenario == removedPullSecret {
+		require.Len(t, sts.Spec.Template.Spec.ImagePullSecrets, 1)
+		cluster.Spec.ImagePullSecrets = nil
+		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
+		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+		require.Zero(t, voterPartition(sts))
+		return
+	}
 	publishedTemplate := sts.Spec.Template.DeepCopy()
 	for _, kind := range []string{"ConfigMap", "StatefulSet"} {
 		blocked := interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
@@ -179,11 +204,16 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
 	}
 	switch scenario {
-	case changedOnRetry, changedPoolOnRetry, repeatedHandoff, replacedAfterReverse:
+	case changedOnRetry, changedPoolOnRetry, repeatedHandoff, replacedAfterReverse, temporaryConvergence, initOnRetry, bothOnRetry:
 		// The lock committed but the cluster generation on the template
 		// still predates the switch. Resolution now returns a digest.
 		require.Equal(t, "1", sts.Annotations[constants.AnnotationClusterGeneration])
-		spec.Image = "openbao/openbao@sha256:" + computeConfigHash("retry")
+		if scenario != initOnRetry {
+			spec.Image = "openbao/openbao@sha256:" + computeConfigHash("retry")
+		}
+		if scenario == initOnRetry || scenario == bothOnRetry {
+			spec.InitContainerImage = "example.org/init@sha256:" + computeConfigHash("init-retry")
+		}
 		if replicas > 1 {
 			sts.Status.ObservedGeneration = sts.Generation
 			require.NoError(t, live.Status().Update(ctx, sts))
@@ -223,8 +253,14 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
 		testRestartAfterPoolResolution(t, live, cluster, spec, sts, true)
 		return
-	case repeatedHandoff, replacedAfterReverse:
-		testRepeatedHandoff(t, live, cluster, spec, sts, scenario == replacedAfterReverse)
+	case initOnRetry, bothOnRetry:
+		init := workloadContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
+		require.NotNil(t, init)
+		require.Equal(t, spec.InitContainerImage, init.Image)
+		require.Equal(t, scenario == bothOnRetry, sts.Annotations[constants.AnnotationVoterPreviousImage] != "")
+		return
+	case repeatedHandoff, replacedAfterReverse, temporaryConvergence:
+		testRepeatedHandoff(t, live, cluster, spec, sts, scenario)
 		return
 	case changedOnRetry:
 		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
@@ -234,7 +270,8 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	case externalMetadata:
 		require.Equal(t, "storage", sts.Spec.Template.Labels["example.org/team"])
 		require.Equal(t, "west", sts.Spec.Template.Annotations["example.org/region"])
-	case "later-configuration", laterVoterRestart, delayedRestart, laterVoterImage, imageThenEdit, imageResolutionChange, editBeforeObservation, editAfterObservation:
+		require.Equal(t, []corev1.LocalObjectReference{{Name: "retired"}}, sts.Spec.Template.Spec.ImagePullSecrets)
+	case "later-configuration", unreadyCorrection, laterVoterRestart, delayedRestart, laterVoterImage, imageThenEdit, imageResolutionChange, editBeforeObservation, editAfterObservation:
 		testSingleVoterRequest(t, live, cluster, spec, sts, scenario)
 		return
 	}
@@ -371,8 +408,15 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 1, voterPartition(sts))
-	pod.Status.Conditions[0].Status = corev1.ConditionTrue
-	require.NoError(t, live.Status().Update(ctx, pod))
+	if scenario == unreadyCorrection {
+		// Once both observations agree that the old voter is unready,
+		// allow the requested correction to replace that exact Pod.
+		sts.Status.ReadyReplicas = 0
+		require.NoError(t, live.Status().Update(ctx, sts))
+	} else {
+		pod.Status.Conditions[0].Status = corev1.ConditionTrue
+		require.NoError(t, live.Status().Update(ctx, pod))
+	}
 	restarted = NewManager(live, testScheme, "")
 	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
 	_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
@@ -408,7 +452,7 @@ func testUnexpectedVoterImage(t *testing.T, live client.Client, cluster *api.Ope
 
 // AdminOps accepts a return to BlueGreen while the promoted voters still
 // run the original tag. The active template already contains the digest.
-func testRepeatedHandoff(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, replace bool) {
+func testRepeatedHandoff(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, scenario string) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	key := client.ObjectKeyFromObject(sts)
@@ -440,7 +484,25 @@ func testRepeatedHandoff(t *testing.T, live client.WithWatch, cluster *api.OpenB
 			sts.Status.ObservedGeneration = sts.Generation
 			require.NoError(t, live.Status().Update(ctx, sts))
 		}
-		if replace {
+		if scenario == temporaryConvergence && strategy == api.UpdateStrategyBlueGreen {
+			// A temporary fallback to the original tag can restore matching
+			// revisions. The next verification publishes the digest again.
+			for _, image := range []string{"", "", spec.Image} {
+				fallback := spec
+				fallback.Image = image
+				m := NewManager(live, testScheme, "").WithReader(live)
+				require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, config, fallback))
+				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
+				sts.Status.ObservedGeneration = sts.Generation
+				sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Status.CurrentRevision, 3
+				if image != "" {
+					sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = "blue-template", 0
+				}
+				require.NoError(t, live.Status().Update(ctx, sts))
+			}
+		}
+		if scenario == replacedAfterReverse {
 			// A later revision cannot inherit the original image as proof,
 			// even if the StatefulSet has another update pending.
 			sts.Status.CurrentRevision = "new-running"

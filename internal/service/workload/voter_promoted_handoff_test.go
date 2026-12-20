@@ -94,7 +94,7 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 	for _, scenario := range []string{
 		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
-		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "removed annotation", "removed label",
+		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "removed annotation", "removed label", "removed volume", "removed environment variable",
 		"new image", "concurrent restart request", "scale",
 		"new version", "already rolling", "repair in progress", "retry in progress",
 	} {
@@ -138,6 +138,11 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 				desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 			case "removed request":
 				sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
+			case "removed volume":
+				sts.Spec.Template.Spec.Volumes = append(sts.Spec.Template.Spec.Volumes, corev1.Volume{Name: "removed-config"})
+			case "removed environment variable":
+				server := &sts.Spec.Template.Spec.Containers[0]
+				server.Env = append(server.Env, corev1.EnvVar{Name: "EXTRA_INPUT", Value: "removed"})
 			case "removed annotation":
 				sts.Spec.Template.Annotations["example.org/owner"] = "storage-team"
 			case "removed label":

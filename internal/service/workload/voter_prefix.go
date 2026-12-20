@@ -121,7 +121,9 @@ func (m *Manager) reconcileSingleVoterPartition(
 	default:
 		return wait, nil
 	}
-	if retained && (pod.UID == "" || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
+	// Require consistent observations of the old Pod. A separate
+	// correction can recover a sole voter that cannot become ready.
+	if retained && (pod.UID == "" || isPodReady(pod) != (sts.Status.ReadyReplicas == 1) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
 		return wait, nil
 	}
