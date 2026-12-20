@@ -236,6 +236,14 @@ func TestReconcileCurrentVersion_RecognizesLegacyBlueGreenCompletion(t *testing.
 		},
 	}
 
+	// A RollingUpdate can reuse the pool name. Returning to BlueGreen
+	// with that name does not prove that the old request completed.
+	returned := cluster.DeepCopy()
+	returned.Status.BlueGreen.BlueControllerRevision = "rolling-version"
+	returned.Status.BlueGreen.BlueImage = "openbao/openbao:2.4.3"
+	ReconcileCurrentVersion(logr.Discard(), returned, &StatusState{}, "")
+	assert.Equal(t, "2.4.3", returned.Status.CurrentVersion)
+
 	ReconcileCurrentVersion(logr.Discard(), cluster, &StatusState{}, "2.4.4")
 	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }

@@ -355,6 +355,8 @@ For multiple voters, Workload substitutes the previous OpenBao and init containe
 that the result matches the deferred template fingerprint. Removing an operator-owned input is a
 separate template change. Workload accounts for Pod labels, annotations, image pull Secrets,
 environment variables, volumes and mounts that another field manager retains through server-side apply.
+For a list entry, that manager must retain each field Workload previously applied. For example, sharing
+only an environment variable's name still allows Kubernetes to remove its value.
 
 If image resolution changes during a retry, Workload records the original image reference in
 `openbao.org/voter-previous-image`. For example, the new template can use a digest while the
@@ -391,9 +393,11 @@ and `status.blueGreen.greenImage`. Status publishes that spelling only while bot
 AdminOps clears the pair after publication or a new request. An actual promotion clears `greenImage`
 at completion so Status can still report the promoted version after an edit.
 
-AdminOps waits for a complete view of the voters. If all voters run another image, the change needs
+AdminOps waits for a complete view of the voters. If any voter runs another image, the change needs
 a new pool even when the template already specifies the requested digest. AdminOps rejects a target
-that would reuse the active Blue revision before it takes the upgrade lock.
+that would reuse the active Blue revision before it takes the upgrade lock. After a return to
+BlueGreen, the pool name alone cannot confirm a version change. A rolling upgrade can change the
+running version while preserving that name.
 
 ### Change the version prefix during a rolling update
 

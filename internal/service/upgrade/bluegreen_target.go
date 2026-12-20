@@ -40,9 +40,11 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		}
 		return requested
 	}
-	// Older operators cleared GreenVersion at cleanup. Only the exact active
-	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision != "" && bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	// A rolling update can keep the pool name while changing the image.
+	// Only a legacy promotion without a recorded return to BlueGreen
+	// can use the exact revision as evidence of completion.
+	if bg.BlueControllerRevision == "" && bg.BlueRevision != "" &&
+		bg.BlueRevision == portworkload.OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""

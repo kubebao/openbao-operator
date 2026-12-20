@@ -154,3 +154,24 @@ func TestVerifiedBlueImageSpelling(t *testing.T) {
 	cluster.Spec.Image = "quay.io/openbao/openbao@sha256:" + strings.Repeat("c", 64)
 	require.Empty(t, BlueGreenCompletionVersion(cluster))
 }
+
+func TestReturnedBlueRevisionDoesNotConfirmEarlierVersion(t *testing.T) {
+	cluster := healthyStrategyTransitionCluster(api.UpdateStrategyBlueGreen, api.UpdateStrategyBlueGreen, "")
+	revision := portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	// A rolling update kept the pool name. Returning to BlueGreen
+	// recorded the running StatefulSet revision before the old version
+	// and image were requested again.
+	cluster.Status.CurrentVersion = "2.7.4"
+	require.NotEqual(t, cluster.Spec.Version, cluster.Status.CurrentVersion)
+	bg := &api.BlueGreenStatus{
+		Phase: api.PhaseIdle, BlueRevision: revision, BlueControllerRevision: "rolling-version", BlueImage: "openbao/openbao:2.7.4",
+	}
+	cluster.Status.BlueGreen = bg
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+
+	// A legacy promotion without a controller revision can still
+	// establish completion from the exact selected revision.
+	bg.BlueControllerRevision = ""
+	bg.BlueImage = cluster.Spec.Image
+	require.Equal(t, cluster.Spec.Version, BlueGreenCompletionVersion(cluster))
+}

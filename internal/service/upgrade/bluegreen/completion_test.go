@@ -296,16 +296,21 @@ func TestPromotedVotersHaveIndependentReadDeadlines(t *testing.T) {
 
 func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 	const (
-		first     = "add prefix"
-		again     = "remove prefix"
-		changed   = "different running digest"
-		collision = "target already names Blue"
-		missing   = "missing voter"
-		mixed     = "mixed pool"
-		fallback  = "retained fallback tag"
-		retarget  = "image edit before status"
+		first          = "add prefix"
+		again          = "remove prefix"
+		changed        = "different running digest"
+		collision      = "target already names Blue"
+		missing        = "missing voter"
+		mixed          = "mixed pool"
+		mixedCollision = "mixed pool with active target"
+		foreign        = "mixed pool with a foreign Pod"
+		invalid        = "mixed pool with an unknown revision"
+		fallback       = "retained fallback tag"
+		retarget       = "image edit before status"
 	)
-	for _, scenario := range []string{first, again, changed, collision, missing, mixed, fallback, retarget} {
+	for _, scenario := range []string{
+		first, again, changed, collision, missing, mixed, mixedCollision, foreign, invalid, fallback, retarget,
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			cluster := newBlueGreenCluster()
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
@@ -325,12 +330,12 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 				bg.BlueImage = different
 			}
 			cluster.Status.CurrentVersion = cluster.Spec.Version
-			if scenario == again || scenario == collision {
+			if scenario == again || scenario == collision || scenario == mixedCollision {
 				cluster.Status.CurrentVersion = "v" + cluster.Spec.Version
 			} else {
 				cluster.Spec.Version = "v" + cluster.Spec.Version
 			}
-			if scenario == fallback {
+			if scenario == fallback || scenario == mixed || scenario == foreign || scenario == invalid {
 				cluster.Spec.Image = "openbao/openbao:v2.5.0"
 			}
 			sts := executionTestStatefulSet(cluster, bg.BlueRevision, cluster.Spec.Replicas, bg.BlueImage)
@@ -356,8 +361,20 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 					pod.Spec.Containers[0].Image = "openbao/openbao:2.5.0"
 					sts.Status.UpdateRevision = "published-digest"
 				}
-				if scenario == mixed && i == 2 {
-					pod.Spec.Containers[0].Image = different
+				switch scenario {
+				case mixed, mixedCollision, foreign, invalid:
+					sts.Status.UpdateRevision = "published-digest"
+					if i == 0 {
+						pod.Spec.Containers[0].Image = "openbao/openbao:2.5.0"
+					} else {
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+					}
+					if i == 2 && scenario == foreign {
+						pod.OwnerReferences[0].UID = "other-controller"
+					}
+					if i == 2 && scenario == invalid {
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = "unknown"
+					}
 				}
 				objects = append(objects, pod)
 			}
@@ -366,7 +383,7 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			result, done, err := m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 			require.Equal(t, cluster.Spec.Image, verifier.imageRef)
 			require.Empty(t, bg.GreenRevision)
-			if scenario == changed || scenario == fallback {
+			if scenario == changed || scenario == fallback || scenario == mixed {
 				require.NoError(t, err)
 				require.False(t, done, "different running and requested images require a new Green pool")
 				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
@@ -374,14 +391,14 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			}
 			require.True(t, done)
 			require.Nil(t, cluster.Status.OperationLock)
-			if scenario == collision {
+			if scenario == collision || scenario == mixedCollision {
 				require.ErrorContains(t, err, "active Blue revision")
 				require.Empty(t, bg.GreenVersion)
 				return
 			}
 			require.NoError(t, err)
 			require.Positive(t, result.RequeueAfter)
-			if scenario == missing || scenario == mixed {
+			if scenario == missing || scenario == foreign || scenario == invalid {
 				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
 				return
 			}
