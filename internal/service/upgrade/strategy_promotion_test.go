@@ -128,3 +128,23 @@ func TestReverseDeferredPromotion(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifiedBlueImageSpelling(t *testing.T) {
+	cluster := healthyStrategyTransitionCluster(api.UpdateStrategyBlueGreen, api.UpdateStrategyBlueGreen, "")
+	cluster.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true}
+	revision := OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
+	digest := "quay.io/openbao/openbao@sha256:" + strings.Repeat("b", 64)
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: revision, BlueControllerRevision: "converged", BlueImage: digest}
+	cluster.Spec.Version = "v" + cluster.Spec.Version
+	require.Equal(t, cluster.Spec.Version, BlueGreenCompletionVersion(cluster))
+	cluster.Spec.ImageVerification.Enabled = false
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+	cluster.Spec.ImageVerification.Enabled = true
+	cluster.Status.BlueGreen.BlueImage = "example.org/mirror@sha256:" + strings.Repeat("b", 64)
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+	cluster.Status.BlueGreen.BlueImage = digest
+	cluster.Spec.Image = "quay.io/openbao/openbao:another-tag"
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+	cluster.Spec.Image = "quay.io/openbao/openbao@sha256:" + strings.Repeat("c", 64)
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+}

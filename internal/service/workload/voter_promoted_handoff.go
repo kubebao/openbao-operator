@@ -72,7 +72,15 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	}
 	expected := existing.DeepCopy()
 	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
-	if !samePromotionMetadata(expected, desired) {
+	// The API defaults probe thresholds and volume modes, but does
+	// not add entries to these operator-rendered lists. DeepDerivative
+	// alone also accepts a list with the last entry removed.
+	unchangedLists := func(a, b corev1.Container) bool {
+		return len(a.Env) == len(b.Env) && len(a.VolumeMounts) == len(b.VolumeMounts) && len(a.Args) == len(b.Args)
+	}
+	spec := &expected.Spec.Template.Spec
+	if len(spec.Volumes) != len(to.Volumes) || !slices.EqualFunc(spec.Containers, to.Containers, unchangedLists) ||
+		!slices.EqualFunc(spec.InitContainers, to.InitContainers, unchangedLists) || !retainsPromotionInputs(expected, desired) {
 		return false
 	}
 	// Compare the fields we send to the API. For example, an omitted
@@ -85,11 +93,13 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
 }
 
-// Server-side apply retains an omitted label or annotation if another
-// manager owns the key. An omission without that evidence is a removal.
-func samePromotionMetadata(existing, desired *appsv1.StatefulSet) bool {
+// An omitted label, annotation or image pull Secret survives apply
+// only if another manager also owns it. API defaults do not add these
+// keys to a StatefulSet template.
+func retainsPromotionInputs(existing, desired *appsv1.StatefulSet) bool {
 	from, to := &existing.Spec.Template, &desired.Spec.Template
-	if maps.Equal(from.Labels, to.Labels) && maps.Equal(from.Annotations, to.Annotations) {
+	if maps.Equal(from.Labels, to.Labels) && maps.Equal(from.Annotations, to.Annotations) &&
+		slices.Equal(from.Spec.ImagePullSecrets, to.Spec.ImagePullSecrets) {
 		return true
 	}
 
@@ -101,6 +111,15 @@ func samePromotionMetadata(existing, desired *appsv1.StatefulSet) bool {
 		fields := fieldpath.NewSet()
 		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err == nil {
 			others = others.Union(fields)
+		}
+	}
+	for _, ref := range from.Spec.ImagePullSecrets {
+		if slices.Contains(to.Spec.ImagePullSecrets, ref) {
+			continue
+		}
+		key := fieldpath.KeyByFields("name", ref.Name)
+		if !others.Has(fieldpath.MakePathOrDie("spec", "template", "spec", "imagePullSecrets", key)) {
+			return false
 		}
 	}
 	same := func(field string, current, next map[string]string) bool {
@@ -151,7 +170,6 @@ func prepareResolvedPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
 	prior := existing.Annotations[constants.AnnotationResolvedMainImage]
 	if existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 ||
-		prior == desired.Annotations[constants.AnnotationResolvedMainImage] ||
 		!sameHandoffRequest(cluster, existing) || !portworkload.DeferredVoterPromotion(cluster, existing) ||
 		cluster.Status.CurrentVersion != cluster.Spec.Version || portworkload.NeedsVoterImageCheck(cluster, desired) ||
 		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas != *existing.Spec.Replicas {
@@ -163,6 +181,13 @@ func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, exi
 		return false
 	}
 	server.Image = prior
+	// The init image is verified independently. Either resolution can
+	// change on retry. No other change may inherit the deferred hold.
+	init := workloadContainer(template.Spec.InitContainers, configInitContainerName)
+	oldInit := workloadContainer(existing.Spec.Template.Spec.InitContainers, configInitContainerName)
+	if init != nil && oldInit != nil {
+		init.Image = oldInit.Image
+	}
 	fingerprint, err := voterTemplateFingerprint(template)
 	return err == nil && existing.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+fingerprint
 }
@@ -197,16 +222,21 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 
 // A return to BlueGreen removes the rolling hold, but does not replace
 // the Pods. Carry their recorded image through OnDelete applies and the
-// next switch only while the same promoted revision remains current.
+// next switch while the same promoted revision remains current. A tag
+// fallback can temporarily make the current and update revisions equal.
 func keepReversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	blue := cluster.Status.BlueGreen
-	if blue == nil || blue.BlueControllerRevision != existing.Status.CurrentRevision ||
-		!portworkload.HasDistinctVoterRevisions(existing) || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
-		return
-	}
-	if previous := existing.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+	if previous := reversedVoterImage(cluster, existing); previous != "" {
 		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
 	}
+}
+
+func reversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) string {
+	blue := cluster.Status.BlueGreen
+	if blue == nil || blue.BlueRevision == "" || blue.BlueControllerRevision == "" ||
+		blue.BlueControllerRevision != existing.Status.CurrentRevision || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
+		return ""
+	}
+	return existing.Annotations[constants.AnnotationVoterPreviousImage]
 }
 
 // The current revision can outlive several image resolutions. Keep the

@@ -160,9 +160,10 @@ When only the rolling configuration changes, Workload records the request genera
 template fingerprint in the same write that sets the partition to the voter count. It then publishes
 the configuration and template. Once the template records the new generation, Workload clears the
 handoff annotation. A retry can recover the hold even if the image resolves to a different reference.
-For multiple voters, Workload checks that substituting the prior image reproduces the deferred template.
-Removing a Pod label or annotation that only the operator owns is a separate template change.
-If another field manager owns the key, server-side apply retains it when the operator omits it.
+For multiple voters, Workload substitutes the previous OpenBao and init container images and checks
+that the result matches the deferred template fingerprint. Removing a Pod label, annotation or image
+pull Secret that only the operator owns is a separate template change. If another field manager also
+owns the entry, server-side apply retains it when the operator omits it.
 
 If image resolution changes during a retry, Workload records the original image reference in
 `openbao.org/voter-previous-image`. For example, the new template can use a digest while the
@@ -175,18 +176,23 @@ template under `OnDelete`. The operator still checks Raft health before replacin
 A later restart or image request at the same version can supersede the hold. For a single voter,
 Workload preserves the original reference across later edits. A restart that waits for read replicas
 can proceed when image resolution changes. Before releasing the voter, Workload checks that
-Kubernetes observed the latest template and that the Pod is ready on the current revision.
-The Pod must run the published image or the recorded previous image. Workload clears the previous
-image when it releases the partition.
+Kubernetes observed the latest template. The live Pod must belong to the StatefulSet, use the
+current revision and run the published image or the recorded previous image. If the Pod and
+StatefulSet agree that the voter is unready, a separate correction can still replace it.
+Workload clears the previous image when it releases the partition.
 
 To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
 are still held and ready. It records the image that the voters run in `status.blueGreen.blueImage`.
 If a later version-prefix edit requests a different image, BlueGreen must deploy it before Status
 can report the new version. Workload removes the deferred marker in the same write that restores
 `OnDelete`, even if a voter loses readiness after acceptance. The original image reference stays
-on the StatefulSet while the retained revision remains current and differs from the template.
-A later switch to RollingUpdate can then verify the same voters. Once the current revision changes,
-Workload stops carrying that reference forward.
+on the StatefulSet until the current revision changes. A temporary return to the original tag can
+make the revisions match without replacing the voters. During status recovery, the operator checks
+every retained Pod before it infers the running image. A partial or mixed pool cannot confirm it.
+
+An unchanged verified tag can have a different spelling from the digest in Blue status. The operator
+checks the configured tag, original version and voter count against the promoted revision and verifies
+that the tag and digest refer to the same repository.
 
 ### Autopilot and scale-out
 
