@@ -152,7 +152,11 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	if err != nil || !ready {
 		return VoterScaleDownWaitForRollout, err
 	}
-	if finishingRepair {
+	if template := readVoterTemplate(sts); template.deferred {
+		// Activate the published configuration at the original count. The
+		// next pass uses the normal repair and Raft checks before any removal.
+		err = m.holdVoterTemplate(ctx, cluster, sts, constants.AnnotationVoterTemplateRepair, template.fingerprint)
+	} else if finishingRepair {
 		// Never select a replacement after skipping its startup checks.
 		_, err = m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
 	} else {
@@ -220,6 +224,9 @@ func planVoterScaleDown(
 	}
 	sameImage := template.image == getContainerImage(cluster, spec.Image)
 	if !template.workloadOwnsRollout(cluster) {
+		if sameImage && portworkload.DeferredVoterPromotion(cluster, sts) {
+			return verifyCurrentVoterImage
+		}
 		// Only an observed upgrade with no voters released can proceed to safety checks.
 		if sameImage && template.frozenUpgrade(cluster) {
 			return checkScaleDownSafety
@@ -321,6 +328,10 @@ func (m *Manager) currentVotersMatchPublication(
 		}
 		image, registered := observedPodImage(sts, pod, currentVersion)
 		if image == "" {
+			return false, nil
+		}
+		if template.deferred && (image != template.image || !isPodReady(pod) ||
+			pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision) {
 			return false, nil
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {

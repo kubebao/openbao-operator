@@ -495,3 +495,81 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestScaleDownAfterDeferredPromotion(t *testing.T) {
+	const published = "published"
+	const revision = "blue"
+	for _, scenario := range []string{"activate", "missing input", "stale image", "foreign voter", "pending version", "mixed revisions", "unready voter", "different config"} {
+		t.Run(scenario, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "ns")
+			cluster.Generation = 2
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: revision, Phase: api.PhaseIdle}
+			sts, err := buildStatefulSetWithRevision(cluster, published, true, "", "", revision, "")
+			require.NoError(t, err)
+			require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
+			sts.UID = "promoted-scale-down"
+			fingerprint := strings.Repeat("a", 64)
+			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+			partition := int32(3)
+			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3, CurrentRevision: "current", UpdateRevision: "next"}
+			cluster.Spec.Replicas = 2
+			cluster.Generation++
+			spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 2}
+			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
+			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			if scenario == "pending version" {
+				cluster.Spec.Version = "2.8.0"
+			}
+			if scenario == "different config" {
+				cm.Data[configFileName] = "unexpected-bytes"
+			}
+			objects := make([]client.Object, 0, 2+*sts.Spec.Replicas)
+			objects = append(objects, sts, cm)
+			for i := range *sts.Spec.Replicas {
+				pod := newRevisionInferencePod(sts, i, true)
+				pod.UID = types.UID(pod.Name)
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				if i == 1 {
+					switch scenario {
+					case "stale image":
+						pod.Spec.Containers[0].Image = "prior-server-image"
+					case "foreign voter":
+						pod.OwnerReferences[0].UID = otherVoterOwner
+					case "mixed revisions":
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+					case "unready voter":
+						pod.Status.Conditions[0].Status = corev1.ConditionFalse
+					}
+				}
+				objects = append(objects, pod)
+			}
+			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			checked := false
+			check := func(content string, finishing bool) (bool, error) {
+				checked = true
+				require.False(t, finishing)
+				require.Equal(t, published, content)
+				return scenario != "missing input", nil
+			}
+			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
+			require.NoError(t, err)
+			require.Equal(t, VoterScaleDownWaitForRollout, result)
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			require.EqualValues(t, 3, *sts.Spec.Replicas)
+			require.Equal(t, scenario == "activate" || scenario == "missing input", checked)
+			if scenario == "activate" {
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+				return
+			}
+			require.Equal(t, deferredVoterTemplate+fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+			require.EqualValues(t, 3, voterPartition(sts))
+		})
+	}
+}

@@ -1,0 +1,111 @@
+package upgrade
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+)
+
+func TestReverseDeferredPromotion(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	for _, scenario := range []string{
+		"idle", "single", "unobserved", "incomplete partition", "released voter", "retry", "repair",
+		"other version", "prefix hold", "other digest", "other image", "other owner", "wrong owner kind",
+		"missing UID", "unready", "no marker", "malformed marker", "wrong revision",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			cluster := healthyStrategyTransitionCluster(api.UpdateStrategyRollingUpdate, api.UpdateStrategyBlueGreen, "")
+			cluster.UID, cluster.Generation = "cluster", 3
+			cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "blue", BlueImage: cluster.Spec.Image}
+			if scenario == "single" {
+				cluster.Spec.Replicas, cluster.Status.ReadyReplicas = 1, 1
+			}
+			sts := steadyStrategyStatefulSet(cluster, "bao-blue", "blue", "current")
+			sts.UID = "voters"
+			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}
+			sts.Annotations = map[string]string{
+				constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+				constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
+				constants.AnnotationResolvedMainImage:    cluster.Spec.Image,
+				constants.AnnotationClusterGeneration:    "2",
+				constants.AnnotationVoterRolloutTemplate: portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64),
+			}
+			sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = "next", 0
+			partition := sts.Spec.UpdateStrategy.RollingUpdate.Partition
+			*partition = cluster.Spec.Replicas
+			switch scenario {
+			case "unobserved":
+				sts.Status.ObservedGeneration = 0
+			case "incomplete partition":
+				*partition--
+			case "released voter":
+				sts.Status.UpdatedReplicas = 1
+			case "retry":
+				sts.Annotations[constants.AnnotationVoterRetryHold] = "true"
+			case "repair":
+				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "repair"
+			case "other version":
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = "v" + cluster.Spec.Version
+			case "prefix hold":
+				sts.Annotations[constants.AnnotationVoterPrefixHold] = string(sts.UID)
+			case "other digest":
+				sts.Annotations[constants.AnnotationVoterDigestSource] = "previous"
+			case "malformed marker":
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("x", 64)
+			case "no marker":
+				delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
+			}
+			objects := make([]client.Object, 0, 1+cluster.Spec.Replicas)
+			objects = append(objects, sts)
+			for ordinal := range cluster.Spec.Replicas {
+				pod := readyStrategyPod(cluster, sts.Name, "blue", sts.Status.CurrentRevision, ordinal)
+				pod.UID = types.UID(pod.Name)
+				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+				pod.Spec = *sts.Spec.Template.Spec.DeepCopy()
+				if ordinal == 0 {
+					switch scenario {
+					case "other image":
+						pod.Spec.Containers[0].Image = "previous-image"
+					case "other owner":
+						pod.OwnerReferences[0].UID = "other"
+					case "wrong owner kind":
+						pod.OwnerReferences[0].Kind = "Job"
+					case "missing UID":
+						pod.UID = ""
+					case "unready":
+						pod.Status.Conditions[0].Status = corev1.ConditionFalse
+					case "wrong revision":
+						pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+					}
+				}
+				objects = append(objects, pod)
+			}
+			mgr := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
+			_, err := mgr.Reconcile(t.Context(), logr.Discard(), cluster)
+			if scenario != "idle" && scenario != "single" {
+				require.Error(t, err)
+				require.Equal(t, api.UpdateStrategyRollingUpdate, cluster.Status.AcceptedUpgradeStrategy)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, api.UpdateStrategyBlueGreen, cluster.Status.AcceptedUpgradeStrategy)
+			require.Equal(t, sts.Name, portworkload.StableVoterStatefulSetName(cluster))
+			require.Equal(t, sts.Status.CurrentRevision, cluster.Status.BlueGreen.BlueControllerRevision)
+		})
+	}
+}

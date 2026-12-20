@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -93,7 +94,7 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 	for _, scenario := range []string{
 		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
-		"new image", "restart", "scale", "new version", "already rolling", "repair in progress", "retry in progress",
+		"later configuration edit", "resource request", "removed request", "new image", "restart", "scale", "new version", "already rolling", "repair in progress", "retry in progress",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			_, cluster, sts, _ := voterTemplateFixture(t)
@@ -104,6 +105,8 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 			sts.Spec.Template.Annotations = map[string]string{constants.AnnotationConfigHash: "before"}
 			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 3, 3, 3, 3
 			sts.Status.UpdateRevision = sts.Status.CurrentRevision
+			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+			cluster.Generation = 2
 			desired := sts.DeepCopy()
 			desired.Spec.Template.Annotations[constants.AnnotationConfigHash] = "after"
 			switch scenario {
@@ -117,6 +120,12 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 				sts.Status.ReadyReplicas = 2
 			case "not promoted":
 				cluster.Status.BlueGreen = nil
+			case "later configuration edit":
+				cluster.Generation++
+			case "resource request":
+				desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
+			case "removed request":
+				sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
 			case "new image":
 				desired.Spec.Template.Spec.Containers[0].Image = "another-image"
 			case "restart":
