@@ -49,6 +49,8 @@ jobs:
         uses: ./.github/actions/setup-kubernetes-tools
         with:
           install-dir: bin/
+          # Keep the performance runner unchanged until the next baseline capture.
+          kind-version: v0.32.0
 
       - name: Verify v2 performance baseline
         env:

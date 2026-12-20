@@ -4,6 +4,7 @@ description: Validated Kubernetes and OpenBao versions, focused qualification, a
 weight: 1
 verifiedBy:
   - test/e2e/suites.yaml
+  - .github/workflows/release-candidate.yml
   - test/e2e/e2e_versions.go
   - test/e2e/Upgrade_Strategies_test.go
   - test/e2e/backup_restore_test.go
@@ -22,26 +23,31 @@ method, distribution, seal, storage driver, or topology.
 
 | Version | Validation | Support posture |
 | --- | --- | --- |
-| 1.36.x | Configured pull request, nightly, release, Helm, and upgrade coverage | Primary validation target |
-| 1.35.x | Configured daily smoke, alternating weekly full coverage, and release coverage | Compatibility target |
-| 1.34.x | Configured daily smoke, alternating weekly full coverage, and release coverage | Compatibility target |
+| 1.37.x | Pull requests, nightly tests, release checks, and operator upgrades on 1.37.0 | Primary target with OpenBao 2.7.4 |
+| 1.36.x | Daily smoke tests, alternating weekly tests, and release checks on 1.36.4 | Compatibility target |
+| 1.35.x | Daily smoke tests, alternating weekly tests, and release checks on 1.35.8 | Compatibility target |
+| 1.34.x | Operator upgrade from the previous stable release to the release candidate on 1.34.11 only | Helm minimum. [Upstream support ended on October 27, 2026](https://kubernetes.io/releases/1.34/). |
 | OpenShift | Manifest, Helm, admission, and focused platform coverage | Validate on the target cluster |
+
+If you run Kubernetes 1.34, plan to upgrade to a supported minor version. The focused check keeps
+Kubernetes at 1.34.11 throughout the operator upgrade. Performance tests use a separate baseline.
 
 ## OpenBao versions
 
 | Version | Validation | Production note |
 | --- | --- | --- |
+| [2.7.4](https://github.com/openbao/openbao/releases/tag/v2.7.4) | Default CI, nightly, and release target. Configuration, policy, controller JWT, and TLS checks | Prepare external plugins before [upgrading from 2.6](../../operate/openbao-270/) |
 | 2.7.3 | Focused standalone policy, hybrid TLS, snapshot restore, and follower-restart checks | Kubernetes rollout and migration qualification remains separate |
-| 2.7.2 | Configuration-compatibility target; CI container checks and focused local lifecycle, rolling-upgrade, and fresh-target restore qualification | Validate the exact production combination in staging |
+| 2.7.2 | Source for single-step upgrades to 2.7.4. Earlier lifecycle, rolling upgrade, and fresh-target restore checks | Validate the exact production combination in staging |
 | Earlier 2.7.x | Qualified for earlier operator releases | Use the latest qualified security patch |
 | 2.6.6 | Focused standalone policy-reconciliation checks | Kubernetes rollout and migration qualification remains separate |
-| 2.6.5 | Default CI, nightly, and release target; focused local lifecycle, rolling-upgrade, backup, and recovery qualification | Validate the exact production combination in staging |
+| 2.6.5 | Migration and configuration checks. Earlier lifecycle, rolling upgrade, backup, and recovery checks | Validate the exact production combination in staging |
 | Earlier 2.6.x | Qualified for earlier operator releases or not individually release-gated | Use the latest qualified security patch |
 | 2.5.x | Historical source coverage; outside the default config gate | Do not cross to 2.6 or newer until a compatible upgrade path is qualified |
 | 2.4.x | Outside the default config gate | Do not cross to 2.6 or newer until a compatible upgrade path is qualified |
 | 2.3.x | Not validated | Out of support scope |
 
-The configuration compatibility gate checks OpenBao 2.6.5 as a migration target and 2.7.2 as the current release.
+The configuration compatibility gate checks OpenBao 2.6.5 for migration and 2.7.4 for current deployments.
 Before you upgrade a cluster from 2.6 to 2.7, prepare external plugins with the
 [OpenBao 2.7 migration](../../operate/openbao-270/). From 2.6.5 and 2.7.2, SSH identity-template substitutions reject
 wildcard characters by default; review the upstream release notes for
@@ -92,7 +98,7 @@ Focused checks at operator source [3338a9061](https://github.com/kubebao/openbao
 pass policy authorization and repair against both versions. The 2.7.3 three-voter container fixture also passes
 hybrid TLS, Raft membership, snapshot save and restore, and follower restart. These checks use digest-pinned server
 images and do not qualify Kubernetes rolling upgrades, API-group migration, or external provider combinations on
-those patches. The default validation targets remain 2.6.5 and 2.7.2.
+those patches.
 
 ### OpenBao 2.6.5 and 2.7.2
 

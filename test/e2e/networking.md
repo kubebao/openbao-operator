@@ -17,7 +17,7 @@ Use an isolated cluster and kubeconfig for a local run:
 
 ```sh
 export KIND_CLUSTER=bao-network-test
-export KIND_NODE_IMAGE=kindest/node:v1.36.1
+export KIND_NODE_IMAGE=kindest/node:v1.37.0
 export KUBECONFIG="$PWD/dist/test/network/kubeconfig"
 export E2E_NETWORK_PROFILE=ipv6
 export E2E_REPORT_DIR="$PWD/dist/test/network"

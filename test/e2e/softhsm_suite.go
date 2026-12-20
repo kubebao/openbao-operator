@@ -15,8 +15,12 @@ const (
 	envEnableSoftHSMSuite = "E2E_ENABLE_SOFTHSM_SUITE"
 )
 
+func softHSMSuiteEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableSoftHSMSuite)), "true")
+}
+
 func requireSoftHSMSuite() {
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv(envEnableSoftHSMSuite)), "true") {
+	if !softHSMSuiteEnabled() {
 		ginkgo.Skip(fmt.Sprintf(
 			"requires SoftHSM PKCS#11 suite; build the fixture with "+
 				"`make docker-build-e2e-openbao-softhsm OPENBAO_SOFTHSM_IMG=openbao-softhsm:dev` "+

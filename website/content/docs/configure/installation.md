@@ -56,7 +56,7 @@ helm template openbao-operator "${EDGE_CHART}@${EDGE_CHART_DIGEST}" \
 Before applying the render, check the controller and Provisioner ServiceAccounts, RoleBinding subjects,
 admission-policy identity variables, images, and namespaces.
 
-- Set `--kube-version` to the target cluster's version, such as `1.36.0`. Without it, Helm 3.18 and older use a
+- Set `--kube-version` to the target cluster's version, such as `1.37.0`. Without it, Helm 3.18 and older use a
   default below the chart's 1.34 minimum.
 - `helm template` omits CRDs unless you pass `--include-crds`.
 - The render does not create the operator namespace. Create it first.

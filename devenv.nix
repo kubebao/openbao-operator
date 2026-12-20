@@ -52,6 +52,18 @@ let
       };
     }
   );
+  # The locked nixpkgs still ships Kind 0.32. The 0.33 release includes
+  # its load balancer fix. Keep only the NixOS kernel module path patch.
+  kindPackage = pkgs.kind.overrideAttrs (previous: {
+    version = toolVersion "KIND_VERSION";
+    src = pkgs.fetchFromGitHub {
+      owner = "kubernetes-sigs";
+      repo = "kind";
+      rev = toolVersions.KIND_VERSION;
+      hash = "sha256-exqO/KERw/SOv3dywcrm/DSHY37dfTOhQezg6Nroew0=";
+    };
+    patches = builtins.filter (patch: baseNameOf (toString patch) == "kernel-module-path.patch") previous.patches;
+  });
   spdxSchema22 = pkgs.fetchurl {
     url = "https://raw.githubusercontent.com/spdx/spdx-spec/a05c12a2dd4652b1396fd2659f2cd3ea1f37faba/schemas/spdx-schema.json";
     hash = "sha256-yDKNFMM2Iaa+kXVprUwyPTcCIEEu263cN8zx6T48qIo=";
@@ -86,7 +98,7 @@ in
     pkgs.gnused
     goPackage
     pkgs.jq
-    (exactPackage "Kind" (toolVersion "KIND_VERSION") pkgs.kind)
+    kindPackage
     (exactPackage "kubectl" (toolVersion "KUBECTL_VERSION") pkgs.kubectl)
     pkgs.gnumake
     pkgs.perl
