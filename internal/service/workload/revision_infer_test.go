@@ -209,7 +209,9 @@ func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
 func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
 	const revision = "promoted"
 	const currentChanged = "new current revision"
-	for _, tc := range []string{"retained", "wrong revision", "different image", "stale voter owner", "incomplete retained pool", "no evidence", currentChanged} {
+	const allUpdated = "all voters replaced under OnDelete"
+	const mixedRevisions = "one voter replaced under OnDelete"
+	for _, tc := range []string{"retained", "wrong revision", "different image", "stale voter owner", "incomplete retained pool", "no evidence", currentChanged, allUpdated, mixedRevisions} {
 		t.Run(tc, func(t *testing.T) {
 			cluster := newMinimalCluster("bao", "tenant")
 			cluster.UID = "cluster"
@@ -237,7 +239,10 @@ func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
 				pod := newRevisionInferencePod(set, i, true)
 				pod.UID = types.UID(pod.Name)
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.CurrentRevision
-				if tc != currentChanged {
+				if tc == allUpdated || (tc == mixedRevisions && i == 2) {
+					// OnDelete can leave CurrentRevision on the old voters.
+					pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.UpdateRevision
+				} else if tc != currentChanged {
 					pod.Spec.Containers[0].Image = original
 				}
 				if i == 2 {
@@ -260,7 +265,7 @@ func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
 			_, inferred, err := InferActiveRevisionFromPods(t.Context(), c, cluster)
 			require.NoError(t, err)
 			switch tc {
-			case "no evidence", currentChanged:
+			case "no evidence", currentChanged, allUpdated:
 				require.Equal(t, cluster.Spec.Image, inferred)
 				require.Equal(t, inferred, cluster.Status.BlueGreen.BlueImage)
 			case "retained":

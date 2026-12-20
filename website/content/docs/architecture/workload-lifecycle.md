@@ -161,9 +161,9 @@ template fingerprint in the same write that sets the partition to the voter coun
 the configuration and template. Once the template records the new generation, Workload clears the
 handoff annotation. A retry can recover the hold even if the image resolves to a different reference.
 For multiple voters, Workload substitutes the previous OpenBao and init container images and checks
-that the result matches the deferred template fingerprint. Removing a Pod label, annotation or image
-pull Secret that only the operator owns is a separate template change. If another field manager also
-owns the entry, server-side apply retains it when the operator omits it.
+that the result matches the deferred template fingerprint. Removing an operator-owned input is a
+separate template change. Workload accounts for Pod labels, annotations, image pull Secrets,
+environment variables, volumes and mounts that another field manager retains through server-side apply.
 
 If image resolution changes during a retry, Workload records the original image reference in
 `openbao.org/voter-previous-image`. For example, the new template can use a digest while the
@@ -188,11 +188,15 @@ can report the new version. Workload removes the deferred marker in the same wri
 `OnDelete`, even if a voter loses readiness after acceptance. The original image reference stays
 on the StatefulSet until the current revision changes. A temporary return to the original tag can
 make the revisions match without replacing the voters. During status recovery, the operator checks
-every retained Pod before it infers the running image. A partial or mixed pool cannot confirm it.
+every retained Pod before it infers the running image. If every owned Pod runs the published image
+on the update revision, the operator can recover that image even when `status.currentRevision`
+still identifies the previous template. A partial or mixed pool cannot confirm either image.
 
-An unchanged verified tag can have a different spelling from the digest in Blue status. The operator
-checks the configured tag, original version and voter count against the promoted revision and verifies
-that the tag and digest refer to the same repository.
+A rolling image change can preserve the name of the promoted StatefulSet. When a version-prefix
+edit selects a tag and Blue runs a verified digest, AdminOps verifies the tag again. If the digest
+matches, AdminOps checks every voter before it records the requested spelling in
+`status.blueGreen.greenVersion` for Status to publish. A different digest requires a new pool.
+AdminOps rejects a target that would reuse the active Blue revision before it takes the upgrade lock.
 
 ### Autopilot and scale-out
 

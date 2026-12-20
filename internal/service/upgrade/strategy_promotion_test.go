@@ -136,7 +136,13 @@ func TestVerifiedBlueImageSpelling(t *testing.T) {
 	digest := "quay.io/openbao/openbao@sha256:" + strings.Repeat("b", 64)
 	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: revision, BlueControllerRevision: "converged", BlueImage: digest}
 	cluster.Spec.Version = "v" + cluster.Spec.Version
+	// A historical revision is not proof of the digest currently behind the tag.
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
+	cluster.Status.BlueGreen.GreenVersion = cluster.Spec.Version
 	require.Equal(t, cluster.Spec.Version, BlueGreenCompletionVersion(cluster))
+	cluster.Status.BlueGreen.GreenVersion = ""
+	cluster.Status.CurrentVersion, cluster.Spec.Version = cluster.Spec.Version, cluster.Status.CurrentVersion
+	require.Empty(t, BlueGreenCompletionVersion(cluster))
 	cluster.Spec.ImageVerification.Enabled = false
 	require.Empty(t, BlueGreenCompletionVersion(cluster))
 	cluster.Spec.ImageVerification.Enabled = true
