@@ -116,8 +116,9 @@ the security profile. Policy failures also contribute to `Degraded`.
 | `policyReconciliation.lastError` | Policy failure, independent of `status.workload.lastError` |
 | `policyRevision` | Last completely verified runtime bundle; informational and not an operation gate |
 
-Failed policy reads preserve previous observations. See [operation gating](../../architecture/operations/#check-policy-readiness-per-operation)
-for how backup and upgrade use them, and [policy enrollment](../../operate/operator-policies/) for administrator actions.
+Failed policy reads preserve previous observations. See how the operator
+[decides whether a backup or upgrade can start](../../operate/operator-policies/#check-whether-an-operation-can-start)
+and how to [enroll an existing cluster](../../operate/operator-policies/#enroll-an-existing-cluster).
 
 ## OpenBaoRestore status
 

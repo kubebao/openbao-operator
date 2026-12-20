@@ -1,7 +1,7 @@
 ---
 title: Upgrade OpenBao to 2.7
 description: Prepare external seal and application plugins before upgrading OpenBao to 2.7.
-weight: 35
+weight: 22
 ---
 
 OpenBao 2.7 removes several built-in seal, authentication, and secrets plugins.

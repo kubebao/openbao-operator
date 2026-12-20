@@ -33,7 +33,7 @@ Keep the complete policy set installed with the matching operator release.
 
 Cluster creation requires `spec.controllerJWTMode: Target` with self-init OIDC for both Development and Hardened
 profiles. Existing clusters with an omitted or Shared mode retain their authentication on ordinary updates. See
-[controller JWT authentication](../../operate/controller-jwt-mode/) for the creation and migration boundaries.
+[controller JWT authentication](../../configure/operator-authentication/) for the creation and migration boundaries.
 
 ## Keep the release policy set intact
 
@@ -109,7 +109,7 @@ identify workload ServiceAccounts. It grants no access to `OpenBaoCluster` resou
 admin Role excludes this permission.
 
 Paused clusters keep their existing Roles until reconciliation resumes. When the cluster administrator approves
-resuming reconciliation, [verify the workload Role and binding](../../reference/operator-upgrades/#verify-the-upgrade)
+resuming reconciliation, [verify the workload Role and binding](../../operate/upgrade-operator/#verify-the-upgrade)
 after the controller updates them. Check for the permission before relying on the policy to block workload
 ServiceAccounts from updating unmanaged Pods.
 
@@ -123,7 +123,7 @@ Admission also requires owner references or operator-written owner-UID provenanc
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
-Use [operator authorization](../../get-started/operator-authorization/) for grant examples and
+Use [operator authorization](../../configure/operator-authorization/) for grant examples and
 [tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
 
 ## Allow scoped PVC binding synchronization

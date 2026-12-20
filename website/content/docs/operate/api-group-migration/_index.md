@@ -2,7 +2,7 @@
 title: Migrate to the kubebao.org API group
 description: Prepare a 0.6.3 API group migration and choose the guide for your installation method.
 eyebrow: Operate · API group migration
-weight: 47
+weight: 20
 hideChildren: true
 verifiedBy:
   - cmd/api-migration/main.go
@@ -67,7 +67,8 @@ Argo CD applies the rendered resources without creating Helm release storage. Ap
 ## Before you start
 
 {{< callout type="note" title="Match the guide to the destination release" >}}
-These instructions migrate 0.6.3 to 0.7.0. Use the matching destination binary, chart, and images together.
+These instructions migrate 0.6.3 to 0.7.1. Use the 0.7.1 migration binary, chart, and images together.
+If you already run 0.7.0, [upgrade the operator](../upgrade-operator/) without an API group migration.
 RC.2 also accepts source 0.6.3 and remains an evaluation release. The RC.1 binary accepts only source 0.6.1;
 its [historical instructions](https://github.com/kubebao/openbao-operator/blob/0.7.0-rc.1/website/content/docs/operate/api-group-migration/_index.md)
 do not include the startup-budget and Raft catch-up fixes. Do not mix artifacts from these releases.
@@ -86,7 +87,7 @@ Meet these conditions before running `plan`. Your installation guide includes th
 
 {{< checklist title="Preflight" >}}
 - The operator runs 0.6.3. The command refuses any other source release. Upgrade an older installation first, following
-  the [0.6.3 release guidance](../../../releases/0.6.3/) for CRDs, controller permissions, and rollout recovery.
+  the [0.6.3 release guidance](/releases/0.6.3/) for CRDs, controller permissions, and rollout recovery.
 - The operator controller Deployment runs exactly one replica, and the source admission policies are enabled.
 - Every `OpenBaoCluster` is available at its current generation, or paused with the pause observed by the operator.
 - No upgrade, backup, restore, blue-green, or break-glass operation is in flight, and no backup trigger is pending:
@@ -167,7 +168,7 @@ A rollout that has not reached the state required by its update strategy must se
 ## Download the command
 
 1. Download the binary for your platform from the release you migrate to. Replace `<release>` with that release,
-   such as `0.7.0`, and `<platform>` with `linux-amd64`, `linux-arm64`, or `darwin-arm64`.
+   such as `0.7.1`, and `<platform>` with `linux-amd64`, `linux-arm64`, or `darwin-arm64`.
    Intel Macs are not supported.
 
    {{< command label="download" title="Download and verify the command" >}}
@@ -376,7 +377,7 @@ check before allowing that pruning, as described in its installation guide.
    {{< /command >}}
 
 A migrated Target-mode Cluster keeps the controller identity of the Cluster it continues. See
-[operator authentication](../../get-started/operator-authentication/).
+[operator authentication](../../configure/operator-authentication/).
 
 ## Migration qualification
 

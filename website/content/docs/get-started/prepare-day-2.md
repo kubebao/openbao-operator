@@ -84,7 +84,7 @@ pending request, failure, operation lock, or safe-mode recovery can be active.
    revision.
 3. Before switching to `BlueGreen`, configure a resolvable upgrade executor image. Enroll
    [approved policy reconciliation](../../operate/operator-policies/) or give the upgrade JWT role the
-   [BlueGreen peer-management capabilities](../operator-authorization/#define-the-upgrade-policy).
+   [BlueGreen peer-management capabilities](../../configure/operator-authorization/#define-the-upgrade-policy).
 4. Patch only `spec.upgrade.strategy`.
 5. Wait for `status.acceptedUpgradeStrategy` to report the requested value and, when policy reconciliation is enabled,
    `PolicyReconciliationReady=True`.

@@ -2,7 +2,7 @@
 title: Expose OpenBao
 description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
 eyebrow: Configure · Service boundary
-weight: 6
+weight: 9
 verifiedBy:
   - internal/app/openbaocluster/statusops/tls_readiness.go
   - test/integration/external_tls_chain_test.go

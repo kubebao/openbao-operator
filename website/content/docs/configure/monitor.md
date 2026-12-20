@@ -2,7 +2,7 @@
 title: Monitor OpenBao
 description: Scrape operator and workload metrics with explicit authentication, TLS verification, and network reachability.
 eyebrow: Configure · Observe
-weight: 9
+weight: 12
 verifiedBy:
   - internal/platform/entrypoint/health.go
   - charts/openbao-operator/values.yaml
@@ -69,8 +69,8 @@ The selector defaults to `metrics: enabled`.
 
 Multi-tenant mode avoids cluster-wide watches for namespaced child resources. The workload reconciler instead uses a
 periodic refresh to detect drift. Kubernetes API request volume therefore increases approximately linearly with the
-number of `OpenBaoCluster` resources. See [tenancy watch boundaries](../../architecture/invariants-and-boundaries/#account-for-tenancy-watch-boundaries)
-for the underlying controller design.
+number of `OpenBaoCluster` resources. See [the controller's namespace permissions](../../security/tenant-boundaries/#understand-the-authority-split)
+for the resources it can watch across namespaces.
 
 The 0.5.0 pre-release qualification run on Kubernetes 1.36.1 measured the following steady-state controller traffic:
 

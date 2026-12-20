@@ -2,7 +2,7 @@
 title: Troubleshoot a cluster
 description: Use conditions, events, workloads, and dependency checks to isolate an OpenBao failure before recovery.
 eyebrow: Operate · Diagnosis
-weight: 6
+weight: 30
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - internal/controller/openbaocluster/status_condition_builders.go
