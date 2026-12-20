@@ -10,9 +10,13 @@
         <header class="article-header">
           <h1>{{ .Title }}</h1>
           {{ with .Description }}<p class="article-lede">{{ . }}</p>{{ end }}
-          {{ if .GitInfo }}
-            <p class="page-meta">Updated {{ .Lastmod.Format "2 January 2006" }} · {{ .ReadingTime }} min read</p>
+          {{ $updated := .Lastmod }}
+          {{ if and $updated.IsZero .File }}
+            {{ with index hugo.Data (printf "lastmod_%s" (replace site.Version.Name "." "_")) }}
+              {{ with index . $.File.Path }}{{ $updated = time.AsTime . }}{{ end }}
+            {{ end }}
           {{ end }}
+          <p class="page-meta">{{ if not $updated.IsZero }}Updated {{ $updated.Format "2 January 2006" }} · {{ end }}{{ .ReadingTime }} min read</p>
         </header>
         {{ partial "mobile-toc.html" . }}
         <div class="article-content">

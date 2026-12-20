@@ -34,6 +34,9 @@ The build:
 4. writes the compatibility redirects described in `redirects/`;
 5. checks links, fragments, navigation, and duplicate IDs in the rendered HTML.
 
+With a full Git history, the build uses each page's last commit date at the pinned revision.
+In a shallow clone, extracted pages show the reading time and omit the Git date.
+
 ## Version policy
 
 | Route | Source |
