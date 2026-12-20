@@ -45,6 +45,19 @@ func TestE2EFixtureDefaultOpenBaoVersion(t *testing.T) {
 	require.Equal(t, "2.7.3", suiteOpenBaoVersion())
 }
 
+func TestE2EFixtureHardenedSignedSuiteHint(t *testing.T) {
+	t.Setenv(envEnableSoftHSMSuite, "false")
+	signed := hardenedSignedSuiteHint()
+	require.Contains(t, signed, "E2E_OPENBAO_VERSION="+defaultOpenBaoVersion)
+	require.Contains(t, signed, envOpenBaoImage+"=ghcr.io/openbao/openbao:"+defaultOpenBaoVersion)
+
+	t.Setenv(envEnableSoftHSMSuite, " true ")
+	softHSM := hardenedSignedSuiteHint()
+	require.NotContains(t, softHSM, "E2E_OPENBAO_VERSION=")
+	require.NotContains(t, softHSM, "ghcr.io/openbao/openbao:")
+	require.Contains(t, softHSM, softHSMOpenBaoVersion)
+}
+
 func TestE2EFixtureTwoStepUpgradeVersions(t *testing.T) {
 	t.Setenv("E2E_UPGRADE_SEQUENCE", "")
 	// Pair overrides cannot supply a three-version sequence.
