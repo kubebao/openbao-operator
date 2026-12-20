@@ -150,8 +150,8 @@ platform, and results when qualifying a release. The full cross-product of these
 | Controller authentication | Target, explicit Shared, and legacy omitted mode; audience preservation and successful controller logins | Custom issuer, audience, and projected-token integrations need a combined staging run |
 | Profiles and TLS | Development with operator-managed TLS; Hardened with ACME/Transit; external TLS in operator-upgrade E2E | Other private CA, listener, and issuer combinations need staging checks |
 | Combined GitOps configuration | Development and three-voter Hardened ACME/Transit Clusters through Flux 2.10 Kustomization, Flux HelmRelease, and Argo CD 3.6; rollback and commit, then sync resumes | Other controller versions, parent arrangements, and remote management need staging runs |
-| OpenBao versions | Default 2.6.5; `openbao-2.7`: 2.7.2 with three voters and one read replica, rollback and commit | Other supported patches are not individually migration-gated |
-| Kubernetes and architecture | Kind 1.36.1; the general e2e suites cover the other supported Kubernetes lines; supported minimum is Kubernetes 1.34 | OpenShift and other distributions need target-cluster qualification |
+| OpenBao versions | Default 2.6.5; `openbao-2.7`: 2.7.4 with three voters and one read replica, rollback and commit | Other supported patches are not individually migration-gated |
+| Kubernetes and architecture | Kind 1.37.0. The regular E2E matrix also covers 1.35 and 1.36. Kubernetes 1.34 gets an operator upgrade check only | OpenShift and other distributions need target-cluster qualification |
 | Networking and metrics | API-server forward/reverse transfers with RBAC and admission for Ingress, HTTPRoute, TLSRoute, BackendTLSPolicy, ServiceMonitor, and CiliumNetworkPolicy | Live ingress/Gateway/Cilium controllers, traffic continuity, and post-commit metrics scraping |
 | Unseal | Static; Transit with namespace-local credentials; `pkcs11` with SoftHSM and a pinned KMS plugin; `kmip` with PyKMIP and Secret-mounted mTLS credentials; both replace a Pod after rollback and commit | Cloud KMS and workload identity, OCI, vendor HSMs, and production KMIP systems need target-environment runs |
 | Storage | Bound PVC/PV identity checks; local-path data claims; retained RWX ACME cache claim; `audit-managed` and `audit-existing` with three voters and one read replica, retained audit records, and post-rollback/post-commit Pod replacement | The audit fixture uses single-node hostPath storage and does not qualify production RWX or CSI; storage backends, access modes, and cross-node restart and recovery need target-environment runs |
@@ -181,7 +181,7 @@ make test-e2e-api-migration API_MIGRATION_E2E_IMAGE=api-migration.local/operator
 # Select another Kubernetes node image.
 make test-e2e-api-migration API_MIGRATION_E2E_IMAGE=api-migration.local/operator:dev \
   API_MIGRATION_E2E_BACKUP_IMAGE=api-migration.local/backup:dev \
-  API_MIGRATION_E2E_CASE=recovery API_MIGRATION_E2E_NODE_IMAGE=kindest/node:v1.35.1
+  API_MIGRATION_E2E_CASE=recovery API_MIGRATION_E2E_NODE_IMAGE=kindest/node:v1.35.8
 ```
 
 The Make target saves probe logs and timing summaries under `dist/test/api-migration`. Override
@@ -197,7 +197,7 @@ observations for seven days, including failed observations. They exclude credent
 - `bluegreen` and `partitioned`: three voters on a revisioned StatefulSet. A source template change leaves healthy
   Pods on their old revision. The first case keeps `OnDelete`; the second changes to RollingUpdate with a partition
   holding all three Pods. Migrate, roll back, migrate, and commit; every voter Pod UID stays unchanged.
-- `openbao-2.7`: OpenBao 2.7.2 with three voters and one read replica; migrate, roll back, migrate, and commit.
+- `openbao-2.7`: OpenBao 2.7.4 with three voters and one read replica; migrate, roll back, migrate, and commit.
 - `audit-managed` and `audit-existing`: file auditing with a managed or externally owned RWX claim, three voters,
   and one read replica. Migrate, roll back, migrate, and commit; preserve data and audit claim bindings, per-Pod
   mounts, and audit history. Replace a voter and read replica after rollback and commit, then verify new audit
@@ -216,7 +216,7 @@ observations for seven days, including failed observations. They exclude credent
   its source revision, migrate again, and commit. Each resulting revision must use server-side apply.
 - `operator-ha`: start with two controller replicas, require preparation in the source Helm values, migrate and
   roll back to one replica, migrate and commit, then restore two replicas in the surviving release.
-- `restore-lifecycle`: create and resume a retained fresh-target restore on 0.6.3 with OpenBao 2.7.2. Migrate both
+- `restore-lifecycle`: create and resume a retained fresh-target restore on 0.6.3 with OpenBao 2.7.4. Migrate both
   Clusters and the completed record, refuse a CR-level source helper pin, roll back, migrate and commit. The source
   and destination use their own release-level backup helpers. Then require an operator-scheduled disposable
   restore to reproduce new data, report success, and remove its request, target, PVC, and executor Job.

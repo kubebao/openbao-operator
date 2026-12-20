@@ -58,11 +58,12 @@ Recommended entry points:
 
 ## Compatibility
 
-For full details, see the [Compatibility Matrix](https://docs.kubebao.org/next/docs/reference/compatibility).
+The Helm chart requires Kubernetes 1.34 or newer. Functional CI targets **Kubernetes 1.37 with OpenBao 2.7.4**.
+The compatibility matrix also covers Kubernetes 1.35 and 1.36. The release candidate checks operator upgrades
+on Kubernetes 1.34, which [reached end of life](https://kubernetes.io/releases/1.34/).
 
-- **Kubernetes**: requires `v1.33+`; release validation runs on `v1.34`–`v1.36`
-- **OpenBao**: primary validation target on `main` is `2.6.5`, with config compatibility checks for `2.6.5` and `2.7.2`
-- **Support posture**: best-effort support for the latest stable release line
+OpenBao 2.6.5 remains a migration target. See the [compatibility matrix](website/content/docs/reference/compatibility.md)
+for test coverage and the scope of best-effort support for the latest stable release line.
 
 ## CRDs (API Surface)
 

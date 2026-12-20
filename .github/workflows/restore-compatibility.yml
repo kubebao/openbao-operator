@@ -51,7 +51,7 @@ jobs:
     env:
       GOFLAGS: -mod=vendor
       KIND_CLUSTER: restore-compatibility
-      KIND_NODE_IMAGE: kindest/node:v1.36.1
+      KIND_NODE_IMAGE: kindest/node:v1.37.0
       E2E_RESTORE_OPENBAO_VERSION: ${{ matrix.version }}
       E2E_LABEL_FILTER: case:restore-minimal-scheduled || case:restore-minimal-retain
       E2E_FAIL_ON_EMPTY: "true"

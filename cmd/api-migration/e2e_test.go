@@ -58,7 +58,7 @@ var (
 )
 
 const (
-	e2eNodeImage          = "kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5"
+	e2eNodeImage          = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
 	e2eSourceImage        = "ghcr.io/kubebao/openbao-operator@sha256:2711cea1789a857d33266e961a2fe967b8724410315af34e49098cddc3ddcafa"
 	e2eInitImage          = "ghcr.io/kubebao/openbao-init@sha256:d58b50f976dcc175e705382b3bc21723430eed16d2ae64e8060833d8d6458ce0"
 	e2eOpenBaoImage       = "openbao/openbao:2.6.5"
@@ -178,7 +178,7 @@ func TestAPIMigrationE2E(t *testing.T) {
 		"helm-csa":       {replicas: 1},
 		"bluegreen":      {replicas: 3, blueGreen: true},
 		"partitioned":    {replicas: 3, blueGreen: true},
-		"openbao-2.7":    {replicas: 3, readReplicas: 1, openBaoVersion: "2.7.2"},
+		"openbao-2.7":    {replicas: 3, readReplicas: 1, openBaoVersion: "2.7.4"},
 		"audit-managed":  {replicas: 3, readReplicas: 1, auditMode: "ManagedPVC", rehearse: (*e2eFixture).migrateAudit},
 		"audit-existing": {replicas: 3, readReplicas: 1, auditMode: "ExistingPVC", rehearse: (*e2eFixture).migrateAudit},
 		e2eSealPKCS11:    {replicas: 1, seal: e2eSealPKCS11, rehearse: (*e2eFixture).migrateUnseal},
@@ -190,7 +190,7 @@ func TestAPIMigrationE2E(t *testing.T) {
 	names = append(names, "audit-managed", "audit-existing", e2eSealPKCS11, e2eSealKMIP)
 	shapes["cli-manifests"] = e2eShape{replicas: 1, install: flavourChart}
 	names = append(names, "cli-manifests")
-	shapes["restore-lifecycle"] = e2eShape{replicas: 1, backups: true, openBaoVersion: "2.7.2", restoreLifecycle: true}
+	shapes["restore-lifecycle"] = e2eShape{replicas: 1, backups: true, openBaoVersion: "2.7.4", restoreLifecycle: true}
 	names = append(names, "restore-lifecycle")
 	shapes["flux-2.10-hardened"] = e2eShape{replicas: 1, tenants: true, hardened: true,
 		install: flavourKustomize, gitops: e2eGitOpsControllers["flux-2.10"]}

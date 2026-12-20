@@ -757,7 +757,7 @@ e2e-release-matrix-validate: ## Validate that the release-gate E2E matrix can be
 		--format github-nightly-matrix \
 		--profile release-gate \
 		--lane core \
-		--kubernetes 1.36.1 >/dev/null
+		--kubernetes 1.37.0 >/dev/null
 
 .PHONY: verify-e2e-manifest
 verify-e2e-manifest: e2e-catalog e2e-manifest-validate e2e-ci-matrix-validate e2e-nightly-matrix-validate e2e-release-matrix-validate ## Verify the E2E catalog and suite manifest are up-to-date.
@@ -1091,7 +1091,7 @@ test-policy-reconciliation-openbao: ## Test policy authorization and repair agai
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/policyreconciliation -count=1 -v
 
 .PHONY: test-tls-key-exchange-openbao
-test-tls-key-exchange-openbao: ## Test hybrid TLS, operator-issued certificates, and external ML-DSA against OpenBao 2.7.2 (requires Docker).
+test-tls-key-exchange-openbao: ## Test hybrid TLS, operator-issued certificates, and external ML-DSA against OpenBao 2.7.4 (requires Docker).
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/tlskeyexchange -count=1 -v
 
 .PHONY: test-controller-jwt-openbao
