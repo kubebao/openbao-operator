@@ -74,6 +74,7 @@ func (m *Manager) prepareVoterTemplateRollout(
 			// A promotion must protect even the only voter. On retry the
 			// strategy is already rolling, so match the saved fingerprint.
 			if !template.isIdlePromotion(cluster, desired) && template.marker != deferredVoterTemplate+fingerprint {
+				prepareSingleVoterChange(cluster, existing, desired, fingerprint)
 				return nil
 			}
 		} else if !pendingVersionUpgrade(cluster) && !portworkload.NeedsVoterImageCheck(cluster, desired) &&
@@ -86,6 +87,29 @@ func (m *Manager) prepareVoterTemplateRollout(
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
+}
+
+// A later same-image request supersedes a configuration hold. Publish the
+// ordinary fingerprint with the new template, keeping partition one until
+// Kubernetes observes that write. A retry of the switch itself stays held.
+func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) {
+	if cluster.Spec.Replicas != 1 || cluster.Spec.Version != cluster.Status.CurrentVersion ||
+		portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) ||
+		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return
+	}
+	if portworkload.DeferredVoterPromotion(cluster, existing) {
+		// Reader ordering can delay a requested restart until a second
+		// publication in the same generation.
+		restart := desired.Spec.Template.Annotations[constants.AnnotationRestartAt]
+		if existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) &&
+			(restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
+			return
+		}
+	} else if existing.Annotations[constants.AnnotationVoterRolloutTemplate] != fingerprint {
+		return
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 }
 
 func (m *Manager) prepareVoterPublication(
@@ -295,10 +319,14 @@ func (v voterTemplate) isIdlePromotion(cluster *openbaov1alpha1.OpenBaoCluster, 
 		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
 	}
 
-	// The strategy edit can advance the published generation once. A
-	// subsequent request must use the ordinary rollout path.
+	// Workload can render the request on OnDelete before AdminOps accepts it.
+	// In that case even one further generation is a separate request.
 	source := existing.Annotations[constants.AnnotationClusterGeneration]
-	if source != "" && source != strconv.FormatInt(cluster.Generation, 10) && source != strconv.FormatInt(cluster.Generation-1, 10) {
+	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
+		if pending != source || pending != strconv.FormatInt(cluster.Generation, 10) {
+			return false
+		}
+	} else if source != strconv.FormatInt(cluster.Generation-1, 10) {
 		return false
 	}
 

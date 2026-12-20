@@ -94,7 +94,8 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 	for _, scenario := range []string{
 		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
-		"later configuration edit", "resource request", "removed request", "new image", "restart", "scale", "new version", "already rolling", "repair in progress", "retry in progress",
+		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "new image", "concurrent restart request", "scale",
+		"new version", "already rolling", "repair in progress", "retry in progress",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			_, cluster, sts, _ := voterTemplateFixture(t)
@@ -122,13 +123,23 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 				cluster.Status.BlueGreen = nil
 			case "later configuration edit":
 				cluster.Generation++
+			case "pre-acceptance apply":
+				// Workload can publish the strategy request generation on
+				// OnDelete before AdminOps accepts the switch.
+				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+				cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
+				before, err := buildStatefulSetWithRevision(cluster, "before", true, "", "", "promoted", "")
+				require.NoError(t, err)
+				sts.Annotations = before.Annotations
+				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+				cluster.Generation++
 			case "resource request":
 				desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 			case "removed request":
 				sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
 			case "new image":
 				desired.Spec.Template.Spec.Containers[0].Image = "another-image"
-			case "restart":
+			case "concurrent restart request":
 				desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = "2026-01-02T03:04:05Z"
 			case "scale":
 				cluster.Spec.Replicas = 5

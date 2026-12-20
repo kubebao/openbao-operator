@@ -13,22 +13,45 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
-// DeferredVoterPromotion reports a fully partitioned configuration change
-// on the promoted StatefulSet. Callers must also check every live voter
-// against the published image before switching strategy or starting repair.
+// DeferredVoterPromotion identifies a published configuration hold at the
+// running version. A later request can already specify a different version
+// or image. Neither changes the identity of the published configuration.
 func DeferredVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
+	marker, deferred := strings.CutPrefix(sts.Annotations[constants.AnnotationVoterRolloutTemplate], DeferredVoterTemplatePrefix)
+	return deferred && heldVoterPromotion(cluster, sts, marker)
+}
+
+// SettledVoterPromotion also requires Kubernetes to observe the full hold.
+// Callers must still check the live voters before accepting a strategy or
+// activating a repair.
+func SettledVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return DeferredVoterPromotion(cluster, sts) && allPromotedVotersHeld(sts)
+}
+
+// ActiveSingleVoterRollout requires a published, ordinary fingerprint in
+// place of the deferred one. An old handoff partition alone cannot release
+// the only voter.
+func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return cluster.Spec.Replicas == 1 && cluster.Status.CurrentVersion == cluster.Spec.Version &&
+		heldVoterPromotion(cluster, sts, sts.Annotations[constants.AnnotationVoterRolloutTemplate]) &&
+		*sts.Spec.Replicas == 1 && allPromotedVotersHeld(sts)
+}
+
+func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {
+	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" ||
 		StableVoterRevision(cluster) == "" ||
 		cluster.Status.BlueGreen.Phase != api.PhaseIdle || sts.Name != StableVoterStatefulSetName(cluster) ||
 		sts.DeletionTimestamp != nil || sts.UID == "" || !resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
 		return false
 	}
-	if !allPromotedVotersHeld(sts) {
+	rolling := sts.Spec.UpdateStrategy.RollingUpdate
+	if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || rolling == nil || rolling.Partition == nil ||
+		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || *rolling.Partition != *sts.Spec.Replicas {
 		return false
 	}
 	a := sts.Annotations
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
-	if image == "" || a[constants.AnnotationResolvedMainImage] != image || a[constants.AnnotationVoterTemplateVersion] != cluster.Spec.Version ||
+	if image == "" || a[constants.AnnotationResolvedMainImage] != image || a[constants.AnnotationVoterTemplateVersion] != cluster.Status.CurrentVersion ||
 		a[constants.AnnotationVoterTemplateRepair] != "" || a[constants.AnnotationVoterRetryHold] != "" ||
 		a[constants.AnnotationVoterDigestSource] != "" || a[constants.AnnotationVoterPrefixHold] != "" {
 		return false
@@ -37,8 +60,7 @@ func DeferredVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet
 	if err != nil || source < 1 || source > cluster.Generation {
 		return false
 	}
-	fingerprint, deferred := strings.CutPrefix(a[constants.AnnotationVoterRolloutTemplate], DeferredVoterTemplatePrefix)
-	if !deferred || len(fingerprint) != sha256.Size*2 {
+	if len(fingerprint) != sha256.Size*2 {
 		return false
 	}
 	_, err = hex.DecodeString(fingerprint)
@@ -46,12 +68,7 @@ func DeferredVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet
 }
 
 func allPromotedVotersHeld(sts *appsv1.StatefulSet) bool {
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
-	if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || rolling == nil || rolling.Partition == nil ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || *rolling.Partition != *sts.Spec.Replicas ||
-		!HasDistinctVoterRevisions(sts) || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdatedReplicas != 0 ||
-		sts.Status.Replicas != *sts.Spec.Replicas || sts.Status.CurrentReplicas != *sts.Spec.Replicas || sts.Status.ReadyReplicas != *sts.Spec.Replicas {
-		return false
-	}
-	return true
+	count := *sts.Spec.Replicas
+	return HasDistinctVoterRevisions(sts) && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdatedReplicas == 0 &&
+		sts.Status.Replicas == count && sts.Status.CurrentReplicas == count && sts.Status.ReadyReplicas == count
 }

@@ -499,7 +499,10 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	const published = "published"
 	const revision = "blue"
-	for _, scenario := range []string{"activate", "missing input", "stale image", "foreign voter", "pending version", "mixed revisions", "unready voter", "different config"} {
+	for _, scenario := range []string{
+		"activate", "missing input", "stale image", "foreign voter", "pending version", "pending image",
+		"mixed revisions", "unready voter", "different config", "wrong published version",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			cluster := newMinimalCluster("bao", "ns")
 			cluster.Generation = 2
@@ -521,6 +524,12 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 2}
 			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+			if scenario == "wrong published version" {
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = "2.8.0"
+			}
+			if scenario == "pending image" {
+				spec.Image = "openbao/openbao:next"
+			}
 			if scenario == "pending version" {
 				cluster.Spec.Version = "2.8.0"
 			}
@@ -561,11 +570,16 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			require.Equal(t, VoterScaleDownWaitForRollout, result)
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 3, *sts.Spec.Replicas)
-			require.Equal(t, scenario == "activate" || scenario == "missing input", checked)
-			if scenario == "activate" {
+			activate := scenario == "activate" || scenario == "pending version" || scenario == "pending image"
+			require.Equal(t, activate || scenario == "missing input", checked)
+			if activate {
 				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+				require.Equal(t, cluster.Status.CurrentVersion, sts.Annotations[constants.AnnotationVoterTemplateVersion])
+				require.Equal(t, cluster.Spec.Image, readVoterTemplate(sts).image)
+				sts.Status.ObservedGeneration = sts.Generation
+				require.Equal(t, continueVoterRollout, planVoterScaleDown(cluster, spec, sts))
 				return
 			}
 			require.Equal(t, deferredVoterTemplate+fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])

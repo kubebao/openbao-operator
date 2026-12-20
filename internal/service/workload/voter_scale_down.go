@@ -224,7 +224,7 @@ func planVoterScaleDown(
 	}
 	sameImage := template.image == getContainerImage(cluster, spec.Image)
 	if !template.workloadOwnsRollout(cluster) {
-		if sameImage && portworkload.DeferredVoterPromotion(cluster, sts) {
+		if portworkload.SettledVoterPromotion(cluster, sts) {
 			return verifyCurrentVoterImage
 		}
 		// Only an observed upgrade with no voters released can proceed to safety checks.
