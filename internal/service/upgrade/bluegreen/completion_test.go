@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -291,4 +292,89 @@ func TestPromotedVotersHaveIndependentReadDeadlines(t *testing.T) {
 		require.Equal(t, len(pods), reads)
 		require.Equal(t, "2.7.3+build.5", version)
 	})
+}
+
+func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
+	const (
+		first     = "add prefix"
+		again     = "remove prefix"
+		changed   = "different running digest"
+		collision = "target already names Blue"
+		missing   = "missing voter"
+		mixed     = "mixed pool"
+	)
+	for _, scenario := range []string{first, again, changed, collision, missing, mixed} {
+		t.Run(scenario, func(t *testing.T) {
+			cluster := newBlueGreenCluster()
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: true, PublicKey: "test-key"}
+			scheme := newBlueGreenTestScheme(t)
+			verified := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
+			different := "openbao/openbao@sha256:" + strings.Repeat("c", 64)
+			verifier := &captureOperatorVerifier{digest: verified}
+			m := &Manager{scheme: scheme, imageVerifier: verifier}
+			bg := cluster.Status.BlueGreen
+			bg.Phase = openbaov1alpha1.PhaseIdle
+			bg.BlueRevision = m.calculateRevision(cluster)
+			bg.BlueControllerRevision = "promoted"
+			bg.BlueImage = verified
+			if scenario == changed || scenario == collision {
+				// A rolling image change kept the name of the promoted pool.
+				bg.BlueImage = different
+			}
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			if scenario == again || scenario == collision {
+				cluster.Status.CurrentVersion = "v" + cluster.Spec.Version
+			} else {
+				cluster.Spec.Version = "v" + cluster.Spec.Version
+			}
+			sts := executionTestStatefulSet(cluster, bg.BlueRevision, cluster.Spec.Replicas, bg.BlueImage)
+			sts.UID = promotedSetUID
+			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+			require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
+			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
+			sts.Status.CurrentRevision, sts.Status.UpdateRevision = bg.BlueControllerRevision, bg.BlueControllerRevision
+			objects := []client.Object{cluster, sts}
+			for i := range int(cluster.Spec.Replicas) {
+				if scenario == missing && i == 2 {
+					continue
+				}
+				pod := newRevisionPod(cluster, bg.BlueRevision, sts.Name+"-"+strconv.Itoa(i))
+				pod.UID = types.UID(pod.Name)
+				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+				pod.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
+				pod.Labels[appsv1.StatefulSetRevisionLabel] = bg.BlueControllerRevision
+				pod.Spec = *sts.Spec.Template.Spec.DeepCopy()
+				if scenario == mixed && i == 2 {
+					pod.Spec.Containers[0].Image = different
+				}
+				objects = append(objects, pod)
+			}
+			m.client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(objects...).Build()
+			m.reader = m.client
+			result, done, err := m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
+			require.Equal(t, cluster.Spec.Image, verifier.imageRef)
+			require.Empty(t, bg.GreenRevision)
+			if scenario == changed {
+				require.NoError(t, err)
+				require.False(t, done, "a different verified digest requires a new Green pool")
+				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
+				return
+			}
+			require.True(t, done)
+			require.Nil(t, cluster.Status.OperationLock)
+			if scenario == collision {
+				require.ErrorContains(t, err, "active Blue revision")
+				require.Empty(t, bg.GreenVersion)
+				return
+			}
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			if scenario == missing || scenario == mixed {
+				require.Empty(t, upgrade.BlueGreenCompletionVersion(cluster))
+				return
+			}
+			require.Equal(t, cluster.Spec.Version, upgrade.BlueGreenCompletionVersion(cluster))
+		})
+	}
 }

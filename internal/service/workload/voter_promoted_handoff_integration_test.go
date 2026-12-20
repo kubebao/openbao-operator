@@ -44,6 +44,7 @@ const (
 	failedHandoffCleanup  = "failed-handoff-cleanup"
 	delayedRestart        = "delayed-restart"
 	externalMetadata      = "external-metadata"
+	externalEnv           = "external-env"
 	laterVoterRestart     = "later-restart"
 	editBeforeObservation = "two-edits-before-observation"
 	editAfterObservation  = "two-edits-after-observation"
@@ -83,6 +84,7 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{failedHandoffCleanup, "promoted-running", 1, 1},
 		{delayedRestart, "promoted-running", 1, 1},
 		{externalMetadata, "promoted-running", 1, 1},
+		{externalEnv, "promoted-running", 1, 1},
 		{editBeforeObservation, "promoted-running", 1, 1},
 		{editAfterObservation, "promoted-running", 1, 1},
 		{"unready-after-acceptance", "promoted-running", 3, 3},
@@ -120,6 +122,18 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: namespace, Name: spec.Name}
 	require.NoError(t, live.Get(ctx, key, sts))
+	if scenario == externalEnv {
+		// Another manager owns the additional variable. Omitting it from
+		// Workload's apply does not remove it or request a restart.
+		server := coreapply.Container().WithName(constants.ContainerBao).
+			WithEnv(coreapply.EnvVar().WithName("EXTERNAL_INPUT").WithValue("west")).
+			WithVolumeMounts(coreapply.VolumeMount().WithName("workspace").WithMountPath("/workspace"))
+		volume := coreapply.Volume().WithName("workspace").WithEmptyDir(coreapply.EmptyDirVolumeSource())
+		pod := coreapply.PodTemplateSpec().WithSpec(coreapply.PodSpec().WithContainers(server).WithVolumes(volume))
+		apply := appsapply.StatefulSet(sts.Name, namespace).WithSpec(appsapply.StatefulSetSpec().WithTemplate(pod))
+		require.NoError(t, live.Apply(ctx, apply, client.FieldOwner("environment-manager")))
+		require.NoError(t, live.Get(ctx, key, sts))
+	}
 	if scenario == externalMetadata {
 		// The other manager shares a label and owns an annotation. Both
 		// keys survive when the operator omits them from the next apply.
@@ -267,6 +281,13 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		spec.Image = ""
 		testSingleVoterRequest(t, live, cluster, spec, sts, laterVoterImage)
 		return
+	case externalEnv:
+		server := sts.Spec.Template.Spec.Containers[0]
+		require.Contains(t, server.Env, corev1.EnvVar{Name: "EXTERNAL_INPUT", Value: "west"})
+		require.Contains(t, server.VolumeMounts, corev1.VolumeMount{Name: "workspace", MountPath: "/workspace"})
+		volume, exists := statefulSetVolume(sts, "workspace")
+		require.True(t, exists)
+		require.NotNil(t, volume.EmptyDir)
 	case externalMetadata:
 		require.Equal(t, "storage", sts.Spec.Template.Labels["example.org/team"])
 		require.Equal(t, "west", sts.Spec.Template.Annotations["example.org/region"])

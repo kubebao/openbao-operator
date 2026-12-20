@@ -1,8 +1,6 @@
 package upgrade
 
 import (
-	"github.com/google/go-containerregistry/pkg/name"
-
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
@@ -31,8 +29,7 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		// After a promoted pool returns to BlueGreen, its voters can
 		// still run the original tag. A different image needs a Green
 		// deployment. The original, unrevisioned pool has no promotion.
-		if bg.BlueRevision != "" && bg.BlueControllerRevision != "" && bg.BlueImage != resourceidentity.OpenBaoSpecImage(cluster) &&
-			!sameVerifiedBlueTag(cluster) {
+		if bg.BlueRevision != "" && bg.BlueControllerRevision != "" && bg.BlueImage != resourceidentity.OpenBaoSpecImage(cluster) {
 			return ""
 		}
 		return requested
@@ -43,24 +40,6 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return requested
 	}
 	return ""
-}
-
-// The promoted revision records the requested tag before verification
-// replaces it with a digest. A prefix edit preserves that request only if
-// the original version, explicit tag and voter count reproduce the revision.
-func sameVerifiedBlueTag(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	bg := cluster.Status.BlueGreen
-	image := cluster.Spec.Image
-	if cluster.Spec.ImageVerification == nil || !cluster.Spec.ImageVerification.Enabled || image == "" ||
-		bg.BlueRevision != portworkload.OpenBaoClusterRevision(cluster.Status.CurrentVersion, image, cluster.Spec.Replicas) {
-		return false
-	}
-	tag, err := name.NewTag(image)
-	if err != nil {
-		return false
-	}
-	pinned, err := name.NewDigest(bg.BlueImage)
-	return err == nil && tag.Context().Name() == pinned.Context().Name()
 }
 
 // BlueGreenTargetReplicas returns the population selected for the active upgrade.

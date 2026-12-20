@@ -79,6 +79,12 @@ func (m *Manager) prepareBlueGreenReconcile(
 		}
 	}
 
+	if waiting, err := m.checkIdleBlueTarget(ctx, logger, cluster); err != nil {
+		return recon.Result{}, true, err
+	} else if waiting {
+		return requeueShort(), true, nil
+	}
+
 	if handled, result, err := m.reconcileValidationHookOutsideSyncing(ctx, logger, cluster); handled || err != nil {
 		return result, true, err
 	}

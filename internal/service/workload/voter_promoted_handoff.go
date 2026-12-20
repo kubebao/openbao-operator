@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 
@@ -82,15 +81,7 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 		}
 		bindVoterConfig(existing, expected, volume.ConfigMap.Name)
 	}
-	// The API defaults probe thresholds and volume modes, but does
-	// not add entries to these operator-rendered lists. DeepDerivative
-	// alone also accepts a list with the last entry removed.
-	unchangedLists := func(a, b corev1.Container) bool {
-		return len(a.Env) == len(b.Env) && len(a.VolumeMounts) == len(b.VolumeMounts) && len(a.Args) == len(b.Args)
-	}
-	spec := &expected.Spec.Template.Spec
-	if len(spec.Volumes) != len(to.Volumes) || !slices.EqualFunc(spec.Containers, to.Containers, unchangedLists) ||
-		!slices.EqualFunc(spec.InitContainers, to.InitContainers, unchangedLists) || !retainsPromotionInputs(expected, desired) {
+	if !retainsPromotionInputs(expected, desired) {
 		return false
 	}
 	// Compare the fields we send to the API. For example, an omitted
@@ -103,18 +94,13 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
 }
 
-// An omitted label, annotation or image pull Secret survives apply
-// only if another manager also owns it. API defaults do not add these
-// keys to a StatefulSet template.
-func retainsPromotionInputs(existing, desired *appsv1.StatefulSet) bool {
-	from, to := &existing.Spec.Template, &desired.Spec.Template
-	if maps.Equal(from.Labels, to.Labels) && maps.Equal(from.Annotations, to.Annotations) &&
-		slices.Equal(from.Spec.ImagePullSecrets, to.Spec.ImagePullSecrets) {
-		return true
-	}
-
+// Compare the template the operator owns. A separate manager can own
+// labels, annotations or keyed list entries that survive an apply even
+// when the operator omits them. Only filter the private comparison copy.
+func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
+	from, to := &expected.Spec.Template, &desired.Spec.Template
 	others := fieldpath.NewSet()
-	for _, entry := range existing.ManagedFields {
+	for _, entry := range expected.ManagedFields {
 		if entry.Manager == constants.FieldOwnerOpenBaoOperator || entry.Subresource != "" || entry.FieldsV1 == nil {
 			continue
 		}
@@ -123,14 +109,16 @@ func retainsPromotionInputs(existing, desired *appsv1.StatefulSet) bool {
 			others = others.Union(fields)
 		}
 	}
-	for _, ref := range from.Spec.ImagePullSecrets {
-		if slices.Contains(to.Spec.ImagePullSecrets, ref) {
-			continue
-		}
-		key := fieldpath.KeyByFields("name", ref.Name)
-		if !others.Has(fieldpath.MakePathOrDie("spec", "template", "spec", "imagePullSecrets", key)) {
-			return false
-		}
+	a, b := &from.Spec, &to.Spec
+	refs := fieldpath.MakePathOrDie("spec", "template", "spec", "imagePullSecrets")
+	volumes := fieldpath.MakePathOrDie("spec", "template", "spec", "volumes")
+	a.ImagePullSecrets = promotionEntries(a.ImagePullSecrets, b.ImagePullSecrets, others, refs, "name",
+		func(ref corev1.LocalObjectReference) string { return ref.Name })
+	a.Volumes = promotionEntries(a.Volumes, b.Volumes, others, volumes, "name", func(v corev1.Volume) string { return v.Name })
+	if len(a.ImagePullSecrets) != len(b.ImagePullSecrets) || len(a.Volumes) != len(b.Volumes) ||
+		!retainsContainerInputs(a.Containers, b.Containers, "containers", others) ||
+		!retainsContainerInputs(a.InitContainers, b.InitContainers, "initContainers", others) {
+		return false
 	}
 	same := func(field string, current, next map[string]string) bool {
 		for key, value := range next {
@@ -146,6 +134,38 @@ func retainsPromotionInputs(existing, desired *appsv1.StatefulSet) bool {
 		return true
 	}
 	return same("labels", from.Labels, to.Labels) && same("annotations", from.Annotations, to.Annotations)
+}
+
+func retainsContainerInputs(current, desired []corev1.Container, field string, others *fieldpath.Set) bool {
+	if len(current) != len(desired) {
+		return false
+	}
+	for i := range current {
+		from, to := &current[i], &desired[i]
+		container := fieldpath.KeyByFields("name", from.Name)
+		env := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "env")
+		mounts := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "volumeMounts")
+		from.Env = promotionEntries(from.Env, to.Env, others, env, "name", func(e corev1.EnvVar) string { return e.Name })
+		from.VolumeMounts = promotionEntries(from.VolumeMounts, to.VolumeMounts, others, mounts, "mountPath",
+			func(m corev1.VolumeMount) string { return m.MountPath })
+		if len(from.Env) != len(to.Env) || len(from.VolumeMounts) != len(to.VolumeMounts) || len(from.Args) != len(to.Args) {
+			return false
+		}
+	}
+	return true
+}
+
+// DeepDerivative alone accepts removed entries at the end of a list.
+// Keep every omitted entry unless another manager retains its merge key.
+func promotionEntries[T any](current, desired []T, others *fieldpath.Set, path fieldpath.Path, key string, id func(T) string) []T {
+	if len(current) <= len(desired) {
+		return current
+	}
+	return slices.DeleteFunc(current, func(entry T) bool {
+		value := id(entry)
+		return !slices.ContainsFunc(desired, func(v T) bool { return id(v) == value }) &&
+			others.Has(append(path, fieldpath.PathElement{Key: fieldpath.KeyByFields(key, value)}))
+	})
 }
 
 func sameHandoffRequest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {

@@ -136,17 +136,29 @@ func inferredBlueImageReference(cluster *openbaov1alpha1.OpenBaoCluster, set *ap
 	if set.Spec.Replicas == nil || *set.Spec.Replicas < 1 {
 		return ""
 	}
-	var retained int32
+	// OnDelete can leave CurrentRevision on the old template after
+	// every Pod has been recreated from UpdateRevision.
+	var retained, updated int32
 	for i := range pods {
 		pod := &pods[i]
-		if resourceownership.IsStatefulSetPod(pod, set) && portworkload.MatchesPromotedVoter(set, pod) {
+		if !resourceownership.IsStatefulSetPod(pod, set) || pod.UID == "" || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if portworkload.MatchesPromotedVoter(set, pod) {
 			retained++
+		} else if set.Status.UpdateRevision != "" && pod.Labels[appsv1.StatefulSetRevisionLabel] == set.Status.UpdateRevision &&
+			portworkload.OpenBaoContainerImage(&pod.Spec) == published {
+			updated++
 		}
 	}
-	if retained != *set.Spec.Replicas {
+	switch *set.Spec.Replicas {
+	case retained:
+		return previous
+	case updated:
+		return published
+	default:
 		return ""
 	}
-	return previous
 }
 
 func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) (string, string) {

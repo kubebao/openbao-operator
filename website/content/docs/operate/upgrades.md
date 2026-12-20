@@ -144,6 +144,11 @@ If you downgrade while the partition is still `1`, an older controller can keep 
 running and leave the change pending. Reinstall the controller version that started the change so it
 can finish the rollout.
 
+After a return to `BlueGreen`, a version-prefix change can select a different image.
+If the operator reports that the target matches the active Blue revision, check the image running on
+each voter. To deploy a different image, set `spec.image` to a distinct reference, such as the
+intended image digest. The operator keeps the active voter pool while you correct the request.
+
 Before switching to `BlueGreen`, configure `spec.upgrade.jwtAuthRole` or use the default
 `openbao-operator-upgrade` role created by self-init OIDC bootstrap. Without policy reconciliation, a role created for
 a rolling-only cluster might need its policy expanded before the switch; self-init requests are not replayed later.
