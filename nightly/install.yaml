@@ -7178,8 +7178,11 @@ spec:
                       cluster.
                     type: string
                   greenImage:
-                    description: GreenImage is the image selected for the in-flight
-                      target.
+                    description: |-
+                      GreenImage records the Green target image or the verified tag for a
+                      version spelling change. In Idle, Status accepts the new spelling
+                      only if spec.image and spec.version still match GreenImage and
+                      GreenVersion.
                     type: string
                   greenReplicas:
                     description: GreenReplicas is the replica count selected for the
@@ -7193,8 +7196,11 @@ spec:
                     type: string
                   greenVersion:
                     description: |-
-                      GreenVersion is the version selected for Green. After promotion it
-                      remains set in Idle until status.currentVersion records that version.
+                      GreenVersion records the Green target version or a verified change
+                      to the spelling of the running version. After promotion, it remains
+                      set in Idle until status.currentVersion records the promoted version.
+                      In Idle with GreenImage set, AdminOps clears both fields after Status
+                      accepts the spelling or the request changes.
                     type: string
                   jobFailureCount:
                     description: |-
@@ -10562,10 +10568,10 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261219-265dc0f2d903
+          value: nightly-20261220-f5d148c61b23
         - name: OPENBAO_JWT_AUDIENCE
           value: openbao-internal
-        image: ghcr.io/kubebao/openbao-operator@sha256:003001a6d4cfb5dbb8af8b59b3c6bf6f1cd875177ec13fdc095b7937615dc659
+        image: ghcr.io/kubebao/openbao-operator@sha256:992853e6c75aefb629e240a833023abc205ba69193bf9afe1ea69ab182589e85
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10688,8 +10694,8 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: OPERATOR_VERSION
-          value: nightly-20261219-265dc0f2d903
-        image: ghcr.io/kubebao/openbao-operator@sha256:003001a6d4cfb5dbb8af8b59b3c6bf6f1cd875177ec13fdc095b7937615dc659
+          value: nightly-20261220-f5d148c61b23
+        image: ghcr.io/kubebao/openbao-operator@sha256:992853e6c75aefb629e240a833023abc205ba69193bf9afe1ea69ab182589e85
         livenessProbe:
           httpGet:
             path: /healthz
@@ -10958,7 +10964,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:3fa65e787a991bd5508590114830eca5cdda6a8888c1c5725424c8392821959b
+    openbao.org/admission-policy-fingerprint: sha256:39b5d0f72c0dd3d4d61caab2757d80998a2e3c02776bc20339ada196942ebf8b
   name: openbao-operator-openbao-lock-managed-resource-mutations
 spec:
   failurePolicy: Fail
@@ -11585,8 +11591,10 @@ spec:
         k in variables.pod_metadata_sync_annotation_keys ||
         (k in variables.pod_old_annotations && variables.pod_old_annotations[k] == v))
     name: is_pod_metadata_sync_update
+  - expression: variables.is_pod_request && request.operation in ["UPDATE", "DELETE"]
+    name: is_existing_pod
   - expression: |-
-      request.operation == "DELETE" ?
+      request.operation == "DELETE" || variables.is_existing_pod ?
 
         (oldObject != null &&
           has(oldObject.metadata) &&
@@ -11623,7 +11631,13 @@ spec:
             variables.maintenance_old_labels["app.kubernetes.io/instance"] : ""))
     name: maintenance_cluster_name
   - expression: |-
-      variables.maintenance_enabled && request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
+      variables.maintenance_enabled && (!variables.is_existing_pod ||
+
+        (oldObject != null && has(oldObject.metadata.ownerReferences) &&
+          oldObject.metadata.ownerReferences.exists(ref,
+            ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet" &&
+            ref.name != "" && ref.uid != "" && has(ref.controller) && ref.controller))) &&
+      request.namespace != "" && variables.maintenance_cluster_name != "" && authorizer.group("kubebao.org").
 
         resource("openbaoclusters").
         namespace(request.namespace).
@@ -11765,7 +11779,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:7180e85e192c036615227d8de45e6e29cd4708730b55ddade8ca6a7d3da5063e
+    openbao.org/admission-policy-fingerprint: sha256:29d0dff1c8c2341c1b1c34055b553c30d50f90654507248391f522548b452ce7
   name: openbao-operator-openbao-protect-restore-execution
 spec:
   failurePolicy: Fail
@@ -11817,12 +11831,21 @@ spec:
     message: Fresh restore targets require openbao.org/restore-target-approved=true
       on the destination Namespace. Approval does not verify network isolation.
   - expression: |-
-      !variables.is_restore || variables.is_controller || request.operation == 'DELETE' || ((has(object.metadata.annotations) && 'openbao.org/restore-test-source' in object.metadata.annotations ?
+      !variables.is_restore || request.operation == 'DELETE' || (request.operation == 'CREATE' && variables.is_controller) || ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
 
-        object.metadata.annotations['openbao.org/restore-test-source'] : '') ==
-       (oldObject != null && has(oldObject.metadata.annotations) && 'openbao.org/restore-test-source' in oldObject.metadata.annotations ?
-        oldObject.metadata.annotations['openbao.org/restore-test-source'] : ''))
-    message: Only the controller can assign or change a restore test source.
+        has(object.metadata.annotations) && key in object.metadata.annotations
+          ? oldObject != null && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations &&
+            object.metadata.annotations[key] == oldObject.metadata.annotations[key]
+          : oldObject == null || !has(oldObject.metadata.annotations) || !(key in oldObject.metadata.annotations))
+    message: Only the controller can assign a restore test source at creation. Its
+      identity and Azure storage profile are immutable.
+  - expression: |-
+      !variables.is_restore || request.operation != 'CREATE' || !variables.is_controller || !has(dyn(object.spec).targetLifecycle) || dyn(object.spec).targetLifecycle != 'Disposable' || !has(dyn(object.spec).source.target.provider) || dyn(object.spec).source.target.provider != 'azure' || (has(object.metadata.annotations) &&
+
+        ['openbao.org/restore-test-source', 'openbao.org/restore-test-azure-source'].all(key,
+          key in object.metadata.annotations && object.metadata.annotations[key] != ''))
+    message: Controller-created disposable Azure restores require the restore test
+      source UID and storage profile.
   - expression: '!variables.is_restore || request.operation != ''UPDATE'' || !has(oldObject.status)
       || !has(dyn(oldObject.status).target) || !has(dyn(oldObject.spec).targetLifecycle)
       || dyn(oldObject.spec).targetLifecycle != ''Disposable'' || (has(dyn(oldObject.status).administratorDisposition)
@@ -11875,6 +11898,12 @@ spec:
   - expression: variables.is_restore || request.operation != 'UPDATE' || variables.old_hold
       == '' || dyn(object.spec).profile == dyn(oldObject.spec).profile
     message: Wait until the restore hold is released before changing the target profile.
+  - expression: variables.is_restore || request.operation != 'UPDATE' || !has(oldObject.status)
+      || !has(dyn(oldObject.status).backup) || !has(dyn(oldObject.status).backup.restoreTest)
+      || !has(dyn(oldObject.status).backup.restoreTest.active) || dyn(object.spec).profile
+      == dyn(oldObject.spec).profile
+    message: Wait until the scheduled restore test releases its reservation before
+      changing the source profile.
   - expression: '!variables.is_restore || request.operation != ''UPDATE'' || !has(oldObject.status)
       || !has(dyn(oldObject.status).execution) || dyn(oldObject.status).execution.stage
       == ''Prepared'' || variables.submission_excluded || dyn(oldObject.status).phase
