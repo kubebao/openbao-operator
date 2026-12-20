@@ -62,6 +62,7 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 			// A promotion must protect even the only voter. On retry the
 			// strategy is already rolling, so match the saved fingerprint.
 			if !isIdlePromotedVoterTemplate(cluster, existing, desired) && existing.Annotations[constants.AnnotationVoterRolloutTemplate] != deferredVoterTemplate+fingerprint {
+				prepareSingleVoterChange(cluster, existing, desired, fingerprint)
 				return nil
 			}
 		} else if !portworkload.NeedsVoterImageCheck(cluster, desired) &&
@@ -121,6 +122,29 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	}
 	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
 	return nil
+}
+
+// A later same-image request supersedes a configuration hold. Publish the
+// ordinary fingerprint with the new template, keeping partition one until
+// Kubernetes observes that write. A retry of the switch itself stays held.
+func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) {
+	if cluster.Spec.Replicas != 1 || cluster.Spec.Version != cluster.Status.CurrentVersion ||
+		portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) ||
+		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return
+	}
+	if portworkload.DeferredVoterPromotion(cluster, existing) {
+		// Reader ordering can delay a requested restart until a second
+		// publication in the same generation.
+		restart := desired.Spec.Template.Annotations[constants.AnnotationRestartAt]
+		if existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) &&
+			(restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
+			return
+		}
+	} else if existing.Annotations[constants.AnnotationVoterRolloutTemplate] != fingerprint {
+		return
+	}
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 }
 
 func (m *Manager) prepareVoterPublication(
@@ -316,10 +340,14 @@ func isIdlePromotedVoterTemplate(cluster *openbaov1alpha1.OpenBaoCluster, existi
 		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
 	}
 
-	// The strategy edit can advance the published generation once. A
-	// subsequent request must use the ordinary rollout path.
+	// Workload can render the request on OnDelete before AdminOps accepts it.
+	// In that case even one further generation is a separate request.
 	source := existing.Annotations[constants.AnnotationClusterGeneration]
-	if source != "" && source != strconv.FormatInt(cluster.Generation, 10) && source != strconv.FormatInt(cluster.Generation-1, 10) {
+	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
+		if pending != source || pending != strconv.FormatInt(cluster.Generation, 10) {
+			return false
+		}
+	} else if source != strconv.FormatInt(cluster.Generation-1, 10) {
 		return false
 	}
 
@@ -536,14 +564,19 @@ func (m *Manager) reconcileSingleVoterPartition(
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		return wait, nil
 	}
-	// A switch from BlueGreen retains the running voter even when only
-	// configuration differs. Matching images cannot release that partition.
-	if portworkload.RetainedBlueVoter(cluster, sts) {
+	// Matching images alone cannot release the handoff partition. A later
+	// ordinary rollout also needs an observed publication and the live Pod.
+	retained := portworkload.RetainedBlueVoter(cluster, sts)
+	if retained && !portworkload.ActiveSingleVoterRollout(cluster, sts) {
 		return recon.Result{}, nil
 	}
 	pod, err := m.voterPod(ctx, sts, 0)
 	if err != nil || portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
 		return wait, err
+	}
+	if retained && (pod.UID == "" || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
+		return wait, nil
 	}
 	return m.advanceVoterPartition(ctx, logger, sts, 0)
 }

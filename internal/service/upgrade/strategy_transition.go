@@ -286,7 +286,7 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 	// A deferred promotion deliberately keeps the healthy voters on
 	// currentRevision. Returning to BlueGreen does not need a rollout.
 	reversing := portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
-		portworkload.DeferredVoterPromotion(cluster, active)
+		portworkload.SettledVoterPromotion(cluster, active)
 	if err := validateStatefulSetSteady(cluster, active, reversing); err != nil {
 		return nil, err
 	}

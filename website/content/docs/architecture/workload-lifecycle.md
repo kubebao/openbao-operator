@@ -8,6 +8,10 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
+  - internal/port/workload/promotion.go
+  - internal/service/upgrade/strategy_transition.go
+  - internal/service/workload/statefulset_builder.go
+  - internal/service/workload/voter_rollout.go
   - internal/app/openbaocluster/infra_reduction.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
   - internal/service/workload/maintenance.go
@@ -144,6 +148,24 @@ If an administrator enables self-init before the status write, a stored standard
 for this cluster still takes precedence. Recovery verifies initialization and unseal over HTTPS,
 retires pending requests and records standard initialization. It does not submit a second request.
 A successful health check cannot recover a lost root token.
+
+### Preserve promoted voters during a strategy change
+
+AdminOps accepts a strategy change before Workload converts the voter StatefulSet. If Workload first
+renders the pending request under `OnDelete`, it records the request generation in
+`openbao.org/voter-handoff-generation` on the StatefulSet. This distinguishes the switch from a later
+configuration edit.
+
+When only the rolling configuration changes, Workload records the deferred template fingerprint and
+sets the partition to the voter count in one write. It then publishes the configuration and template.
+A retry can recover the hold even if Kubernetes reported identical revisions before the switch.
+A separate restart request can supersede the hold. Before releasing the only voter, Workload checks
+that Kubernetes observed the new template and that the live Pod is ready on the expected revision
+and image.
+
+To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
+are still held and ready. Workload removes the deferred marker in the same write that restores
+`OnDelete`, even if a voter loses readiness after acceptance.
 
 ### Autopilot and scale-out
 

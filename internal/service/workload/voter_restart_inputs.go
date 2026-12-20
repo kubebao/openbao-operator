@@ -55,7 +55,7 @@ func (m *Manager) voterRestartTemplate(ctx context.Context, cluster *api.OpenBao
 	if voterPartition(sts) < status.Replicas || status.UpdatedReplicas != 0 {
 		return nil, "", fmt.Errorf("waiting for the voter rollout on StatefulSet %s/%s", sts.Namespace, sts.Name)
 	}
-	if portworkload.DeferredVoterPromotion(cluster, sts) && cluster.Spec.Replicas < *sts.Spec.Replicas {
+	if portworkload.SettledVoterPromotion(cluster, sts) && cluster.Spec.Replicas < *sts.Spec.Replicas {
 		return m.promotedRestartTemplate(ctx, cluster, sts)
 	}
 	pod, err := m.voterPod(ctx, sts, 0)

@@ -12,6 +12,7 @@ verifiedBy:
   - internal/adapter/kube/rolling_prefix.go
   - internal/app/openbaocluster/adminops/reconcile.go
   - internal/platform/constants/annotations.go
+  - internal/port/workload/promotion.go
   - internal/port/workload/rolling_prefix.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
@@ -120,6 +121,14 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
 {{< /command >}}
+
+When you switch a settled BlueGreen cluster to `RollingUpdate`, the operator keeps the promoted voters
+running. The rolling configuration can create a new StatefulSet revision. In that case, the operator
+can hold the partition at the voter count even when the cluster has only one voter. A strategy change alone
+does not request a Pod replacement.
+
+Leave the partition under operator control. To restart the voters after the switch, submit a separate
+[restart request](../maintenance/) with `spec.runtime.restartAt`.
 
 Before switching to `BlueGreen`, configure `spec.upgrade.jwtAuthRole` or use the default
 `openbao-operator-upgrade` role created by self-init OIDC bootstrap. Without policy reconciliation, a role created for

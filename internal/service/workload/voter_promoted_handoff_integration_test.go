@@ -23,6 +23,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+const laterVoterRestart = "later-restart"
+
 func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	environment := &envtest.Environment{}
 	config, err := environment.Start()
@@ -37,17 +39,22 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 	}{
 		{"distinct", "promoted-template", 3, 0},
 		{"matching", "promoted-running", 3, 3},
+		{"published-before-acceptance", "promoted-running", 3, 3},
 		{"single", "promoted-running", 1, 1},
 		{"single-distinct", "promoted-template", 1, 0},
+		{"later-configuration", "promoted-running", 1, 1},
+		{laterVoterRestart, "promoted-running", 1, 1},
+		{"unready-after-acceptance", "promoted-running", 3, 3},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			testPromotedVoterHandoff(t, live, "promoted-"+scenario.name, scenario.updateRevision, scenario.replicas, scenario.updated)
+			testPromotedVoterHandoff(t, live, scenario.name, scenario.updateRevision, scenario.replicas, scenario.updated)
 		})
 	}
 }
 
-func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, updateRevision string, replicas, updated int32) {
+func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, updateRevision string, replicas, updated int32) {
 	t.Helper()
+	namespace := "promoted-" + scenario
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}}))
@@ -82,8 +89,15 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 		podUIDs[pod.Name] = pod.UID
 	}
 	cluster.Spec.Upgrade.Strategy = api.UpdateStrategyRollingUpdate
-	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	cluster.Generation++
+	if scenario == "published-before-acceptance" {
+		// Workload sees the request before AdminOps accepts it.
+		require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
+	}
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	publishedTemplate := sts.Spec.Template.DeepCopy()
 	for _, kind := range []string{"ConfigMap", "StatefulSet"} {
 		blocked := interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
@@ -107,6 +121,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterHandoffGeneration)
 	// Simulate the StatefulSet controller observing the new template. The
 	// original Pods still run the revision that was current at promotion.
 	sts.Status.ObservedGeneration = sts.Generation
@@ -121,11 +136,57 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, namespace, up
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
+	if scenario == "later-configuration" || scenario == laterVoterRestart {
+		// A later request must not inherit the promotion hold. Act only
+		// after the StatefulSet controller observes the new publication.
+		cluster.Generation++
+		content := "independent-edit"
+		if scenario == laterVoterRestart {
+			cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
+			spec.RestartAt = &cluster.Spec.Runtime.RestartAt
+			content = "after-strategy-handoff"
+		}
+		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.EqualValues(t, 1, voterPartition(sts))
+		require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
+		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.EqualValues(t, 1, voterPartition(sts))
+		sts.Status.ObservedGeneration = sts.Generation
+		sts.Status.UpdateRevision = "new-request"
+		require.NoError(t, live.Status().Update(ctx, sts))
+		// The StatefulSet counters can lag the voter. Check the Pod as well.
+		pod := &corev1.Pod{}
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sts.Name + "-0"}, pod))
+		pod.Status.Conditions[0].Status = corev1.ConditionFalse
+		require.NoError(t, live.Status().Update(ctx, pod))
+		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.EqualValues(t, 1, voterPartition(sts))
+		pod.Status.Conditions[0].Status = corev1.ConditionTrue
+		require.NoError(t, live.Status().Update(ctx, pod))
+		restarted = NewManager(live, testScheme, "")
+		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+		_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Zero(t, voterPartition(sts))
+		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+		return
+	}
 	// Accept the reverse strategy switch with the same promoted voters.
 	// A later switch must not inherit the obsolete rolling hold.
 	cluster.Generation++
 	cluster.Spec.Upgrade.Strategy = api.UpdateStrategyBlueGreen
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	if scenario == "unready-after-acceptance" {
+		// Readiness can change after AdminOps accepts the reverse switch.
+		sts.Status.ReadyReplicas--
+		require.NoError(t, live.Status().Update(ctx, sts))
+	}
 	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, "before-strategy-handoff", spec))
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, uid, sts.UID)

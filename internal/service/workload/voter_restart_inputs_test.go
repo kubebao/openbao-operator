@@ -122,7 +122,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	for _, scenario := range []string{
 		"same mount", "next step", "different config", "wrong key", "unrelated map",
 		"different map", "projected key", "optional mount", "absent retained Pod", "different owner kind",
-		"stale image", "foreign voter", "pending version", "mixed revisions", "unready voter",
+		"stale image", "foreign voter", "pending version", "pending image", "wrong published version", "mixed revisions", "unready voter",
 		"no marker",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -147,6 +147,10 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			}, Data: map[string]string{configFileName: published}}
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 			switch scenario {
+			case "pending image":
+				cluster.Spec.Image = "openbao/openbao:next"
+			case "wrong published version":
+				sts.Annotations[constants.AnnotationVoterTemplateVersion] = "2.8.0"
 			case "pending version":
 				cluster.Spec.Version = "2.8.0"
 			case "different config":
@@ -208,7 +212,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			}
 			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
 			pod, content, err := m.ReadVoterRestartConfig(t.Context(), cluster, sts)
-			if scenario != "same mount" && scenario != "next step" {
+			if scenario != "same mount" && scenario != "next step" && scenario != "pending version" && scenario != "pending image" {
 				require.Error(t, err)
 				return
 			}
