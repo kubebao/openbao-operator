@@ -13,13 +13,9 @@ import (
 
 const healthKeyPrefix = "resource.customizations.health."
 
-// healthPages are the documentation lines that publish the health checks: next, then each stable line with a copy.
-var healthPages = []string{
-	"../../../website/content/docs/configure/argocd-health.md",
-	"../../../website/snapshots/0.7.x/docs/configure/argocd-health.md",
-}
-
 func TestDocsMatchHealthChecks(t *testing.T) {
+	// Each release tag supplies its own manual and health scripts.
+	const page = "../../../website/content/docs/configure/argocd-health.md"
 	scripts := map[string]string{}
 	for _, script := range healthScripts(t) {
 		kindDir, err := filepath.Rel(customizationsDir, filepath.Dir(script))
@@ -27,20 +23,14 @@ func TestDocsMatchHealthChecks(t *testing.T) {
 		group, kind := filepath.Split(kindDir)
 		scripts[healthKeyPrefix+strings.TrimSuffix(group, "/")+"_"+kind] = script
 	}
-	for _, page := range healthPages {
-		name, err := filepath.Rel("../../../website", page)
-		require.NoError(t, err)
-		t.Run(name, func(t *testing.T) {
-			documented := documentedHealthChecks(t, page)
-			require.ElementsMatch(t, slices.Collect(maps.Keys(scripts)), slices.Collect(maps.Keys(documented)),
-				"%s must document one argocd-cm key per health.lua", page)
-			for key, script := range scripts {
-				t.Run(key, func(t *testing.T) {
-					require.Equal(t, strings.TrimSuffix(string(readFile(t, script)), "\n"),
-						strings.TrimSuffix(documented[key], "\n"),
-						"copy %s into the %s block of %s", script, key, page)
-				})
-			}
+	documented := documentedHealthChecks(t, page)
+	require.ElementsMatch(t, slices.Collect(maps.Keys(scripts)), slices.Collect(maps.Keys(documented)),
+		"%s must document one argocd-cm key per health.lua", page)
+	for key, script := range scripts {
+		t.Run(key, func(t *testing.T) {
+			require.Equal(t, strings.TrimSuffix(string(readFile(t, script)), "\n"),
+				strings.TrimSuffix(documented[key], "\n"),
+				"copy %s into the %s block of %s", script, key, page)
 		})
 	}
 }
