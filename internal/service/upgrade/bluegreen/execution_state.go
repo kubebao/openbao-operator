@@ -117,23 +117,31 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 		return cluster.Spec.Version, nil
 	}
 
+	sts, pods, err := m.readPromotedVoters(ctx, cluster, revision)
+	if err != nil || sts == nil {
+		return "", err
+	}
+	return promotedVoterVersion(ctx, sts, pods, func(ctx context.Context, name string) (string, error) {
+		return raftops.ReadClusterPodVersion(ctx, m.executionReader(), cluster, name)
+	})
+}
+
+func (m *Manager) readPromotedVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, revision string) (*appsv1.StatefulSet, []corev1.Pod, error) {
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
 	if err != nil {
-		return "", client.IgnoreNotFound(err)
+		return nil, nil, client.IgnoreNotFound(err)
 	}
 	if sts.DeletionTimestamp != nil || sts.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) ||
 		sts.Spec.Template.Labels[constants.LabelOpenBaoRevision] != revision ||
 		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
-		return "", nil
+		return nil, nil, nil
 	}
 	var pods corev1.PodList
 	selector := client.MatchingLabels(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, revision))
 	if err := m.executionReader().List(ctx, &pods, client.InNamespace(cluster.Namespace), selector); err != nil {
-		return "", fmt.Errorf("list promoted voters: %w", err)
+		return nil, nil, fmt.Errorf("list promoted voters: %w", err)
 	}
-	return promotedVoterVersion(ctx, sts, pods.Items, func(ctx context.Context, name string) (string, error) {
-		return raftops.ReadClusterPodVersion(ctx, m.executionReader(), cluster, name)
-	})
+	return sts, pods.Items, nil
 }
 
 func promotedVoterVersion(

@@ -19,6 +19,12 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		return ""
 	}
 	if bg.BlueRevision != "" && bg.GreenVersion != "" {
+		// A completed promotion clears GreenImage and still needs to
+		// publish its version after a later edit. A verified spelling
+		// change keeps the tag until Status consumes that exact request.
+		if bg.GreenImage != "" && (bg.GreenImage != cluster.Spec.Image || bg.GreenVersion != cluster.Spec.Version) {
+			return ""
+		}
 		return bg.GreenVersion
 	}
 
@@ -36,10 +42,15 @@ func BlueGreenCompletionVersion(cluster *openbaov1alpha1.OpenBaoCluster) string 
 		if image == bg.BlueImage {
 			return requested
 		}
+		// A rolling image change can reuse the original pool name.
+		// AdminOps compares the verified tag with the current voters.
+		return ""
 	}
-	// Older operators cleared GreenVersion at cleanup. Only the exact active
-	// revision can establish that the current request already became Blue.
-	if bg.BlueRevision != "" && bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
+	// A rolling update can keep the pool name while changing the image.
+	// Only a legacy promotion without a recorded return to BlueGreen
+	// can use the exact revision as evidence of completion.
+	if bg.BlueControllerRevision == "" && bg.BlueRevision != "" &&
+		bg.BlueRevision == OpenBaoClusterRevision(requested, cluster.Spec.Image, cluster.Spec.Replicas) {
 		return requested
 	}
 	return ""

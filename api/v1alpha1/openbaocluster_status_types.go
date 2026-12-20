@@ -248,11 +248,17 @@ type BlueGreenStatus struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	BlueReplicas int32 `json:"blueReplicas,omitempty"`
-	// GreenImage is the image selected for the in-flight target.
+	// GreenImage records the Green target image or the verified tag for a
+	// version spelling change. In Idle, Status accepts the new spelling
+	// only if spec.image and spec.version still match GreenImage and
+	// GreenVersion.
 	// +optional
 	GreenImage string `json:"greenImage,omitempty"`
-	// GreenVersion is the version selected for Green. After promotion it
-	// remains set in Idle until status.currentVersion records that version.
+	// GreenVersion records the Green target version or a verified change
+	// to the spelling of the running version. After promotion, it remains
+	// set in Idle until status.currentVersion records the promoted version.
+	// In Idle with GreenImage set, AdminOps clears both fields after Status
+	// accepts the spelling or the request changes.
 	// +optional
 	GreenVersion string `json:"greenVersion,omitempty"`
 	// GreenReplicas is the replica count selected for the in-flight target.

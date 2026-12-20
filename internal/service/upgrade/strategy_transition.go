@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -281,10 +282,14 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 	if active == nil {
 		return nil, fmt.Errorf("active voter StatefulSet %s/%s was not found", cluster.Namespace, activeName)
 	}
-	if err := validateStatefulSetSteady(cluster, active); err != nil {
+	// A deferred promotion deliberately keeps the healthy voters on
+	// currentRevision. Returning to BlueGreen does not need a rollout.
+	reversing := portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
+		portworkload.SettledVoterPromotion(cluster, active)
+	if err := validateStatefulSetSteady(cluster, active, reversing); err != nil {
 		return nil, err
 	}
-	if err := m.validateVoterPodsSteady(ctx, cluster, activeName, active.Status.CurrentRevision); err != nil {
+	if err := m.validateVoterPodsSteady(ctx, cluster, active, reversing); err != nil {
 		return nil, err
 	}
 	if err := m.validateNoPVCResizePending(ctx, cluster); err != nil {
@@ -313,7 +318,7 @@ func (m *StrategyTransitionManager) voterStatefulSets(
 	return statefulSets, nil
 }
 
-func validateStatefulSetSteady(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+func validateStatefulSetSteady(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, reversing bool) error {
 	desired := cluster.Spec.Replicas
 	if sts.Status.ObservedGeneration < sts.Generation ||
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas != desired ||
@@ -324,6 +329,9 @@ func validateStatefulSetSteady(cluster *openbaov1alpha1.OpenBaoCluster, sts *app
 	}
 	if strings.TrimSpace(sts.Status.CurrentRevision) == "" {
 		return fmt.Errorf("wait for voter StatefulSet %s to report its current revision before changing spec.upgrade.strategy", sts.Name)
+	}
+	if reversing {
+		return nil
 	}
 	if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType &&
 		(sts.Status.UpdatedReplicas != desired || sts.Status.CurrentRevision != sts.Status.UpdateRevision) {
@@ -340,9 +348,10 @@ func validateStatefulSetSteady(cluster *openbaov1alpha1.OpenBaoCluster, sts *app
 func (m *StrategyTransitionManager) validateVoterPodsSteady(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	activeStatefulSetName string,
-	currentControllerRevision string,
+	active *appsv1.StatefulSet,
+	reversing bool,
 ) error {
+	activeStatefulSetName, currentControllerRevision := active.Name, active.Status.CurrentRevision
 	pods := &corev1.PodList{}
 	if err := m.reader.List(
 		ctx,
@@ -370,6 +379,9 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 		}
 		if pod.DeletionTimestamp != nil || !podReady(pod) {
 			return fmt.Errorf("wait for voter pod %s to become Ready before changing spec.upgrade.strategy", pod.Name)
+		}
+		if reversing && !portworkload.MatchesPromotedVoter(active, pod) {
+			return fmt.Errorf("wait for voter pod %s to match the promoted StatefulSet and image before returning to BlueGreen", pod.Name)
 		}
 		if revision := strings.TrimSpace(pod.Labels[appsv1.ControllerRevisionHashLabelKey]); revision != strings.TrimSpace(currentControllerRevision) {
 			return fmt.Errorf("wait for voter pod %s to converge on current controller revision %q before changing spec.upgrade.strategy", pod.Name, currentControllerRevision)
@@ -403,13 +415,19 @@ func normalizeStrategyTransitionStatus(
 ) {
 	cluster.Status.Upgrade = nil
 	if desired == openbaov1alpha1.UpdateStrategyBlueGreen {
+		image := containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao)
+		if portworkload.SettledVoterPromotion(cluster, activeStatefulSet) {
+			// validateVoterPodsSteady matched every voter against this
+			// reference. The held template may never have run.
+			image = portworkload.PromotedVoterImage(activeStatefulSet)
+		}
 		if cluster.Status.BlueGreen == nil {
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{}
 		}
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		cluster.Status.BlueGreen.BlueRevision = strings.TrimSpace(activeStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision])
 		cluster.Status.BlueGreen.BlueControllerRevision = strings.TrimSpace(activeStatefulSet.Status.CurrentRevision)
-		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao))
+		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(image)
 	}
 	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
 }

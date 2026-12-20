@@ -24,12 +24,8 @@ func (m *Manager) prepareVoterTemplateCorrection(ctx context.Context, cluster *o
 	if voterPartition(existing) >= *existing.Spec.Replicas &&
 		strings.HasPrefix(existing.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate) &&
 		existing.Annotations[constants.AnnotationVoterTemplateRepair] == "" && existing.Annotations[constants.AnnotationVoterRetryHold] == "" {
-		published, requested, err := m.heldVoterImages(ctx, existing, desired)
-		if err != nil {
+		if allowed, err := m.allowHeldVoterRepair(ctx, cluster, existing, desired, fingerprint); err != nil || !allowed {
 			return err
-		}
-		if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
-			return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 		}
 	}
 	// Complete the published replica count and version before changing either.
