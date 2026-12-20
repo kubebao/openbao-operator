@@ -29,6 +29,10 @@ const (
 	laterVoterImage       = "later-image"
 	imageThenEdit         = "image-then-edit"
 	imageResolutionChange = "image-resolution-change"
+	changedOnRetry        = "changed-on-retry"
+	changedPoolOnRetry    = "changed-pool-on-retry"
+	failedHandoffCleanup  = "failed-handoff-cleanup"
+	delayedRestart        = "delayed-restart"
 	externalMetadata      = "external-metadata"
 	laterVoterRestart     = "later-restart"
 	editBeforeObservation = "two-edits-before-observation"
@@ -57,6 +61,10 @@ func TestPromotedVoterHandoffWithConfigDriftRealAPI(t *testing.T) {
 		{laterVoterImage, "promoted-running", 1, 1},
 		{imageThenEdit, "promoted-running", 1, 1},
 		{imageResolutionChange, "promoted-running", 1, 1},
+		{changedOnRetry, "promoted-running", 1, 1},
+		{changedPoolOnRetry, "promoted-running", 3, 3},
+		{failedHandoffCleanup, "promoted-running", 1, 1},
+		{delayedRestart, "promoted-running", 1, 1},
 		{externalMetadata, "promoted-running", 1, 1},
 		{editBeforeObservation, "promoted-running", 1, 1},
 		{editAfterObservation, "promoted-running", 1, 1},
@@ -147,6 +155,31 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 		require.Equal(t, publishedTemplate, &sts.Spec.Template, "failed publication retains the existing Pod template")
+		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
+	}
+	if scenario == failedHandoffCleanup {
+		// Interrupt the separate cleanup after a successful template write.
+		blocked := interceptor.NewClient(live, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetUID() == uid && obj.GetAnnotations()[constants.AnnotationVoterHandoffGeneration] == "" {
+				return apierrors.NewServiceUnavailable("handoff cleanup interrupted")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		}})
+		err := NewManager(blocked, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec)
+		require.True(t, apierrors.IsServiceUnavailable(err), "cleanup failure: %v", err)
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, "2", sts.Annotations[constants.AnnotationClusterGeneration])
+		require.Equal(t, "2", sts.Annotations[constants.AnnotationVoterHandoffGeneration])
+	}
+	if scenario == changedOnRetry || scenario == changedPoolOnRetry {
+		// The lock committed but the cluster generation on the template
+		// still predates the switch. Resolution now returns a digest.
+		require.Equal(t, "1", sts.Annotations[constants.AnnotationClusterGeneration])
+		spec.Image = "openbao/openbao@sha256:" + computeConfigHash("retry")
+		if scenario == changedPoolOnRetry {
+			sts.Status.ObservedGeneration = sts.Generation
+			require.NoError(t, live.Status().Update(ctx, sts))
+		}
 	}
 	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
 	require.NoError(t, live.Get(ctx, key, sts))
@@ -170,10 +203,18 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
 	switch scenario {
+	case changedPoolOnRetry:
+		require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+		return
+	case changedOnRetry:
+		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
+		spec.Image = ""
+		testSingleVoterRequest(t, live, cluster, spec, sts, laterVoterImage)
+		return
 	case externalMetadata:
 		require.Equal(t, "storage", sts.Spec.Template.Labels["example.org/team"])
 		require.Equal(t, "west", sts.Spec.Template.Annotations["example.org/region"])
-	case "later-configuration", laterVoterRestart, laterVoterImage, imageThenEdit, imageResolutionChange, editBeforeObservation, editAfterObservation:
+	case "later-configuration", laterVoterRestart, delayedRestart, laterVoterImage, imageThenEdit, imageResolutionChange, editBeforeObservation, editAfterObservation:
 		testSingleVoterRequest(t, live, cluster, spec, sts, scenario)
 		return
 	}
@@ -237,10 +278,20 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	if scenario == imageResolutionChange {
 		spec.Image = "mirror.example.org/openbao@sha256:" + computeConfigHash("verified")
 	}
-	if scenario == laterVoterRestart {
+	if scenario == laterVoterRestart || scenario == delayedRestart {
 		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
-		spec.RestartAt = &cluster.Spec.Runtime.RestartAt
 		content = "after-strategy-handoff"
+		if scenario == delayedRestart {
+			// Publish the generation while read replicas still need to restart.
+			spec.RestartAt = new(string)
+			require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
+			require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
+			// The image resolves differently when the voter restart is due.
+			spec.Image = "openbao/openbao@sha256:" + computeConfigHash("restart")
+		}
+		spec.RestartAt = &cluster.Spec.Runtime.RestartAt
 	}
 	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
 	require.NoError(t, live.Get(ctx, key, sts))
@@ -308,6 +359,9 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Zero(t, voterPartition(sts))
+	if scenario == delayedRestart {
+		require.Equal(t, cluster.Spec.Runtime.RestartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
+	}
 	require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
 }

@@ -161,3 +161,30 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 		})
 	}
 }
+
+func TestResolvedVoterHandoff(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
+	sts.Name = cluster.Name + "-promoted"
+	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = *sts.Spec.Replicas
+	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
+	fingerprint, err := voterTemplateFingerprint(&sts.Spec.Template)
+	require.NoError(t, err)
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = "openbao/openbao@sha256:" + computeConfigHash("resolved")
+	desired.Annotations[constants.AnnotationResolvedMainImage] = desired.Spec.Template.Spec.Containers[0].Image
+	require.True(t, samePromotionWithResolvedImage(cluster, sts, desired))
+	edited := desired.DeepCopy()
+	edited.Spec.Template.Annotations = map[string]string{"example.org/change": "restart"}
+	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
+	edited = desired.DeepCopy()
+	edited.Annotations[constants.AnnotationVoterDigestSource] = cluster.Spec.Image
+	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
+	cluster.Generation++
+	require.False(t, samePromotionWithResolvedImage(cluster, sts, desired))
+}
