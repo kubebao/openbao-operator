@@ -10,7 +10,7 @@ The current manual stays focused on the current contract. Release pages preserve
 ## Latest published release
 
 <div class="link-grid">
-  <a href="0.7.0/"><strong>0.7.0</strong><p>kubebao.org API migration, startup budgets, guarded voter rollouts, and restore snapshot limits.</p></a>
+  <a href="0.7.1/"><strong>0.7.1</strong><p>Upgrade and restore recovery, backup reporting, workload admission, and TLS checks.</p></a>
   <a href="https://github.com/kubebao/openbao-operator/releases"><strong>GitHub Releases</strong><p>Published assets, signatures, provenance, tags, and the full archive.</p></a>
 </div>
 
@@ -18,6 +18,7 @@ The current manual stays focused on the current contract. Release pages preserve
 
 | Release | Published | Context |
 | --- | --- | --- |
+| [0.7.1](0.7.1/) | [GitHub Release](https://github.com/kubebao/openbao-operator/releases/tag/0.7.1) | Recovery fixes, backup reporting, workload admission, and TLS checks |
 | [0.7.0](0.7.0/) | [GitHub Release](https://github.com/kubebao/openbao-operator/releases/tag/0.7.0) | API group migration from 0.6.3, startup budgets, guarded rollouts, and restore limits |
 | [0.6.3](0.6.3/) | [GitHub Release](https://github.com/kubebao/openbao-operator/releases/tag/0.6.3) | Raft catch-up checks, guarded rollout recovery, and restore snapshot limits |
 | [0.6.2](0.6.2/) | [GitHub Release](https://github.com/kubebao/openbao-operator/releases/tag/0.6.2) | Configurable startup budgets, lifecycle deadlines, and Go toolchain updates |

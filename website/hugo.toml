@@ -25,7 +25,9 @@ weight = 3
 # scripts/fetch-release-lines.sh. Project, release, and contributor pages track
 # main and render once, unprefixed.
 [[module.mounts]]
-source = "snapshots/0.7.x"
+source = "release-lines/0.7.x/content"
+# The contributor handbook owns architecture. Keep the legacy redirects out of search.
+files = ["_index.md", "docs/_index.md", "docs/{get-started,configure,security,operate,reference}/**"]
 target = "content"
 [module.mounts.sites.matrix]
 versions = ["0.7.x"]
