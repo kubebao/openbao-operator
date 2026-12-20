@@ -28,13 +28,19 @@ func SettledVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet)
 	return DeferredVoterPromotion(cluster, sts) && allPromotedVotersHeld(sts)
 }
 
-// ActiveSingleVoterRollout requires a published, ordinary fingerprint in
-// place of the deferred one. An old handoff partition alone cannot release
-// the only voter.
-func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+// SingleVoterRolloutHeld identifies an ordinary template under partition
+// one. The controller can publish a later edit before Kubernetes observes
+// the previous one, but it cannot release the voter on that evidence alone.
+func SingleVoterRolloutHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	return cluster.Spec.Replicas == 1 && cluster.Status.CurrentVersion == cluster.Spec.Version &&
 		heldVoterPromotion(cluster, sts, sts.Annotations[constants.AnnotationVoterRolloutTemplate]) &&
-		*sts.Spec.Replicas == 1 && allPromotedVotersHeld(sts)
+		*sts.Spec.Replicas == 1
+}
+
+// ActiveSingleVoterRollout also requires Kubernetes to observe the latest
+// publication and report the original revision as current and ready.
+func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return SingleVoterRolloutHeld(cluster, sts) && allPromotedVotersHeld(sts)
 }
 
 func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {

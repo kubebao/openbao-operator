@@ -141,9 +141,11 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 			(restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
 			return
 		}
-	} else if existing.Annotations[constants.AnnotationVoterRolloutTemplate] != fingerprint {
+	} else if !portworkload.SingleVoterRolloutHeld(cluster, existing) {
 		return
 	}
+	// Include the latest fingerprint on every apply under this hold.
+	// Omitting it deletes the receipt when a second edit arrives.
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 }
 
