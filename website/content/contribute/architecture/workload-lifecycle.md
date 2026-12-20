@@ -355,13 +355,18 @@ For multiple voters, Workload checks that substituting the prior image reproduce
 Removing a Pod label or annotation that only the operator owns is a separate template change.
 If another field manager owns the key, server-side apply retains it when the operator omits it.
 
+If image resolution changes during a retry, Workload records the original image reference in
+`openbao.org/voter-previous-image`. For example, the new template can use a digest while the
+retained Pods still use the tag. Before a repair, a reduction or a return to BlueGreen, the operator
+checks that every retained Pod belongs to the StatefulSet, is ready on the current revision and runs
+the recorded image. Mixed references keep the operation pending.
+
 A later restart or image request at the same version can supersede the hold. For a single voter,
-Workload records the previous image in `openbao.org/voter-previous-image` when it publishes a
-different image. Workload preserves this reference across later edits and changes in image resolution.
-A restart that waits for read replicas can still proceed when the image resolves differently.
-Before releasing the voter, Workload checks that Kubernetes observed the latest template
-and that the Pod is ready on the current revision. The Pod must run the published image or the
-recorded previous image. Workload clears the previous image when it releases the partition.
+Workload preserves the original reference across later edits. A restart that waits for read replicas
+can proceed when image resolution changes. Before releasing the voter, Workload checks that
+Kubernetes observed the latest template and that the Pod is ready on the current revision.
+The Pod must run the published image or the recorded previous image. Workload clears the previous
+image when it releases the partition.
 
 To accept a return to BlueGreen with a deferred template, AdminOps verifies that all promoted voters
 are still held and ready. Workload removes the deferred marker in the same write that restores

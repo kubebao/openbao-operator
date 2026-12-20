@@ -60,12 +60,8 @@ func (m *Manager) prepareVoterTemplateRollout(
 	if err != nil {
 		return err
 	}
-	if samePromotionWithResolvedImage(cluster, existing, desired) {
-		if existing.Status.ObservedGeneration < existing.Generation {
-			return portworkload.ErrVoterTemplateRolloutPending
-		}
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
-		return nil
+	if held, err := prepareResolvedPromotion(cluster, existing, desired, fingerprint); err != nil || held {
+		return err
 	}
 	if *existing.Spec.Replicas == 1 {
 		if cluster.Status.Upgrade != nil {
@@ -127,12 +123,8 @@ func (m *Manager) prepareVoterPublication(
 	}
 
 	if template.needsHeldImageCheck(action) {
-		published, requested, err := m.heldVoterImages(ctx, existing, desired)
-		if err != nil {
+		if allowed, err := m.allowHeldVoterRepair(ctx, cluster, existing, desired, fingerprint); err != nil || !allowed {
 			return err
-		}
-		if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
-			return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 		}
 	}
 
@@ -362,6 +354,9 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 	}
 	delete(held.Annotations, constants.AnnotationVoterRolloutObservation)
 	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
+	if annotation == constants.AnnotationVoterTemplateRepair {
+		delete(held.Annotations, constants.AnnotationVoterPreviousImage)
+	}
 	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, held.Spec.UpdateStrategy) || !apiequality.Semantic.DeepEqual(live.Annotations, held.Annotations) {
 		if err := m.client.Patch(ctx, held, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 			return err

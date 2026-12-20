@@ -499,8 +499,9 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	const published = "published"
 	const revision = "blue"
+	const resolvedImage = "resolved image"
 	for _, scenario := range []string{
-		"activate", "missing input", "stale image", "foreign voter", "pending version", "pending image",
+		"activate", "missing input", resolvedImage, "mixed image references", "stale image", "foreign voter", "pending version", "pending image",
 		"mixed revisions", "unready voter", "different config", "wrong published version",
 		"matching ready", "matching missing input", "matching unobserved", "matching interrupted",
 	} {
@@ -520,6 +521,9 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			partition := int32(3)
 			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
 			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3, CurrentRevision: "current", UpdateRevision: "next"}
+			if scenario == resolvedImage || scenario == "mixed image references" {
+				sts.Annotations[constants.AnnotationVoterPreviousImage] = "openbao/openbao:retained"
+			}
 			cluster.Spec.Replicas = 2
 			cluster.Generation++
 			spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 2}
@@ -554,8 +558,13 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				pod := newRevisionInferencePod(sts, i, true)
 				pod.UID = types.UID(pod.Name)
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				if previous := sts.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+					pod.Spec.Containers[0].Image = previous
+				}
 				if i == 1 {
 					switch scenario {
+					case "mixed image references":
+						pod.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
 					case "stale image":
 						pod.Spec.Containers[0].Image = "prior-server-image"
 					case "foreign voter":
@@ -586,7 +595,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			}
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 3, *sts.Spec.Replicas)
-			activate := scenario == "activate" || scenario == "pending version" || scenario == "pending image"
+			activate := scenario == "activate" || scenario == resolvedImage || scenario == "pending version" || scenario == "pending image"
 			require.Equal(t, activate || scenario == "missing input" || scenario == "matching ready" || scenario == "matching missing input", checked)
 			if activate {
 				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)

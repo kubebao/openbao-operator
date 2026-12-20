@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -26,6 +27,23 @@ func DeferredVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet
 // activating a repair.
 func SettledVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	return DeferredVoterPromotion(cluster, sts) && allPromotedVotersHeld(sts)
+}
+
+// MatchesPromotedVoter checks a Pod below a settled promotion partition.
+// A retry can publish a digest while the retained revision still uses the
+// original tag. Require the same recorded reference on every retained Pod.
+// Callers also check readiness and the complete set of voter ordinals.
+func MatchesPromotedVoter(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil || sts.Status.CurrentRevision == "" ||
+		pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
+		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
+		return false
+	}
+	image := sts.Annotations[constants.AnnotationVoterPreviousImage]
+	if image == "" {
+		image = OpenBaoContainerImage(&sts.Spec.Template.Spec)
+	}
+	return image != "" && OpenBaoContainerImage(&pod.Spec) == image
 }
 
 // SingleVoterRolloutHeld identifies an ordinary template under partition

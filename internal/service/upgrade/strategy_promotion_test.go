@@ -24,7 +24,7 @@ func TestReverseDeferredPromotion(t *testing.T) {
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	for _, scenario := range []string{
-		"idle", "single", "unobserved", "incomplete partition", "released voter", "retry", "repair",
+		"idle", "single", "resolved image", "mixed images", "unobserved", "incomplete partition", "released voter", "retry", "repair",
 		"other version", "prefix hold", "other digest", "other image", "other owner", "wrong owner kind",
 		"missing UID", "unready", "no marker", "malformed marker", "wrong revision",
 	} {
@@ -70,6 +70,10 @@ func TestReverseDeferredPromotion(t *testing.T) {
 			case "no marker":
 				delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 			}
+			resolved := scenario == "resolved image" || scenario == "mixed images"
+			if resolved {
+				sts.Annotations[constants.AnnotationVoterPreviousImage] = "openbao/openbao:retained"
+			}
 			objects := make([]client.Object, 0, 1+cluster.Spec.Replicas)
 			objects = append(objects, sts)
 			for ordinal := range cluster.Spec.Replicas {
@@ -77,6 +81,9 @@ func TestReverseDeferredPromotion(t *testing.T) {
 				pod.UID = types.UID(pod.Name)
 				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 				pod.Spec = *sts.Spec.Template.Spec.DeepCopy()
+				if resolved && (scenario != "mixed images" || ordinal != 0) {
+					pod.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationVoterPreviousImage]
+				}
 				if ordinal == 0 {
 					switch scenario {
 					case "other image":
@@ -97,7 +104,7 @@ func TestReverseDeferredPromotion(t *testing.T) {
 			}
 			mgr := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
 			_, err := mgr.Reconcile(t.Context(), logr.Discard(), cluster)
-			if scenario != "idle" && scenario != "single" {
+			if scenario != "idle" && scenario != "single" && scenario != "resolved image" {
 				require.Error(t, err)
 				require.Equal(t, api.UpdateStrategyRollingUpdate, cluster.Status.AcceptedUpgradeStrategy)
 				return

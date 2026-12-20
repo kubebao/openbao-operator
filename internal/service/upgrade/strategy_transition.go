@@ -380,7 +380,7 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 		if pod.DeletionTimestamp != nil || !podReady(pod) {
 			return fmt.Errorf("wait for voter pod %s to become Ready before changing spec.upgrade.strategy", pod.Name)
 		}
-		if reversing && (pod.UID == "" || portworkload.CompareVoterImage(active, pod) != portworkload.PrefixUnchanged) {
+		if reversing && !portworkload.MatchesPromotedVoter(active, pod) {
 			return fmt.Errorf("wait for voter pod %s to match the promoted StatefulSet and image before returning to BlueGreen", pod.Name)
 		}
 		if revision := strings.TrimSpace(pod.Labels[appsv1.ControllerRevisionHashLabelKey]); revision != strings.TrimSpace(currentControllerRevision) {

@@ -345,8 +345,7 @@ func (m *Manager) currentVotersMatchPublication(
 		if image == "" {
 			return false, nil
 		}
-		if template.deferred && (image != template.image || !isPodReady(pod) ||
-			pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision) {
+		if template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !isPodReady(pod)) {
 			return false, nil
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
