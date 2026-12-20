@@ -3,7 +3,7 @@ description: Install checksum-verified kind and kubectl versions from the shared
 
 inputs:
   kind-version:
-    description: Optional kind version override (for example, v0.32.0).
+    description: Optional kind version override (for example, v0.33.0).
     required: false
     default: ""
   kubectl-version:

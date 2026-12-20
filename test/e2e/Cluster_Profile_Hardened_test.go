@@ -1236,7 +1236,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		Expect(err).NotTo(HaveOccurred())
 		if !supported {
 			// Keep the lane's baseline for the other Hardened cases.
-			version = "2.7.2"
+			version = defaultOpenBaoVersion
 			image = "ghcr.io/openbao/openbao:" + version
 		}
 		ensureTransitTokenSecret()

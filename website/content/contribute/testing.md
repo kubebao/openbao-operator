@@ -39,6 +39,28 @@ Go package checks cover `api/`, `cmd/`, `hack/`, `internal/`, and `test/`. Local
 Formatting verification also covers Go fixtures under `.github/` and `.semgrep/`. When you add a source package in a
 new top-level directory, add that directory to `GO_SOURCE_DIRS` in `mk/development.mk`.
 
+## Functional test versions
+
+Functional CI runs OpenBao 2.7.4 on Kubernetes 1.37.0. The release matrix also includes 1.35.8 and 1.36.4.
+Run `make e2e-release-matrix` to inspect the selected scenarios. Single-step upgrades start at OpenBao 2.7.2.
+The two-step scenarios also test migration from 2.6.
+
+The API migration test uses an OpenBao 2.6.5 SoftHSM image and 2.6 plugin registration. Keep this image
+at 2.6.5. The separate Ginkgo SoftHSM suite also defaults to 2.6.5. If you build a different image for
+Ginkgo, set `E2E_OPENBAO_VERSION` to match. This override has no effect on the API migration test.
+
+The release candidate checks operator upgrades on 1.37.0 and 1.34.11. The second check uses the
+[Kind 0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0) image for the oldest minor that
+the Helm chart accepts. To repeat the 1.34 check locally, use kubectl 1.35.12 to stay within the
+[supported client version skew](https://kubernetes.io/releases/version-skew-policy/#kubectl).
+Put Helm 4 on `PATH` and set `HELM_INSTALL` to the Helm 3 executable for the initial installation.
+Clear any Kind image override so the test uses the selected Kubernetes version.
+
+```sh
+unset KIND_NODE_IMAGE
+HELM_INSTALL=/path/to/helm3 OPERATOR_UPGRADE_E2E_KUBERNETES_VERSION=1.34.11 make test-e2e-operator-upgrade
+```
+
 ## Run specialized lanes
 
 - Use `make fuzz` for parsers, renderers, auth, or normalization code. Set `FUZZTIME` or `FUZZ_TARGET_FILTER` for a focused run.
@@ -59,7 +81,7 @@ Generated matrices list `expected_case_ids` for every lane. CI validates those I
 requires every planned scenario to pass exactly once. A dry run can check selection but cannot prove execution.
 
 The consecutive rolling and idle strategy-switch scenarios require two upgrades. Set
-`E2E_UPGRADE_SEQUENCE=2.6.4,2.7.0,2.7.2` to select their initial, intermediate, and final
+`E2E_UPGRADE_SEQUENCE=2.6.4,2.7.0,2.7.4` to select their initial, intermediate, and final
 OpenBao versions. The sequence must contain exactly three increasing semantic versions
 without build metadata. The tests use these versions as container image tags.
 The first strategy-switch step uses BlueGreen and the second uses RollingUpdate. Both strategies reject a
@@ -67,10 +89,22 @@ pre-2.6 to 2.6-or-newer transition, including 2.6 prereleases. The planner rejec
 See the [upgrade compatibility restriction]({{< relref "/docs/reference/compatibility" >}}).
 The sequence is independent of the single-hop `E2E_UPGRADE_FROM_VERSION`, `E2E_UPGRADE_TO_VERSION`,
 and blue-green overrides. The default sequence is `2.6.3,2.6.4,2.6.5`.
-The release gate retains those patch-upgrade runs and adds both scenarios with a sequence ending at 2.7.2.
-The rolling row uses `2.6.4,2.6.5,2.7.2`. The strategy-switch row uses `2.6.4,2.7.0,2.7.2`.
+The release gate retains those patch-upgrade runs and adds both scenarios with a sequence ending at 2.7.4.
+The rolling row uses `2.6.4,2.6.5,2.7.4`. The strategy-switch row uses `2.6.4,2.7.0,2.7.4`.
 The `upgrade-protocol-boundary` scenario separately verifies rejection of the legacy crossing without voter replacements.
 Ginkgo reports record the selected sequence, and Kind preloads its images.
+
+`make test-e2e-ci` uses the selected cluster. It deletes the named Kind cluster after a successful run
+unless you set `E2E_SKIP_CLEANUP=true`. Use a disposable cluster and a separate kubeconfig. To match
+functional CI, run these commands in a new shell and verify that the server version is `v1.37.0`.
+
+```sh
+KIND_CLUSTER="openbao-e2e-$(date +%s)"
+KUBECONFIG="$(mktemp -d)/kubeconfig"
+export KIND_CLUSTER KUBECONFIG
+kind create cluster --name "$KIND_CLUSTER" --image kindest/node:v1.37.0 --kubeconfig "$KUBECONFIG"
+kubectl version
+```
 
 Set `E2E_FAIL_ON_EMPTY=true` with label filters. Write Ginkgo JSON and JUnit reports so a failed lane retains selected specs, failure details, and slow-test evidence.
 
@@ -82,7 +116,8 @@ make test-e2e-ci \
   E2E_FAIL_ON_EMPTY=true
 ```
 
-To reuse a compiled suite locally, build it from a clean checkout with the pinned Go toolchain. The default bundle
+For another run, create a fresh cluster. To reuse a compiled suite locally, build it from a clean checkout
+with the pinned Go toolchain. The default bundle
 location is `artifacts/e2e-binaries`. It records the current commit and platform; a bundle from another commit or
 platform is rejected.
 
@@ -122,7 +157,7 @@ and [masquerading](https://docs.cilium.io/en/stable/network/concepts/masqueradin
 
 Run `make verify-openbao-config-compat` with Docker available. The version matrix and fixture expectations live in
 `hack/ci/openbao-config-compat/manifest.json`. Each selected release uses its own upstream parser module and SDK.
-The default matrix uses 2.6.5 for migration compatibility and 2.7.2 as the current release. OpenBao 2.4 and 2.5 are
+The default matrix uses 2.6.5 for migration compatibility and 2.7.4 as the current release. OpenBao 2.4 and 2.5 are
 outside this default gate.
 The check calls both `ParseConfig` and `Validate`, verifies parsed block counts and selected effective values, and
 rejects paths absent from the upstream parser or Raft backend inventory.
@@ -138,7 +173,7 @@ configuration fails the check.
 make verify-openbao-config-compat
 make report-openbao-config-schema-drift
 # Check one release while retaining the complete fixture contract.
-bash hack/ci/openbao-config-compat.sh 2.7.2
+bash hack/ci/openbao-config-compat.sh 2.7.4
 ```
 
 Each run writes a new directory under `dist/test/openbao-config-compat/` and prints its path.
@@ -179,7 +214,7 @@ Run `make test-policy-reconciliation-openbao` with Docker available. The test st
 on loopback and exercises the production policy client and reconciliation manager. It checks exact-content authorization,
 rejected extra parameters and legacy paths, deleted-policy repair, unchanged-policy writes, switching upgrade strategies
 under one approval, independent backup readiness, and retry cooldown after revocation.
-The Unit Tests CI job runs this check against OpenBao 2.6.5 and 2.7.2.
+The Unit Tests CI job runs this check against OpenBao 2.6.5 and 2.7.4.
 The local command defaults to 2.6.5. Set `POLICY_TEST_OPENBAO_IMAGE` to test another OpenBao image.
 
 Run `make build-policy-approvals` to generate both release approval files in `dist/`. The generator uses the same policy
@@ -192,7 +227,7 @@ building these tools.
 Run `make test-controller-jwt-openbao` with Docker available. The test starts an EnvTest API server and two disposable
 OpenBao servers on loopback. It verifies Pod-bound token issuance, the controller's ServiceAccount permission boundary,
 mode migration, and rejected cross-target and shared JWT replay with both inline and standard authentication.
-The Envtest Integration CI job runs this check against OpenBao 2.6.5 and 2.7.2. The local command defaults to 2.6.5;
+The Envtest Integration CI job runs this check against OpenBao 2.6.5 and 2.7.4. The local command defaults to 2.6.5;
 set `OPENBAO_JWT_TEST_IMAGE` to select another image. The test removes its containers when it finishes.
 
 The `controller-jwt` E2E scenario runs the deployed controller against self-initialized OpenBao Pods. It verifies the
@@ -239,7 +274,7 @@ that release and the 2.7.0 minimum. Before creating a cluster, it waits up to fi
 Image unavailability fails preparation without starting or reporting restore scenarios. The retained scenario verifies
 independent authentication and known fixture data
 before and after a target restart. Reports record the exact tested version. Set `E2E_RESTORE_OPENBAO_VERSION` to
-select a version locally; the default is 2.7.2. This override applies to fresh-restore source and target fixtures.
+select a version locally; the default is 2.7.4. This override applies to fresh-restore source and target fixtures.
 The Transit seal service retains its separate pinned version.
 
 The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
