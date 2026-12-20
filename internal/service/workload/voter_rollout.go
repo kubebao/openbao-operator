@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,25 +125,35 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	return nil
 }
 
-// A later same-image request supersedes a configuration hold. Publish the
+// A later request at the same version supersedes a configuration hold. Publish the
 // ordinary fingerprint with the new template, keeping partition one until
 // Kubernetes observes that write. A retry of the switch itself stays held.
 func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) {
 	if cluster.Spec.Replicas != 1 || cluster.Spec.Version != cluster.Status.CurrentVersion ||
-		portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) != portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) ||
 		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return
+	}
+	previous := existing.Annotations[constants.AnnotationResolvedMainImage]
+	next := desired.Annotations[constants.AnnotationResolvedMainImage]
+	sameRequest := existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10)
+	if next == "" || (previous != next && sameRequest) {
 		return
 	}
 	if portworkload.DeferredVoterPromotion(cluster, existing) {
 		// Reader ordering can delay a requested restart until a second
 		// publication in the same generation.
 		restart := desired.Spec.Template.Annotations[constants.AnnotationRestartAt]
-		if existing.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) &&
-			(restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
+		if sameRequest && (restart == "" || restart == existing.Spec.Template.Annotations[constants.AnnotationRestartAt]) {
 			return
 		}
 	} else if !portworkload.SingleVoterRolloutHeld(cluster, existing) {
 		return
+	} else if original := existing.Annotations[constants.AnnotationVoterPreviousImage]; original != "" {
+		// A second edit can supersede an image the voter never ran.
+		previous = original
+	}
+	if previous != next {
+		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
 	}
 	// Include the latest fingerprint on every apply under this hold.
 	// Omitting it deletes the receipt when a second edit arrives.
@@ -379,6 +390,11 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	}
 	expected := existing.DeepCopy()
 	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
+	// A removed Pod label or annotation is a separate template edit.
+	if !maps.Equal(expected.Spec.Template.Labels, desired.Spec.Template.Labels) ||
+		!maps.Equal(expected.Spec.Template.Annotations, desired.Spec.Template.Annotations) {
+		return false
+	}
 	// Compare the fields we send to the API. For example, an omitted
 	// probe success threshold is zero in Go and defaults to one on read.
 	next, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired.Spec.Template)
@@ -573,8 +589,20 @@ func (m *Manager) reconcileSingleVoterPartition(
 		return recon.Result{}, nil
 	}
 	pod, err := m.voterPod(ctx, sts, 0)
-	if err != nil || portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged {
+	if err != nil {
 		return wait, err
+	}
+	switch portworkload.CompareVoterImage(sts, pod) {
+	case portworkload.PrefixUnchanged:
+		// The voter already runs the requested image.
+	case portworkload.PrefixUpgrade:
+		// Only the prior image recorded with this ordinary template is
+		// eligible. Prefix changes and unconfirmed images stay held.
+		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
+			return wait, nil
+		}
+	default:
+		return wait, nil
 	}
 	if retained && (pod.UID == "" || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
@@ -595,6 +623,7 @@ func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger,
 	updated := sts.DeepCopy()
 	if partition == 0 {
 		delete(updated.Annotations, constants.AnnotationVoterPrefixHold)
+		delete(updated.Annotations, constants.AnnotationVoterPreviousImage)
 	}
 	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
