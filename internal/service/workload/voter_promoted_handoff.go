@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strconv"
@@ -124,6 +125,26 @@ func sameHandoffRequest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv
 		existing.Annotations[constants.AnnotationClusterGeneration] == request
 }
 
+// Keep the image receipt through repeated applies. When the fingerprint
+// matches, the normal publication path still checks scale and repair state.
+func prepareResolvedPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
+	if existing.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+fingerprint {
+		if previous := existing.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+			desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
+		}
+		return false, nil
+	}
+	if !samePromotionWithResolvedImage(cluster, existing, desired) {
+		return false, nil
+	}
+	if existing.Status.ObservedGeneration < existing.Generation {
+		return false, portworkload.ErrVoterTemplateRolloutPending
+	}
+	preservePromotedVoterImage(existing, desired)
+	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	return true, nil
+}
+
 // A retry can resolve the same image tag differently. Preserve the full
 // partition only if substituting the prior image reproduces the exact
 // template that Workload deferred. A separate edit uses the rollout plan.
@@ -154,9 +175,7 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
 		return
 	}
-	current := existing.Annotations[constants.AnnotationResolvedMainImage]
-	next := desired.Annotations[constants.AnnotationResolvedMainImage]
-	if next == "" {
+	if desired.Annotations[constants.AnnotationResolvedMainImage] == "" {
 		return
 	}
 	if portworkload.DeferredVoterPromotion(cluster, existing) {
@@ -170,16 +189,50 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		return
 	}
 
-	// Either the hold or an active rollout can span several resolutions.
-	// Keep the original reference until the voter can actually be replaced.
-	previous := existing.Annotations[constants.AnnotationVoterPreviousImage]
-	if previous == "" {
-		previous = current
-	}
-	if previous != next {
-		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
-	}
+	preservePromotedVoterImage(existing, desired)
 	// Include the latest fingerprint on every apply under this hold.
 	// Omitting it deletes the receipt when a second edit arrives.
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
+}
+
+// The current revision can outlive several image resolutions. Keep the
+// original reference until the template returns to it or the hold ends.
+func preservePromotedVoterImage(existing, desired *appsv1.StatefulSet) {
+	previous := existing.Annotations[constants.AnnotationVoterPreviousImage]
+	if previous == "" {
+		previous = existing.Annotations[constants.AnnotationResolvedMainImage]
+	}
+	if previous != "" && previous != desired.Annotations[constants.AnnotationResolvedMainImage] {
+		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
+	}
+}
+
+// A changed resolution under a deferred promotion is not a version upgrade.
+// Require all retained voters to confirm the same original reference before
+// allowing the normal repair. Prefix and legacy digest holds keep their checks.
+func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
+	if *existing.Spec.Replicas > 1 && existing.Annotations[constants.AnnotationVoterPreviousImage] != "" &&
+		cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired) {
+		if !portworkload.SettledVoterPromotion(cluster, existing) {
+			return false, portworkload.ErrVoterTemplateRolloutPending
+		}
+		for ordinal := range *existing.Spec.Replicas {
+			pod, err := m.voterPod(ctx, existing, ordinal)
+			if err != nil {
+				return false, err
+			}
+			if !portworkload.MatchesPromotedVoter(existing, pod) || !isPodReady(pod) {
+				return false, portworkload.ErrVoterTemplateRolloutPending
+			}
+		}
+		return true, nil
+	}
+	published, requested, err := m.heldVoterImages(ctx, existing, desired)
+	if err != nil {
+		return false, err
+	}
+	if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+		return false, m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
+	}
+	return true, nil
 }

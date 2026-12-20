@@ -47,12 +47,8 @@ func (m *Manager) prepareVoterTemplateRollout(ctx context.Context, cluster *open
 	if err != nil {
 		return err
 	}
-	if samePromotionWithResolvedImage(cluster, existing, desired) {
-		if existing.Status.ObservedGeneration < existing.Generation {
-			return portworkload.ErrVoterTemplateRolloutPending
-		}
-		desired.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
-		return nil
+	if held, err := prepareResolvedPromotion(cluster, existing, desired, fingerprint); err != nil || held {
+		return err
 	}
 	if *existing.Spec.Replicas == 1 {
 		// Keep publishing replica and generation changes during an upgrade.
@@ -376,6 +372,9 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		portworkload.RecordVoterRetryPartition(cluster, live, held)
 	}
 	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
+	if annotation == constants.AnnotationVoterTemplateRepair {
+		delete(held.Annotations, constants.AnnotationVoterPreviousImage)
+	}
 	if annotation == constants.AnnotationVoterTemplateRepair && held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
 		// Activate the published template while a requested version or replica
 		// count waits. OnDelete avoids recreating promoted Pods at currentRevision.

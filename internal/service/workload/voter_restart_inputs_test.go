@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,10 +120,11 @@ func TestVoterRestartUsesReplacementRevision(t *testing.T) {
 func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	const published = "published"
 	const revision = "blue"
+	const resolvedImage = "resolved image"
 	for _, scenario := range []string{
 		"same mount", "next step", "different config", "wrong key", "unrelated map",
 		"different map", "projected key", "optional mount", "absent retained Pod", "different owner kind",
-		"stale image", "foreign voter", "pending version", "pending image", "wrong published version", "mixed revisions", "unready voter",
+		resolvedImage, "mixed image references", "stale image", "foreign voter", "pending version", "pending image", "wrong published version", "mixed revisions", "unready voter",
 		"no marker",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -139,6 +141,9 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + strings.Repeat("a", 64)
 			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))}}
 			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3, CurrentRevision: "current", UpdateRevision: "next"}
+			if scenario == resolvedImage || scenario == "mixed image references" {
+				sts.Annotations[constants.AnnotationVoterPreviousImage] = "openbao/openbao:retained"
+			}
 			cluster.Spec.Replicas = 2
 			cluster.Generation++
 			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
@@ -181,6 +186,9 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				pod.Annotations = map[string]string{configHashAnnotation: computeConfigHash("before")}
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
 				pod.Spec.ServiceAccountName = "retained"
+				if previous := sts.Annotations[constants.AnnotationVoterPreviousImage]; previous != "" {
+					pod.Spec.Containers[0].Image = previous
+				}
 				if i == 1 {
 					switch scenario {
 					case "different map", "projected key", "optional mount":
@@ -198,6 +206,8 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 						continue
 					case "different owner kind":
 						pod.OwnerReferences[0].Kind = "ReplicaSet"
+					case "mixed image references":
+						pod.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
 					case "stale image":
 						pod.Spec.Containers[0].Image = "prior-server-image"
 					case "foreign voter":
@@ -212,7 +222,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			}
 			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
 			pod, content, err := m.ReadVoterRestartConfig(t.Context(), cluster, sts)
-			if scenario != "same mount" && scenario != "next step" && scenario != "pending version" && scenario != "pending image" {
+			if !slices.Contains([]string{"same mount", resolvedImage, "next step", "pending version", "pending image"}, scenario) {
 				require.Error(t, err)
 				return
 			}

@@ -17,7 +17,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -381,8 +380,7 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 		if pod.DeletionTimestamp != nil || !podReady(pod) {
 			return fmt.Errorf("wait for voter pod %s to become Ready before changing spec.upgrade.strategy", pod.Name)
 		}
-		if reversing && (pod.UID == "" ||
-			!resourceownership.HasExactControllerOwnerReference(pod, active, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) || portworkload.CompareVoterImage(active, pod) != portworkload.PrefixUnchanged) {
+		if reversing && !portworkload.MatchesPromotedVoter(active, pod) {
 			return fmt.Errorf("wait for voter pod %s to match the promoted StatefulSet and image before returning to BlueGreen", pod.Name)
 		}
 		if revision := strings.TrimSpace(pod.Labels[appsv1.ControllerRevisionHashLabelKey]); revision != strings.TrimSpace(currentControllerRevision) {

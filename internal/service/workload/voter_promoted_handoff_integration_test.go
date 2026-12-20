@@ -23,6 +23,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -202,9 +203,18 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 	require.Equal(t, replicas, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "SSA and controller reconstruction preserve the frozen promoted voters")
+	// Check the original voters before any subsequent request, including
+	// when the resolved image changed during an interrupted publication.
+	for name, originalUID := range podUIDs {
+		pod := &corev1.Pod{}
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod))
+		require.Equal(t, originalUID, pod.UID)
+		require.Nil(t, pod.DeletionTimestamp)
+	}
 	switch scenario {
 	case changedPoolOnRetry:
 		require.Equal(t, spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+		testRestartAfterPoolResolution(t, live, cluster, spec, sts)
 		return
 	case changedOnRetry:
 		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationVoterPreviousImage])
@@ -384,4 +394,39 @@ func testUnexpectedVoterImage(t *testing.T, live client.Client, cluster *api.Ope
 	require.EqualValues(t, 1, voterPartition(sts), "an unrelated image is not the previous publication")
 	pod.Spec.Containers[0].Image = before
 	require.NoError(t, live.Update(ctx, pod))
+}
+
+func testRestartAfterPoolResolution(t *testing.T, live client.WithWatch, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	m := NewManager(live, testScheme, "").WithReader(live)
+	cluster.Generation++
+	cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-19T15:00:00Z"}
+	spec.RestartAt = &cluster.Spec.Runtime.RestartAt
+	key := client.ObjectKeyFromObject(sts)
+	pod := &corev1.Pod{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-2"}, pod))
+	previous := pod.Spec.Containers[0].Image
+	require.NotEqual(t, spec.Image, previous)
+	require.Equal(t, previous, sts.Annotations[constants.AnnotationVoterPreviousImage])
+	pod.Spec.Containers[0].Image = "other.example.org/bao:unknown"
+	require.NoError(t, live.Update(ctx, pod))
+	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec), portworkload.ErrVoterTemplateRolloutPending)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 3, voterPartition(sts))
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+
+	pod.Spec.Containers[0].Image = previous
+	require.NoError(t, live.Update(ctx, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, live.Status().Update(ctx, pod))
+	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec), portworkload.ErrVoterTemplateRolloutPending)
+	pod.Status.Conditions[0].Status = corev1.ConditionTrue
+	require.NoError(t, live.Status().Update(ctx, pod))
+	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "after-strategy-handoff", spec))
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Equal(t, cluster.Spec.Runtime.RestartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
 }

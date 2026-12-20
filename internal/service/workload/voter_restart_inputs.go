@@ -89,10 +89,7 @@ func (m *Manager) promotedRestartTemplate(ctx context.Context, cluster *api.Open
 		if err != nil {
 			return nil, "", err
 		}
-		if portworkload.CompareVoterImage(sts, pod) != portworkload.PrefixUnchanged ||
-			!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
-			pod.UID == "" || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
-			!matches(&pod.Spec) {
+		if !portworkload.MatchesPromotedVoter(sts, pod) || !isPodReady(pod) || !matches(&pod.Spec) {
 			return nil, "", fmt.Errorf("waiting for promoted voter %s-%d to match the retained revision and configuration mount", sts.Name, ordinal)
 		}
 		if ordinal == 0 {
