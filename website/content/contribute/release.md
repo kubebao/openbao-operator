@@ -4,8 +4,9 @@ description: Maintainer runbook for qualifying, publishing, and verifying an Ope
 weight: 7
 verifiedBy:
   - cmd/api-migration/README.md
-  - .github/workflows/prepare-release-as-pr.yml
-  - .github/workflows/release-please.yml
+  - .github/workflows/prepare-release.yml
+  - hack/ci/run-release-please-exact.js
+  - hack/ci/release-please/proposal.cjs
   - .github/workflows/release-pr-gate.yml
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-tag.yml
@@ -103,29 +104,58 @@ Review current `main`, Nightly, and performance results before you start.
 - Put the human summary, upgrade notes, and migration callouts in `release-notes/X.Y.Z.md`. Release candidates use their
   exact version, such as `release-notes/X.Y.Z-rc.1.md`. The tag workflow puts this file at the top of the GitHub
   Release body.
-- When a stable `X.Y.0` follows release candidates, release-please generates its section from the last candidate tag.
-  After release-please opens the stable PR, replace that section with a rollup from the previous stable release, and
-  link the comparison to the previous stable tag. Keep the candidate sections below it. Do not add the stable section
-  before release-please opens the PR; that produces duplicate headings.
+- For 0.8.0, check that the stable section covers changes since the previous stable tag on `main`, links to
+  that comparison and retains each RC section below it. Prepare Release rebuilds the stable section from that
+  range even if the last RC contains all the changes.
 - While preparing, mark unpublished content and unfinished qualification as pending. Replace those notices with the
   final status before you authorize publication. Do not write pass claims in advance.
 
+## Preview and refresh a proposal
+
+Run **Prepare Release** from `main`. Specify the exact version. The default `preview` operation writes a changelog
+preview to the run summary with read-only permissions. It does not create a branch, PR or tag.
+
+```sh
+gh workflow run prepare-release.yml --ref main -f version=0.8.0-rc.1 -f operation=preview
+```
+
+The workflow reads the manifest on the selected source branch. It prepares 0.8.0 RCs and stable on `main`.
+Until stable 0.8.0 is published, including during RC testing, 0.7.x patches use `release-0.7`. After publication,
+regular patches use `release-0.8`. For a 0.7.x migrator fix after that transition, confirm `migration_only=true`.
+The exception stays closed until maintainers set the announced cutoff in `hack/ci/release-please/proposal.cjs`
+through a reviewed change. Requests at or after the cutoff fail.
+
+Before the first write on a maintenance line, retire its push workflow and marker workflow in a separate
+reviewed change. Updating `main` alone leaves old workflows active on existing branches. Prepare Release
+blocks writes while either legacy workflow remains on the source branch. Check for open legacy marker PRs,
+release PRs and leftover proposal branches. Reconcile them before creating a proposal. If preparation stops
+after creating a branch, inspect its commit and any associated PR before deciding whether to remove it.
+
+After a late fix, preview the same version again. To regenerate the metadata on the existing PR, use
+`operation=refresh` and set `expected_head` to the full current PR head SHA. Refresh replaces the generated
+changelog, chart, manifest and PR body. Save edits first. Move handwritten files off the branch and remove
+`release:candidate` and `release:ready` before refreshing. Restore the reviewed notes afterward and qualify
+the new head. If the branch update succeeds but the PR body or labels are stale, retry the refresh with the
+new head SHA. The workflow repairs the PR metadata without another commit only if the generated tree matches
+and the current source commit is a parent of the proposal head. If the source advances, refresh includes the
+new source commit even when the generated files stay the same.
+Normal pushes on branches with the new workflow do not open or refresh proposals.
+
 ## Run the release
 
-1. **Request an exact version when needed.** Release-please opens normal release PRs from conventional commits. For a
-   release candidate, a patch, or any other exact version, create a marker PR:
+1. **Create the proposal.** Review the preview and freeze the source branch. Run **Prepare Release** from
+   `main` with the same version and `operation=create`. For example, to propose the first RC, run
 
    ```sh
-   gh workflow run prepare-release-as-pr.yml \
-     --repo kubebao/openbao-operator \
-     -f target_branch=main \
-     -f version=X.Y.Z-rc.1
+   gh workflow run prepare-release.yml --ref main -f version=0.8.0-rc.1 -f operation=create
    ```
 
-   For a patch, set `target_branch=release-X.Y`. The workflow rejects invalid versions, existing tags or releases, and
-   open release PRs. Merge the marker PR; release-please then opens the release PR for that exact version.
+   The release PR App opens one draft PR. Verify its source branch, version and generated changes.
+   Preparation does not create a tag or authorize qualification or publication.
 2. **Complete the release PR.** Commit the release notes and website pages to the release PR branch. Check that the
    manifest, `CHANGELOG.md`, and the chart `version`, `appVersion`, and Artifact Hub annotations agree.
+   In GitHub, select **Ready for review** to take the PR out of draft before qualification.
+   This action is separate from adding `release:ready` after qualification.
 3. **Qualify it.** Add the `release:candidate` label when the content is complete and the base branch is frozen. After
    the API checks pass, approve **Approve Candidate Publication** in the `release-candidate` environment. That approval
    lets the run push candidate images under technical tags; it does not publish a version.
@@ -156,7 +186,7 @@ Review current `main`, Nightly, and performance results before you start.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That
-includes your commits for notes and pages, release-please's chart and changelog sync push, and updates after the base
+includes your commits for notes and pages, a proposal refresh, and updates after the base
 branch moves. Rerun failed jobs to retry a flaky lane; a rerun qualifies the same head. A head that is behind its base
 branch is rejected, because the tag rebuild must reproduce the qualified tree.
 {{< /callout >}}
@@ -267,7 +297,7 @@ configure them.
 - On `release-publish`, keep **Prevent self-review** enabled and keep the SemVer tag rules. The release-tag App starts
   this run, so the maintainer can still approve it.
 
-Keep release PRs authored by the release-please App. The PR App may create release and marker PRs but must not create
+Keep release PRs authored by the release-please App. The PR App may create release PRs but must not create
 tags. The tag App needs contents write and the narrow tag-ruleset bypass, and no PR authority. It is the only identity
 that should bypass the SemVer tag ruleset. Rotate both App keys and the release-tag GPG key independently.
 

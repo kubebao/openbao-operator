@@ -3,10 +3,9 @@ title: Respond to a publishing incident
 description: Maintainer runbook for containing and recovering from CI, release, GitHub App, signing-key, or GHCR compromise.
 weight: 8
 verifiedBy:
-  - .github/workflows/release-please.yml
+  - .github/workflows/prepare-release.yml
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-pr-gate.yml
-  - .github/workflows/prepare-release-as-pr.yml
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
   - .github/workflows/post-release-verification.yml
@@ -29,8 +28,8 @@ Perform these actions from a known-clean administrator session. The inspection c
 `jq`, and `crane`; devenv does not provide `crane`.
 
 1. Disable GitHub Actions or restrict execution to a reviewed allowlist while the cause is unknown.
-2. Suspend the `openbao-operator-release-tag` GitHub App. Suspend `openbao-operator-release-pr` as well when release PR or
-   marker activity is in scope.
+2. Suspend the `openbao-operator-release-tag` GitHub App. Suspend `openbao-operator-release-pr` as well when release
+   preparation is in scope.
 3. Block SemVer tag creation through the repository ruleset. Stop approvals for both the `release-candidate` and
    `release-publish` environments, and remove the `release:candidate` label from open release PRs. An approved
    candidate run can push images to GHCR.
@@ -58,8 +57,7 @@ REPO=kubebao/openbao-operator
 for workflow in \
   ci.yml \
   nightly.yml \
-  release-please.yml \
-  prepare-release-as-pr.yml \
+  prepare-release.yml \
   release-candidate.yml \
   release-pr-gate.yml \
   release-tag.yml \
@@ -74,6 +72,17 @@ for workflow in \
 do
   gh run list --repo "${REPO}" --workflow "${workflow}" --limit 20
 done
+{{< /command >}}
+
+Include legacy release runs for the entire incident period. Maintenance branches can still run
+`release-please.yml` and `prepare-release-as-pr.yml` during rollout. Search the repository run history by path
+even after the workflows disappear from `main`.
+
+{{< command label="inspect" title="Find legacy release runs across branches" >}}
+gh api --paginate 'repos/kubebao/openbao-operator/actions/runs?per_page=100' \
+  --jq '.workflow_runs[] | select(.path == ".github/workflows/release-please.yml" or
+    .path == ".github/workflows/prepare-release-as-pr.yml") |
+    [.id, .created_at, .path, .head_branch, .head_sha, .html_url] | @tsv'
 {{< /command >}}
 
 For each suspicious run, record the run ID, event, actor, source SHA, head branch, conclusion, attempt number, and linked
@@ -164,9 +173,9 @@ then downstream provider credentials.
 2. Land reviewed workflow or policy repairs through the normal protected branch from a clean administrator session.
 3. Complete credential rotation and verify App permissions, tag rules, and environment reviewers.
 4. Re-enable only the minimum Actions surface needed to validate the repair.
-5. Unsuspend the PR App first. Verify release PR and marker PR behavior while the tag App stays suspended.
+5. Unsuspend the PR App first. Verify the read-only preview and release PR behavior while the tag App stays suspended.
 6. Run normal CI, then an edge or nightly publication if that channel is part of the repaired boundary.
-7. Prepare a controlled release candidate through the marker and release-please path. Re-enable `release-candidate`
+7. Prepare a controlled release candidate with **Prepare Release**. Re-enable `release-candidate`
    approvals and qualify the release PR as described in [Prepare a release]({{< relref "/contribute/release.md" >}}).
 8. Unsuspend the tag App and restore SemVer tag creation for this release only, then merge the release PR. The tag
    App creates the tag and draft release.

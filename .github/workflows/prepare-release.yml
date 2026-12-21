@@ -1,0 +1,67 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version, for example 0.8.0-rc.1
+        required: true
+        type: string
+      operation:
+        description: Preview, create a proposal, or refresh its generated metadata
+        type: choice
+        default: preview
+        options: [preview, create, refresh]
+      expected_head:
+        description: Current release PR head SHA (refresh only)
+        type: string
+      migration_only:
+        description: Confirm a migrator security or correctness fix during the exception
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Check pinned release tooling
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix hack/ci/release-please
+          node hack/ci/release-please/test-dependencies.cjs
+          node --test hack/ci/release-please/prepare.test.cjs
+      - name: Mint release PR App token
+        if: inputs.operation == 'create' || inputs.operation == 'refresh'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.OPENBAO_OPERATOR_RELEASE_PR_CLIENT_ID }}
+          private-key: ${{ secrets.OPENBAO_OPERATOR_RELEASE_PR_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Prepare exact version
+        env:
+          RELEASE_AS: ${{ inputs.version }}
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+          MIGRATION_ONLY: ${{ inputs.migration_only }}
+          RELEASE_TOKEN: ${{ inputs.operation == 'preview' && github.token || steps.app-token.outputs.token }}
+        run: node hack/ci/run-release-please-exact.js
