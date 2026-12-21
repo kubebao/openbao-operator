@@ -315,4 +315,16 @@ test('Git lease rejects a rewind and refresh retains the late fix with only meta
   assert.deepEqual(git(['diff', '--name-only', late, next]).split('\n').sort(), [...files].sort());
   assert.equal(await refresh(dir, '', {...plan, previous: next}, tree, () => {}), next);
   assert.equal(git(['rev-parse', ref]), next);
+
+  // The generator overwrites this source edit, leaving the proposal tree identical.
+  git(['read-tree', late]);
+  const moved = commit(chart, 'late chart annotation', late);
+  git(['update-ref', 'refs/heads/main', moved]);
+  const updated = {...plan, previous: next, sha: moved};
+  const merged = await refresh(dir, '', updated, tree, () => {});
+  assert.notEqual(merged, next);
+  assert.equal(git(['rev-parse', merged + '^{tree}']), git(['rev-parse', next + '^{tree}']));
+  assert.equal(git(['show', '-s', '--format=%P', merged]), next + ' ' + moved);
+  assert.equal(await refresh(dir, '', {...updated, previous: merged}, tree, () => {}), merged);
+  assert.equal(git(['rev-parse', ref]), merged);
 });

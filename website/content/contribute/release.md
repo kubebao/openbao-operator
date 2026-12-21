@@ -136,7 +136,9 @@ After a late fix, preview the same version again. To regenerate the metadata on 
 changelog, chart, manifest and PR body. Save edits first. Move handwritten files off the branch and remove
 `release:candidate` and `release:ready` before refreshing. Restore the reviewed notes afterward and qualify
 the new head. If the branch update succeeds but the PR body or labels are stale, retry the refresh with the
-new head SHA. When the tree already matches, the workflow repairs the PR metadata without another commit.
+new head SHA. The workflow repairs the PR metadata without another commit only if the generated tree matches
+and the current source commit is a parent of the proposal head. If the source advances, refresh includes the
+new source commit even when the generated files stay the same.
 Normal pushes on branches with the new workflow do not open or refresh proposals.
 
 ## Run the release

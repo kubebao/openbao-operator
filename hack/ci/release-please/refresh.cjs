@@ -38,7 +38,10 @@ async function refresh(remote, token, plan, files, recheck) {
     }
     const tree = git(['write-tree']);
     await recheck();
-    if (tree === git(['rev-parse', previous + '^{tree}'])) return previous;
+    // A depth-one fetch hides parents from revision walks. Read the stored
+    // headers because every generated proposal records its source as a parent.
+    const headers = git(['cat-file', 'commit', previous]).split('\n\n', 1)[0].split('\n');
+    if (headers.includes('tree ' + tree) && headers.includes('parent ' + sha)) return previous;
     const commit = git(['commit-tree', tree, '-p', previous, '-p', sha, '-m', title]);
     git(['push', '--force-with-lease=' + ref + ':' + previous, remote, commit + ':' + ref]);
     return commit;
