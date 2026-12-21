@@ -101,6 +101,7 @@ in
     kindPackage
     (exactPackage "kubectl" (toolVersion "KUBECTL_VERSION") pkgs.kubectl)
     pkgs.gnumake
+    pkgs.nodejs_24
     pkgs.perl
     pkgs.python3
     (exactPackage "Tilt" (toolVersion "TILT_VERSION") pkgs.tilt)

@@ -96,26 +96,28 @@ async function submit(api, input, plan, changes, candidate) {
   const body = candidate.body.toString();
   if (!body || body.length > 65536) throw Error('Invalid release PR body length');
   const tree = files.map(path => ({path, mode: '100644', type: 'blob', content: changes.get(path).content}));
-  const source = await api.get('git/commits/' + sha);
-  const next = await api.post('git/trees', {base_tree: source.tree.sha, tree});
-  if (previous && (await api.get('git/commits/' + previous)).tree.sha === next.sha) {
-    throw Error('No changes to refresh');
-  }
-  const commit = await api.post('git/commits', {message: title, tree: next.sha,
-    parents: previous ? [previous, sha] : [sha]});
-  if (JSON.stringify(await inspect(api, input)) !== JSON.stringify(plan)) {
-    throw Error('Proposal changed during preparation');
+  async function recheck() {
+    if (JSON.stringify(await inspect(api, input)) !== JSON.stringify(plan)) {
+      throw Error('Proposal changed during preparation');
+    }
   }
   let pr;
+  let expected;
   if (previous) {
-    await api.patch('git/refs/heads/' + head, {sha: commit.sha, force: false});
+    expected = await api.refresh(plan, tree, recheck);
+    // A previous attempt may have pushed successfully but failed here.
     pr = await api.patch('pulls/' + number, {body});
   } else {
-    await api.post('git/refs', {ref: 'refs/heads/' + head, sha: commit.sha});
+    const source = await api.get('git/commits/' + sha);
+    const next = await api.post('git/trees', {base_tree: source.tree.sha, tree});
+    const commit = await api.post('git/commits', {message: title, tree: next.sha, parents: [sha]});
+    await recheck();
+    expected = commit.sha;
+    await api.post('git/refs', {ref: 'refs/heads/' + head, sha: expected});
     pr = await api.post('pulls', {title, head, base, body, draft: true});
   }
   verifyPR(pr, plan);
-  if (pr.head.sha !== commit.sha || (number && pr.number !== number)) throw Error('PR head changed');
+  if (pr.head.sha !== expected || (number && pr.number !== number)) throw Error('PR head changed');
   await api.post('issues/' + pr.number + '/labels', {labels: candidate.labels});
   return pr.number;
 }

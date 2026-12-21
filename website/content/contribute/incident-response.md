@@ -74,6 +74,17 @@ do
 done
 {{< /command >}}
 
+Include legacy release runs for the entire incident period. Maintenance branches can still run
+`release-please.yml` and `prepare-release-as-pr.yml` during rollout. Search the repository run history by path
+even after the workflows disappear from `main`.
+
+{{< command label="inspect" title="Find legacy release runs across branches" >}}
+gh api --paginate 'repos/kubebao/openbao-operator/actions/runs?per_page=100' \
+  --jq '.workflow_runs[] | select(.path == ".github/workflows/release-please.yml" or
+    .path == ".github/workflows/prepare-release-as-pr.yml") |
+    [.id, .created_at, .path, .head_branch, .head_sha, .html_url] | @tsv'
+{{< /command >}}
+
 For each suspicious run, record the run ID, event, actor, source SHA, head branch, conclusion, attempt number, and linked
 artifacts before logs or artifacts expire.
 

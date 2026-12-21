@@ -74,13 +74,21 @@ function fixture(version = rc, operation = 'create') {
         return pr;
       } else assert.equal(endpoint, 'issues/42/labels');
     },
+    async refresh(plan, tree, recheck) {
+      await recheck();
+      const next = 'f'.repeat(40);
+      if (plan.previous !== next) {
+        writes.push({endpoint: 'refresh', plan, tree});
+        pulls[0].head.sha = next;
+        refs['git/ref/heads/' + head].object.sha = next;
+      }
+      return next;
+    },
     async patch(endpoint, data) {
+      assert.equal(endpoint, 'pulls/42');
       writes.push({endpoint, data});
-      if (endpoint === 'pulls/42') return pulls[0];
-      assert.equal(endpoint, 'git/refs/heads/' + head);
-      assert.equal(data.force, false);
-      pulls[0].head.sha = data.sha;
-      refs['git/ref/heads/' + head].object.sha = data.sha;
+      pulls[0].body = data.body;
+      return pulls[0];
     },
   };
   return {input, refs, pulls, releases, writes, api, github, head, content,
@@ -168,8 +176,9 @@ test('refresh checks version, branch, actor, PR head, labels and competing propo
   f.refs['git/ref/heads/main'].object.sha = 'e'.repeat(40);
   assert.equal((await f.run()).number, 42);
   assert.equal(f.writes.filter(w => w.endpoint === 'pulls').length, 1);
-  assert.deepEqual(f.writes.filter(w => w.endpoint === 'git/commits').at(-1).data.parents,
-    [f.input.expectedHead, 'e'.repeat(40)]);
+  const {plan} = f.writes.find(w => w.endpoint === 'refresh');
+  assert.equal(plan.previous, f.input.expectedHead);
+  assert.equal(plan.sha, 'e'.repeat(40));
 });
 
 test('a concurrent proposal blocks branch creation even after generating the tree', async () => {
@@ -228,7 +237,7 @@ test('reject a non-App author before labeling the proposal', async () => {
   assert.equal(f.writes.at(-1).endpoint, 'pulls');
 });
 
-test('refuse refresh of hand-written files or identical trees', async () => {
+test('refuse refresh of hand-written files', async () => {
   const f = fixture();
   await f.run();
   f.input.operation = 'refresh';
@@ -237,12 +246,25 @@ test('refuse refresh of hand-written files or identical trees', async () => {
   f.api.list = endpoint => endpoint.endsWith('/files') ?
     [{filename: 'release-notes/' + rc + '.md'}] : list(endpoint);
   await assert.rejects(f.run(), /hand-written/);
-  f.api.list = list;
-  const get = f.api.get;
-  f.api.get = endpoint => endpoint === 'git/commits/' + f.input.expectedHead ?
-    {tree: {sha: 'tree'}} : get(endpoint);
-  await assert.rejects(f.run(), /No changes/);
-  assert.equal(f.writes.filter(w => w.endpoint.startsWith('git/ref')).length, 1);
+  assert.ok(!f.writes.some(w => w.endpoint === 'refresh'));
+});
+
+test('retry repairs missing PR metadata after the ref was updated', async () => {
+  const f = fixture();
+  await f.run();
+  const pr = f.pulls[0];
+  f.input.operation = 'refresh';
+  f.input.expectedHead = pr.head.sha;
+  const patch = f.api.patch;
+  f.api.patch = async () => { throw Error('interrupted'); };
+  await assert.rejects(f.run(), /interrupted/);
+  assert.notEqual(pr.head.sha, f.input.expectedHead);
+  f.input.expectedHead = pr.head.sha;
+  f.api.patch = patch;
+  assert.equal((await f.run()).number, 42);
+  assert.equal(f.writes.filter(w => w.endpoint === 'refresh').length, 1);
+  assert.match(pr.body, /first feature/);
+  assert.equal(f.writes.at(-1).endpoint, 'issues/42/labels');
 });
 
 test('an open proposal on a later page blocks creation', async () => {
@@ -257,4 +279,40 @@ test('an open proposal on a later page blocks creation', async () => {
   f.api.list = endpoint => endpoint === 'pulls' ? transport(f.github).list(endpoint) : list(endpoint);
   await assert.rejects(f.run(), /Existing proposal/);
   assert.deepEqual(f.writes, []);
+});
+
+test('Git lease rejects a rewind and refresh retains the late fix with only metadata changes', async t => {
+  const {refresh} = require('./refresh.cjs');
+  const {execFileSync} = require('node:child_process');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'proposal-test-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const git = (args, input) => execFileSync('git', [
+    '-c', 'user.name=fixture', '-c', 'user.email=test@example.test', ...args,
+  ], {cwd: dir, input, encoding: 'utf8', env: {PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1'}}).trim();
+  git(['init', '--bare', '--quiet']);
+  function commit(file, content, parent) {
+    const blob = git(['hash-object', '-w', '--stdin'], content);
+    git(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
+    return git(['commit-tree', git(['write-tree']), '-m', file, ...(parent ? ['-p', parent] : [])]);
+  }
+  const start = commit('source.go', 'initial');
+  const previous = commit(manifest, 'old metadata', start);
+  git(['read-tree', start]);
+  const late = commit('source.go', 'late fix', start);
+  const head = 'release-please--branches--main';
+  const ref = 'refs/heads/' + head;
+  const plan = {head, base: 'main', previous, sha: late, title: 'fixture'};
+  const tree = files.map(path => ({path, mode: '100644', content: 'updated ' + path}));
+  git(['update-ref', 'refs/heads/main', late]);
+  git(['update-ref', ref, previous]);
+  await assert.rejects(refresh(dir, '', plan, tree, () => git(['update-ref', ref, start])), /stale info/);
+  assert.equal(git(['rev-parse', ref]), start);
+  git(['update-ref', ref, previous]);
+  const next = await refresh(dir, '', plan, tree, () => {});
+  assert.equal(git(['rev-parse', ref]), next);
+  assert.equal(git(['show', next + ':source.go']), 'late fix');
+  assert.equal(git(['show', '-s', '--format=%P', next]), previous + ' ' + late);
+  assert.deepEqual(git(['diff', '--name-only', late, next]).split('\n').sort(), [...files].sort());
+  assert.equal(await refresh(dir, '', {...plan, previous: next}, tree, () => {}), next);
+  assert.equal(git(['rev-parse', ref]), next);
 });

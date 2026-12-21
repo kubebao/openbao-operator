@@ -23,7 +23,8 @@ admission, RBAC, networking, storage, or the workload lifecycle.
 Install [Nix](https://nixos.org/download/), [devenv](https://devenv.sh/getting-started/), and Docker. `devenv.lock`
 selects the package set, and the environment rejects one that does not match the Go version in `go.mod` or the Hugo
 version in `.hugo-version`. Shared CLI versions live in `hack/dev/tool-versions.env`, which CI uses too. The shell
-provides the Docker CLI, kubectl, Helm, Kind, Tilt, Trivy, and Python.
+provides the Docker CLI, kubectl, Helm, Kind, Tilt, Trivy, Python, Node.js 24, and npm.
+`make verify-workflows` uses npm to install the locked Release Please dependencies for local tests.
 
 ```sh
 devenv test

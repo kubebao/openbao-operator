@@ -135,7 +135,9 @@ After a late fix, preview the same version again. To regenerate the metadata on 
 `operation=refresh` and set `expected_head` to the full current PR head SHA. Refresh replaces the generated
 changelog, chart, manifest and PR body. Save edits first. Move handwritten files off the branch and remove
 `release:candidate` and `release:ready` before refreshing. Restore the reviewed notes afterward and qualify
-the new head. Normal pushes on branches with the new workflow do not open or refresh proposals.
+the new head. If the branch update succeeds but the PR body or labels are stale, retry the refresh with the
+new head SHA. When the tree already matches, the workflow repairs the PR metadata without another commit.
+Normal pushes on branches with the new workflow do not open or refresh proposals.
 
 ## Run the release
 
@@ -150,6 +152,8 @@ the new head. Normal pushes on branches with the new workflow do not open or ref
    Preparation does not create a tag or authorize qualification or publication.
 2. **Complete the release PR.** Commit the release notes and website pages to the release PR branch. Check that the
    manifest, `CHANGELOG.md`, and the chart `version`, `appVersion`, and Artifact Hub annotations agree.
+   In GitHub, select **Ready for review** to take the PR out of draft before qualification.
+   This action is separate from adding `release:ready` after qualification.
 3. **Qualify it.** Add the `release:candidate` label when the content is complete and the base branch is frozen. After
    the API checks pass, approve **Approve Candidate Publication** in the `release-candidate` environment. That approval
    lets the run push candidate images under technical tags; it does not publish a version.

@@ -14,7 +14,9 @@ if (require(root + '/package.json').version !== PINNED_RELEASE_PLEASE_VERSION) {
 const {GitHub, Manifest} = require(root);
 const {Version} = require(root + '/build/src/version');
 
-function transport(github) {
+const {refresh} = require('./release-please/refresh.cjs');
+
+function transport(github, token) {
   const {owner, repo} = github.repository;
   async function request(method, endpoint, data) {
     const response = await github.octokit.request(method + ' /repos/{owner}/{repo}/' + endpoint,
@@ -22,6 +24,8 @@ function transport(github) {
     return response.data;
   }
   return {
+    refresh: (plan, files, recheck) =>
+      refresh('https://github.com/' + owner + '/' + repo + '.git', token, plan, files, recheck),
     get: endpoint => request('GET', endpoint),
     post: (endpoint, data) => request('POST', endpoint, data),
     patch: (endpoint, data) => request('PATCH', endpoint, data),
@@ -145,7 +149,7 @@ async function main(env) {
       !env.RELEASE_TOKEN) throw Error('Dispatch from main with the appropriate token');
   const [owner, repo] = env.GITHUB_REPOSITORY.split('/');
   const github = await GitHub.create({owner, repo, defaultBranch: 'main', token: env.RELEASE_TOKEN});
-  const result = await prepare(github, transport(github), {
+  const result = await prepare(github, transport(github, env.RELEASE_TOKEN), {
     repository: env.GITHUB_REPOSITORY, dispatchSha: env.GITHUB_SHA,
     version: env.RELEASE_AS, operation: env.OPERATION,
     migrationOnly: env.MIGRATION_ONLY === 'true', expectedHead: env.EXPECTED_HEAD,
