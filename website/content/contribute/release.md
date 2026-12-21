@@ -53,16 +53,23 @@ backup, restore or upgrade paths.
 
 ### Check the migration support window
 
-Before publishing 0.8.0, decide and announce when 0.7.x migration support ends. Verify the upgrade to 0.8.0
-on installations migrated from 0.6.3 through the latest supported 0.7.x. After publication, create `release-0.8`
-from the stable commit. Limit subsequent `release-0.7` fixes to migrator security and correctness during the
-announced window.
-
-Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned migration
-guidance. Keep the full 0.7.x migration matrix available throughout the window. Before merging any change that
-affects migration, verify that the full matrix passed on the reviewed revision. Link the results in the PR.
-Repeat the check for every 0.7.x release. Follow the
+Before removing the migrator from `main` or publishing 0.8.0, decide and announce when 0.7.x migration support
+ends. Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned
+migration guidance. Follow the
 [migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#retirement-policy).
+
+For the retirement PR, verify both parts of the upgrade path before merging. Record both commits and link the
+passing results in the PR.
+
+1. Run the full migration matrix on the `release-0.7` commit for the latest supported 0.7.x release.
+2. Use the matching 0.7.x binary to migrate an installation from 0.6.3 and finish `commit`. Upgrade that
+   installation to the reviewed retirement revision on `main`. Verify existing data, workload ownership and
+   controller authentication. Document the upgrade and repeat it for the 0.8.0 candidate.
+
+Keep the full matrix available on `release-0.7` throughout the support window. For changes that affect the
+0.7.x migrator, run the full matrix on the reviewed revision and link the passing results before merging.
+Repeat the check for every 0.7.x release. After publishing 0.8.0, create `release-0.8` from the stable commit.
+Limit subsequent `release-0.7` fixes to migrator security and correctness during the announced window.
 
 ## Prepare before the release PR
 
@@ -123,10 +130,11 @@ Review current `main`, Nightly, and performance results before you start.
    the API checks pass, approve **Approve Candidate Publication** in the `release-candidate` environment. That approval
    lets the run push candidate images under technical tags; it does not publish a version.
 4. **Wait for `Qualified Release Candidate`.** The workflow runs the API contract and generated-file checks,
-   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the core API migration
-   E2E scenarios, the previous-stable operator upgrade, provenance verification, and byte-for-byte reproducibility
-   of images and payloads. The `release-candidate` artifact retains digests and payloads for 30 days.
-5. **Verify migration results for 0.7.x.** During the migration support window, run the
+   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the previous-stable
+   operator upgrade, provenance verification, and byte-for-byte reproducibility of images and payloads.
+   On branches that include the migrator, the workflow also runs the core API migration E2E scenarios.
+   The `release-candidate` artifact retains digests and payloads for 30 days.
+5. **Verify migration results.** Only for 0.7.x releases during the migration support window, run the
    [full migration matrix](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#run-the-scenarios)
    with the 0.7.x tooling on the same merge commit as the qualified candidate. Include the PKCS#11 and KMIP cases.
    Record the commit and link the results in the release PR. This is a manual check. If any result is missing,

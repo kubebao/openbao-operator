@@ -72,7 +72,8 @@ structure, style, and version lines. Run `make docs-serve` to preview the site a
 Target `main` for features, routine dependency updates and fixes. If a fix also needs a patch, identify the affected
 release line and explain the urgency under **Risk and Compatibility**. Until 0.8.0 ships, propose backports to
 `release-0.7` only for urgent security or data integrity issues, regressions or broken backup, restore or upgrade
-paths. After publication, only migrator security and correctness fixes qualify during the announced
+paths. After 0.8.0 ships, target `release-0.8` for regular backports. Limit backports to `release-0.7` to
+migrator security and correctness fixes during the announced
 [migration support window](/contribute/release/#check-the-migration-support-window).
 
 Pull requests are squash-merged, so the pull-request title becomes the commit on the target branch and the
