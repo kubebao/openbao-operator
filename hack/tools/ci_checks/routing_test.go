@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,7 +40,9 @@ func commitFixture(t *testing.T, dir string) string {
 	return gitCommand(t, dir, "rev-parse", "HEAD")
 }
 
-func runRouting(t *testing.T, base, head, failure, event string) (map[string]string, error) {
+func runRouting(
+	t *testing.T, base, head, failure, event string, extraPaths ...string,
+) (map[string]string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	gitCommand(t, dir, "init", "--quiet")
@@ -55,6 +59,9 @@ func runRouting(t *testing.T, base, head, failure, event string) (map[string]str
 			}
 		}
 		writeFile(t, filepath.Join(dir, head), "head\n")
+		for _, path := range extraPaths {
+			writeFile(t, filepath.Join(dir, path), "head\n")
+		}
 		commitFixture(t, dir)
 	}
 	headSHA := gitCommand(t, dir, "rev-parse", "HEAD")
@@ -245,6 +252,89 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLintInputRouting(t *testing.T) {
+	t.Parallel()
+	ast := []string{"lint"}
+	for _, test := range []struct {
+		path string
+		jobs []string
+	}{
+		{".ast-grep/sgconfig.yml", ast},
+		{".ast-grep/rules/reconcile-shape/no-sleep-in-reconcile-path.yml", ast},
+		{".ast-grep/rules/generated/architecture-boundary/no-adapter-imports-in-app-layer.yml", ast},
+		{".ast-grep/policy/architecture-boundaries.yml", ast},
+		{".ast-grep/tests/reconcile-shape/no-sleep-in-reconcile-path-test.yml", ast},
+		{".ast-grep/tests/__snapshots__/no-sleep-in-reconcile-path-snapshot.yml", ast},
+		{".github/actionlint.yaml", []string{"workflow-lint"}},
+		{".golangci.yml", []string{"lint", "verify-fmt", "tidy-check", "verify-vendor", "verify-generated"}},
+		{".ast-grep/policy/README.md", nil},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
+			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, head := range []string{"owner/repo", "fork/repo"} {
+				plan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), routing)
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := make(map[string]jobResult, len(plan.Checks))
+				for job, required := range plan.Checks {
+					want := job == changesJob || slices.Contains(test.jobs, job)
+					if required != want {
+						t.Errorf("%s: %s required = %t, want %t", head, job, required, want)
+					}
+					results[job] = jobResult{"skipped"}
+					if want {
+						results[job] = jobResult{"success"}
+					}
+				}
+				if err := validateResults(plan, "sha", results); err != nil {
+					t.Fatal(err)
+				}
+				for _, job := range test.jobs {
+					results[job] = jobResult{"skipped"}
+					if err := validateResults(plan, "sha", results); err == nil {
+						t.Errorf("%s: gate accepted skipped %s", head, job)
+					}
+					results[job] = jobResult{"success"}
+				}
+			}
+		})
+	}
+}
+
+func TestMixedLintInputRouting(t *testing.T) {
+	t.Parallel()
+	// Release notes also require docs and repository-specific upgrade qualification.
+	const path = "release-notes/0.5.0.md"
+	base, err := runRouting(t, "normal", path, "", eventPullRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := runRouting(t, "normal", path, "", eventPullRequest, ".ast-grep/sgconfig.yml", ".github/actionlint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, head := range []string{"owner/repo", "fork/repo"} {
+		want, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Checks["lint"] = true
+		want.Checks["workflow-lint"] = true
+		got, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), mixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got.Checks, want.Checks) {
+			t.Errorf("%s: mixed checks = %v, want %v", head, got.Checks, want.Checks)
+		}
 	}
 }
 
