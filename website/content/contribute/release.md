@@ -3,6 +3,7 @@ title: Prepare a release
 description: Maintainer runbook for qualifying, publishing, and verifying an OpenBao Operator release.
 weight: 7
 verifiedBy:
+  - cmd/api-migration/README.md
   - .github/workflows/prepare-release-as-pr.yml
   - .github/workflows/release-please.yml
   - .github/workflows/release-pr-gate.yml
@@ -29,10 +30,46 @@ bytes, and promotes the images by digest. No tests run after the tag.
 
 | Release | Source branch |
 | --- | --- |
-| Release candidate or first stable `X.Y.0` | Frozen `main` |
-| Patch `X.Y.Z` | `release-X.Y`, created from the published `X.Y.0` commit |
+| Minor release candidate or first stable `X.Y.0` | Frozen `main` |
+| Patch `X.Y.Z` or its candidate | `release-X.Y`, created from the published `X.Y.0` commit |
 
-Create `release-X.Y` only after `X.Y.0` is published. Backport only the fixes and documentation intended for that line.
+Create `release-X.Y` only after `X.Y.0` is published. The new branch becomes the only regular
+maintenance line.
+
+Plan 0.8.0 on `main`. Aim for three weeks of development and one week of stabilization. Publish a release candidate
+(RC) publicly for each minor release and for meaningful runtime, security or lifecycle changes. Review RC feedback
+before promotion. Run the full release profile for every stable release, even if the code matches the RC.
+If a gate fails, delay publication and keep the current maintenance line.
+
+| Change | Maintainer action |
+| --- | --- |
+| Urgent restore regression before 0.8.0 | Consider a narrow patch on `release-0.7`. No 0.7.2 release is scheduled. |
+| Routine dependency update | Merge to `main` for the next minor. |
+| Failed 0.8.0 qualification | Hold 0.8.0. Keep `release-0.7` as the regular maintenance line. |
+| Migrator correctness fix during the exception | Qualify the fix on `release-0.7` without unrelated changes. |
+
+Until 0.8.0 ships, reserve `release-0.7` for urgent security or data integrity fixes, regressions and broken
+backup, restore or upgrade paths.
+
+### Check the migration support window
+
+Before removing the migrator from `main` or publishing 0.8.0, decide and announce when 0.7.x migration support
+ends. Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned
+migration guidance. Follow the
+[migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#retirement-policy).
+
+For the retirement PR, verify both parts of the upgrade path before merging. Record both commits and link the
+passing results in the PR.
+
+1. Run the full migration matrix on the `release-0.7` commit for the latest supported 0.7.x release.
+2. Use the matching 0.7.x binary to migrate an installation from 0.6.3 and finish `commit`. Upgrade that
+   installation to the reviewed retirement revision on `main`. Verify existing data, workload ownership and
+   controller authentication. Document the upgrade and repeat it for the 0.8.0 candidate.
+
+Keep the full matrix available on `release-0.7` throughout the support window. For changes that affect the
+0.7.x migrator, run the full matrix on the reviewed revision and link the passing results before merging.
+Repeat the check for every 0.7.x release. After publishing 0.8.0, create `release-0.8` from the stable commit.
+Limit subsequent `release-0.7` fixes to migrator security and correctness during the announced window.
 
 ## Prepare before the release PR
 
@@ -93,23 +130,29 @@ Review current `main`, Nightly, and performance results before you start.
    the API checks pass, approve **Approve Candidate Publication** in the `release-candidate` environment. That approval
    lets the run push candidate images under technical tags; it does not publish a version.
 4. **Wait for `Qualified Release Candidate`.** The workflow runs the API contract and generated-file checks,
-   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the API migration E2E
-   matrix, the previous-stable operator upgrade, provenance verification, and byte-for-byte reproducibility of images
-   and payloads. The qualified digests and payloads are kept as the `release-candidate` artifact for 30 days.
-5. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
+   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the previous-stable
+   operator upgrade, provenance verification, and byte-for-byte reproducibility of images and payloads.
+   On branches that include the migrator, the workflow also runs the core API migration E2E scenarios.
+   The `release-candidate` artifact retains digests and payloads for 30 days.
+5. **Verify migration results.** Only for 0.7.x releases during the migration support window, run the
+   [full migration matrix](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#run-the-scenarios)
+   with the 0.7.x tooling on the same merge commit as the qualified candidate. Include the PKCS#11 and KMIP cases.
+   Record the commit and link the results in the release PR. This is a manual check. If any result is missing,
+   failed or from a different commit, withhold approval and leave `release:ready` unset.
+6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
-6. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
+7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
    Release.
-7. **Approve publication.** Approve **Approve Release Publication** in the `release-publish` environment. The
+8. **Approve publication.** Approve **Approve Release Publication** in the `release-publish` environment. The
    `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
-8. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
-9. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
-   `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
-   the new tag. A new minor release also becomes the default line. Follow the
-   [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
-   Merging the PR deploys the site.
+9. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
+10. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
+    `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
+    the new tag. A new minor release also becomes the default line. Follow the
+    [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
+    Merging the PR deploys the site.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That
@@ -167,8 +210,15 @@ To fix an unpublished release:
 1. Dispatch `Release Tag` with `operation=remove-unpublished`. Provide the `expected_tag_object_sha`, the
    `expected_commit_sha`, and the `failed_run_id`. The run must be failed, cancelled, or timed out, and its promotion
    job must never have started. The draft must be empty or already removed.
-2. Merge the fix to the release branch through a PR labelled `release:candidate`, and wait for its qualification.
-3. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
+2. Open a fix PR against the release branch. Add `release:candidate` and wait for `Qualified Release Candidate`
+   to pass on the replacement candidate.
+3. For a 0.7.x release during the migration support window, repeat the full migration check in
+   [step 5 of the release procedure](#run-the-release), even if the fix does not affect migration. Run the matrix
+   on the replacement candidate's qualified merge commit. Record the commit and link the passing results in the
+   fix PR. Do not reuse results from the superseded candidate.
+4. Merge the fix only after all required checks pass. Before retagging, verify that the release branch head has
+   the same tree as the qualified replacement candidate. If the tree differs, stop and qualify the new revision.
+5. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
    release PR merge and carry the same version.
 
 A published release cannot be corrected. Release a new version instead.
