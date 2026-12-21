@@ -202,8 +202,15 @@ To fix an unpublished release:
 1. Dispatch `Release Tag` with `operation=remove-unpublished`. Provide the `expected_tag_object_sha`, the
    `expected_commit_sha`, and the `failed_run_id`. The run must be failed, cancelled, or timed out, and its promotion
    job must never have started. The draft must be empty or already removed.
-2. Merge the fix to the release branch through a PR labelled `release:candidate`, and wait for its qualification.
-3. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
+2. Open a fix PR against the release branch. Add `release:candidate` and wait for `Qualified Release Candidate`
+   to pass on the replacement candidate.
+3. For a 0.7.x release during the migration support window, repeat the full migration check in
+   [step 5 of the release procedure](#run-the-release), even if the fix does not affect migration. Run the matrix
+   on the replacement candidate's qualified merge commit. Record the commit and link the passing results in the
+   fix PR. Do not reuse results from the superseded candidate.
+4. Merge the fix only after all required checks pass. Before retagging, verify that the release branch head has
+   the same tree as the qualified replacement candidate. If the tree differs, stop and qualify the new revision.
+5. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
    release PR merge and carry the same version.
 
 A published release cannot be corrected. Release a new version instead.
