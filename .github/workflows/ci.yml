@@ -62,6 +62,7 @@ jobs:
       toolchain: ${{ steps.diff.outputs.toolchain }}
       docs: ${{ steps.diff.outputs.docs }}
       go_quality: ${{ steps.diff.outputs.go_quality }}
+      ast_grep: ${{ steps.diff.outputs.ast_grep }}
       api_contract: ${{ steps.diff.outputs.api_contract }}
       go_toolchain: ${{ steps.diff.outputs.go_toolchain }}
       go_tests: ${{ steps.diff.outputs.go_tests }}
@@ -110,7 +111,7 @@ jobs:
               echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
               echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
               echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality api_contract go_toolchain go_tests config_compat security_scan security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_seal; do
+              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_seal; do
                 echo "${key}=false"
               done
             } >> "${GITHUB_OUTPUT}"
@@ -169,7 +170,7 @@ jobs:
             echo "chart=false" >> "${GITHUB_OUTPUT}"
           fi
 
-          if changed_matches_file 'hack/ci/e2e-execution-paths.txt' || changed_matches '^(\.github/(workflows|actions|scripts)/|hack/tools/ci_(checks|report)/|hack/ci/test_e2e_execution\.py$|hack/dev/tool-versions\.env$|hack/ci/)' || changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
+          if changed_matches_file 'hack/ci/e2e-execution-paths.txt' || changed_matches '^(\.github/((workflows|actions|scripts)/|actionlint\.yaml$)|hack/tools/ci_(checks|report)/|hack/ci/test_e2e_execution\.py$|hack/dev/tool-versions\.env$|hack/ci/)' || changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
             echo "workflow=true" >> "${GITHUB_OUTPUT}"
           else
             echo "workflow=false" >> "${GITHUB_OUTPUT}"
@@ -191,6 +192,12 @@ jobs:
             echo "go_quality=true" >> "${GITHUB_OUTPUT}"
           else
             echo "go_quality=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+          if changed_matches '^\.ast-grep/(sgconfig\.yml$|policy/architecture-boundaries\.yml$|rules/|tests/)'; then
+            echo "ast_grep=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ast_grep=false" >> "${GITHUB_OUTPUT}"
           fi
 
           if changed_matches '^(api/|config/crd/|hack/tools/(api_inventory|crd_compatibility)/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/|\.github/(workflows/(ci|release|release-candidate)\.yml|actions/setup-repo-tools/))'; then
