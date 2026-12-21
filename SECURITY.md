@@ -12,9 +12,13 @@ If you are unable to use GitHub Security Advisories, open a minimal issue that r
 
 ## Supported Versions
 
-Security fixes are provided for:
+Security fixes target the latest stable release.
 
-- The latest released version.
+After 0.8.0 ships, the only exception is the 0.7.x API migrator. It remains eligible for security fixes until
+the end of the [migration support window][migration]. Maintainers must decide and announce the end date
+before publishing 0.8.0.
+
+[migration]: https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#retirement-policy
 
 ## Supply Chain
 

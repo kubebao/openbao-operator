@@ -59,9 +59,10 @@ from the stable commit. Limit subsequent `release-0.7` fixes to migrator securit
 announced window.
 
 Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned migration
-guidance. Keep the full 0.7.x migration matrix available and require it for migration changes and every 0.7.x
-release throughout the window. Follow the
-[migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/main/cmd/api-migration/README.md#retirement-policy).
+guidance. Keep the full 0.7.x migration matrix available throughout the window. Before merging any change that
+affects migration, verify that the full matrix passed on the reviewed revision. Link the results in the PR.
+Repeat the check for every 0.7.x release. Follow the
+[migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#retirement-policy).
 
 ## Prepare before the release PR
 
@@ -122,23 +123,28 @@ Review current `main`, Nightly, and performance results before you start.
    the API checks pass, approve **Approve Candidate Publication** in the `release-candidate` environment. That approval
    lets the run push candidate images under technical tags; it does not publish a version.
 4. **Wait for `Qualified Release Candidate`.** The workflow runs the API contract and generated-file checks,
-   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the API migration E2E
-   matrix, the previous-stable operator upgrade, provenance verification, and byte-for-byte reproducibility of images
-   and payloads. The qualified digests and payloads are kept as the `release-candidate` artifact for 30 days.
-5. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
+   govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the core API migration
+   E2E scenarios, the previous-stable operator upgrade, provenance verification, and byte-for-byte reproducibility
+   of images and payloads. The `release-candidate` artifact retains digests and payloads for 30 days.
+5. **Verify migration results for 0.7.x.** During the migration support window, run the
+   [full migration matrix](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#run-the-scenarios)
+   with the 0.7.x tooling on the same merge commit as the qualified candidate. Include the PKCS#11 and KMIP cases.
+   Record the commit and link the results in the release PR. This is a manual check. If any result is missing,
+   failed or from a different commit, withhold approval and leave `release:ready` unset.
+6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
-6. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
+7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
    Release.
-7. **Approve publication.** Approve **Approve Release Publication** in the `release-publish` environment. The
+8. **Approve publication.** Approve **Approve Release Publication** in the `release-publish` environment. The
    `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
-8. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
-9. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
-   `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
-   the new tag. A new minor release also becomes the default line. Follow the
-   [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
-   Merging the PR deploys the site.
+9. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
+10. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
+    `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
+    the new tag. A new minor release also becomes the default line. Follow the
+    [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
+    Merging the PR deploys the site.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That
