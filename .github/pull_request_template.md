@@ -20,6 +20,9 @@
 
 <!-- Describe API, CRD, Helm, RBAC, security, upgrade, or operational impact. Write "None" if not applicable. -->
 
+<!-- Target main for routine changes. For a backport, name the release line and explain why the fix cannot wait.
+See https://docs.kubebao.org/contribute/release/#choose-the-source-branch -->
+
 ## Verification
 
 <!-- Commands, tests, screenshots, manifests, or cluster checks used to verify this change. -->

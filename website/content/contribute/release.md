@@ -3,6 +3,7 @@ title: Prepare a release
 description: Maintainer runbook for qualifying, publishing, and verifying an OpenBao Operator release.
 weight: 7
 verifiedBy:
+  - cmd/api-migration/README.md
   - .github/workflows/prepare-release-as-pr.yml
   - .github/workflows/release-please.yml
   - .github/workflows/release-pr-gate.yml
@@ -29,10 +30,38 @@ bytes, and promotes the images by digest. No tests run after the tag.
 
 | Release | Source branch |
 | --- | --- |
-| Release candidate or first stable `X.Y.0` | Frozen `main` |
-| Patch `X.Y.Z` | `release-X.Y`, created from the published `X.Y.0` commit |
+| Minor release candidate or first stable `X.Y.0` | Frozen `main` |
+| Patch `X.Y.Z` or its candidate | `release-X.Y`, created from the published `X.Y.0` commit |
 
-Create `release-X.Y` only after `X.Y.0` is published. Backport only the fixes and documentation intended for that line.
+Create `release-X.Y` only after `X.Y.0` is published. The new branch becomes the only regular
+maintenance line.
+
+Plan 0.8.0 on `main`. Aim for three weeks of development and one week of stabilization. Publish a release candidate
+(RC) publicly for each minor release and for meaningful runtime, security or lifecycle changes. Review RC feedback
+before promotion. Run the full release profile for every stable release, even if the code matches the RC.
+If a gate fails, delay publication and keep the current maintenance line.
+
+| Change | Maintainer action |
+| --- | --- |
+| Urgent restore regression before 0.8.0 | Consider a narrow patch on `release-0.7`. No 0.7.2 release is scheduled. |
+| Routine dependency update | Merge to `main` for the next minor. |
+| Failed 0.8.0 qualification | Hold 0.8.0. Keep `release-0.7` as the regular maintenance line. |
+| Migrator correctness fix during the exception | Qualify the fix on `release-0.7` without unrelated changes. |
+
+Until 0.8.0 ships, reserve `release-0.7` for urgent security or data integrity fixes, regressions and broken
+backup, restore or upgrade paths.
+
+### Check the migration support window
+
+Before publishing 0.8.0, decide and announce when 0.7.x migration support ends. Verify the upgrade to 0.8.0
+on installations migrated from 0.6.3 through the latest supported 0.7.x. After publication, create `release-0.8`
+from the stable commit. Limit subsequent `release-0.7` fixes to migrator security and correctness during the
+announced window.
+
+Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned migration
+guidance. Keep the full 0.7.x migration matrix available and require it for migration changes and every 0.7.x
+release throughout the window. Follow the
+[migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/main/cmd/api-migration/README.md#retirement-policy).
 
 ## Prepare before the release PR
 
