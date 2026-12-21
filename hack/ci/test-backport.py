@@ -158,6 +158,16 @@ class BackportTest(unittest.TestCase):
         self.assertTrue(draft["draft"])
         self.assertIn(self.source, draft["body"])
         self.assertIn("/review", draft["body"])
+        self.assertIn(f"Backport-source: {self.source}", draft["body"])
+        self.assertIn(
+            "- [ ] Before marking ready for review, replace the draft title",
+            draft["body"],
+        )
+        self.assertIn(
+            "Conventional Commit title that describes the user-visible fix",
+            draft["body"],
+        )
+        self.assertIn("Use it for the squash commit", draft["body"])
         self.assertRegex(draft["title"], r"^fix\(backport\): .+")
         template = (
             Path(__file__).resolve().parents[2] / ".github/pull_request_template.md"

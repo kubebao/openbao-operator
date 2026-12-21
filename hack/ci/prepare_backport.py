@@ -258,6 +258,7 @@ This draft does not qualify a release.
 
 ## Checklist
 
+- [ ] Before marking ready for review, replace the draft title with a Conventional Commit title that describes the user-visible fix. Use it for the squash commit.
 - [ ] Verify the fix on the maintenance line and complete independent review.
 """,
     }

@@ -71,8 +71,12 @@ and request a separate permissions decision. Do not substitute a personal token.
 3. Open the draft against `release-0.7`. Check the source PR, squash SHA, target SHA, signed commit and
    sign-off. Compare the diff with the source and record urgency, compatibility and regression tests.
    Post `/review` on each revision. Require the draft's own DCO, CI Required, CodeQL Required and
-   Gate Release PR Merge checks. Resolve findings before marking the PR ready for review.
-   Preparation never merges, tags, qualifies or publishes a release.
+   Gate Release PR Merge checks.
+4. Before marking the PR ready for review, resolve findings and replace the generated title with a
+   Conventional Commit title that describes the user-visible fix. Use that title for the squash commit
+   because it becomes the changelog entry. Keep the `Backport-source` marker in the PR description.
+
+Preparation never merges, tags, qualifies or publishes a release.
 
 If a run stops, check open and closed PRs and the `backport/0.7-pr-<number>-<run>` branch first.
 If a response was lost, rerun the same workflow run only after checking the target. It can resume at the
