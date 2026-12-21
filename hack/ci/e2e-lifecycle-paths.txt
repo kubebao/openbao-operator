@@ -23,6 +23,6 @@
 ^internal/platform/constants/(names|storage)\.go$
 ^internal/platform/resourceidentity/
 ^internal/service/workloadidentity/(metadata|description|readiness)\.go$
-^internal/service/backup/(jobenv/|(config[^/]*|ensure|job|job_builder|strategy_runtime|storage_endpoint_guard)\.go$)
+^internal/service/backup/(jobenv/|(config[^/]*|ensure|job|job_builder|naming|strategy_runtime|storage_endpoint_guard)\.go$)
 ^internal/service/upgrade/(snapshot/|(bluegreen|rolling)/snapshot[^/]*\.go$)
 ^hack/ci/e2e-lifecycle-paths\.txt$

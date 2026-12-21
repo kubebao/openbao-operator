@@ -1,4 +1,4 @@
-^api/v1alpha1/(backup_retention_types|openbaorestore[^/]*)\.go$
+^api/v1alpha1/(backup_retention_types|openbaorestore[^/]*|restore_test_types)\.go$
 ^internal/(app|controller)/openbaorestore/
 ^internal/service/workload/restore_handoff\.go$
 ^config/rbac/(controller_openbaorestore_[^/]*|openbaocluster_restore_role)\.yaml$

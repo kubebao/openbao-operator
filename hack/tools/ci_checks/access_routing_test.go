@@ -56,6 +56,7 @@ func TestAccessRouting(t *testing.T) {
 		{"internal/service/backup/job_builder.go", identity},
 		{"internal/service/backup/jobenv/build.go", identity},
 		{"internal/service/backup/ensure.go", identity},
+		{"internal/service/backup/naming.go", storage},
 		{"internal/service/restore/ensure.go", "backup hardened"},
 		{"internal/service/upgrade/rolling_job_identity.go", "upgrade hardened"},
 		{"internal/service/backup/retention_job.go", "backup hardened"},
@@ -69,6 +70,7 @@ func TestAccessRouting(t *testing.T) {
 		{"cmd/bao-backup/storage_config.go", storage},
 		{"internal/service/upgrade/snapshot/runtime.go", storage},
 		{"api/v1alpha1/backup_target.go", storage},
+		{"api/v1alpha1/restore_test_types.go", "backup"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
@@ -157,7 +159,7 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 		case "backup":
 			want["backup-restore"] = []string{"dr-azure-provider-backup-smoke", "dr-gcs-provider-backup-smoke",
 				"dr-s3-restorable-backup"}
-			want["restore-tests"] = []string{"restore-minimal-identity"}
+			want["restore-tests"] = []string{"restore-minimal-identity", "restore-minimal-scheduled"}
 		case "upgrade":
 			want["upgrade-rolling"] = []string{"rolling-consecutive-execution-identity"}
 			want["upgrade-operation-lock"] = []string{"upgrade-backup-lock-contention"}
