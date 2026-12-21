@@ -48,17 +48,21 @@ func runRouting(
 	gitCommand(t, dir, "init", "--quiet")
 	gitCommand(t, dir, "config", "core.quotePath", "true")
 	writeFile(t, filepath.Join(dir, "README.md"), "base\n")
-	if base == "rename" {
-		writeFile(t, filepath.Join(dir, "internal/service/upgrade/old.go"), "package upgrade\n")
+	// Use identical content so a remove/add pair is a rename under normal Git detection.
+	removed, remove := strings.CutPrefix(base, "remove:")
+	if remove {
+		writeFile(t, filepath.Join(dir, removed), "head\n")
 	}
 	baseSHA := commitFixture(t, dir)
-	if head != "" {
-		if base == "rename" {
-			if err := os.Remove(filepath.Join(dir, "internal/service/upgrade/old.go")); err != nil {
+	if remove || head != "" {
+		if remove {
+			if err := os.Remove(filepath.Join(dir, removed)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		writeFile(t, filepath.Join(dir, head), "head\n")
+		if head != "" {
+			writeFile(t, filepath.Join(dir, head), "head\n")
+		}
 		for _, path := range extraPaths {
 			writeFile(t, filepath.Join(dir, path), "head\n")
 		}
@@ -66,7 +70,8 @@ func runRouting(
 	}
 	headSHA := gitCommand(t, dir, "rev-parse", "HEAD")
 	for _, name := range []string{
-		"e2e-lifecycle-paths.txt", "e2e-seal-paths.txt", "e2e-execution-paths.txt", "e2e-selection-paths.txt",
+		"e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
+		"e2e-execution-paths.txt", "e2e-selection-paths.txt",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", name))
 		if err != nil {
@@ -182,7 +187,8 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 		{"empty diff", "", "", eventPullRequest, nil},
 		{"docs", "", "website/content/example.md", eventPullRequest, []string{"docs"}},
 		{"scripts", "", ".github/scripts/example.go", eventPullRequest, []string{"workflow"}},
-		{"renamed upgrade", "rename", "website/old.go", eventPullRequest, []string{"e2e_upgrade"}},
+		{"renamed upgrade", "remove:internal/service/upgrade/old.go", "website/old.go", eventPullRequest,
+			[]string{"e2e_upgrade"}},
 		{"api migration command", "", "cmd/api-migration/main.go", eventPullRequest,
 			[]string{"operator_upgrade_e2e", "go_tests"}},
 		{"operator upgrade jwt helper", "", "hack/ci/operator-upgrade-jwt-migration.py", eventPullRequest,
@@ -423,7 +429,12 @@ func TestOSVPolicyChangesRequireVendorVerification(t *testing.T) {
 	}
 }
 
-func lanePlanner(t *testing.T) func(checkPlan) []string {
+type plannedLane struct {
+	ID    string   `json:"id"`
+	Cases []string `json:"expected_case_ids"`
+}
+
+func matrixPlanner(t *testing.T) func(checkPlan) []plannedLane {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -435,7 +446,7 @@ func lanePlanner(t *testing.T) func(checkPlan) []string {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build E2E planner: %v\n%s", err, output)
 	}
-	return func(plan checkPlan) []string {
+	return func(plan checkPlan) []plannedLane {
 		t.Helper()
 		planPath := filepath.Join(t.TempDir(), "plan.json")
 		if err := writeJSON(planPath, plan); err != nil {
@@ -448,15 +459,22 @@ func lanePlanner(t *testing.T) func(checkPlan) []string {
 			t.Fatalf("plan E2E lanes: %v\n%s", err, output)
 		}
 		var matrix struct {
-			Include []struct {
-				ID string `json:"id"`
-			} `json:"include"`
+			Include []plannedLane `json:"include"`
 		}
 		if err := json.Unmarshal(output, &matrix); err != nil {
 			t.Fatal(err)
 		}
-		lanes := make([]string, 0, len(matrix.Include))
-		for _, row := range matrix.Include {
+		return matrix.Include
+	}
+}
+
+func lanePlanner(t *testing.T) func(checkPlan) []string {
+	t.Helper()
+	matrix := matrixPlanner(t)
+	return func(plan checkPlan) []string {
+		rows := matrix(plan)
+		lanes := make([]string, 0, len(rows))
+		for _, row := range rows {
 			lanes = append(lanes, row.ID)
 		}
 		return lanes
