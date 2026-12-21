@@ -6,7 +6,8 @@ verifiedBy:
   - SECURITY.md
   - .github/workflows/release.yml
   - .github/workflows/nightly.yml
-  - docs/contribute/release-management.md
+  - website/content/contribute/release.md
+  - cmd/api-migration/README.md
   - config/crd/bases
 ---
 
@@ -42,17 +43,33 @@ A patch release updates the existing minor line and its release note. Before a n
 
 ## Stable release cadence
 
-The project targets one stable release every four weeks when its release gates are green. Normal development occupies
-the first three weeks. The fourth week focuses on documentation, generated artifacts, regressions, and upgrade,
-backup, and restore confidence.
+The next planned release is **0.8.0** from `main`. Maintainers aim for three weeks of development and one week of
+stabilization. During stabilization, they review documentation and generated artifacts, test upgrades, backups and
+restores, and investigate regressions. If qualification fails or a blocker remains, they delay the release.
+The four-week target does not guarantee a publication date.
 
-Minor releases and changes with meaningful runtime, security, or lifecycle impact use a release candidate for soak
-time. If a release is not ready, maintainers skip the window instead of weakening a gate.
+Maintainers publish a release candidate (RC) for each minor release and for changes with meaningful runtime,
+security or lifecycle impact. They review feedback from the public RC and run full qualification for every stable
+release, including patches and promotions with no code changes since the RC.
 
-Patch releases can ship outside the regular window for a regression, security fix, or sharp correctness issue. Keep a
-patch narrow and avoid unrelated refactoring.
+### Maintenance branches
 
-### Stable release gates
+The project maintains one regular release line. Until 0.8.0 ships, maintainers consider patches on `release-0.7`
+only for urgent security or data integrity issues, regressions, or broken backup, restore or upgrade paths.
+No 0.7.2 release is scheduled. Routine dependency updates and features go to `main`.
+
+After publishing a stable `X.Y.0`, maintainers create `release-X.Y` from the published commit. When 0.8.0 ships,
+`release-0.8` takes over regular maintenance.
+
+### Temporary migration support for 0.7.x
+
+After 0.8.0 ships, only security and correctness fixes for the 0.7.x API migrator remain eligible on `release-0.7`.
+Maintainers must decide and announce the end date of this exception before publishing 0.8.0.
+
+To migrate from 0.6.3, use the migration binary that matches the latest supported 0.7.x destination.
+Finish `commit` on 0.7.x before upgrading to 0.8.0. Direct migration from 0.6.3 to 0.8.0 is unsupported.
+
+## Stable release gates
 
 A stable release requires:
 
@@ -94,5 +111,6 @@ When the project adds another CRD version, it will use Kubernetes-native `served
 
 ## Security fixes
 
-Security fixes target the latest released version. Report vulnerabilities through the repository's private GitHub
-Security Advisory form; do not include sensitive details in a public issue.
+Except for the migration fixes described above, security fixes target the latest stable release.
+Report vulnerabilities through the repository's private GitHub Security Advisory form.
+Keep sensitive details out of public issues.
