@@ -53,7 +53,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			lanes: append(append([]string{}, all[:3]...), "networking"), routes: []string{"e2e"},
 		},
 		{
-			name: "fork hardened and seal", head: "fork/repo", labels: []string{"admission"},
+			name: "fork hardened and seal", head: "fork/repo", labels: []string{"ci:hardened"},
 			lanes:  []string{"core", "controller-jwt", "security", "hardened", "hsm", "networking"},
 			routes: []string{"e2e", "e2e_hardened", "e2e_seal"}, pentest: true,
 		},
@@ -67,14 +67,14 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			routes: []string{"e2e", "e2e_upgrade"},
 		},
 		{name: "backup planner path", lanes: all[3:5], routes: []string{"e2e_backup"}},
-		{name: "backup label", lanes: all[3:5], labels: []string{"backup"}},
-		{name: "upgrade label", lanes: upgrades, labels: []string{"upgrades"}},
-		{name: "security label", lanes: []string{"hardened"}, labels: []string{"security"}, pentest: true},
+		{name: "backup label", lanes: all[3:5], labels: []string{"ci:backup"}},
+		{name: "upgrade label", lanes: upgrades, labels: []string{"ci:upgrade"}},
+		{name: "hardened label", lanes: []string{"hardened"}, labels: []string{"ci:hardened"}, pentest: true},
+		{name: "seal label", lanes: []string{"hsm"}, labels: []string{"ci:seal"}},
 		{
-			name:    "pentest with source and label",
+			name:    "extended hardened path without labels",
 			lanes:   []string{"core", "controller-jwt", "security", "hardened", "networking"},
-			labels:  []string{"controller"},
-			routes:  []string{"e2e"},
+			routes:  []string{"e2e", "e2e_hardened", "e2e_hardened_extended"},
 			pentest: true,
 		},
 		{
@@ -143,7 +143,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			for _, key := range strings.Fields(`manual_e2e_requested manual_full_e2e manual_backup_e2e
 				manual_upgrade_e2e manual_hardened_e2e manual_seal_e2e chart workflow toolchain docs
 				go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan security_image
-				fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_seal`) {
+				fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal`) {
 				routing[key] = "false"
 			}
 			for _, key := range test.routes {

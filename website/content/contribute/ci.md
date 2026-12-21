@@ -13,9 +13,9 @@ verifiedBy:
   - test/e2e/suites.yaml
 ---
 
-Pull-request CI selects checks by the paths a change touches. `CI Required` is the single required check: it fails
-when any selected job fails, is cancelled, or is skipped unexpectedly. Documentation-only changes skip the cluster E2E
-lanes.
+Pull-request CI selects checks from changed paths, including both sides of a rename. `CI Required` validates
+the recorded plan for that run. It fails if a selected job fails, is cancelled, is missing, or is skipped.
+Changes confined to the documentation site normally skip cluster E2E tests.
 
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
@@ -47,20 +47,45 @@ E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version 
 
 ## Request more E2E coverage
 
-Changes to backup, upgrade, security, provisioner, admission, controller, or seal paths select their E2E shards
-automatically. To force a wider set on a pull request from this repository, add a label:
+CI selects backup, upgrade, security, provisioner, admission, controller, and seal coverage directly from paths.
+Automatic labels such as `backup`, `upgrades`, and `controller` are for triage. Adding or removing them does not
+change the plan.
+
+Use the following labels to request additional E2E tests. When you open, reopen, or push to a pull request,
+CI combines the active requests with the checks selected by the diff. Removing a request affects future plans.
+It does not cancel a run or change its recorded checks.
 
 | Label | Effect |
 | --- | --- |
 | `ci:full-e2e` | Run the full pull-request E2E set |
-| `backup` | Run the backup and restore shards |
-| `upgrades` | Run the upgrade shards |
-| `security`, `provisioner`, `admission`, `controller` | Run the Hardened and security shards, including penetration scenarios |
+| `ci:backup` | Run the backup and restore lanes |
+| `ci:upgrade` | Run the workload upgrade lanes |
+| `ci:hardened` | Run the signed Hardened lane |
+| `ci:seal` | Run the HSM, KMIP, and PKCS#11 lane |
 
-Labels do not apply to fork pull requests. A manual `CI` workflow run accepts the same choices as `force_*_e2e` inputs,
-plus `force_seal_e2e` for the HSM, KMIP, and PKCS#11 lane.
+On a same-repository pull request targeting `main`, adding a request label starts a separate run for that
+request. If the branch moves before dispatch, the run rejects the old request. The push plans the new revision
+with all active labels. Dependabot events do not dispatch extra runs.
+
+For a manual run, select **CI** in GitHub Actions, choose the ref, and enable one or more `force_*_e2e` inputs.
+Manual runs check the API contract and use the selected inputs without computing a pull request diff.
+The optional PR number is for display. Manual and label-triggered runs report `CI Supplementary`. Each runs
+independently and cannot cancel or satisfy `CI Required` on a pull request or on `main`.
+
+### Set up request labels
+
+Before using these requests, check that the repository has all five labels. A maintainer can create any
+missing labels with the names in the table. Keep the existing triage labels.
+
+Update older topic branches to include the isolated workflow before requesting extra runs. Earlier versions
+of `ci.yml` can report `CI Required` on a manual run and cancel required validation. If the workflow rejects
+`expected_head_sha`, update the branch first. Do not retry with the old inputs. The label dispatcher targets
+only pull requests into `main`.
 
 ## Fork pull requests
+
+For a fork, apply the request labels before the next push or reopen. Adding a label alone does not dispatch
+a run against fork code. The next pull request run includes the active requests on the read-only fork path.
 
 A maintainer approves workflow runs from external contributors. Fork runs use the same scenario selection
 and report validation, but get read-only permissions and no secrets. Instead of pushing images to GHCR, they pass

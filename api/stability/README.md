@@ -117,7 +117,8 @@ changes to Service validation remain subject to the compatibility gate.
 
 The `API Contract` job runs for API, CRD, checker, gate-test, dependency, build-rule,
 and gate-workflow changes, every push to `main`, and manual CI runs. `CI Required`
-includes its result. Edge candidate builds and release image builds also depend
+includes its result on pull requests and pushes. Manual runs report `CI Supplementary`.
+Edge candidate builds and release image builds also depend
 on this gate. Release validation verifies generated artifacts before checking
 the API contract and labels the report with the release tag. Other runs use `next`.
 
