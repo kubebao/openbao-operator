@@ -10,7 +10,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-edge-${{ github.event.workflow_run.head_branch }}
+  # Match load-candidate before a completion can cancel a publication.
+  group: >-
+    publish-edge-${{ github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_branch == 'main' &&
+    !github.event.workflow_run.repository.fork &&
+    'main' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
