@@ -181,6 +181,27 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 	}
 }
 
+func advisoryMatrixPath(t *testing.T) string {
+	t.Helper()
+	workflow := readChannelWorkflow(t, "../../../.github/workflows/ci.yml")
+	for _, step := range workflow.Jobs["ci-measurement"].Steps {
+		if !strings.HasPrefix(step.Uses, "actions/download-artifact@") || step.With["pattern"] != "e2e-plan" {
+			continue
+		}
+		if step.With["name"] != "" {
+			t.Fatal("the matrix download must allow runs without a matrix")
+		}
+		// download-artifact extracts a single pattern match directly into the configured path.
+		dir, err := filepath.Rel("artifacts", step.With["path"])
+		if err != nil || !filepath.IsLocal(dir) {
+			t.Fatalf("invalid matrix download directory %q", step.With["path"])
+		}
+		return filepath.Join(dir, "matrix.json")
+	}
+	t.Fatal("missing optional e2e-plan download")
+	return ""
+}
+
 func TestAdvisoryComparison(t *testing.T) {
 	dir := previewRepo(t)
 	base := commitFixture(t, dir)
@@ -199,7 +220,7 @@ func TestAdvisoryComparison(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(artifacts, name), string(data))
 	}
-	const matrix = "e2e-plan/matrix.json"
+	matrix := advisoryMatrixPath(t)
 	summary := func(plan changePlan, reused bool) {
 		write("ci-measurements/summary.json", map[string]any{
 			"run": map[string]int{"run_attempt": 2}, "testedSHA": sha,
