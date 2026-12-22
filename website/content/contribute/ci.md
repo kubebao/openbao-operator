@@ -10,6 +10,9 @@ verifiedBy:
   - .github/workflows/scorecard.yml
   - mk/ci.mk
   - hack/tools/ci_checks/main.go
+  - hack/tools/ci_checks/preview.go
+  - hack/ci/route-paths.sh
+  - hack/ci/compare-plan.sh
   - test/e2e/suites.yaml
 ---
 
@@ -19,6 +22,37 @@ Changes confined to the documentation site normally skip cluster E2E tests.
 
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
+
+## Preview a change
+
+Run `make ci-plan` from the repository root with Go, Bash, Git, and a version of grep that supports `-zE`.
+The command prints JSON. It uses the local `origin/main` ref without fetching it. The preview combines the
+paths changed between the base and HEAD with staged, unstaged, deleted, and nonignored untracked paths.
+It includes both sides of renames and keeps a staged path even if a later edit cancels the change.
+
+Read `expected.checks` for the jobs that feed the CI gate. A value of `false` means the job is excluded.
+`reasons` lists the event, routing outputs, or requests that select each job. `lanes` lists the effective
+filters and scenario IDs from the checked-in E2E catalog. An empty matrix has an `expected.e2eExclusionReason`.
+The preview does not run tests or regenerate the catalog.
+
+To compare committed changes, start with a clean checkout and set `CI_PLAN_BASE` to the base SHA from
+the event. CI compares the base directly to the PR head. When you check out GitHub's tested merge commit,
+also set `CI_PLAN_HEAD` to its second parent. The plan records the tested commit in `expected.sha`.
+
+```sh
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_BASE="$base_sha"
+make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE= CI_PLAN_MANUAL=backup,seal
+```
+
+The default event is a same-repository pull request without labels. Use `CI_PLAN_EVENT=push` in committed
+mode with the previous main SHA for a push. Manual runs have no base. They accept `full`, `backup`,
+`upgrade`, `hardened`, and `seal` as comma-separated requests.
+
+After validation, **CI Measurement (advisory)** compares the committed plan with the recorded routing
+outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for the plan
+and any differences. If a rerun reuses an earlier routing or matrix job, the comparison reports that it
+cannot verify the current attempt. Comparison failures do not affect the CI gate.
 
 ## Pull-request jobs
 

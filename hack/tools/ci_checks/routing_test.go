@@ -70,7 +70,7 @@ func runRouting(
 	}
 	headSHA := gitCommand(t, dir, "rev-parse", "HEAD")
 	for _, name := range []string{
-		"e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
+		"route-paths.sh", "e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
 		"e2e-execution-paths.txt", "e2e-selection-paths.txt", "e2e-hardened-paths.txt",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", name))
@@ -495,6 +495,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/tools/e2e_report/selection_test.go",
 		"test/e2e/suites.yaml",
 		"hack/ci/e2e-selection-paths.txt",
+		"hack/ci/route-paths.sh",
 	} {
 		t.Run(path, func(t *testing.T) {
 			routing, err := runRouting(t, "normal", path, "", eventPullRequest)
@@ -513,6 +514,9 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			}
 			if plan.E2E.Full || plan.E2E.IncludePentest != (path == "test/e2e/suites.yaml") {
 				t.Fatal("shared selection paths must retain their automatic PR coverage")
+			}
+			if path == "hack/ci/route-paths.sh" && !plan.Checks["api-contract"] {
+				t.Fatal("matcher changes must run the API contract routing tests")
 			}
 			lanes := plannedLanes(plan)
 			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
