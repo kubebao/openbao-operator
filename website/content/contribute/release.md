@@ -3,6 +3,8 @@ title: Prepare a release
 description: Maintainer runbook for qualifying, publishing, and verifying an OpenBao Operator release.
 weight: 7
 verifiedBy:
+  - .github/workflows/prepare-backport.yml
+  - hack/ci/prepare_backport.py
   - cmd/api-migration/README.md
   - .github/workflows/prepare-release.yml
   - hack/ci/run-release-please-exact.js
@@ -51,6 +53,45 @@ If a gate fails, delay publication and keep the current maintenance line.
 
 Until 0.8.0 ships, reserve `release-0.7` for urgent security or data integrity fixes, regressions and broken
 backup, restore or upgrade paths.
+
+### Prepare a backport
+
+Before rollout, provision `backport:consider` and `backport:0.7` in the repository. Confirm that the existing
+release PR GitHub App can write contents and pull requests in this repository. If access is missing, stop
+and request a separate permissions decision. Do not substitute a personal token.
+
+1. Before merging on `main`, check the urgency and search for earlier attempts on `release-0.7`.
+   Leave routine fixes unlabelled. Use `backport:consider` for an undecided fix. Replace it with
+   `backport:0.7` only when you want the merge to start **Prepare Backport**. Applying a label after
+   merge does not trigger the workflow.
+2. Squash-merge the approved same-repository fix. Keep the numbered `fix` or `revert` subject.
+   The workflow checks the signed commit, the labels at merge and at execution, and the latest stable
+   release line. It rehearses a three-way merge in a bare repository before requesting an App token.
+   A clean result can still differ from the fix the maintenance branch needs.
+3. Open the draft against `release-0.7`. Check the source PR, squash SHA, target SHA, signed commit and
+   sign-off. Compare the diff with the source and record urgency, compatibility and regression tests.
+   Post `/review` on each revision. Require the draft's own DCO, CI Required, CodeQL Required and
+   Gate Release PR Merge checks.
+4. Before marking the PR ready for review, resolve findings and replace the generated title with a
+   Conventional Commit title that describes the user-visible fix. Use that title for the squash commit
+   because it becomes the changelog entry. Keep the `Backport-source` marker in the PR description.
+
+Preparation never merges, tags, qualifies or publishes a release.
+
+If a run stops, check open and closed PRs and the `backport/0.7-pr-<number>-<run>` branch first.
+If a response was lost, rerun the same workflow run only after checking the target. It can resume at the
+unchanged target or reuse its verified commit. It never resets an edited branch. If the target advanced,
+compare the new base and any draft before proceeding. GitHub can move a branch while it creates a PR.
+
+For an empty patch, link the earlier fix and stop. For conflicts, workflow edits, fork contributions or
+unsupported changes, prepare a separate signed and signed-off fix manually if still needed. Include the
+source PR and `Backport-source: <full squash SHA>` in the description. Apply the same review and CI rules.
+For a release-only correction, link a follow-up issue or PR on `main` or document why it does not apply.
+
+After publishing 0.8.0 and creating `release-0.8`, provision `backport:0.8`. Update the workflow filter,
+tool line, fixtures and guidance together. Retire `backport:0.7` from regular use and reassess pending
+requests individually. The stable release check stops automatic 0.7 preparation at publication.
+Handle eligible migrator exceptions manually during the announced window.
 
 ### Check the migration support window
 

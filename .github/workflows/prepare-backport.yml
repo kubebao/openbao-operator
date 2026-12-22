@@ -1,0 +1,55 @@
+name: Prepare Backport
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: prepare-backport-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'kubebao/openbao-operator' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'backport:0.7')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Never check out a pull request or execute files from either patch.
+      - name: Check the merge and rehearse the patch
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/contents/hack/ci/prepare_backport.py?ref=${GITHUB_SHA}" \
+            --jq '.content' | base64 --decode > prepare_backport.py
+          python3 -I prepare_backport.py plan
+
+      - name: Mint a repository-scoped PR App token
+        if: steps.plan.outputs.ready == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.OPENBAO_OPERATOR_RELEASE_PR_CLIENT_ID }}
+          private-key: ${{ secrets.OPENBAO_OPERATOR_RELEASE_PR_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Recheck and open a draft
+        if: steps.plan.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        working-directory: ${{ runner.temp }}
+        run: python3 -I prepare_backport.py submit

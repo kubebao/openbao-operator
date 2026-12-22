@@ -3,6 +3,7 @@ title: Respond to a publishing incident
 description: Maintainer runbook for containing and recovering from CI, release, GitHub App, signing-key, or GHCR compromise.
 weight: 8
 verifiedBy:
+  - .github/workflows/prepare-backport.yml
   - .github/workflows/prepare-release.yml
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-pr-gate.yml
@@ -57,6 +58,7 @@ REPO=kubebao/openbao-operator
 for workflow in \
   ci.yml \
   nightly.yml \
+  prepare-backport.yml \
   prepare-release.yml \
   release-candidate.yml \
   release-pr-gate.yml \

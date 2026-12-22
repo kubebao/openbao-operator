@@ -15,6 +15,8 @@ RELEASE_PLEASE_LOCK="${ROOT_DIR}/hack/ci/release-please/package-lock.json"
 RELEASE_PLEASE_EXACT_RUNNER="${ROOT_DIR}/hack/ci/run-release-please-exact.js"
 RELEASE_PR_GATE_WORKFLOW="${ROOT_DIR}/.github/workflows/release-pr-gate.yml"
 
+python3 -B "${ROOT_DIR}/hack/ci/test-backport.py"
+
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 

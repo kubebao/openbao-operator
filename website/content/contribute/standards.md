@@ -3,6 +3,8 @@ title: Follow project standards
 description: Apply the repository rules for Go, controllers, errors, security, generated artifacts, and pull requests.
 weight: 2
 verifiedBy:
+  - .github/workflows/prepare-backport.yml
+  - hack/ci/prepare_backport.py
   - .ast-grep/policy/architecture-boundaries.yml
   - Makefile
   - mk/development.mk
@@ -75,6 +77,16 @@ release line and explain the urgency under **Risk and Compatibility**. Until 0.8
 paths. After 0.8.0 ships, target `release-0.8` for regular backports. Limit backports to `release-0.7` to
 migrator security and correctness fixes during the announced
 [migration support window](/contribute/release/#check-the-migration-support-window).
+
+Before merging a fix on `main`, ask a maintainer to choose one of these options.
+
+- Leave the PR without a backport label for the next minor.
+- Use `backport:consider` to request a decision. This label does not start preparation.
+- Use `backport:0.7` only for a confirmed urgent fix. Merging an eligible PR with this label
+  [starts backport preparation](/contribute/release/#prepare-a-backport) automatically.
+
+For a correction made only on a maintenance branch, link a follow-up PR or issue for review on `main`.
+If the correction does not apply to `main`, record the reason in the maintenance PR.
 
 Pull requests are squash-merged, so the pull-request title becomes the commit on the target branch and the
 release-please changelog entry. CI checks that:
