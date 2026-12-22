@@ -95,6 +95,14 @@ class BaselineSelection(unittest.TestCase):
         self.assertEqual(BASELINE.previous_stable(releases, "0.6.1-rc.1"), "0.6.0")
         self.assertEqual(BASELINE.previous_stable(releases, "0.7.0-rc.1"), "0.6.1")
 
+    def test_minor_upgrade_tracks_newly_published_patches(self):
+        releases = [release("0.7.1"), dict(release("0.7.2-rc.1"), prerelease=True), release("0.8.0")]
+        unpublished = dict(release("0.7.2"), published_at=None)
+        for target in ["0.8.0-rc.1", "0.8.0"]:
+            with self.subTest(target=target):
+                self.assertEqual(BASELINE.previous_stable(releases + [unpublished], target), "0.7.1")
+                self.assertEqual(BASELINE.previous_stable(releases + [release("0.7.2")], target), "0.7.2")
+
     def test_rejects_missing_baseline(self):
         with self.assertRaisesRegex(ValueError, "no published stable"):
             BASELINE.previous_stable([release("0.6.1")], "0.6.1")
