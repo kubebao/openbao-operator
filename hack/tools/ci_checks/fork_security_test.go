@@ -110,7 +110,7 @@ func TestForkToolsAndImagesKeepTheirTrustScope(t *testing.T) {
 }
 
 func TestForkAndTrustedPRsRetainIdenticalScenarioSelection(t *testing.T) {
-	for _, label := range []string{"", "ci:full-e2e", "backup", "upgrades", "security"} {
+	for _, label := range []string{"", "ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal"} {
 		routing := emptyRouting()
 		routing["e2e"] = routingTrue
 		trusted, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha",

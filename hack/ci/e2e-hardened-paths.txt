@@ -1,0 +1,15 @@
+^config/policy/
+^\.trivy[^/]*$
+^internal/adapter/security/
+^internal/port/(imageverify|security)/
+^internal/platform/(admission|entrypoint|openbaotls|predicates|statusapply|statuspatch)/
+^internal/service/(certs|provisioner)/
+^internal/controller/
+^internal/app/(openbaocluster|provisioner)/
+^cmd/(controller|provisioner)/
+^charts/openbao-operator/templates/(admission|controller|provisioner)/
+^config/manager/(controller|provisioner)\.yaml$
+^test/e2e/(framework|helpers)/
+^test/e2e/(e2e_suite_test|Cluster_Profile_Hardened_test|Cluster_TLS_ACME_test|hardened_signed_suite)\.go$
+^test/e2e/suites\.yaml$
+^hack/ci/e2e-hardened-paths\.txt$

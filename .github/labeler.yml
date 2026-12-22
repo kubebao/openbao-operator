@@ -1,8 +1,7 @@
 # PR Labeler Configuration
 # Maps file patterns to labels for automatic PR labeling.
 #
-# Routing-sensitive labels used by CI E2E reruns:
-# backup, upgrades, security, provisioner, admission, controller.
+# These labels are for triage. CI selects coverage directly from changed paths.
 
 # Documentation changes
 documentation:

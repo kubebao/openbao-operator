@@ -91,8 +91,13 @@ func TestAccessRouting(t *testing.T) {
 
 func checkAccessJobs(t *testing.T, plan checkPlan, fork bool, path string) {
 	t.Helper()
-	if plan.E2E.Full || plan.E2E.IncludePentest {
-		t.Fatal("path routing must retain the default PR filters")
+	extended := strings.HasPrefix(path, "config/policy/") || path == "config/manager/controller.yaml" ||
+		strings.HasPrefix(path, "internal/app/provisioner/") || strings.HasPrefix(path, "internal/controller/") ||
+		strings.HasPrefix(path, "charts/openbao-operator/templates/controller/") ||
+		strings.HasPrefix(path, "charts/openbao-operator/templates/provisioner/") ||
+		strings.HasPrefix(path, "charts/openbao-operator/templates/admission/")
+	if plan.E2E.Full || plan.E2E.IncludePentest != extended {
+		t.Fatal("path routing must retain the coverage previously selected with automatic labels")
 	}
 	if strings.HasPrefix(path, "config/rbac/") || strings.HasPrefix(path, "config/policy/") ||
 		strings.HasPrefix(path, "charts/openbao-operator/") {
@@ -114,13 +119,7 @@ func checkAccessJobs(t *testing.T, plan checkPlan, fork bool, path string) {
 
 func checkRequiredAccessResults(t *testing.T, plan checkPlan) {
 	t.Helper()
-	results := make(map[string]jobResult, len(plan.Checks))
-	for job, required := range plan.Checks {
-		results[job] = jobResult{"skipped"}
-		if required {
-			results[job] = jobResult{"success"}
-		}
-	}
+	results := successfulResults(plan)
 	if err := validateResults(plan, plan.SHA, results); err != nil {
 		t.Fatal(err)
 	}

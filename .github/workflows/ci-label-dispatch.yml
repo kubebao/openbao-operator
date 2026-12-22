@@ -6,14 +6,15 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ci-label-dispatch-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
+# Do not group label events by PR. Two rapid additions must both reach CI.
 jobs:
   dispatch:
-    name: Dispatch CI Rerun
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && (github.event.label.name == 'ci:full-e2e' || github.event.label.name == 'backup' || github.event.label.name == 'upgrades' || github.event.label.name == 'security' || github.event.label.name == 'provisioner' || github.event.label.name == 'admission' || github.event.label.name == 'controller')
+    name: Request supplementary CI
+    if: >-
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      contains(fromJSON('["ci:full-e2e","ci:backup","ci:upgrade","ci:hardened","ci:seal"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -22,38 +23,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          REF: ${{ github.event.pull_request.head.ref }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          FORCE_FULL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-e2e') && 'true' || 'false' }}
-          FORCE_BACKUP_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'backup') && 'true' || 'false' }}
-          FORCE_UPGRADE_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'upgrades') && 'true' || 'false' }}
-          FORCE_HARDENED_E2E: ${{ (contains(github.event.pull_request.labels.*.name, 'security') || contains(github.event.pull_request.labels.*.name, 'provisioner') || contains(github.event.pull_request.labels.*.name, 'admission') || contains(github.event.pull_request.labels.*.name, 'controller')) && 'true' || 'false' }}
         run: |
           set -euo pipefail
 
-          payload_file="$(mktemp)"
-          jq -n \
-            --arg ref "${REF}" \
-            --arg pr_number "${PR_NUMBER}" \
-            --arg force_full_e2e "${FORCE_FULL_E2E}" \
-            --arg force_backup_e2e "${FORCE_BACKUP_E2E}" \
-            --arg force_upgrade_e2e "${FORCE_UPGRADE_E2E}" \
-            --arg force_hardened_e2e "${FORCE_HARDENED_E2E}" \
-            '{
-              ref: $ref,
+          # Only request the added label. The next PR revision plans all active requests.
+          # Never retry without expected_head_sha on refs with the old shared gate.
+          jq -e '
+            (.label.name | ascii_downcase) as $label |
+            {
+              ref: .pull_request.head.ref,
               inputs: {
-                pr_number: $pr_number,
-                force_full_e2e: $force_full_e2e,
-                force_backup_e2e: $force_backup_e2e,
-                force_upgrade_e2e: $force_upgrade_e2e,
-                force_hardened_e2e: $force_hardened_e2e
+                pr_number: (.pull_request.number | tostring),
+                expected_head_sha: .pull_request.head.sha,
+                force_full_e2e: ($label == "ci:full-e2e"),
+                force_backup_e2e: ($label == "ci:backup"),
+                force_upgrade_e2e: ($label == "ci:upgrade"),
+                force_hardened_e2e: ($label == "ci:hardened"),
+                force_seal_e2e: ($label == "ci:seal")
               }
-            }' > "${payload_file}"
-
-          gh api \
-            --method POST \
-            -H "Accept: application/vnd.github+json" \
-            "/repos/${REPO}/actions/workflows/ci.yml/dispatches" \
-            --input "${payload_file}"
-
-          echo "Dispatched CI rerun for PR #${PR_NUMBER} on ref ${REF}."
+            }
+          ' "${GITHUB_EVENT_PATH}" |
+            gh api \
+              --method POST \
+              -H "Accept: application/vnd.github+json" \
+              "/repos/${REPO}/actions/workflows/ci.yml/dispatches" \
+              --input -

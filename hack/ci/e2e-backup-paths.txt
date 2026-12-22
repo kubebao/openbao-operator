@@ -6,3 +6,4 @@
 ^charts/openbao-operator/templates/admission/(protect-restore-execution|validate-openbaorestore)\.yaml$
 ^test/integration/(backup|restore)_[^/]*_test\.go$
 ^hack/ci/e2e-backup-paths\.txt$
+^hack/ci/Dockerfile\.fast\.backup$
