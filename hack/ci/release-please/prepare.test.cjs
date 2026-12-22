@@ -120,6 +120,45 @@ test('preview does not write', async () => {
   assert.deepEqual(f.writes, []);
 });
 
+test('main promotion keeps archived patches but compares from the previous minor', async () => {
+  const f = fixture('0.8.0', 'preview');
+  const patch = '## [0.7.1](https://example.test/patch)\n\n* maintenance fix\n\n';
+  f.content[changelog] = f.content[changelog].replace('## [0.7.0]', patch + '## [0.7.0]');
+  // The releases API includes the patch, but main's commit history does not.
+  f.github.releaseIterator = async function* () {
+    yield {tagName: rc, sha};
+    yield {tagName: '0.7.1', sha: 'c'.repeat(40)};
+    yield {tagName: '0.7.0', sha: old};
+  };
+  const {preview} = await f.run();
+  assert.match(preview, /compare\/0\.7\.0\.\.\.0\.8\.0\)[\s\S]*first feature/);
+  assert.ok(preview.endsWith(f.content[changelog].slice(f.content[changelog].indexOf('## ['))));
+  assert.deepEqual(f.writes, []);
+});
+
+test('main promotion rejects a missing minor baseline instead of falling back to older history', async () => {
+  const f = fixture('0.8.0');
+  f.content[changelog] = f.content[changelog].replace('## [0.7.0]', '## [0.6.0]');
+  f.releases.push({tag_name: '0.6.0'});
+  f.github.releaseIterator = async function* () {
+    yield {tagName: rc, sha};
+    yield {tagName: '0.6.0', sha: old};
+  };
+  await assert.rejects(f.run(), /Missing previous stable section/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('maintenance promotion compares from the previous patch', async () => {
+  const f = fixture('0.7.2', 'preview');
+  const candidate = '0.7.2-rc.1';
+  f.releases.push({tag_name: candidate, prerelease: true});
+  f.content[manifest] = JSON.stringify({'.': candidate});
+  f.content[changelog] = '# Changelog\n\n## [0.7.2-rc.1]\n\n## [0.7.1]\n\n## [0.7.0]\n';
+  const {preview} = await f.run();
+  assert.match(preview, /compare\/0\.7\.1\.\.\.0\.7\.2\)[\s\S]*first feature[\s\S]*## \[0\.7\.2-rc\.1\]/);
+  assert.deepEqual(f.writes, []);
+});
+
 test('migration exception is time bounded and inactive until stable publication', () => {
   const now = Date.UTC(2030, 0, 1);
   const shipped = ['0.8.0'];

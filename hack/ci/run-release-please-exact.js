@@ -82,6 +82,17 @@ function trackHistory(github) {
   return {reader, seen};
 }
 
+function previousStable(history, {major, minor, patch}) {
+  const headings = history.matchAll(/^## \[?(\d+\.\d+\.\d+)(?:\]| |$)/gm);
+  const tags = Array.from(headings, match => match[1]);
+  if (patch === 0) {
+    // Main archives patch notes from maintenance branches. Their tags are outside its history.
+    const previousMinor = `${major}.${minor - 1}.0`;
+    return tags.find(tag => tag === previousMinor);
+  }
+  return tags.find(tag => tag.startsWith(`${major}.${minor}.`));
+}
+
 async function generate(github, plan) {
   const {base, head, version, title} = plan;
   const {reader, seen} = trackHistory(github);
@@ -89,7 +100,8 @@ async function generate(github, plan) {
     manifest, {}, undefined, version);
   const current = release.releasedVersions['.'];
   if (!plan.published.includes(current.toString())) throw Error('Source manifest is not published');
-  if (Version.parse(version).compare(current) <= 0 ||
+  const target = Version.parse(version);
+  if (target.compare(current) <= 0 ||
       (base !== 'main' && !current.toString().startsWith(version.slice(0, 4)))) {
     throw Error('Version must advance the source manifest on its own line');
   }
@@ -102,7 +114,7 @@ async function generate(github, plan) {
   if (promotion) {
     const file = await github.getFileContentsOnBranch(changelog, base);
     const history = Buffer.from(file.content, 'base64').toString('utf8');
-    previous = history.match(/^## \[?(\d+\.\d+\.\d+)(?:\]| |$)/m)?.[1];
+    previous = previousStable(history, target);
     if (!previous || !plan.published.includes(previous) || Version.parse(previous).compare(current) >= 0) {
       throw Error('Missing previous stable section');
     }
