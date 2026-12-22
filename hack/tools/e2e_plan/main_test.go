@@ -810,10 +810,15 @@ func TestCIWorkflowWiresSealLaneFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read CI workflow: %v", err)
 	}
-	workflow := string(data)
+	matcher, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", "route-paths.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := string(data) + string(matcher)
 
 	required := []string{
 		"e2e_seal: ${{ steps.diff.outputs.e2e_seal }}",
+		"bash hack/ci/route-paths.sh",
 		"changed_matches_file 'hack/ci/e2e-seal-paths.txt'",
 		"BUILD_SEAL_FIXTURES:",
 		"Build SoftHSM-enabled OpenBao fixture image",
@@ -834,10 +839,10 @@ func TestCIWorkflowWiresSealLaneFixtures(t *testing.T) {
 func TestCIWorkflowRoutesLifecycleChangesToBackupAndUpgrade(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join("..", "..", "..", ".github", "workflows", "ci.yml")
+	path := filepath.Join("..", "..", "..", "hack", "ci", "route-paths.sh")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read CI workflow: %v", err)
+		t.Fatalf("read CI path matcher: %v", err)
 	}
 
 	const lifecycleMatcher = "changed_matches_file 'hack/ci/e2e-lifecycle-paths.txt'"
@@ -849,9 +854,9 @@ func TestCIWorkflowRoutesLifecycleChangesToBackupAndUpgrade(t *testing.T) {
 func TestCIWorkflowRoutesRestoreTestAndPlanChangesToBackup(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "ci.yml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", "route-paths.sh"))
 	if err != nil {
-		t.Fatalf("read CI workflow: %v", err)
+		t.Fatalf("read CI path matcher: %v", err)
 	}
 
 	matcher := regexp.MustCompile(`if changed_matches '([^']+)'[^\n]*\n\s*echo "e2e_backup=true"`)

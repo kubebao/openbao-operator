@@ -37,6 +37,10 @@ type e2eSelection struct {
 	IncludePentest bool            `json:"includePentest"`
 }
 
+type requestLabel struct {
+	Name string `json:"name"`
+}
+
 type eventPayload struct {
 	PullRequest struct {
 		Head struct {
@@ -44,9 +48,7 @@ type eventPayload struct {
 				FullName string `json:"full_name"`
 			} `json:"repo"`
 		} `json:"head"`
-		Labels []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
+		Labels []requestLabel `json:"labels"`
 	} `json:"pull_request"`
 }
 
@@ -71,7 +73,10 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("expected plan or check command")
+		return errors.New("expected preview, plan or check command")
+	}
+	if args[0] == "preview" {
+		return preview(args[1:])
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	planPath := flags.String("plan", "", "job expectation JSON path")
