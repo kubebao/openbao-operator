@@ -71,7 +71,7 @@ func runRouting(
 	headSHA := gitCommand(t, dir, "rev-parse", "HEAD")
 	for _, name := range []string{
 		"e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
-		"e2e-execution-paths.txt", "e2e-selection-paths.txt",
+		"e2e-execution-paths.txt", "e2e-selection-paths.txt", "e2e-hardened-paths.txt",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", name))
 		if err != nil {
@@ -511,8 +511,8 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan.E2E.Full || plan.E2E.IncludePentest {
-				t.Fatal("shared selection paths must retain the default PR selector and pentest policy")
+			if plan.E2E.Full || plan.E2E.IncludePentest != (path == "test/e2e/suites.yaml") {
+				t.Fatal("shared selection paths must retain their automatic PR coverage")
 			}
 			lanes := plannedLanes(plan)
 			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +

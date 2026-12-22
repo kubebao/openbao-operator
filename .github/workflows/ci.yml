@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI Supplementary · {0} · {1}', inputs.pr_number || github.ref_name, github.sha) || github.event.pull_request.title || github.event.head_commit.message }}
 
 on:
   pull_request:
@@ -6,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Pull request number for concurrency grouping and PR-associated reruns.
+        description: Optional pull request number for display only.
+        required: false
+        type: string
+      expected_head_sha:
+        description: Reject a label request if the branch moved before dispatch.
         required: false
         type: string
       force_full_e2e:
@@ -42,8 +47,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}
-  cancel-in-progress: true
+  # A newer PR revision supersedes its predecessor. Each extra request runs independently.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   changes:
@@ -51,6 +57,7 @@ jobs:
     runs-on: &runner ubuntu-24.04
     outputs:
       expected_checks: ${{ steps.plan.outputs.expected_checks }}
+      build_seal_fixtures: ${{ steps.plan.outputs.build_seal_fixtures }}
       manual_e2e_requested: ${{ steps.diff.outputs.manual_e2e_requested }}
       manual_full_e2e: ${{ steps.diff.outputs.manual_full_e2e }}
       manual_backup_e2e: ${{ steps.diff.outputs.manual_backup_e2e }}
@@ -88,6 +95,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           MANUAL_E2E_REQUESTED: ${{ (inputs.force_full_e2e || inputs.force_backup_e2e || inputs.force_upgrade_e2e || inputs.force_hardened_e2e || inputs.force_seal_e2e) && 'true' || 'false' }}
           MANUAL_FULL_E2E: ${{ inputs.force_full_e2e && 'true' || 'false' }}
           MANUAL_BACKUP_E2E: ${{ inputs.force_backup_e2e && 'true' || 'false' }}
@@ -104,6 +112,10 @@ jobs:
           base_sha=""
 
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${head_sha}" ]]; then
+              echo "::error::The requested revision no longer matches the dispatch ref."
+              exit 1
+            fi
             {
               echo "manual_e2e_requested=${MANUAL_E2E_REQUESTED}"
               echo "manual_full_e2e=${MANUAL_FULL_E2E}"
@@ -111,7 +123,7 @@ jobs:
               echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
               echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
               echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_seal; do
+              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
                 echo "${key}=false"
               done
             } >> "${GITHUB_OUTPUT}"
@@ -271,6 +283,7 @@ jobs:
           fi
 
           if changed_matches '^(internal/service/upgrade/|cmd/bao-upgrade/|Makefile|mk/)' ||
+            changed_matches '^(Dockerfile\.upgrade$|hack/ci/Dockerfile\.fast\.upgrade$|internal/platform/constants/upgrade[^/]*$)' ||
             changed_matches '^(internal/service/identity/|internal/service/workload/(statefulset_builder[^/]*|voter_publication[^/]*)\.go$|api/v1alpha1/openbaocluster_workload_types\.go$)' ||
             changed_matches '^(config/policy/openbao-restrict-workload-pod-registration(-binding)?\.yaml$|charts/openbao-operator/templates/admission/workload-pod-registration\.yaml$)' ||
             changed_matches '^internal/port/workload/(bluegreen|revision|strategy|topology|voter_rollout)\.go$' ||
@@ -284,8 +297,14 @@ jobs:
             echo "e2e_upgrade=false" >> "${GITHUB_OUTPUT}"
           fi
 
-          if [[ "${access_changed}" == true ]] ||
-            changed_matches '^(internal/adapter/security/|internal/platform/admission/|internal/service/provisioner/|cmd/provisioner/|config/policy/|internal/controller/|cmd/controller/|test/e2e/(e2e_suite_test\.go|framework/.*|helpers/.*|Cluster_Profile_Hardened_test\.go|Cluster_TLS_ACME_test\.go|GitOps_Contract_test\.go|hardened_signed_suite\.go)|Makefile|mk/)' || changed_matches_file 'hack/ci/e2e-execution-paths.txt' || changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
+          # Preserve the extended coverage formerly selected by automatic labels.
+          extended=false
+          if changed_matches_file 'hack/ci/e2e-hardened-paths.txt'; then
+            extended=true
+          fi
+          echo "e2e_hardened_extended=${extended}" >> "${GITHUB_OUTPUT}"
+          if [[ "${access_changed}" == true || "${extended}" == true ]] ||
+            changed_matches '^(test/e2e/GitOps_Contract_test\.go|Makefile|mk/)' || changed_matches_file 'hack/ci/e2e-execution-paths.txt' || changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
             echo "e2e_hardened=true" >> "${GITHUB_OUTPUT}"
           else
             echo "e2e_hardened=false" >> "${GITHUB_OUTPUT}"
@@ -317,8 +336,9 @@ jobs:
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
             --routing artifacts/ci-routing/routing.json \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
+          jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {
-            echo '## Required job expectations'
+            echo '## Planned jobs'
             echo '```json'
             cat artifacts/ci-routing/expected-checks.json
             echo '```'
@@ -874,7 +894,7 @@ jobs:
     needs: [changes, build-artifacts]
     if: fromJSON(needs.changes.outputs.expected_checks)['build-e2e-images'] && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     env:
-      BUILD_SEAL_FIXTURES: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.changes.outputs.manual_full_e2e == 'true' || needs.changes.outputs.manual_seal_e2e == 'true' || needs.changes.outputs.e2e_seal == 'true' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full-e2e')) }}
+      BUILD_SEAL_FIXTURES: ${{ needs.changes.outputs.build_seal_fixtures }}
     permissions:
       contents: read
       packages: write
@@ -1051,7 +1071,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BUILD_SEAL_FIXTURES: ${{ needs.changes.outputs.e2e_seal == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full-e2e') }}
+      BUILD_SEAL_FIXTURES: ${{ needs.changes.outputs.build_seal_fixtures }}
     outputs:
       manager_ref: ${{ steps.build.outputs.manager_ref }}
       config_init_ref: ${{ steps.build.outputs.config_init_ref }}
@@ -1340,7 +1360,7 @@ jobs:
           image-build-attempt: ${{ needs.build-e2e-image-artifacts.outputs.build_attempt }}
 
   ci-required:
-    name: CI Required
+    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
     runs-on: *runner
     if: always()
     needs:
@@ -1395,6 +1415,7 @@ jobs:
           printf '%s\n' "${NEEDS_JSON}" > artifacts/ci-routing/needs.json
           chmod +x artifacts/ci-routing/ci_checks
           artifacts/ci-routing/ci_checks check \
+            --event-name "${GITHUB_EVENT_NAME}" \
             --plan artifacts/ci-routing/expected-checks.json \
             --needs artifacts/ci-routing/needs.json --sha "${GITHUB_SHA}"
 

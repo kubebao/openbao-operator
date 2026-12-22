@@ -59,7 +59,7 @@ var routingKeys = []string{
 	"manual_hardened_e2e", "manual_seal_e2e", "chart", "workflow", "toolchain", "docs",
 	"go_quality", "ast_grep", "api_contract", "go_toolchain", "go_tests", "config_compat", "security_scan",
 	"security_image", "fuzz", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_upgrade",
-	"e2e_hardened", "e2e_seal",
+	"e2e_hardened", "e2e_hardened_extended", "e2e_seal",
 }
 
 func main() {
@@ -125,13 +125,16 @@ func run(args []string) error {
 		if err := readJSON(*planPath, &plan); err != nil {
 			return err
 		}
+		if *eventName == "" || plan.Event != *eventName {
+			return fmt.Errorf("CI plan event %q does not match run event %q", plan.Event, *eventName)
+		}
 		if err := readJSON(*needsPath, &results); err != nil {
 			return err
 		}
 		if err := validateResults(plan, *sha, results); err != nil {
 			return err
 		}
-		fmt.Println("Required CI graph matches the recorded job expectations.")
+		fmt.Println("CI graph matches the recorded job expectations.")
 		return nil
 	default:
 		return fmt.Errorf("unsupported command %q", args[0])
@@ -194,20 +197,19 @@ func buildE2ESelection(eventName string, mainPush bool, event eventPayload, rout
 	labels := map[string]bool{}
 	if eventName == eventPullRequest {
 		for _, label := range event.PullRequest.Labels {
-			labels[label.Name] = true
+			labels[strings.ToLower(label.Name)] = true
 		}
 	}
 	full := mainPush || routes["manual_full_e2e"] || labels["ci:full-e2e"]
-	hardened := routes["manual_hardened_e2e"] || labels["security"] || labels["provisioner"] ||
-		labels["admission"] || labels["controller"]
+	hardened := routes["manual_hardened_e2e"] || labels["ci:hardened"] || routes["e2e_hardened_extended"]
 	return e2eSelection{
 		Full: full,
 		Scopes: map[string]bool{
 			"always":   full || routes["e2e"],
-			"backup":   full || routes["manual_backup_e2e"] || labels["backup"] || routes["e2e_backup"],
-			"upgrade":  full || routes["manual_upgrade_e2e"] || labels["upgrades"] || routes["e2e_upgrade"],
+			"backup":   full || routes["manual_backup_e2e"] || labels["ci:backup"] || routes["e2e_backup"],
+			"upgrade":  full || routes["manual_upgrade_e2e"] || labels["ci:upgrade"] || routes["e2e_upgrade"],
 			"hardened": full || hardened || routes["e2e_hardened"],
-			"seal":     full || routes["manual_seal_e2e"] || routes["e2e_seal"],
+			"seal":     full || routes["manual_seal_e2e"] || labels["ci:seal"] || routes["e2e_seal"],
 		},
 		IncludePentest: full || hardened,
 	}

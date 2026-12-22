@@ -13,7 +13,11 @@ import (
 const channelEventSHA = "${{ github.sha }}"
 
 type channelWorkflow struct {
-	On   map[string]yaml.Node `yaml:"on"`
+	On          map[string]yaml.Node `yaml:"on"`
+	Concurrency struct {
+		Group  string `yaml:"group"`
+		Cancel string `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
 	Jobs map[string]struct {
 		If    string            `yaml:"if"`
 		Uses  string            `yaml:"uses"`
@@ -26,6 +30,24 @@ type channelWorkflow struct {
 			Env  map[string]string `yaml:"env"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+func TestEdgeCompletionConcurrency(t *testing.T) {
+	workflow := readChannelWorkflow(t, filepath.Join("..", "..", "..", ".github", "workflows", "publish-edge.yml"))
+	// Workflow concurrency applies before the job guard. Only runs eligible
+	// to load a candidate may supersede an earlier publish-edge-main run.
+	guard := strings.Join(strings.Fields(workflow.Jobs["load-candidate"].If), " ")
+	const eligible = "${{ github.event.workflow_run.conclusion == 'success' && " +
+		"github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && " +
+		"!github.event.workflow_run.repository.fork }}"
+	if guard != eligible {
+		t.Fatalf("unexpected Edge eligibility: %s", guard)
+	}
+	want := "publish-edge-" + strings.TrimSuffix(guard, " }}") + " && 'main' || github.run_id }}"
+	group := strings.Join(strings.Fields(workflow.Concurrency.Group), " ")
+	if group != want || workflow.Concurrency.Cancel != routingTrue {
+		t.Fatalf("Edge cancellation must use the load-candidate guard and isolate other runs: %+v", workflow.Concurrency)
+	}
 }
 
 func readChannelWorkflow(t *testing.T, path string) channelWorkflow {

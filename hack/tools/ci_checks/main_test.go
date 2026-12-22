@@ -52,7 +52,7 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 			[]string{"test-unit", "test-integration", "build-artifacts", "build-e2e-image-artifacts",
 				"fork-e2e", "e2e-matrix", "fork-operator-upgrade-e2e"},
 			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e"}},
-		{"label requested backup", eventPullRequest, "owner/repo", []string{"backup"}, nil,
+		{"label requested backup", eventPullRequest, "owner/repo", []string{"ci:backup"}, nil,
 			[]string{"e2e", "e2e-matrix", "build-artifacts"}, []string{"test-unit"}},
 		{"operator upgrade only", eventPullRequest, "owner/repo", nil, []string{"operator_upgrade_e2e"},
 			[]string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e"}, []string{"e2e", "e2e-matrix"}},
@@ -279,28 +279,34 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if !checks["api-contract"] || checks["e2e"] {
 		t.Fatal("incorrect workflow output expectations")
 	}
-	results := make(map[string]jobResult)
-	for name, required := range plan.Checks {
-		state := "skipped"
-		if required {
-			state = "success"
-		}
-		results[name] = jobResult{state}
-	}
+	results := successfulResults(plan)
 	needsPath := filepath.Join(dir, "needs.json")
 	if err := writeJSON(needsPath, results); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"check", "--sha", "sha", "--plan", planPath, "--needs", needsPath}); err != nil {
+	check := []string{"check", "--event-name", eventWorkflowDispatch, "--sha", "sha",
+		"--plan", planPath, "--needs", needsPath}
+	if err := run(check); err != nil {
 		t.Fatal(err)
 	}
 	results["api-contract"] = jobResult{"skipped"}
 	if err := writeJSON(needsPath, results); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"check", "--sha", "sha", "--plan", planPath, "--needs", needsPath}); err == nil {
+	if err := run(check); err == nil {
 		t.Fatal("CLI accepted required skip")
 	}
+}
+
+func successfulResults(plan checkPlan) map[string]jobResult {
+	results := make(map[string]jobResult, len(plan.Checks))
+	for job, required := range plan.Checks {
+		results[job] = jobResult{"skipped"}
+		if required {
+			results[job] = jobResult{"success"}
+		}
+	}
+	return results
 }
 
 func TestWorkflowArtifactAttemptScope(t *testing.T) {
@@ -362,7 +368,7 @@ func TestWorkflowArtifactAttemptScope(t *testing.T) {
 
 func TestForkPlansRequireExactlyOneUnprivilegedTransport(t *testing.T) {
 	for _, head := range []string{"owner/repo", "fork/repo"} {
-		for _, label := range []string{"", "ci:full-e2e", "backup", "upgrades", "security"} {
+		for _, label := range []string{"", "ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal"} {
 			t.Run(head+"/"+label, func(t *testing.T) {
 				routing := emptyRouting()
 				routing["e2e"] = routingTrue
@@ -381,14 +387,7 @@ func TestForkPlansRequireExactlyOneUnprivilegedTransport(t *testing.T) {
 						t.Fatalf("transport pair %v must be exclusive: %v", pair, plan.Checks)
 					}
 				}
-				results := make(map[string]jobResult, len(plan.Checks))
-				for job, required := range plan.Checks {
-					result := "skipped"
-					if required {
-						result = "success"
-					}
-					results[job] = jobResult{result}
-				}
+				results := successfulResults(plan)
 				if err := validateResults(plan, "sha", results); err != nil {
 					t.Fatal(err)
 				}

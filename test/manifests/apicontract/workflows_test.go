@@ -126,7 +126,7 @@ func TestAPIContractResultBlocksRequiredCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build required gate: %v\n%s", err, output)
 	}
-	plan := `{"version":1,"sha":"head","checks":{"changes":true,"api-contract":true}}`
+	plan := `{"version":1,"sha":"head","event":"pull_request","checks":{"changes":true,"api-contract":true}}`
 	if err := os.WriteFile(filepath.Join(routingDir, "expected-checks.json"), []byte(plan), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestAPIContractResultBlocksRequiredCI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			env := []string{"NEEDS_JSON=" + string(needs), "GITHUB_SHA=head"}
+			env := []string{"NEEDS_JSON=" + string(needs), "GITHUB_SHA=head", "GITHUB_EVENT_NAME=pull_request"}
 			output, err := runCommand(t, dir, env, "bash", "-ec", step.Run)
 			if result == "success" {
 				if err != nil {
