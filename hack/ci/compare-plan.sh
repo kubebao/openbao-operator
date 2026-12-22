@@ -19,6 +19,11 @@ case "$CI_PLAN_EVENT" in
     ;;
   push)
     CI_PLAN_BASE=$(jq -er '.before | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
+    # Match Detect Changes when the previous tip is no longer reachable from a branch.
+    if [[ ! "$CI_PLAN_BASE" =~ ^0+$ ]] && ! git cat-file -e "${CI_PLAN_BASE}^{commit}" 2>/dev/null; then
+      git fetch --no-tags --depth=1 origin "$CI_PLAN_BASE"
+      git cat-file -e "${CI_PLAN_BASE}^{commit}"
+    fi
     ;;
   workflow_dispatch)
     CI_PLAN_MANUAL=$(jq -er '

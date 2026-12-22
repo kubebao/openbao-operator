@@ -57,7 +57,7 @@ else
   echo "ast_grep=false"
 fi
 
-if changed_matches '^(api/|config/crd/|hack/tools/(api_inventory|crd_compatibility)/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/|\.github/(workflows/(ci|release|release-candidate)\.yml|actions/setup-repo-tools/))'; then
+if changed_matches '^(api/|config/crd/|hack/ci/route-paths\.sh$|hack/tools/(api_inventory|crd_compatibility)/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/|\.github/(workflows/(ci|release|release-candidate)\.yml|actions/setup-repo-tools/))'; then
   echo "api_contract=true"
 else
   echo "api_contract=false"

@@ -515,6 +515,9 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			if plan.E2E.Full || plan.E2E.IncludePentest != (path == "test/e2e/suites.yaml") {
 				t.Fatal("shared selection paths must retain their automatic PR coverage")
 			}
+			if path == "hack/ci/route-paths.sh" && !plan.Checks["api-contract"] {
+				t.Fatal("matcher changes must run the API contract routing tests")
+			}
 			lanes := plannedLanes(plan)
 			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
 				"upgrade-operation-lock,upgrade-bluegreen-core,upgrade-bluegreen-verification," +

@@ -292,4 +292,28 @@ func TestAdvisoryComparison(t *testing.T) {
 	compare(eventWorkflowDispatch, true)
 	writeFile(t, filepath.Join(artifacts, "ci-routing/routing.json"), "{")
 	compare(eventWorkflowDispatch, false)
+
+	// A replaced main tip can be absent from the checkout but still available by SHA.
+	origin := previewRepo(t)
+	writeFile(t, filepath.Join(origin, "website/old.md"), "previous tip")
+	before := commitFixture(t, origin)
+	gitCommand(t, dir, "remote", "add", "origin", origin)
+	local := exec.Command("make", "ci-plan", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push", "CI_PLAN_BASE="+before)
+	local.Dir = dir
+	if log, err := local.CombinedOutput(); err == nil || !strings.Contains(string(log), "resolve base") {
+		t.Fatalf("local preview must report the missing push base: %v\n%s", err, log)
+	}
+	// Both bases select docs. Only the replaced tip also contributes the removed path.
+	push := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push")
+	record(push)
+	summary(push, false)
+	write("event.json", map[string]string{"before": before})
+	compare(eventPush, true)
+	var recovered changePlan
+	if err := readJSON(filepath.Join(artifacts, "change-plan/plan.json"), &recovered); err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Base != before || !slices.Equal(recovered.Paths, []string{"website/new.md", "website/old.md"}) {
+		t.Fatalf("wrong push diff: base %s, paths %v", recovered.Base, recovered.Paths)
+	}
 }
