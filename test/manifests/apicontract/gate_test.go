@@ -71,7 +71,7 @@ func TestWorkflowAPIContractCommands(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := copyContractFixture(t)
 			if tt.mutation != nil {
-				mutateClusterSchema(t, dir, tt.mutation)
+				mutateSchema(t, dir, "kubebao.org_openbaoclusters.yaml", tt.mutation)
 			}
 			if tt.refresh {
 				output, err := runCommand(t, dir, nil, "make", "update-api-stability-inventory")
@@ -103,6 +103,59 @@ func TestWorkflowAPIContractCommands(t *testing.T) {
 	}
 }
 
+// The startup probe limit first appeared after the migration baseline.
+func TestStartupProbeLimitTightening(t *testing.T) {
+	dir := copyContractFixture(t)
+	tighten := func(parent apiextensionsv1.JSONSchemaProps) {
+		startup := parent.Properties["probes"].Properties["startup"]
+		field := startup.Properties["failureThreshold"]
+		if field.Maximum == nil || *field.Maximum != 720 {
+			t.Fatal("expected a startup probe failure threshold maximum of 720")
+		}
+		limit := 600.0
+		field.Maximum = &limit
+		startup.Properties["failureThreshold"] = field
+	}
+	mutateSchema(t, dir, "kubebao.org_openbaoclusters.yaml", func(spec *apiextensionsv1.JSONSchemaProps) {
+		tighten(*spec)
+		tighten(spec.Properties["backup"].Properties["restoreTest"].Properties["clusterTemplate"])
+	})
+	mutateSchema(t, dir, "kubebao.org_openbaorestores.yaml", func(spec *apiextensionsv1.JSONSchemaProps) {
+		tighten(spec.Properties["clusterTemplate"])
+	})
+	if output, err := runCommand(t, dir, nil, "make", "update-api-stability-inventory"); err != nil {
+		t.Fatalf("refresh fixture inventory: %v\n%s", err, output)
+	}
+	output, err := runCommand(t, dir, nil, "make", "verify-api-contract")
+	if err == nil {
+		t.Fatalf("gate accepted tighter probe limits:\n%s", output)
+	}
+	for _, want := range []struct{ kind, path string }{
+		{"OpenBaoCluster", "spec.probes.startup.failureThreshold"},
+		{"OpenBaoCluster", "spec.backup.restoreTest.clusterTemplate.probes.startup.failureThreshold"},
+		{"OpenBaoRestore", "spec.clusterTemplate.probes.startup.failureThreshold"},
+	} {
+		row := "| review | validation-tightened | " + want.kind + "/v1alpha1 | `" + want.path +
+			"` | maximum changed from \"720\" to \"600\" |"
+		if !strings.Contains(output, row) {
+			t.Errorf("missing tightened limit for %s:\n%s", want.path, output)
+		}
+	}
+	output, err = runCommand(t, dir, nil, "make", "report-crd-compatibility", "CRD_COMPAT_TARGET=fixture")
+	if err != nil {
+		t.Fatalf("diagnostic report rejected tighter probe limits: %v\n%s", err, output)
+	}
+	for _, want := range []string{
+		"CRD compatibility: 0.7.1 -> fixture (report-only)",
+		"CRD compatibility: 0.6.1 -> fixture (report-only)",
+		"3 declared group move(s)",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in diagnostic report:\n%s", want, output)
+		}
+	}
+}
+
 // The API-group move passes only under the reviewed declaration in the API
 // contract. Without it, or with a declaration the CRDs do not satisfy, the
 // checker rejects the released source CRDs as removed.
@@ -113,7 +166,7 @@ func TestAPIGroupMoveRequiresDeclaredTransition(t *testing.T) {
 		replacement string
 		want        string
 	}{
-		{name: "no declaration", replacement: "", want: `"classification": "field-removed"`},
+		{name: "no declaration", replacement: "", want: "| breaking | field-removed |"},
 		{
 			name:        "declaration names another destination group",
 			replacement: "  - from: openbao.org\n    to: example.org\n",
@@ -142,7 +195,7 @@ func TestAPIGroupMoveRequiresDeclaredTransition(t *testing.T) {
 			if err := os.WriteFile(path, []byte(contract), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			output, err := runCommand(t, dir, nil, "go", "run", "./hack/tools/crd_compatibility", "--format", "json")
+			output, err := runCommand(t, dir, nil, "make", "verify-crd-compatibility")
 			if err == nil || !strings.Contains(output, tt.want) {
 				t.Fatalf("error=%v, want rejection containing %q\n%s", err, tt.want, output)
 			}
@@ -167,9 +220,9 @@ func copyContractFixture(t *testing.T) string {
 	return dir
 }
 
-func mutateClusterSchema(t *testing.T, dir string, mutate func(*apiextensionsv1.JSONSchemaProps)) {
+func mutateSchema(t *testing.T, dir, file string, mutate func(*apiextensionsv1.JSONSchemaProps)) {
 	t.Helper()
-	path := filepath.Join(dir, "config/crd/bases/kubebao.org_openbaoclusters.yaml")
+	path := filepath.Join(dir, "config/crd/bases", file)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

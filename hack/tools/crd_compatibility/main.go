@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultBaselinePath = "api/stability/baselines/0.6.1.json"
+	defaultBaselinePath = "api/stability/baselines/0.7.1.json"
 	defaultContractPath = "api/stability/v1alpha1.yaml"
 	defaultCurrentDir   = "config/crd/bases"
 	defaultTarget       = "next"

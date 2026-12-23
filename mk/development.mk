@@ -192,15 +192,19 @@ verify-api-stability-inventory: ## Verify every served CRD field has a proposed 
 CRD_COMPAT_TARGET ?= next
 
 .PHONY: verify-crd-compatibility
-verify-crd-compatibility: ## Reject breaking or review-required CRD schema changes against the supported release baseline.
+verify-crd-compatibility: ## Reject breaking or review-required changes against the release and migration baselines.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/crd_compatibility --mode enforce --target "$(CRD_COMPAT_TARGET)"
+	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/crd_compatibility --mode enforce --target "$(CRD_COMPAT_TARGET)" \
+		--baseline api/stability/baselines/0.6.1.json
 
 .PHONY: verify-api-contract
 verify-api-contract: verify-api-stability-inventory verify-crd-compatibility ## Enforce the served API inventory and release compatibility contract.
 
 .PHONY: report-crd-compatibility
-report-crd-compatibility: ## Report CRD schema compatibility against the supported release baseline.
+report-crd-compatibility: ## Report CRD schema compatibility against the release and migration baselines.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/crd_compatibility --mode report --target "$(CRD_COMPAT_TARGET)"
+	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/crd_compatibility --mode report --target "$(CRD_COMPAT_TARGET)" \
+		--baseline api/stability/baselines/0.6.1.json
 
 .PHONY: update-api-stability-inventory
 update-api-stability-inventory: ## Update the resolved CRD stability snapshot after an intentional API or inventory change.
