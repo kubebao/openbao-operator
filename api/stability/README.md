@@ -61,11 +61,21 @@ go run ./hack/tools/api_inventory --format markdown
 
 ## CRD compatibility gate
 
-`baselines/0.6.1.json` is the supported baseline. It records the normalized schemas
-from the [released 0.6.1 CRD bundle](https://github.com/kubebao/openbao-operator/releases/download/0.6.1/crds.yaml),
-whose SHA-256 digest is `286592e23e18f07e51120bdc55a40ae579c1466c69eb31877be0f5bb13df9732`.
-0.6.1 is the source release of the `api-migration` command. Keep the older baselines
-for historical comparisons; the separate 0.5.0-to-0.5.1 API migration fixtures remain unchanged.
+The gate compares the generated CRDs with two committed snapshots offline. Either
+comparison can block a change.
+
+- `baselines/0.7.1.json` is the checker's default. It records the
+  [0.7.1 release bundle](https://github.com/kubebao/openbao-operator/releases/download/0.7.1/crds.yaml)
+  (SHA-256 `a336aae35de9082f6734f52a383a9d56c9c4ad92bbf5a360d1d435c65d07fe12`).
+  This comparison covers fields added after 0.6.1, including the startup probe
+  failure threshold on clusters and both restore templates.
+- `baselines/0.6.1.json` records the
+  [0.6.1 release bundle](https://github.com/kubebao/openbao-operator/releases/download/0.6.1/crds.yaml)
+  (SHA-256 `286592e23e18f07e51120bdc55a40ae579c1466c69eb31877be0f5bb13df9732`).
+  The gate checks this migration source independently to verify the API-group move.
+
+Keep older snapshots for historical comparisons. The operator-upgrade harness
+maintains its own runtime pins and separate 0.5.0-to-0.5.1 migration fixtures.
 
 ### API-group transitions
 
@@ -122,17 +132,23 @@ Edge candidate builds and release image builds also depend
 on this gate. Release validation verifies generated artifacts before checking
 the API contract and labels the report with the release tag. Other runs use `next`.
 
-For a diagnostic report that does not reject schema differences, run:
+To report schema differences for both baselines without rejecting them, run:
 
 ```sh
 make report-crd-compatibility
 ```
 
 `verify-api-contract` always enforces compatibility. The former
-`CRD_COMPAT_MODE=report` override cannot weaken this gate. The Go checker also
-defaults to enforcement; use `--mode report` for a direct diagnostic invocation.
+`CRD_COMPAT_MODE=report` override cannot weaken this gate. A direct checker invocation compares one baseline
+and defaults to enforcement. To inspect the migration comparison alone, run:
 
-After a supported release, download its published `crds.yaml` and generate the
+```sh
+go run ./hack/tools/crd_compatibility --mode report --baseline api/stability/baselines/0.6.1.json
+```
+
+After a supported release, download its published `crds.yaml`. Verify the release tag
+and source commit, the release workflow's signature on `checksums.txt`, and the
+bundle digest in both `checksums.txt` and `provenance-index.json`. Generate the
 next baseline from that asset. Replace `<release>` with the published tag and
 `/path/to/released/crds.yaml` with the downloaded asset path:
 
@@ -142,7 +158,8 @@ go run ./hack/tools/crd_compatibility \
   --baseline-bundle /path/to/released/crds.yaml --release <release>
 ```
 
-Review the recorded digest and update the checker default. Preserve the inventory's
+Review the recorded digest. Commit the new snapshot and update the checker default
+and its tests. Keep the 0.6.1 migration check in place. Preserve the inventory's
 approved migration metadata unless a new migration plan, release notes, and upgrade
 fixtures are reviewed together. Run `make verify-api-contract verify-operator-upgrade-e2e`
 to check both contracts. Never replace a released baseline with schemas generated
