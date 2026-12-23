@@ -120,15 +120,63 @@ func TestReportCancelledAndSkippedTimings(t *testing.T) {
 	}
 }
 
+func TestMissingSuccessfulTimingPreservesPlanEvidence(t *testing.T) {
+	t.Parallel()
+	plan := routingRecord{SHA: "tested", Checks: map[string]bool{"e2e-matrix": true}}
+	for _, field := range []string{"start", "end"} {
+		job := testJob(1, "Unit Tests", "success", 100, 220)
+		producer := testJob(2, "Detect Changes", "success", 100, 160)
+		step := testJob(3, "Set up job", "success", 100, 110).actionStep
+		if field == "start" {
+			job.StartedAt, step.StartedAt = nil, nil
+		} else {
+			job.FinishedAt, step.FinishedAt = nil, nil
+		}
+		producer.Steps = []actionStep{step}
+		s, err := summarize(testRun(), []actionJob{job, producer}, plan)
+		if err != nil {
+			t.Fatalf("missing %s: %v", field, err)
+		}
+		if s.TestedSHA != plan.SHA || !s.ExpectedChecks["e2e-matrix"] || s.RunnerMinutes != 1 || s.ElapsedSeconds != 60 {
+			t.Fatalf("missing %s: %+v", field, s)
+		}
+		if len(s.Jobs) != 2 || len(s.Jobs[0].Steps) != 1 || s.Jobs[0].Steps[0].DurationSeconds != nil ||
+			s.Jobs[1].DurationSeconds != nil || s.Jobs[0].Reused {
+			t.Fatalf("unexpected timings: %+v", s.Jobs)
+		}
+		md := markdown(s)
+		if !strings.Contains(md, "| Unit Tests | success | unavailable (missing timestamp)") ||
+			!strings.Contains(md, "| Detect Changes | Set up job | success | unavailable (missing timestamp)") {
+			t.Errorf("missing %s: %s", field, md)
+		}
+	}
+}
+
+func TestPlanProducerFreshnessRequiresStart(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Detect Changes", "Plan E2E Matrix"} {
+		job := testJob(1, name, "success", 100, 160)
+		job.StartedAt = nil
+		_, err := summarize(testRun(), []actionJob{job}, routingRecord{})
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("missing start for %s: %v", name, err)
+		}
+		for _, start := range []int64{90, 100} {
+			job = testJob(1, name, "success", start, 160)
+			job.FinishedAt = nil
+			s, err := summarize(testRun(), []actionJob{job}, routingRecord{})
+			if err != nil || len(s.Jobs) != 1 || s.Jobs[0].Reused != (start < 100) || s.Jobs[0].DurationSeconds != nil {
+				t.Errorf("%s starting at %d: %+v, %v", name, start, s.Jobs, err)
+			}
+		}
+	}
+}
+
 func TestSummarizeRejectsMalformedTimings(t *testing.T) {
 	t.Parallel()
-	job := testJob(1, "Build", "success", 100, 160)
-	missingStart, missingEnd := job, job
-	missingStart.StartedAt = nil
-	missingEnd.FinishedAt = nil
 	cancelled := testJob(2, "Cancelled", "cancelled", 160, 159)
 	cancelled.Steps = []actionStep{testJob(3, "Compile", "success", 120, 110).actionStep}
-	for _, invalid := range []actionJob{missingStart, missingEnd, cancelled, testJob(4, "Test", "failure", 110, 100)} {
+	for _, invalid := range []actionJob{cancelled, testJob(4, "Test", "failure", 110, 100)} {
 		if _, err := summarize(testRun(), []actionJob{invalid}, routingRecord{}); err == nil {
 			t.Errorf("accepted invalid timing: %+v", invalid)
 		}

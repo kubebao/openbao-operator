@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const measurementJob = "CI Measurement (advisory)"
+const (
+	measurementJob    = "CI Measurement (advisory)"
+	conclusionSkipped = "skipped"
+)
 
 type workflowRun struct {
 	ID        int64     `json:"id"`
@@ -179,6 +182,11 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 		if job.Status != "completed" {
 			s.CompleteSnapshot = false
 		}
+		// compare-plan.sh treats a successful producer without a reuse flag as fresh.
+		if job.Conclusion == "success" && job.StartedAt == nil &&
+			(job.Name == "Detect Changes" || job.Name == "Plan E2E Matrix") {
+			return summary{}, fmt.Errorf("cannot verify freshness of %s without started_at", job.Name)
+		}
 		seconds, err := duration(job.actionStep)
 		if err != nil {
 			return summary{}, err
@@ -218,13 +226,7 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 
 // A nil duration distinguishes unmeasured work from a measured zero.
 func duration(step actionStep) (*float64, error) {
-	if step.Conclusion == "skipped" {
-		return nil, nil
-	}
-	if step.StartedAt == nil || step.FinishedAt == nil {
-		if step.Conclusion == "success" {
-			return nil, fmt.Errorf("missing timestamp for %s", step.Name)
-		}
+	if step.Conclusion == conclusionSkipped || step.StartedAt == nil || step.FinishedAt == nil {
 		return nil, nil
 	}
 	seconds := step.FinishedAt.Sub(*step.StartedAt).Seconds()
@@ -312,6 +314,19 @@ func loadReports(dir string, s *summary) error {
 	return nil
 }
 
+func (t timing) minutes() string {
+	switch {
+	case t.DurationSeconds != nil:
+		return fmt.Sprintf("%.2f", *t.DurationSeconds/60)
+	case t.Conclusion == conclusionSkipped:
+		return "—"
+	case t.Conclusion == "success":
+		return "unavailable (missing timestamp)"
+	default:
+		return "unavailable"
+	}
+}
+
 func markdown(s summary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## CI measurements\n\nRun [%d](%s), attempt %d, event `%s`, tested SHA `%s`.\n\n",
@@ -331,14 +346,19 @@ func markdown(s summary) string {
 		fmt.Fprintf(&b, "E2E exclusion: %s\n\n", s.E2EReason)
 	}
 	b.WriteString("### Job timings\n\n| Job | Result | Minutes | Reused |\n| --- | --- | ---: | --- |\n")
+	var unavailableSteps strings.Builder
 	for _, job := range s.Jobs {
-		minutes := "unavailable"
-		if job.Conclusion == "skipped" {
-			minutes = "—"
-		} else if job.DurationSeconds != nil {
-			minutes = fmt.Sprintf("%.2f", *job.DurationSeconds/60)
+		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), job.Conclusion, job.minutes(), job.Reused)
+		for _, step := range job.Steps {
+			if step.DurationSeconds == nil && step.Conclusion != conclusionSkipped {
+				fmt.Fprintf(&unavailableSteps, "| %s | %s | %s | %s |\n",
+					escape(job.Name), escape(step.Name), step.Conclusion, step.minutes())
+			}
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), job.Conclusion, minutes, job.Reused)
+	}
+	if unavailableSteps.Len() > 0 {
+		b.WriteString("\n### Unavailable step timings\n\n| Job | Step | Result | Minutes |\n| --- | --- | --- | --- |\n")
+		b.WriteString(unavailableSteps.String())
 	}
 	b.WriteString("\n### E2E lanes\n\n| Lane | Selected | Passed | Failed | Suite minutes |\n" +
 		"| --- | ---: | ---: | ---: | ---: |\n")
