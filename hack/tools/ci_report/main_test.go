@@ -50,6 +50,91 @@ func TestSummarizeOverlappingJobsAndSkippedRows(t *testing.T) {
 	}
 }
 
+func TestReportCancelledAndSkippedTimings(t *testing.T) {
+	t.Parallel()
+	// GitHub returned a cancelled job with no steps that finished one second before it started.
+	jobs := []actionJob{
+		testJob(1, "Assemble Edge Candidate Bundle", "cancelled", 292, 291),
+		testJob(2, "Build Edge", "cancelled", 100, 160),
+		testJob(3, "CI Required", "success", 160, 190),
+		testJob(4, "Missing end", "cancelled", 200, 300),
+		testJob(5, "Missing start", "cancelled", 200, 300),
+		testJob(6, "Skipped", "skipped", 300, 299),
+		testJob(7, "Zero", "cancelled", 190, 190),
+	}
+	jobs[3].FinishedAt = nil
+	jobs[4].StartedAt = nil
+	jobs[1].Steps = []actionStep{
+		testJob(8, "Compile", "success", 100, 140).actionStep,
+		testJob(9, "Upload", "cancelled", 160, 159).actionStep,
+	}
+
+	s, err := summarize(testRun(), jobs, routingRecord{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.CompleteSnapshot || s.ElapsedSeconds != 90 || s.RequiredSeconds == nil || *s.RequiredSeconds != 90 ||
+		s.RunnerMinutes != 1.5 || s.CategoryMinutes["edge"] != 1 || s.CategoryMinutes["other"] != 0.5 {
+		t.Fatalf("unexpected totals: %+v", s)
+	}
+
+	data, err := json.Marshal(s.Jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type jsonTiming struct {
+		Name       string          `json:"name"`
+		Conclusion string          `json:"conclusion"`
+		Duration   json.RawMessage `json:"durationSeconds"`
+		Steps      []jsonTiming    `json:"steps"`
+	}
+	var rows []jsonTiming
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	md := markdown(s)
+	if len(rows) != len(jobs) {
+		t.Fatalf("got %d jobs, want %d", len(rows), len(jobs))
+	}
+	for i, want := range []struct{ seconds, minutes string }{
+		{"null", "unavailable"},
+		{"60", "1.00"},
+		{"30", "0.50"},
+		{"null", "unavailable"},
+		{"null", "unavailable"},
+		{"null", "—"},
+		{"0", "0.00"},
+	} {
+		job := jobs[i]
+		row := rows[i]
+		if row.Name != job.Name || row.Conclusion != job.Conclusion || string(row.Duration) != want.seconds {
+			t.Errorf("unexpected JSON for %s: %s %s %s", job.Name, row.Name, row.Conclusion, row.Duration)
+		}
+		if !strings.Contains(md, "| "+job.Name+" | "+job.Conclusion+" | "+want.minutes+" | false |") {
+			t.Errorf("unexpected Markdown for %s:\n%s", job.Name, md)
+		}
+	}
+	steps := rows[1].Steps
+	if len(steps) != 2 || string(steps[0].Duration) != "40" || string(steps[1].Duration) != "null" {
+		t.Errorf("unexpected steps: %s", data)
+	}
+}
+
+func TestSummarizeRejectsMalformedTimings(t *testing.T) {
+	t.Parallel()
+	job := testJob(1, "Build", "success", 100, 160)
+	missingStart, missingEnd := job, job
+	missingStart.StartedAt = nil
+	missingEnd.FinishedAt = nil
+	cancelled := testJob(2, "Cancelled", "cancelled", 160, 159)
+	cancelled.Steps = []actionStep{testJob(3, "Compile", "success", 120, 110).actionStep}
+	for _, invalid := range []actionJob{missingStart, missingEnd, cancelled, testJob(4, "Test", "failure", 110, 100)} {
+		if _, err := summarize(testRun(), []actionJob{invalid}, routingRecord{}); err == nil {
+			t.Errorf("accepted invalid timing: %+v", invalid)
+		}
+	}
+}
+
 func TestSummarizeRejectsInvalidAndMarksPartialSnapshots(t *testing.T) {
 	t.Parallel()
 	job := testJob(1, "Unit Tests", "success", 100, 160)
@@ -93,7 +178,7 @@ func TestFailedJobRerunExcludesInheritedExecutionTime(t *testing.T) {
 	if s.RequiredSeconds == nil || *s.RequiredSeconds != 25 {
 		t.Fatal("incorrect attempt-relative gate time")
 	}
-	if !s.Jobs[1].Reused || s.Jobs[1].DurationSeconds != 80 {
+	if !s.Jobs[1].Reused || s.Jobs[1].DurationSeconds == nil || *s.Jobs[1].DurationSeconds != 80 {
 		t.Fatal("inherited result was not retained")
 	}
 }

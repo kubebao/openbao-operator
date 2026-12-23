@@ -43,7 +43,7 @@ type actionJob struct {
 type timing struct {
 	Name            string   `json:"name"`
 	Conclusion      string   `json:"conclusion"`
-	DurationSeconds float64  `json:"durationSeconds"`
+	DurationSeconds *float64 `json:"durationSeconds"`
 	Category        string   `json:"category,omitempty"`
 	Reused          bool     `json:"reusedFromPreviousAttempt,omitempty"`
 	Steps           []timing `json:"steps,omitempty"`
@@ -194,20 +194,18 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 		}
 		s.Jobs = append(s.Jobs, item)
 		// The run-attempt endpoint includes successful jobs inherited from earlier attempts.
-		if item.Reused {
+		if item.Reused || seconds == nil {
 			continue
 		}
-		s.RunnerMinutes += seconds
-		s.CategoryMinutes[item.Category] += seconds
-		if job.FinishedAt != nil && job.Conclusion != "skipped" {
-			elapsed := job.FinishedAt.Sub(startedAt).Seconds()
-			if elapsed < 0 {
-				return summary{}, fmt.Errorf("job %s finishes before the attempt starts", job.Name)
-			}
-			s.ElapsedSeconds = max(s.ElapsedSeconds, elapsed)
-			if job.Name == "CI Required" {
-				s.RequiredSeconds = &elapsed
-			}
+		s.RunnerMinutes += *seconds
+		s.CategoryMinutes[item.Category] += *seconds
+		elapsed := job.FinishedAt.Sub(startedAt).Seconds()
+		if elapsed < 0 {
+			return summary{}, fmt.Errorf("job %s finishes before the attempt starts", job.Name)
+		}
+		s.ElapsedSeconds = max(s.ElapsedSeconds, elapsed)
+		if job.Name == "CI Required" {
+			s.RequiredSeconds = &elapsed
 		}
 	}
 	s.RunnerMinutes /= 60
@@ -218,15 +216,26 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 	return s, nil
 }
 
-func duration(step actionStep) (float64, error) {
-	if step.Conclusion == "skipped" || step.StartedAt == nil || step.FinishedAt == nil {
-		return 0, nil
+// A nil duration distinguishes unmeasured work from a measured zero.
+func duration(step actionStep) (*float64, error) {
+	if step.Conclusion == "skipped" {
+		return nil, nil
+	}
+	if step.StartedAt == nil || step.FinishedAt == nil {
+		if step.Conclusion == "success" {
+			return nil, fmt.Errorf("missing timestamp for %s", step.Name)
+		}
+		return nil, nil
 	}
 	seconds := step.FinishedAt.Sub(*step.StartedAt).Seconds()
 	if seconds < 0 {
-		return 0, fmt.Errorf("negative duration for %s", step.Name)
+		// GitHub can record cancellation before the reported start time.
+		if step.Conclusion == "cancelled" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("negative duration for %s", step.Name)
 	}
-	return seconds, nil
+	return &seconds, nil
 }
 
 func category(name string) string {
@@ -309,7 +318,7 @@ func markdown(s summary) string {
 		s.Run.ID, s.Run.URL, s.Run.Attempt, s.Run.Event, s.TestedSHA)
 	b.WriteString("The snapshot excludes this measurement job. " +
 		"Runner-minutes sum job execution time; concurrent jobs overlap.\n\n")
-	b.WriteString("Reused job results are shown, but their execution time is excluded from this attempt.\n\n")
+	b.WriteString("Totals exclude reused jobs, skipped jobs (—), and jobs with unavailable timing.\n\n")
 	fmt.Fprintf(&b, "| Measure | Value |\n| --- | ---: |\n| Observed elapsed | %.2f min |\n", s.ElapsedSeconds/60)
 	if s.RequiredSeconds != nil {
 		fmt.Fprintf(&b, "| Time to CI Required | %.2f min |\n", *s.RequiredSeconds/60)
@@ -323,8 +332,13 @@ func markdown(s summary) string {
 	}
 	b.WriteString("### Job timings\n\n| Job | Result | Minutes | Reused |\n| --- | --- | ---: | --- |\n")
 	for _, job := range s.Jobs {
-		fmt.Fprintf(&b, "| %s | %s | %.2f | %t |\n", escape(job.Name), job.Conclusion,
-			job.DurationSeconds/60, job.Reused)
+		minutes := "unavailable"
+		if job.Conclusion == "skipped" {
+			minutes = "—"
+		} else if job.DurationSeconds != nil {
+			minutes = fmt.Sprintf("%.2f", *job.DurationSeconds/60)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), job.Conclusion, minutes, job.Reused)
 	}
 	b.WriteString("\n### E2E lanes\n\n| Lane | Selected | Passed | Failed | Suite minutes |\n" +
 		"| --- | ---: | ---: | ---: | ---: |\n")
