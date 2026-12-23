@@ -1,6 +1,9 @@
 name: Release PR Gate
 
 on:
+  merge_group:
+    types: [checks_requested]
+    branches: ['ci/queue-rehearsal-6186cc8']
   pull_request_target:
     types:
       - opened
@@ -20,7 +23,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-pr-gate-${{ github.event.pull_request.number }}
+  group: release-pr-gate-${{ github.event.pull_request.number || github.sha }}
   # Review and label changes queue a fresh check of live PR state. Cancelling
   # the running required check can leave a completed qualification unusable.
   cancel-in-progress: false
@@ -31,7 +34,42 @@ jobs:
     runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.fork }}
     steps:
+      - name: Check out the isolated group
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Allow only the disposable fixtures in queue groups
+        if: github.event_name == 'merge_group'
+        env:
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_REF" == "refs/heads/ci/queue-rehearsal-6186cc8" ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" == "$GITHUB_SHA" ]]
+          [[ "$HEAD_REF" == "$GITHUB_REF" && "$HEAD_REF" == refs/heads/gh-readonly-queue/ci/queue-rehearsal-6186cc8/* ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+          # Inspect each change as well as the final diff. A revert cannot hide a release input.
+          files="$RUNNER_TEMP/queue-paths"
+          git log --no-renames --diff-merges=first-parent --format= --name-only -z "$BASE_SHA..$HEAD_SHA" > "$files"
+          git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$files.final"
+          test -s "$files.final"
+          cat "$files.final" >> "$files"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              hack/docs/queue-rehearsal.txt|.github/scripts/queue-rehearsal.txt) printf 'Checked %s\n' "$path" ;;
+              *) echo "Refusing a non-fixture change." >&2; exit 1 ;;
+            esac
+          done < "$files"
+
       - name: Detect release PR
+        if: github.event_name != 'merge_group'
         id: detect
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

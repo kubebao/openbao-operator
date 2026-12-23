@@ -1,12 +1,16 @@
 name: CodeQL
 
 on:
+  merge_group:
+    types: [checks_requested]
+    branches: ['ci/queue-rehearsal-6186cc8']
   push:
     branches:
       - main
       - "release-[0-9]*.[0-9]*"
   pull_request:
     branches:
+      - "ci/queue-rehearsal-6186cc8"
       - main
       - "release-[0-9]*.[0-9]*"
     types: [opened, synchronize, reopened, ready_for_review]
@@ -46,6 +50,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify the merge group checkout
+        if: github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$HEAD_SHA" ]]
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+          git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- . ':(exclude)hack/docs/queue-rehearsal.txt' ':(exclude).github/scripts/queue-rehearsal.txt'
 
       - name: Set up Go
         if: matrix.language == 'go'

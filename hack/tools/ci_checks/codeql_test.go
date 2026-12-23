@@ -76,12 +76,12 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 	}
 	for event := range events {
 		switch event {
-		case "pull_request", "push", "schedule", "workflow_dispatch":
+		case "pull_request", "push", "schedule", "workflow_dispatch", eventMergeGroup:
 		default:
 			t.Fatalf("CodeQL must not execute fork code through %s", event)
 		}
 	}
-	for _, event := range []string{"pull_request", "push"} {
+	for _, event := range []string{"pull_request", "push", eventMergeGroup} {
 		trigger, exists := events[event]
 		if !exists {
 			t.Fatalf("missing CodeQL trigger %s", event)
@@ -95,9 +95,19 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 		if err := trigger.Decode(&config); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(config.Branches, []string{"main", "release-[0-9]*.[0-9]*"}) ||
+		branches := []string{"main", "release-[0-9]*.[0-9]*"}
+		switch event {
+		case eventPullRequest:
+			branches = append([]string{trialBranch}, branches...)
+		case eventMergeGroup:
+			branches = []string{trialBranch}
+			if !reflect.DeepEqual(config.Types, []string{"checks_requested"}) {
+				t.Fatal("only test groups when checks are requested")
+			}
+		}
+		if !reflect.DeepEqual(config.Branches, branches) ||
 			len(config.Paths) != 0 || len(config.PathsIgnore) != 0 {
-			t.Fatalf("%s must scan main and release branches without path exclusions", event)
+			t.Fatalf("%s must scan exactly the expected branches without path exclusions", event)
 		}
 		if event == "pull_request" && !reflect.DeepEqual(config.Types,
 			[]string{"opened", "synchronize", "reopened", "ready_for_review"}) {
@@ -125,6 +135,15 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 	}
 }
 
+func checkGroupCheckout(t *testing.T, step codeQLStep) {
+	t.Helper()
+	if step.If != "github.event_name == 'merge_group'" || step.Uses != "" ||
+		!strings.Contains(step.Run, "git diff --quiet") || !strings.Contains(step.Run, "git rev-parse HEAD") ||
+		step.Env["HEAD_SHA"] != "${{ github.event.merge_group.head_sha }}" {
+		t.Fatal("group analysis must verify the checkout and limit the trial to fixtures")
+	}
+}
+
 func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 	_, _, jobs := readCodeQLWorkflow(t)
 	analyze := jobs["analyze"]
@@ -134,6 +153,11 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 	for i, step := range analyze.Steps {
 		if step.Name == "Require processed results" {
 			positions["processing"], steps["processing"] = i, step
+			continue
+		}
+		if step.Name == "Verify the merge group checkout" {
+			checkGroupCheckout(t, step)
+			positions["group"] = i
 			continue
 		}
 		if step.Uses == "" {
@@ -178,7 +202,7 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 		t.Fatal("CodeQL must upload and process results with the default token")
 	}
 	order := []string{
-		"actions/checkout", "actions/setup-go", "github/codeql-action/init", "build", "github/codeql-action/analyze",
+		"actions/checkout", "group", "actions/setup-go", "github/codeql-action/init", "build", "github/codeql-action/analyze",
 		"processing",
 	}
 	for i := 1; i < len(order); i++ {
