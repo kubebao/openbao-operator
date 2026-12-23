@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const measurementJob = "CI Measurement (advisory)"
+const (
+	measurementJob    = "CI Measurement (advisory)"
+	conclusionSkipped = "skipped"
+)
 
 type workflowRun struct {
 	ID        int64     `json:"id"`
@@ -43,7 +46,7 @@ type actionJob struct {
 type timing struct {
 	Name            string   `json:"name"`
 	Conclusion      string   `json:"conclusion"`
-	DurationSeconds float64  `json:"durationSeconds"`
+	DurationSeconds *float64 `json:"durationSeconds"`
 	Category        string   `json:"category,omitempty"`
 	Reused          bool     `json:"reusedFromPreviousAttempt,omitempty"`
 	Steps           []timing `json:"steps,omitempty"`
@@ -179,6 +182,11 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 		if job.Status != "completed" {
 			s.CompleteSnapshot = false
 		}
+		// compare-plan.sh treats a successful producer without a reuse flag as fresh.
+		if job.Conclusion == "success" && job.StartedAt == nil &&
+			(job.Name == "Detect Changes" || job.Name == "Plan E2E Matrix") {
+			return summary{}, fmt.Errorf("cannot verify freshness of %s without started_at", job.Name)
+		}
 		seconds, err := duration(job.actionStep)
 		if err != nil {
 			return summary{}, err
@@ -194,20 +202,18 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 		}
 		s.Jobs = append(s.Jobs, item)
 		// The run-attempt endpoint includes successful jobs inherited from earlier attempts.
-		if item.Reused {
+		if item.Reused || seconds == nil {
 			continue
 		}
-		s.RunnerMinutes += seconds
-		s.CategoryMinutes[item.Category] += seconds
-		if job.FinishedAt != nil && job.Conclusion != "skipped" {
-			elapsed := job.FinishedAt.Sub(startedAt).Seconds()
-			if elapsed < 0 {
-				return summary{}, fmt.Errorf("job %s finishes before the attempt starts", job.Name)
-			}
-			s.ElapsedSeconds = max(s.ElapsedSeconds, elapsed)
-			if job.Name == "CI Required" {
-				s.RequiredSeconds = &elapsed
-			}
+		s.RunnerMinutes += *seconds
+		s.CategoryMinutes[item.Category] += *seconds
+		elapsed := job.FinishedAt.Sub(startedAt).Seconds()
+		if elapsed < 0 {
+			return summary{}, fmt.Errorf("job %s finishes before the attempt starts", job.Name)
+		}
+		s.ElapsedSeconds = max(s.ElapsedSeconds, elapsed)
+		if job.Name == "CI Required" {
+			s.RequiredSeconds = &elapsed
 		}
 	}
 	s.RunnerMinutes /= 60
@@ -218,15 +224,20 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 	return s, nil
 }
 
-func duration(step actionStep) (float64, error) {
-	if step.Conclusion == "skipped" || step.StartedAt == nil || step.FinishedAt == nil {
-		return 0, nil
+// A nil duration distinguishes unmeasured work from a measured zero.
+func duration(step actionStep) (*float64, error) {
+	if step.Conclusion == conclusionSkipped || step.StartedAt == nil || step.FinishedAt == nil {
+		return nil, nil
 	}
 	seconds := step.FinishedAt.Sub(*step.StartedAt).Seconds()
 	if seconds < 0 {
-		return 0, fmt.Errorf("negative duration for %s", step.Name)
+		// GitHub can record cancellation before the reported start time.
+		if step.Conclusion == "cancelled" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("negative duration for %s", step.Name)
 	}
-	return seconds, nil
+	return &seconds, nil
 }
 
 func category(name string) string {
@@ -303,13 +314,26 @@ func loadReports(dir string, s *summary) error {
 	return nil
 }
 
+func (t timing) minutes() string {
+	switch {
+	case t.DurationSeconds != nil:
+		return fmt.Sprintf("%.2f", *t.DurationSeconds/60)
+	case t.Conclusion == conclusionSkipped:
+		return "—"
+	case t.Conclusion == "success":
+		return "unavailable (missing timestamp)"
+	default:
+		return "unavailable"
+	}
+}
+
 func markdown(s summary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## CI measurements\n\nRun [%d](%s), attempt %d, event `%s`, tested SHA `%s`.\n\n",
 		s.Run.ID, s.Run.URL, s.Run.Attempt, s.Run.Event, s.TestedSHA)
 	b.WriteString("The snapshot excludes this measurement job. " +
 		"Runner-minutes sum job execution time; concurrent jobs overlap.\n\n")
-	b.WriteString("Reused job results are shown, but their execution time is excluded from this attempt.\n\n")
+	b.WriteString("Totals exclude reused jobs, skipped jobs (—), and jobs with unavailable timing.\n\n")
 	fmt.Fprintf(&b, "| Measure | Value |\n| --- | ---: |\n| Observed elapsed | %.2f min |\n", s.ElapsedSeconds/60)
 	if s.RequiredSeconds != nil {
 		fmt.Fprintf(&b, "| Time to CI Required | %.2f min |\n", *s.RequiredSeconds/60)
@@ -322,9 +346,19 @@ func markdown(s summary) string {
 		fmt.Fprintf(&b, "E2E exclusion: %s\n\n", s.E2EReason)
 	}
 	b.WriteString("### Job timings\n\n| Job | Result | Minutes | Reused |\n| --- | --- | ---: | --- |\n")
+	var unavailableSteps strings.Builder
 	for _, job := range s.Jobs {
-		fmt.Fprintf(&b, "| %s | %s | %.2f | %t |\n", escape(job.Name), job.Conclusion,
-			job.DurationSeconds/60, job.Reused)
+		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), job.Conclusion, job.minutes(), job.Reused)
+		for _, step := range job.Steps {
+			if step.DurationSeconds == nil && step.Conclusion != conclusionSkipped {
+				fmt.Fprintf(&unavailableSteps, "| %s | %s | %s | %s |\n",
+					escape(job.Name), escape(step.Name), step.Conclusion, step.minutes())
+			}
+		}
+	}
+	if unavailableSteps.Len() > 0 {
+		b.WriteString("\n### Unavailable step timings\n\n| Job | Step | Result | Minutes |\n| --- | --- | --- | --- |\n")
+		b.WriteString(unavailableSteps.String())
 	}
 	b.WriteString("\n### E2E lanes\n\n| Lane | Selected | Passed | Failed | Suite minutes |\n" +
 		"| --- | ---: | ---: | ---: | ---: |\n")
