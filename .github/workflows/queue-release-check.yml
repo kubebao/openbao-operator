@@ -1,0 +1,52 @@
+name: Isolated queue release check
+
+on:
+  merge_group:
+    types: [checks_requested]
+    branches: ['ci/queue-exempt-6186cc8']
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Gate Release PR Merge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the isolated group
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Allow only the disposable fixtures in queue groups
+        env:
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_REF" == "refs/heads/ci/queue-exempt-6186cc8" ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" == "$GITHUB_SHA" ]]
+          [[ "$HEAD_REF" == "$GITHUB_REF" && "$HEAD_REF" == refs/heads/gh-readonly-queue/ci/queue-exempt-6186cc8/* ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_REPOSITORY" = kubebao/openbao-operator
+          test "$BASE_SHA" != "$HEAD_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+          target=$(git rev-parse --verify "refs/remotes/origin/ci/queue-exempt-6186cc8^{commit}")
+          git merge-base --is-ancestor "$target" "$BASE_SHA"
+          printf 'Checked group %s on target %s with immediate base %s\n' "$HEAD_SHA" "$target" "$BASE_SHA"
+          # Inspect each change as well as the final diff. A revert cannot hide a release input.
+          files="$RUNNER_TEMP/queue-paths"
+          git log --no-renames --diff-merges=first-parent --format= --name-only -z "$target..$HEAD_SHA" > "$files"
+          git diff --no-renames --name-only -z "$target" "$HEAD_SHA" > "$files.final"
+          test -s "$files.final"
+          cat "$files.final" >> "$files"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              hack/docs/queue-rehearsal.txt|.github/scripts/queue-rehearsal.txt) printf 'Checked %s\n' "$path" ;;
+              *) echo "Refusing a non-fixture change." >&2; exit 1 ;;
+            esac
+          done < "$files"

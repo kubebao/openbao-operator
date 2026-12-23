@@ -14,6 +14,8 @@ import (
 const (
 	planVersion           = 1
 	eventPullRequest      = "pull_request"
+	eventMergeGroup       = "merge_group"
+	trialBranch           = "ci/queue-exempt-6186cc8"
 	eventPush             = "push"
 	eventWorkflowDispatch = "workflow_dispatch"
 	routingTrue           = "true"
@@ -42,6 +44,13 @@ type requestLabel struct {
 }
 
 type eventPayload struct {
+	Action     string `json:"action"`
+	MergeGroup struct {
+		BaseRef string `json:"base_ref"`
+		BaseSHA string `json:"base_sha"`
+		HeadRef string `json:"head_ref"`
+		HeadSHA string `json:"head_sha"`
+	} `json:"merge_group"`
 	PullRequest struct {
 		Head struct {
 			Repo struct {
@@ -146,18 +155,36 @@ func run(args []string) error {
 	}
 }
 
+func validateEvent(eventName, ref, repository, sha string, event eventPayload) error {
+	if eventName != eventPullRequest && eventName != eventPush && eventName != eventWorkflowDispatch &&
+		eventName != eventMergeGroup {
+		return fmt.Errorf("unsupported event %q", eventName)
+	}
+	if repository == "" || sha == "" {
+		return errors.New("repository and source SHA are required")
+	}
+	if eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName == "" {
+		return errors.New("pull request head repository is missing")
+	}
+	if eventName == eventMergeGroup {
+		group := event.MergeGroup
+		if repository != "kubebao/openbao-operator" || event.Action != "checks_requested" ||
+			group.BaseRef != "refs/heads/"+trialBranch ||
+			!strings.HasPrefix(ref, "refs/heads/gh-readonly-queue/"+trialBranch+"/") ||
+			group.HeadRef != ref || group.HeadSHA != sha || group.BaseSHA == sha ||
+			!validQueueSHA(group.BaseSHA) || !validQueueSHA(sha) {
+			return errors.New("merge group does not match the rehearsal target and tested revision")
+		}
+	}
+	return nil
+}
+
 func buildPlan(
 	eventName, ref, repository, sha string,
 	event eventPayload, routing map[string]string,
 ) (checkPlan, error) {
-	if eventName != eventPullRequest && eventName != eventPush && eventName != eventWorkflowDispatch {
-		return checkPlan{}, fmt.Errorf("unsupported event %q", eventName)
-	}
-	if repository == "" || sha == "" {
-		return checkPlan{}, errors.New("repository and source SHA are required")
-	}
-	if eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName == "" {
-		return checkPlan{}, errors.New("pull request head repository is missing")
+	if err := validateEvent(eventName, ref, repository, sha, event); err != nil {
+		return checkPlan{}, err
 	}
 	routes, err := parseRouting(eventName, routing)
 	if err != nil {
@@ -165,7 +192,9 @@ func buildPlan(
 	}
 	mainPush := eventName == eventPush && ref == "refs/heads/main"
 	selection := buildE2ESelection(eventName, mainPush, event, routes)
-	fork := eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName != repository
+	// A group may include a fork. Keep every queue build on the artifact path.
+	fork := eventName == eventMergeGroup ||
+		(eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName != repository)
 	e2e := false
 	for _, selected := range selection.Scopes {
 		e2e = e2e || selected
@@ -196,6 +225,10 @@ func buildPlan(
 		plan.Reason = "Current path, label, and manual-input policy does not select the Ginkgo E2E matrix."
 	}
 	return plan, nil
+}
+
+func validQueueSHA(s string) bool {
+	return len(s) == 40 && strings.Trim(s, "0123456789abcdef") == "" && strings.Trim(s, "0") != ""
 }
 
 func buildE2ESelection(eventName string, mainPush bool, event eventPayload, routes map[string]bool) e2eSelection {

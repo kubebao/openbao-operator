@@ -17,6 +17,15 @@ case "$CI_PLAN_EVENT" in
     CI_PLAN_LABELS=$(jq -er '[.pull_request.labels[].name | ascii_downcase |
       select(test("^ci:(full-e2e|backup|upgrade|hardened|seal)$"))] | join(",")' "$GITHUB_EVENT_PATH")
     ;;
+  merge_group)
+    # The target can advance between the initial checkout and this comparison.
+    # Replay the range that change detection recorded for this group.
+    CI_PLAN_BASE=$(cat "$artifacts/ci-routing/queue-base")
+    event_base=$(jq -er '.merge_group.base_sha | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
+    [[ "$CI_PLAN_BASE" =~ ^[0-9a-f]{40}$ && "$event_base" != "$GITHUB_SHA" ]]
+    git merge-base --is-ancestor "$CI_PLAN_BASE" "$event_base"
+    git merge-base --is-ancestor "$event_base" "$GITHUB_SHA"
+    ;;
   push)
     CI_PLAN_BASE=$(jq -er '.before | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
     # Match Detect Changes when the previous tip is no longer reachable from a branch.
