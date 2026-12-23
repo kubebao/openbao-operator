@@ -8,8 +8,8 @@ import (
 
 func TestIsolatedQueuePlan(t *testing.T) {
 	t.Parallel()
-	const base = "refs/heads/ci/queue-rehearsal-6186cc8"
-	const ref = "refs/heads/gh-readonly-queue/ci/queue-rehearsal-6186cc8/pr-7-a"
+	const base = "refs/heads/ci/queue-trial-6186cc8"
+	const ref = "refs/heads/gh-readonly-queue/ci/queue-trial-6186cc8/pr-7-a"
 	const repo = "kubebao/openbao-operator"
 	sha := strings.Repeat("a", 40)
 	event := func(baseRef, baseSHA, headRef, headSHA string) eventPayload {

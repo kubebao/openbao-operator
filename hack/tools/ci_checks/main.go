@@ -15,7 +15,7 @@ const (
 	planVersion           = 1
 	eventPullRequest      = "pull_request"
 	eventMergeGroup       = "merge_group"
-	trialBranch           = "ci/queue-rehearsal-6186cc8"
+	trialBranch           = "ci/queue-trial-6186cc8"
 	eventPush             = "push"
 	eventWorkflowDispatch = "workflow_dispatch"
 	routingTrue           = "true"

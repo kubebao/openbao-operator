@@ -4,7 +4,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI Supplementa
 on:
   merge_group:
     types: [checks_requested]
-    branches: ['ci/queue-rehearsal-6186cc8']
+    branches: ['ci/queue-trial-6186cc8']
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -107,6 +107,7 @@ jobs:
           MANUAL_SEAL_E2E: ${{ inputs.force_seal_e2e && 'true' || 'false' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+          GROUP_BASE_REF: ${{ github.event.merge_group.base_ref || '' }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha || '' }}
           PUSH_BEFORE_SHA: ${{ github.event.before || '' }}
@@ -149,10 +150,16 @@ jobs:
             base_sha="${PR_BASE_SHA}"
             head_sha="${PR_HEAD_SHA}"
           elif [[ "${EVENT_NAME}" == "merge_group" ]]; then
-            base_sha="${GROUP_BASE_SHA}"
-            [[ "${base_sha}" =~ ^[0-9a-f]{40}$ && "${GROUP_HEAD_SHA}" == "${GITHUB_SHA}" ]]
-            test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
-            git merge-base --is-ancestor "${base_sha}" "${head_sha}"
+            # For a speculative entry the event base is the preceding group.
+            # Route the complete diff from the target fetched by this checkout.
+            [[ "$GROUP_BASE_REF" == "refs/heads/ci/queue-trial-6186cc8" ]]
+            [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$GROUP_HEAD_SHA" == "$GITHUB_SHA" ]]
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$GROUP_BASE_SHA" != "$GITHUB_SHA"
+            git merge-base --is-ancestor "$GROUP_BASE_SHA" "$head_sha"
+            base_sha=$(git rev-parse --verify "refs/remotes/origin/ci/queue-trial-6186cc8^{commit}")
+            git merge-base --is-ancestor "$base_sha" "$GROUP_BASE_SHA"
+            printf '%s\n' "$base_sha" > "$RUNNER_TEMP/queue-base"
             printf 'Queue range %s..%s on %s\n' "${base_sha}" "${head_sha}" "${GITHUB_REF}"
           elif [[ "${EVENT_NAME}" == "push" ]]; then
             base_sha="${PUSH_BEFORE_SHA}"
@@ -191,6 +198,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci-routing
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            cp "$RUNNER_TEMP/queue-base" artifacts/ci-routing/queue-base
+          fi
           printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
           go build -o artifacts/ci-routing/ ./hack/tools/ci_checks ./hack/tools/ci_report
           artifacts/ci-routing/ci_checks plan \
@@ -215,7 +225,7 @@ jobs:
           retention-days: 7
 
       - name: Check that the two fixture slots are distinct
-        if: github.event_name == 'merge_group' || github.base_ref == 'ci/queue-rehearsal-6186cc8'
+        if: github.event_name == 'merge_group' || github.base_ref == 'ci/queue-trial-6186cc8'
         run: |
           set -euo pipefail
           docs=hack/docs/queue-rehearsal.txt

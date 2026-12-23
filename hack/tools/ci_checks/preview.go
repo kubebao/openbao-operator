@@ -256,8 +256,14 @@ func previewRouting(dir string, paths []string, manual string) (map[string]strin
 // Replay each active input through the existing planner so the explanation
 // follows its job policy, including the mutually exclusive image transports.
 func (p *changePlan) explain(event, sha, labels string) error {
-	const repo = "base/repo"
+	repo, ref := "base/repo", mainRef
 	var payload eventPayload
+	if event == eventMergeGroup {
+		if err := readJSON(os.Getenv("GITHUB_EVENT_PATH"), &payload); err != nil {
+			return err
+		}
+		repo, ref = os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_REF")
+	}
 	payload.PullRequest.Head.Repo.FullName = repo
 	if p.Fork {
 		payload.PullRequest.Head.Repo.FullName = "fork/repo"
@@ -266,7 +272,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	for _, key := range routingKeys {
 		empty[key] = routingFalse
 	}
-	baseline, err := buildPlan(event, mainRef, repo, sha, payload, empty)
+	baseline, err := buildPlan(event, ref, repo, sha, payload, empty)
 	if err != nil {
 		return err
 	}
@@ -277,7 +283,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 		}
 	}
 	add := func(reason string, input eventPayload, routes map[string]string) error {
-		plan, err := buildPlan(event, mainRef, repo, sha, input, routes)
+		plan, err := buildPlan(event, ref, repo, sha, input, routes)
 		if err != nil {
 			return err
 		}
@@ -316,6 +322,6 @@ func (p *changePlan) explain(event, sha, labels string) error {
 			payload.PullRequest.Labels = append(payload.PullRequest.Labels, requestLabel{Name: label})
 		}
 	}
-	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
+	p.Expected, err = buildPlan(event, ref, repo, sha, payload, p.Routing)
 	return err
 }
