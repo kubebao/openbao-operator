@@ -13,16 +13,29 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
-func TestSupportedBaselineProtectsReleasedFields(t *testing.T) {
+func TestPublishedBaselinesProtectReleasedFields(t *testing.T) {
 	t.Parallel()
-	baseline, err := loadSnapshot(filepath.Join("..", "..", "..", defaultBaselinePath))
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		path, release, digest string
+	}{
+		{defaultBaselinePath, "0.7.1", "a336aae35de9082f6734f52a383a9d56c9c4ad92bbf5a360d1d435c65d07fe12"},
+		{"api/stability/baselines/0.6.1.json", "0.6.1", "286592e23e18f07e51120bdc55a40ae579c1466c69eb31877be0f5bb13df9732"},
+	} {
+		t.Run(tt.release, func(t *testing.T) {
+			baseline, err := loadSnapshot(filepath.Join("..", "..", "..", tt.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if baseline.Release != tt.release || baseline.Source != "crds.yaml" || baseline.SourceSHA256 != tt.digest {
+				t.Fatalf("unexpected baseline source: %s %s %s", baseline.Release, baseline.Source, baseline.SourceSHA256)
+			}
+			assertReleasedFieldProtected(t, baseline)
+		})
 	}
-	if baseline.Release != "0.6.1" ||
-		baseline.SourceSHA256 != "286592e23e18f07e51120bdc55a40ae579c1466c69eb31877be0f5bb13df9732" {
-		t.Fatalf("supported baseline must match the published 0.6.1 CRD bundle: %+v", baseline)
-	}
+}
+
+func assertReleasedFieldProtected(t *testing.T, baseline snapshot) {
+	t.Helper()
 	path := "spec.configuration.listener.proxyProtocolAuthorizedAddrs"
 	var retained []schemaNode
 	found := false
