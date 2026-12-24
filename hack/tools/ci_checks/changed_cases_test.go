@@ -142,6 +142,10 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		"tools/exported.go": "package tools\n\nfunc Exported() {}\n\nfunc direct() {}",
 		"named_test.go":     header + `var registration = Describe("named", func() { named() })`,
 		"named.go":          header + `func named() {}`,
+		"shared.go":         header + `func shared() {}`,
+		"quoted_test.go":    header + `var _ = Describe("quoted", func() { shared() })`,
+		"raw_test.go": "package e2e\n\nimport . `github.com/onsi/ginkgo/v2`\n\n" +
+			"var _ = Describe(`raw`, func() { shared() })",
 		"wrapped_test.go": header + "func init() { register() }\n\n" +
 			"func register() bool { return Describe(`wrapped`, wrapped) }",
 		"wrapped.go":    header + `func wrapped() {}`,
@@ -161,6 +165,7 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		{name: "other package", changed: []string{"tools/exported.go"}, want: []string{"three_test.go"}},
 		{name: "named registration", changed: []string{"named_test.go"}, want: []string{"named_test.go"}},
 		{name: "helper of a named registration", changed: []string{"named.go"}, want: []string{"named_test.go"}},
+		{name: "raw import path", changed: []string{"shared.go"}, want: []string{"quoted_test.go", "raw_test.go"}},
 		{name: "wrapped registration", changed: []string{"wrapped.go"}, want: []string{"wrapped_test.go"}, uncertain: true},
 		{name: "named hook", changed: []string{"hook.go"}, uncertain: true},
 		{name: "fixture test", changed: []string{"contract_test.go"}},

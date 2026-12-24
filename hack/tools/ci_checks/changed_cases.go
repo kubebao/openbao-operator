@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2/types"
@@ -147,7 +148,8 @@ func specConsumers(root string, changed []string) (map[string]bool, bool, error)
 			_, container := ginkgoCalls(source)
 			specFiles[file] = container && strings.HasSuffix(file, "_test.go") &&
 				slices.ContainsFunc(source.Imports, func(imported *ast.ImportSpec) bool {
-					return imported.Path.Value == `"github.com/onsi/ginkgo/v2"`
+					path, err := strconv.Unquote(imported.Path.Value)
+					return err == nil && path == "github.com/onsi/ginkgo/v2"
 				})
 			declarations[file] = []*declaration{}
 			for _, node := range source.Decls {
