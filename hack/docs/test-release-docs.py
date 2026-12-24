@@ -79,6 +79,36 @@ Another site has [its own guide](https://example.com/0.6.x/docs/operate/restore/
 """
 
 
+# Code examples with literal links, in every container that Markdown allows. Real links follow each of them.
+CODE_LINKS = "[Code](../../docs/) [Code](/0.6.x/docs/)"
+CODE_BLOCKS = {
+    "bullet": f"- ~~~md\n  {CODE_LINKS}\n  ~~~",
+    "other bullets": f"* ```md\n  {CODE_LINKS}\n  ```\n+ ~~~\n  {CODE_LINKS}\n  ~~~",
+    "ordered item": f"1. ```md\n   {CODE_LINKS}\n   ```\n2) ~~~\n   {CODE_LINKS}\n   ~~~",
+    "wide ordered item": f"10. ~~~\n    {CODE_LINKS}\n    ~~~",
+    "nested items": f"- Item\n  1. ~~~\n     {CODE_LINKS}\n     ~~~",
+    "later paragraph of an item": f"1. Item\n\n   ```md\n   {CODE_LINKS}\n   ```",
+    "quote": f"> ~~~md\n> {CODE_LINKS}\n> ~~~",
+    "item in a quote": f"> - ```\n>   {CODE_LINKS}\n>   ```",
+    "quote in an item": f"- > ~~~\n  > {CODE_LINKS}\n  > ~~~",
+    "indented fence": f"   ```md\n{CODE_LINKS}\n  ```",
+    "longer closer": f"```md\n{CODE_LINKS}\n`````",
+    "shorter closer": f"~~~~\n~~~\n{CODE_LINKS}\n~~~~",
+    "other character": f"```\n~~~\n{CODE_LINKS}\n```",
+    "closer with text": f"~~~\n~~~ md\n{CODE_LINKS}\n~~~",
+    "indented closer": f"```\n    ```\n{CODE_LINKS}\n```",
+    "blank lines": f"- ~~~\n\n  {CODE_LINKS}\n\n  {CODE_LINKS}\n  ~~~",
+    "end of an item": f"- ~~~\n  {CODE_LINKS}",
+    "end of a quote": f"> ```\n> {CODE_LINKS}",
+    "indented code": f"Text.\n\n    {CODE_LINKS}\n\n    {CODE_LINKS}",
+    "indented code in an item": f"- Item\n\n      {CODE_LINKS}",
+}
+PROSE_BLOCKS = {
+    "paragraph": "{0}", "continued line": "Text\n    {0}", "item": "- Item\n\n  {0}", "deep item": "1.  Item\n\n    {0}",
+    "nested item": "- Item\n  - Item\n\n    {0}", "continued item": "1.  Item\ncontinues\n\n    {0}", "quote": "> {0}",
+}
+
+
 def publication(version):
     return {
         "schema_version": "1", "repository": docs.REPOSITORY, "version": version,
@@ -291,6 +321,13 @@ class InputTest(unittest.TestCase):
             "[a](\n  ../../next/docs/)", "[a](<../../docs-other/>)", "[a](../../releases/0.7.0/ \"/docs/\")",
         ):
             cases.append((text, text))
+        current, retired = "[Real](../../{}docs/operate/upgrade-operator/)", "[Real]({})"
+        old = f"{current.format('')} {retired.format('../../0.6.x/docs/operate/restore/')}"
+        new = f"{current.format('0.7.x/')} {retired.format(archive)}"
+        for code in ("", *CODE_BLOCKS.values()):
+            for prose in PROSE_BLOCKS.values():
+                cases.append(tuple(f"{code}\n\nNext.\n\n{prose.format(links)}\n\nNext.\n\n{code}\n" for links in (old, new)))
+            cases.append(tuple(f"{code}\n\n{links}\n" for links in (old, new)))
         with tempfile.TemporaryDirectory() as directory:
             site = Path(directory) / "site"
             fixture_clone(ROOT, site)
@@ -311,7 +348,7 @@ class InputTest(unittest.TestCase):
                         self.assertEqual(expected, page.read_text())
 
     def test_archive_anchors(self):
-        guide = "# Guide\n\n## Use `x` and [y](z)\n\n### Helm {#helm-list}\n\n## Next\n\n## Next\n\n```sh\n# Comment\n```\n"
+        guide = "# Guide\n\n## Use `x` and [y](z)\n\n### Helm {#helm-list}\n\n## Next\n\n## Next\n\n  ```sh\n# Comment\n  ```\n"
         self.assertEqual({"guide": "guide", "use-x-and-y": "use-x-and-y", "helm-list": "helm-helm-list",
                           "next": "next", "next-1": "next-1"}, docs.heading_ids(guide))
 

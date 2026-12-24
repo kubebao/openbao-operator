@@ -378,15 +378,58 @@ def edit_release_pages(site, change):
             page.write_text(updated)
 
 
+def split_code(text):
+    """Split a Markdown page into parts, each with a flag that marks fenced and indented code blocks.
+
+    A quote or a list item can contain a block. The block ends with a matching fence or with its container.
+    """
+    parts = [[False, ""]]
+    containers = []  # ">" for a quote, or the indentation of the content of a list item.
+    fence, paragraph = None, False
+    for line in text.splitlines(keepends=True):
+        rest = line.expandtabs(4).rstrip()
+        for depth, container in enumerate(containers):
+            inside = re.match(r" {0,3}> ?" if container == ">" else rf" {{{container}}}|$", rest)
+            if not inside:
+                # A paragraph can continue without the prefix of its container.
+                if not paragraph or not rest or re.match(r" {0,3}([>#]|[-+*] |\d+[.)] |`{3}|~{3}|[-*_]{3})", rest):
+                    fence, paragraph = None, False
+                    del containers[depth:]
+                break
+            rest = rest[inside.end():]
+
+        code = fence is not None
+        if code:
+            closer = re.fullmatch(r" {0,3}(`{3,}|~{3,})", rest)
+            if closer and closer[1].startswith(fence):
+                fence = None
+        else:
+            while not (code := rest.startswith("    ") and not paragraph):
+                opened = re.match(r" {0,3}(?:(>) ?|(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)| |$))", rest)
+                if not opened:
+                    break
+                containers.append(opened[1] or max(opened.end(), len(opened[0].rstrip()) + 1))
+                rest, paragraph = rest[opened.end():], False
+            opener = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", rest)
+            if opener and not code:
+                code, fence = True, opener[1]
+            paragraph = bool(rest) and not code and not re.match(r" {0,3}#", rest)
+
+        if code != parts[-1][0]:
+            parts.append([code, ""])
+        parts[-1][1] += line
+    return parts
+
+
 def replace_links(text, prefix, replace):
     """Replace the URLs of Markdown links to a manual below `prefix`. Code and the layout of each link stay unchanged.
 
     `replace` receives the site part of the URL, the page path and the fragment.
     """
     # The URL can follow spaces, one line break and an angle bracket. A line in a quote starts with ">".
-    link = re.compile(r"^[ \t>]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t>]*(?P=fence)|\Z)"
-                      r"|(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)"
-                      r"|(?P<start>(?:(?<!\\)\]\(|^[ >]{0,3}\[(?:[^\]\\\n]|\\.)+\]:)[ \t]*(?:\n[ \t>]*)?<?)"
+    link = re.compile(r"(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)"
+                      r"|(?P<start>(?:(?<!\\)\]\(|^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t]+)*\[(?:[^\]\\\n]|\\.)+\]:)"
+                      r"[ \t]*(?:\n[ \t>]*)?<?)"
                       rf"(?P<site>{re.escape(SITE_URL)}|\.\./\.\.|){re.escape(prefix)}/"
                       r"(?P<path>docs(?:/[^)#\s<>]+?)?/?)(?P<fragment>#[^)\s<>]*)?(?=[)\s>]|\Z)", re.M | re.S)
 
@@ -395,7 +438,7 @@ def replace_links(text, prefix, replace):
             return match[0]
         return match["start"] + replace(match["site"], match["path"], match["fragment"] or "")
 
-    return link.sub(replaced, text)
+    return "".join(part if code else link.sub(replaced, part) for code, part in split_code(text))
 
 
 def bind_links(site, lines, default):
@@ -422,7 +465,8 @@ def archive_of(site, line, release):
 def heading_ids(text):
     """Map the anchors that Hugo gives to the headings of a Markdown page to the anchors on GitHub."""
     ids = {}
-    for heading in re.findall(r"^#+ +(.+?)[ #]*$", re.sub(r"^```.*?^```", "", text, flags=re.M | re.S), re.M):
+    prose = "".join(part for code, part in split_code(text) if not code)
+    for heading in re.findall(r"^#+ +(.+?)[ #]*$", prose, re.M):
         name = re.sub(r"[^\w\- ]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).lower()).replace(" ", "-")
         anchor = name
         while anchor in ids.values():
