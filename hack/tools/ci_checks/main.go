@@ -73,10 +73,13 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("expected preview, plan or check command")
+		return errors.New("expected preview, plan, check or results command")
 	}
-	if args[0] == "preview" {
+	switch args[0] {
+	case "preview":
 		return preview(args[1:])
+	case "results":
+		return results(args[1:])
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	planPath := flags.String("plan", "", "job expectation JSON path")

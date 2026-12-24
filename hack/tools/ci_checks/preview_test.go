@@ -273,6 +273,18 @@ func TestAdvisoryComparison(t *testing.T) {
 	compare(eventPullRequest, true)
 	summary(plan, true)
 	compare(eventPullRequest, false)
+	// The planned results still need the plan if the timing tool wrote no summary.
+	for _, name := range []string{"ci-measurements/summary.json", "change-plan/plan.json"} {
+		if err := os.Remove(filepath.Join(artifacts, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare(eventPullRequest, false)
+	var untimed changePlan
+	err := readJSON(filepath.Join(artifacts, "change-plan/plan.json"), &untimed)
+	if err != nil || untimed.Expected.SHA != sha {
+		t.Fatalf("no plan without timings: %v %+v", err, untimed)
+	}
 	summary(plan, false)
 	if err := os.Remove(filepath.Join(artifacts, matrix)); err != nil {
 		t.Fatal(err)

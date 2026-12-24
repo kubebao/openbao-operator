@@ -1,0 +1,49 @@
+{
+  "artifacts": [
+    {
+      "id": 1,
+      "name": "ci-routing",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "expired": false,
+      "workflow_run": {
+        "id": 1001
+      }
+    },
+    {
+      "id": 2,
+      "name": "e2e-plan",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "expired": false,
+      "workflow_run": {
+        "id": 1001
+      }
+    },
+    {
+      "id": 3,
+      "name": "e2e-binaries",
+      "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "expired": false,
+      "workflow_run": {
+        "id": 1001
+      }
+    },
+    {
+      "id": 4,
+      "name": "e2e-artifacts-ci-upgrade-gateway-1.36.0-1",
+      "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "expired": false,
+      "workflow_run": {
+        "id": 1001
+      }
+    },
+    {
+      "id": 5,
+      "name": "e2e-artifacts-ci-upgrade-gateway-1.37.0-1",
+      "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "expired": false,
+      "workflow_run": {
+        "id": 1001
+      }
+    }
+  ]
+}

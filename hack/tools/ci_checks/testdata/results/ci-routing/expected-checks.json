@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "event": "pull_request",
+  "checks": {
+    "build-e2e-images": true,
+    "changes": true,
+    "docs": false,
+    "e2e": true,
+    "e2e-matrix": true
+  },
+  "e2eSelection": {
+    "full": false,
+    "scopes": {
+      "upgrade": true
+    },
+    "includePentest": false
+  }
+}
