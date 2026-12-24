@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -279,7 +280,41 @@ func makeCommand(t *testing.T, dir string, args ...string) (*exec.Cmd, func()) {
 	}
 }
 
-// Modification times also catch files rewritten with the same content.
+func TestSnapshotDetectsHiddenChanges(t *testing.T) {
+	t.Parallel()
+	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "outside")
+	file, link := filepath.Join(dir, "file"), filepath.Join(dir, "link")
+	modified := time.Now().Add(-time.Hour)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(file, "old")
+	write(outside, "old")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	if !strings.HasSuffix(before[link], " "+outside) {
+		t.Errorf("link target not recorded: %q", before[link])
+	}
+	write(outside, "changed")
+	if !maps.Equal(before, snapshot(t, dir)) {
+		t.Error("snapshot followed a link")
+	}
+	write(file, "new")
+	if after := snapshot(t, dir); before[file] == after[file] {
+		t.Errorf("edit with the same size and time not detected: %q", after[file])
+	}
+}
+
+// snapshot records the metadata of every entry, the content of regular files and the target of links, without
+// following links. Modification times also catch files rewritten with the same content.
 func snapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -291,7 +326,20 @@ func snapshot(t *testing.T, root string) map[string]string {
 		if err != nil {
 			return err
 		}
-		files[path] = fmt.Sprint(info.Mode(), info.ModTime(), info.Size())
+		var content string
+		switch {
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			content = fmt.Sprintf("%x", sha256.Sum256(data))
+		case info.Mode()&fs.ModeSymlink != 0:
+			if content, err = os.Readlink(path); err != nil {
+				return err
+			}
+		}
+		files[path] = fmt.Sprintf("%v %v %d %s", info.Mode(), info.ModTime(), info.Size(), content)
 		return nil
 	})
 	if err != nil {
