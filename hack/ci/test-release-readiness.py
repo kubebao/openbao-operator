@@ -43,8 +43,9 @@ load = readiness.load
 
 
 def git(repo, *args):
-    identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
-    return subprocess.run(["git", "-C", str(repo), *identity, *args], check=True, capture_output=True, text=True).stdout.strip()
+    # Detached maintenance could still write to a repository while a test removes its directory.
+    config = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
+    return subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def lane(data, name=GATEWAY):
