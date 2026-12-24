@@ -186,6 +186,9 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME
 repo_dir="${tmp_dir}/repo"
 git init -q -b main "${repo_dir}"
 git init -q --bare "${tmp_dir}/origin.git"
+# Detached maintenance could still write to a repository while the cleanup removes its directory.
+git -C "${repo_dir}" config --local maintenance.auto false
+git -C "${tmp_dir}/origin.git" config --local receive.autogc false
 (
   cd "${repo_dir}"
   git remote add origin "${tmp_dir}/origin.git"
