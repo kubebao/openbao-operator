@@ -1,0 +1,309 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	managerSpecs = "test/e2e/Manager_Resilience_test.go"
+	outageCase   = "manager-outage-adopts-existing-cluster"
+)
+
+func plannedCases(lanes []previewLane) map[string][]string {
+	cases := map[string][]string{}
+	for _, lane := range lanes {
+		for _, id := range lane["expected_case_ids"].([]any) {
+			cases[lane["id"].(string)] = append(cases[lane["id"].(string)], id.(string))
+		}
+	}
+	return cases
+}
+
+// catalogIDs returns the committed scenarios of the given files, or of every file.
+func catalogIDs(t *testing.T, files ...string) []string {
+	t.Helper()
+	var catalog []struct{ ID, File string }
+	if err := readJSON(filepath.Join(repoRoot, "test/e2e/catalog/cases.json"), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, scenario := range catalog {
+		if len(files) == 0 || slices.Contains(files, scenario.File) {
+			ids = append(ids, scenario.ID)
+		}
+	}
+	return ids
+}
+
+func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
+	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	locks := catalogIDs(t, "test/e2e/Upgrade_Operation_Lock_test.go")
+	restores := catalogIDs(t, "test/e2e/restore_minimal_test.go", "test/e2e/backup_restore_test.go")
+	var all []string
+	for _, id := range catalogIDs(t) {
+		if !slices.Contains(manual, id) {
+			all = append(all, id)
+		}
+	}
+	file := func(name string) replayCase {
+		return replayCase{name: name, paths: []string{"test/e2e/" + name}}
+	}
+	mixed := file("mixed.go")
+	mixed.paths = []string{managerSpecs, "test/e2e/Upgrade_Operation_Lock_test.go", ".trivyignore"}
+	labels := file(filepath.Base(managerSpecs))
+	labels.name, labels.labels, labels.fork = "request label on a fork", "ci:backup", true
+	group := file(filepath.Base(managerSpecs))
+	group.name, group.event = "merge group", eventMergeGroup
+	tests := []struct {
+		replayCase
+		want []string
+	}{
+		{file("Manager_Resilience_test.go"), catalogIDs(t, managerSpecs)},
+		{file("Security_Guardrails_test.go"), catalogIDs(t, "test/e2e/Security_Guardrails_test.go")},
+		{file("Upgrade_Gateway_test.go"), catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")},
+		{file("Upgrade_Strategies_test.go"), catalogIDs(t, "test/e2e/Upgrade_Strategies_test.go")},
+		{file("Cluster_Lifecycle_test.go"), catalogIDs(t, "test/e2e/Cluster_Lifecycle_test.go")},
+		{file("Upgrade_Operation_Lock_test.go"), locks},
+		{mixed, append(catalogIDs(t, managerSpecs), locks...)},
+		{labels, append(catalogIDs(t, managerSpecs), restores...)},
+		{group, catalogIDs(t, managerSpecs)},
+		{file("restore_minimal_helpers.go"), restores},
+		{file("Platform_OpenShift_test.go"), nil},
+		{file("README.md"), nil},
+		// The consumers of these files are uncertain.
+		{file("e2e_suite_test.go"), all},
+		{file("deleted_helper.go"), all},
+		{file("Deleted_test.go"), all},
+		{file("testdata/new.yaml"), all},
+	}
+	replays := make([]replayCase, len(tests))
+	for i, test := range tests {
+		replays[i] = test.replayCase
+	}
+	planner := matrixPlanner(t)
+	t.Chdir(repoRoot)
+	shellPlans, goPlans := replayPlans(t, replays, shellMatcher), replayPlans(t, replays, goMatcher)
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plan := shellPlans[i]
+			if !reflect.DeepEqual(plan.Expected, goPlans[i].Expected) || !reflect.DeepEqual(plan.Lanes, goPlans[i].Lanes) {
+				t.Error("the matchers produce different plans")
+			}
+			lanes := plannedCases(plan.Lanes)
+			got := slices.Concat(slices.Collect(maps.Values(lanes))...)
+			for _, id := range test.want {
+				if !slices.Contains(got, id) {
+					t.Errorf("%s is not selected", id)
+				}
+			}
+			for lane, ids := range lanes {
+				for _, id := range ids {
+					if slices.Contains(manual, id) || slices.Contains(locks, id) != (lane == "upgrade-operation-lock") {
+						t.Errorf("%s runs in lane %s", id, lane)
+					}
+				}
+			}
+			// Without the changed cases, the same routes give the earlier selection.
+			usual := plan.Expected
+			usual.E2E.Cases = []string{}
+			for _, lane := range planner(usual) {
+				for _, id := range lane.Cases {
+					if !slices.Contains(lanes[lane.ID], id) {
+						t.Errorf("lane %s lost %s", lane.ID, id)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSpecConsumersFollowSharedCode(t *testing.T) {
+	t.Parallel()
+	const header = "package e2e\n\n"
+	sources := map[string]string{
+		"one_test.go":       header + `var _ = Describe("one", func() { direct() })`,
+		"two_test.go":       header + `var _ = Describe("two", func() { fixture{}.start() })`,
+		"direct.go":         header + `func direct() { indirect() }`,
+		"indirect.go":       header + `func indirect() {}`,
+		"method.go":         header + "type fixture struct{}\n\nfunc (fixture) start() {}",
+		"unused.go":         header + `func unused() {}`,
+		"contract_test.go":  header + `func TestContract(t *testing.T) { indirect() }`,
+		"setup.go":          header + `func setup() {}`,
+		"suite_test.go":     header + `var _ = BeforeSuite(func() { setup() })`,
+		"version.go":        header + `func init() {}`,
+		"tools/exported.go": "package tools\n\nfunc Exported() {}\n\nfunc direct() {}",
+		"three_test.go":     header + `var _ = Describe("three", func() { tools.Exported() })`,
+	}
+	for _, test := range []struct {
+		name, extra, content string
+		changed, want        []string
+		uncertain            bool
+	}{
+		{name: "spec", changed: []string{"one_test.go"}, want: []string{"one_test.go"}},
+		{name: "indirect helper", changed: []string{"indirect.go"}, want: []string{"one_test.go"}},
+		{name: "method", changed: []string{"method.go"}, want: []string{"two_test.go"}},
+		{name: "two files", changed: []string{"direct.go", "method.go"}, want: []string{"one_test.go", "two_test.go"}},
+		{name: "other package", changed: []string{"tools/exported.go"}, want: []string{"three_test.go"}},
+		{name: "fixture test", changed: []string{"contract_test.go"}},
+		{name: "suite hook", changed: []string{"setup.go"}, uncertain: true},
+		{name: "init", changed: []string{"version.go"}, uncertain: true},
+		{name: "unused helper", changed: []string{"unused.go"}, uncertain: true},
+		{name: "deleted", changed: []string{"gone_test.go"}, uncertain: true},
+		{name: "data file", extra: "data.yaml", changed: []string{"data.yaml"}, uncertain: true},
+		{name: "invalid source", extra: "broken.go", content: "package", changed: []string{"one_test.go"},
+			want: []string{"one_test.go"}, uncertain: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			for name, source := range sources {
+				writeFile(t, filepath.Join(root, e2eSources, name), source)
+			}
+			if test.extra != "" {
+				writeFile(t, filepath.Join(root, e2eSources, test.extra), test.content)
+			}
+			var changed []string
+			for _, name := range test.changed {
+				changed = append(changed, e2eSources+name)
+			}
+			specs, certain, err := specConsumers(root, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(specs))
+			for file := range specs {
+				got = append(got, strings.TrimPrefix(file, e2eSources))
+			}
+			slices.Sort(got)
+			if certain == test.uncertain || !slices.Equal(got, test.want) {
+				t.Errorf("consumers = %q, certain = %t; want %q, %t", got, certain, test.want, !test.uncertain)
+			}
+		})
+	}
+}
+
+// editableSpecs replaces the shared test/e2e link so a fixture can change its own specs.
+func editableSpecs(t *testing.T) string {
+	t.Helper()
+	dir := previewRepo(t)
+	path := filepath.Join(dir, "test/e2e")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(path, os.DirFS(filepath.Join(repoRoot, "test/e2e"))); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Run the workflow's own routing, planning and matrix steps, so a missing input fails here.
+func TestWorkflowPlansChangedCases(t *testing.T) {
+	t.Parallel()
+	dir := editableSpecs(t)
+	base := commitFixture(t, dir)
+	spec := filepath.Join(dir, managerSpecs)
+	data, err := os.ReadFile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, spec, string(data)+"\n// Changed.\n")
+	head := commitFixture(t, dir)
+	temp := t.TempDir()
+	event, output := filepath.Join(temp, "event.json"), filepath.Join(temp, "output")
+	const target = "target/operator"
+	jobs := readChannelWorkflow(t, "../../../.github/workflows/ci.yml").Jobs
+	for source, fork := range map[string]bool{target: false, "contributor/operator": true} {
+		if err := writeJSON(event, prEvent(source)); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, output, "")
+		env := append(os.Environ(), "EVENT_NAME="+eventPullRequest, "GITHUB_EVENT_NAME="+eventPullRequest,
+			"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
+			"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
+			"GOFLAGS=-mod=vendor", "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
+		for _, step := range []struct{ job, id string }{{"changes", "diff"}, {"changes", "plan"}, {"e2e-matrix", "plan"}} {
+			script := ""
+			for _, candidate := range jobs[step.job].Steps {
+				if candidate.ID == step.id {
+					script = candidate.Run
+				}
+			}
+			routing, err := json.Marshal(readOutputs(t, output))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir, cmd.Env = dir, append(env, "ROUTING_JSON="+string(routing))
+			if log, err := cmd.CombinedOutput(); err != nil || script == "" {
+				t.Fatalf("%s step %s: %v\n%s", step.job, step.id, err, log)
+			}
+		}
+		var recorded checkPlan
+		var matrix struct {
+			Include []previewLane `json:"include"`
+		}
+		if err := readJSON(filepath.Join(dir, "artifacts/ci-routing/expected-checks.json"), &recorded); err != nil {
+			t.Fatal(err)
+		}
+		if err := readJSON(filepath.Join(dir, "artifacts/e2e-plan/matrix.json"), &matrix); err != nil {
+			t.Fatal(err)
+		}
+		if recorded.Checks["fork-e2e"] != fork || recorded.Checks["build-e2e-image-artifacts"] != fork {
+			t.Errorf("fork = %t selects the wrong image transport", fork)
+		}
+		if !slices.Contains(plannedCases(matrix.Include)["core"], outageCase) {
+			t.Errorf("fork = %t: the workflow matrix lacks %s", fork, outageCase)
+		}
+		if err := os.RemoveAll(filepath.Join(dir, "artifacts")); err != nil {
+			t.Fatal(err)
+		}
+		preview := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_FORK="+map[bool]string{
+			true: routingTrue, false: routingFalse}[fork])
+		if !reflect.DeepEqual(preview.Expected, recorded) || !reflect.DeepEqual(preview.Lanes, matrix.Include) {
+			t.Errorf("fork = %t: the preview differs from the workflow", fork)
+		}
+	}
+}
+
+func TestPreviewSelectsRenamedAndNewSpecs(t *testing.T) {
+	t.Parallel()
+	dir := editableSpecs(t)
+	base := commitFixture(t, dir)
+	renamed := filepath.Join(dir, "test/e2e/Manager Renamed_test.go")
+	catalog := filepath.Join(dir, "test/e2e/catalog/cases.json")
+	data, err := os.ReadFile(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, managerSpecs), renamed); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, catalog, strings.ReplaceAll(string(data), managerSpecs, "test/e2e/Manager Renamed_test.go"))
+	manifest := filepath.Join(dir, "test/e2e/suites.yaml")
+	if data, err = os.ReadFile(manifest); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, manifest, strings.ReplaceAll(string(data), managerSpecs, "test/e2e/Manager Renamed_test.go"))
+	for _, state := range []string{"untracked", "staged"} {
+		plan := makePlan(t, dir, base)
+		if !slices.Contains(plan.Paths, managerSpecs) || !slices.Contains(plan.Expected.E2E.Cases, outageCase) ||
+			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+			t.Errorf("%s rename lost the changed scenario: %+v", state, plan.Expected.E2E)
+		}
+		gitCommand(t, dir, "add", "--all")
+	}
+	added := commitFixture(t, dir)
+	// Until the catalog lists a new spec, its scenarios and lane are unknown.
+	writeFile(t, filepath.Join(dir, "test/e2e/New_test.go"), "package e2e\n\nvar _ = Describe(\"new\", func() {})\n")
+	if plan := makePlan(t, dir, added); !slices.Contains(plan.Expected.E2E.Cases, "dr-azure-retention") {
+		t.Errorf("a spec missing from the catalog did not select every scenario: %+v", plan.Expected.E2E)
+	}
+}

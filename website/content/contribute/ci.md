@@ -179,6 +179,17 @@ changes against the latest released CRDs. `make report-crd-compatibility` prints
 E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version values in workflow logic. Run
 `make e2e-ci-matrix` to see the full matrix, and `make test-ci-tools` after changing routing or reporting code.
 
+### Changed E2E files
+
+When you change a file under `test/e2e/`, CI adds the scenarios that run it to the lanes selected by the path
+rules. A scenario file adds its own scenarios. A shared helper adds the scenarios in every file that uses it,
+directly or through another helper. CI adds every automatic scenario if it cannot determine the users, for
+example after a deletion or a change to suite setup. Changes confined to the suite manifest, the generated
+catalog, or Markdown files add no scenarios.
+
+`expected.e2eSelection.cases` in the `make ci-plan` output lists the added scenario IDs. Scenarios that need a
+manual environment stay opt-in.
+
 ## Request more E2E coverage
 
 CI selects backup, upgrade, security, provisioner, admission, controller, and seal coverage directly from paths.

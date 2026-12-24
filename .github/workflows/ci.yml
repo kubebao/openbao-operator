@@ -110,6 +110,10 @@ jobs:
 
           head_sha="${GITHUB_SHA}"
           base_sha=""
+          # The planner reads this list again to select the scenarios of changed E2E files.
+          changed_paths=artifacts/ci-routing/changed-paths
+          mkdir -p "${changed_paths%/*}"
+          : > "${changed_paths}"
 
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${head_sha}" ]]; then
@@ -151,8 +155,6 @@ jobs:
           fi
 
           # Keep Git's NUL-delimited paths intact, including names Git would quote for display.
-          changed_paths="$(mktemp)"
-          trap 'rm -f -- "${changed_paths}"' EXIT
           # A failed diff must not become an empty change list.
           git cat-file -e "${head_sha}^{commit}"
           if [[ "${EVENT_NAME}" == "push" && "${base_sha}" =~ ^0+$ ]]; then
@@ -185,7 +187,7 @@ jobs:
           artifacts/ci-routing/ci_checks plan \
             --event "${GITHUB_EVENT_PATH}" --event-name "${GITHUB_EVENT_NAME}" \
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
-            --routing artifacts/ci-routing/routing.json \
+            --routing artifacts/ci-routing/routing.json --changed-paths artifacts/ci-routing/changed-paths \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {

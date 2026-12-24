@@ -267,14 +267,22 @@ func (p *changePlan) addDiff(base, head string) error {
 
 func (p *changePlan) addPaths(args ...string) error {
 	raw, err := gitOutput(args...)
-	if err != nil || raw == "" {
+	if err != nil {
 		return err
 	}
-	if !strings.HasSuffix(raw, "\x00") || !utf8.ValidString(raw) {
-		return errors.New("expected NUL-delimited UTF-8 paths")
+	paths, err := splitPaths(raw)
+	p.Paths = append(p.Paths, paths...)
+	return err
+}
+
+func splitPaths(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
 	}
-	p.Paths = append(p.Paths, strings.Split(raw[:len(raw)-1], "\x00")...)
-	return nil
+	if !strings.HasSuffix(raw, "\x00") || !utf8.ValidString(raw) {
+		return nil, errors.New("expected NUL-delimited UTF-8 paths")
+	}
+	return strings.Split(raw[:len(raw)-1], "\x00"), nil
 }
 
 // selectorRouting runs the shell matcher that currently drives CI.
@@ -390,6 +398,9 @@ func (p *changePlan) explain(event, sha, labels string) error {
 		}
 	}
 	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
+	if err != nil {
+		return err
+	}
 	p.Expected.Event = source
-	return err
+	return p.Expected.selectChangedCases(".", p.Paths)
 }

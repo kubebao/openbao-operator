@@ -168,9 +168,13 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			})
 			writeFixtureJSON(t, filepath.Join(dir, "routing.json"), routing)
 			path := filepath.Join(dir, "plan.json")
+			if err := os.WriteFile(filepath.Join(dir, "changed-paths"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command(binary, "plan", "--event-name", event, "--ref", "refs/heads/main",
 				"--repository", "owner/repo", "--sha", "tested-sha", "--event", filepath.Join(dir, "event.json"),
-				"--routing", filepath.Join(dir, "routing.json"), "--plan", path)
+				"--routing", filepath.Join(dir, "routing.json"), "--plan", path,
+				"--changed-paths", filepath.Join(dir, "changed-paths"))
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("record CI plan: %v\n%s", err, output)
 			}
@@ -608,11 +612,69 @@ func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
 	}
 }
 
+func TestChangedCasesExtendTheirLane(t *testing.T) {
+	m, cases := loadRepoManifest(t), repoCases(t)
+	matrix, err := buildGithubMatrix(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func(changed ...string) map[string]matrixRow {
+		t.Helper()
+		planned, err := selectScenarios(matrix, m, cases, &ciSelection{
+			Scopes: map[string]bool{"always": true, "upgrade": true}, Cases: changed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := map[string]matrixRow{}
+		for _, row := range planned.Include {
+			rows[row.ID] = row
+		}
+		return rows
+	}
+	const snapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
+	const tokens = "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2"
+	usual, got := plan(), plan("manager-outage-adopts-existing-cluster", snapshot, tokens, "deletion-policy-retain")
+	for id, row := range usual {
+		want := row
+		switch id {
+		case "core", rollingLaneID:
+			// The added case completes the lane, so its full selector applies.
+			for _, lane := range matrix.Include {
+				if lane.ID == id {
+					want.LabelFilter = lane.LabelFilter
+				}
+			}
+			added := map[string]string{"core": "manager-outage-adopts-existing-cluster", rollingLaneID: snapshot}[id]
+			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), added)
+		case "security":
+			want.LabelFilter = "(" + row.LabelFilter + ") || case:" + tokens
+			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), tokens)
+		}
+		slices.Sort(want.ExpectedCaseIDs)
+		if !reflect.DeepEqual(got[id], want) {
+			t.Errorf("lane %s = %+v, want %+v", id, got[id], want)
+		}
+	}
+	for _, id := range []string{"unknown-case", "restore-cross-cluster-retain", "dr-azure-retention"} {
+		selection := &ciSelection{Scopes: map[string]bool{"always": true}, Cases: []string{id}}
+		_, err := selectScenarios(matrix, m, cases, selection)
+		if err == nil || !strings.Contains(err.Error(), id+" has no selected lane") {
+			t.Errorf("changed scenario without a lane: %v", err)
+		}
+	}
+}
+
 func TestLoadCISelectionRejectsInvalidPlans(t *testing.T) {
 	valid := map[string]any{"version": 1, "sha": "sha", "checks": map[string]bool{"e2e": true, "e2e-matrix": true},
-		"e2eSelection": ciSelection{Scopes: map[string]bool{
+		"e2eSelection": ciSelection{Cases: []string{}, Scopes: map[string]bool{
 			"always": true, "backup": false, "upgrade": false, "hardened": false, "seal": false,
 		}},
+	}
+	validPath := filepath.Join(t.TempDir(), "plan.json")
+	writeFixtureJSON(t, validPath, valid)
+	if _, err := loadCISelection(validPath, "sha"); err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		name string
@@ -622,12 +684,17 @@ func TestLoadCISelectionRejectsInvalidPlans(t *testing.T) {
 		{"wrong version", func(p map[string]any) { p["version"] = 2 }},
 		{"missing selection", func(p map[string]any) { delete(p, "e2eSelection") }},
 		{"missing full flag", func(p map[string]any) {
-			p["e2eSelection"] = map[string]any{"scopes": map[string]bool{}, "includePentest": false}
+			p["e2eSelection"] = map[string]any{"scopes": map[string]bool{}, "includePentest": false, "cases": []string{}}
 		}},
 		{"missing pentest flag", func(p map[string]any) {
-			p["e2eSelection"] = map[string]any{"scopes": map[string]bool{}, "full": false}
+			p["e2eSelection"] = map[string]any{"scopes": map[string]bool{}, "full": false, "cases": []string{}}
 		}},
-		{"missing scopes", func(p map[string]any) { p["e2eSelection"] = ciSelection{} }},
+		{"missing scopes", func(p map[string]any) { p["e2eSelection"] = ciSelection{Cases: []string{}} }},
+		{"missing changed cases", func(p map[string]any) {
+			selection := p["e2eSelection"].(ciSelection)
+			selection.Cases = nil
+			p["e2eSelection"] = selection
+		}},
 		{"unselected matrix", func(p map[string]any) { p["checks"] = map[string]bool{"e2e": true} }},
 		{"unselected fork matrix", func(p map[string]any) { p["checks"] = map[string]bool{"fork-e2e": true} }},
 		{"unselected E2E jobs", func(p map[string]any) { p["checks"] = map[string]bool{"e2e-matrix": true} }},
@@ -635,7 +702,7 @@ func TestLoadCISelectionRejectsInvalidPlans(t *testing.T) {
 			p["checks"] = map[string]bool{"e2e": true, "fork-e2e": true, "e2e-matrix": true}
 		}},
 		{"inconsistent full", func(p map[string]any) {
-			p["e2eSelection"] = ciSelection{Full: true, Scopes: map[string]bool{"always": false}}
+			p["e2eSelection"] = ciSelection{Full: true, Cases: []string{}, Scopes: map[string]bool{"always": false}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

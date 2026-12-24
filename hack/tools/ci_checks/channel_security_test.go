@@ -23,6 +23,7 @@ type channelWorkflow struct {
 		Uses  string            `yaml:"uses"`
 		With  map[string]string `yaml:"with"`
 		Steps []struct {
+			ID   string            `yaml:"id"`
 			Name string            `yaml:"name"`
 			If   string            `yaml:"if"`
 			Uses string            `yaml:"uses"`

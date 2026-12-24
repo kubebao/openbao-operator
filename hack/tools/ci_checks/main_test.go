@@ -240,7 +240,9 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	paths := map[string]string{}
-	for name, value := range map[string]any{"event": eventPayload{}, "routing": emptyRouting(), "output": ""} {
+	for name, value := range map[string]any{
+		"event": eventPayload{}, "routing": emptyRouting(), "output": "", "changed": "",
+	} {
 		path := filepath.Join(dir, name+".json")
 		paths[name] = path
 		data, err := json.Marshal(value)
@@ -251,14 +253,19 @@ func TestCLIPlanAndCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(paths["output"], nil, 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"output", "changed"} {
+		if err := os.WriteFile(paths[name], nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	planPath := filepath.Join(dir, "plan.json")
-	if err := run([]string{"plan", "--event", paths["event"], "--routing", paths["routing"],
-		"--event-name", eventWorkflowDispatch, "--repository", "owner/repo", "--sha", "sha",
-		"--plan", planPath, "--github-output", paths["output"]}); err != nil {
-		t.Fatal(err)
+	for _, changed := range []string{"", paths["changed"]} {
+		err := run([]string{"plan", "--event", paths["event"], "--routing", paths["routing"],
+			"--event-name", eventWorkflowDispatch, "--repository", "owner/repo", "--sha", "sha",
+			"--plan", planPath, "--github-output", paths["output"], "--changed-paths", changed})
+		if (err == nil) != (changed != "") {
+			t.Fatalf("plan with changed paths %q: %v", changed, err)
+		}
 	}
 	var plan checkPlan
 	if err := readJSON(planPath, &plan); err != nil {
