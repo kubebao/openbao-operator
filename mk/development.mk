@@ -694,11 +694,14 @@ e2e-catalog: ginkgo ## Generate a catalog of E2E suites, specs, labels, and By-s
 		--input-dir test/e2e \
 		--output-dir test/e2e/catalog
 
+# Catalog read by the validation targets. verify-e2e-manifest passes a freshly generated one.
+E2E_CATALOG := test/e2e/catalog/cases.json
+
 .PHONY: e2e-manifest-validate
 e2e-manifest-validate: ## Validate test/e2e/suites.yaml against the generated E2E catalog.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_manifest \
 		--manifest test/e2e/suites.yaml \
-		--catalog test/e2e/catalog/cases.json \
+		--catalog "$(E2E_CATALOG)" \
 		--require-case-ids
 
 .PHONY: e2e-ci-matrix
@@ -734,21 +737,25 @@ e2e-release-matrix: ## Generate the GitHub Actions release-gate E2E matrix. Set 
 e2e-ci-matrix-validate: ## Validate that the GitHub Actions E2E matrix can be generated.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-matrix >/dev/null
 
 .PHONY: e2e-nightly-matrix-validate
 e2e-nightly-matrix-validate: ## Validate that the nightly E2E matrices can be generated.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-nightly-matrix \
 		--profile daily >/dev/null
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-nightly-matrix \
 		--profile weekly-full \
 		--compatibility-rotation-index 0 >/dev/null
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-nightly-matrix \
 		--profile weekly-full \
 		--compatibility-rotation-index 1 >/dev/null
@@ -757,24 +764,52 @@ e2e-nightly-matrix-validate: ## Validate that the nightly E2E matrices can be ge
 e2e-release-matrix-validate: ## Validate that the release-gate E2E matrix can be generated.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-nightly-matrix \
 		--profile release-gate >/dev/null
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_plan \
 		--manifest test/e2e/suites.yaml \
+		--catalog "$(E2E_CATALOG)" \
 		--format github-nightly-matrix \
 		--profile release-gate \
 		--lane core \
 		--kubernetes 1.37.0 >/dev/null
 
-.PHONY: verify-e2e-manifest
-verify-e2e-manifest: e2e-catalog e2e-manifest-validate e2e-ci-matrix-validate e2e-nightly-matrix-validate e2e-release-matrix-validate ## Verify the E2E catalog and suite manifest are up-to-date.
-	@{ \
-		git diff --exit-code -- test/e2e/catalog test/e2e/suites.yaml; \
-	} || { \
-		echo "E2E catalog or suite manifest is out of date. Run 'make e2e-catalog e2e-manifest-validate' and commit the result."; \
-		git --no-pager diff -- test/e2e/catalog test/e2e/suites.yaml; \
+# The script holds back INT and TERM until it knows the new directory, and removes only that directory.
+define VERIFY_E2E_MANIFEST
+set -e; \
+	pending=""; \
+	trap 'pending=130' INT; \
+	trap 'pending=143' TERM; \
+	tmp="$$(trap '' INT TERM; exec mktemp -d)"; \
+	fresh="$${tmp:?}/catalog"; \
+	trap 'trap "" INT TERM; rm -rf -- "$${fresh:?}"; rmdir -- "$${tmp:?}"' EXIT; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	if [ -n "$$pending" ]; then exit "$$pending"; fi; \
+	GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_catalog \
+		--ginkgo "$(GINKGO)" \
+		--input-dir test/e2e \
+		--output-dir "$$fresh"; \
+	$(MAKE) --no-print-directory E2E_CATALOG="$$fresh/cases.json" \
+		e2e-manifest-validate e2e-ci-matrix-validate e2e-nightly-matrix-validate e2e-release-matrix-validate; \
+	diff -ru test/e2e/catalog "$$fresh" || { \
+		echo "The E2E catalog is out of date. Run 'make e2e-catalog' and commit the result."; \
 		exit 1; \
 	}
+endef
+
+# The + prefix shares the job slots with the nested Make, but it also runs the script with -n, -q and -t.
+# MAKEFLAGS lists short options first or after the long ones. -I and -O take values, so ignore them.
+VERIFY_E2E_FLAGS := $(filter-out --% -I% -O%,$(firstword -$(MAKEFLAGS)) $(filter -%,$(MAKEFLAGS)))
+
+.PHONY: verify-e2e-manifest
+verify-e2e-manifest: ginkgo ## Verify the E2E catalog, suite manifest, and CI matrices without changing files.
+ifneq (,$(strip $(foreach flag,n q t,$(findstring $(flag),$(VERIFY_E2E_FLAGS)))))
+	@$(VERIFY_E2E_MANIFEST)
+else
+	+@$(VERIFY_E2E_MANIFEST)
+endif
 
 .PHONY: perf-baseline
 perf-baseline: perf-v2-capture ## Capture performance baseline samples and write v2 distribution baselines.
