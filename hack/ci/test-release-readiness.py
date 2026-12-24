@@ -36,6 +36,12 @@ SITE = {
     "website/redirects/legacy_redirects.tsv": "# legacy\n",
 }
 
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. Remove them for this process and every command that it starts,
+# also in the scripts under test. The fixtures must not write to that repository, and the user configuration must not apply.
+for name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():
+    os.environ.pop(name, None)
+os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
 spec = importlib.util.spec_from_file_location("release_readiness", ROOT / "hack/ci/release-readiness.py")
 readiness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(readiness)
@@ -551,7 +557,7 @@ class Readiness(unittest.TestCase):
             report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
             text = readiness.markdown(report)
             for name, rule in report["cut_rules"].items():
-                self.assertEqual(rule["eligible"], not rule["missing"])
+                self.assertEqual((rule["simulation"], rule["eligible"]), (True, not rule["missing"]))
                 self.assertIn(f"\n| {name} | {'yes' if rule['eligible'] else 'no'} | ", text)
             return tuple(report["cut_rules"][name]["eligible"] for name in ("active", "proposed"))
 
@@ -582,6 +588,19 @@ class Readiness(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertEqual(rules(**options), expected)
+
+        # The release procedure holds an approval that is too old, although the active rule and the live gate accept it.
+        for name, clear, options in (("current", True, {}), ("same second", True, {"seconds": 0}), ("early", False, {"seconds": -1}),
+                                     ("rerun", False, {"again": True, "seconds": -5})):
+            with self.subTest("procedure", approval=name):
+                data, preview = self.approved(**options)
+                report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
+                self.assertTrue(report["cut_rules"]["active"]["eligible"])
+                self.assertEqual(report["procedure"], {"clear_to_merge": clear, "next": "merge" if clear else "cut"})
+                self.assertEqual(report["decision"]["name"], report["procedure"]["next"])
+                text = readiness.markdown(report)
+                self.assertIn(f"**Release procedure: {'clear to merge after the live checks' if clear else 'do not merge'}.**", text)
+                self.assertEqual("The active rule does not see the reason for this hold." in text, not clear)
 
         # A rerun of the same run on the same head keeps the gate green, but it makes the approval too old for the proposal.
         for copies in (True, False):
@@ -659,7 +678,7 @@ class Readiness(unittest.TestCase):
                 data, preview = self.approved(**options[name])
                 changes.get(name, lambda data: None)(data)
                 report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
-                self.assertEqual(example, {key: report[key] for key in ("observed_at", "ready", "blocking", "cut_rules")} | {
+                self.assertEqual(example, {key: report[key] for key in ("observed_at", "ready", "blocking", "procedure", "cut_rules")} | {
                                            "candidate": {key: report["candidate"][key] for key in example["candidate"]}})
 
     def test_compares_with_the_current_gate(self):

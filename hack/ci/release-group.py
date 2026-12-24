@@ -4,6 +4,9 @@
 The group record lists every PR and every commit of the group, from the target branch to the tested commit. The report is
 the `readiness.json` of the release PR. See hack/ci/testdata/release-group/cases.json for complete examples.
 
+`active` and `proposed` simulate the two cut rules. `procedure` is the hold of the release procedure, which can also stop a
+PR that the active rule allows.
+
 The script only checks that the record is consistent. It does not compare the trees, paths and PRs with Git or GitHub. A
 real gate must verify them first.
 """
@@ -86,15 +89,20 @@ def release_problems(group, report):
         found.append("the readiness report is older than the group")
     ready = not strings(report["blocking"])
     rules = [report["cut_rules"][rule] for rule in RULES]
+    clear, step = report["procedure"]["clear_to_merge"], report["procedure"]["next"]
     if report["ready"] is not ready or any(
-            rule["eligible"] is not (not strings(rule["missing"])) or (rule["eligible"] and not ready) for rule in rules):
+            rule["simulation"] is not True or rule["eligible"] is not (not strings(rule["missing"]))
+            or (rule["eligible"] and not ready) for rule in rules):
         found.append("the readiness report contradicts itself")
+    # The procedure is stricter than the active rule: it also rejects an approval that is older than the qualification.
+    if not isinstance(step, str) or clear is not (step == "merge") or (clear and not report["cut_rules"]["active"]["eligible"]):
+        found.append("the procedure in the readiness report contradicts its rules")
     return found
 
 
 def decide(group, report=None):
     """Decide for both cut rules. Every unreadable or missing field rejects the group."""
-    missing = {rule: [] for rule in RULES}
+    missing, step = {rule: [] for rule in RULES}, None
     try:
         if (group["schema_version"], group["kind"]) != ("1", "release-group"):
             raise ValueError("not a release group")
@@ -107,10 +115,13 @@ def decide(group, report=None):
             problems = release_problems(group, report)
             if report is not None:
                 missing = {rule: report["cut_rules"][rule]["missing"] for rule in RULES}
+                step = report["procedure"]["next"]
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
         releases, problems = [], [f"the record is incomplete: {type(error).__name__}: {error}"]
     return {"schema_version": "1", "kind": "release-group-decision", "rehearsal": True, "releases": releases, "problems": problems,
-            **{rule: {"allowed": not problems and not missing[rule], "missing": missing[rule]} for rule in RULES}}
+            # A group without a release has no release procedure.
+            "procedure": {"clear_to_merge": not problems and step == "merge", "next": step} if releases else None,
+            **{rule: {"simulation": True, "allowed": not problems and not missing[rule], "missing": missing[rule]} for rule in RULES}}
 
 
 def main(argv=None):
@@ -125,7 +136,8 @@ def main(argv=None):
         return 2
     decision = decide(group, report)
     print(json.dumps(decision, indent=2))
-    return 0 if decision["active"]["allowed"] else 1
+    # A hold of the release procedure also counts, so that a simulated result alone never looks like a permission.
+    return 0 if decision["active"]["allowed"] and (decision["procedure"] is None or decision["procedure"]["clear_to_merge"]) else 1
 
 
 if __name__ == "__main__":

@@ -393,8 +393,12 @@ matrix. It does not replace another check, the review, `release:ready` or the pu
 
 ### Compare the cut rules
 
-`cut_rules` in the report compares two rules for the merge. Both results are advisory. They change no gate and replace no
+`cut_rules` in the report simulates two rules for the merge. Both results are advisory. They change no gate and replace no
 step of the release. Always complete the review, the `release:ready` label and the live `Release PR Gate`.
+
+`procedure` is separate. `clear_to_merge` is true only if the next decision of the report is the merge. An `active` result
+can be eligible while the procedure still holds the PR, for example when a rerun made the approval older than the
+qualification. Then follow the procedure and approve the head again.
 
 | Rule | Requires, in addition to complete evidence for an open PR and an unpublished version |
 | --- | --- |
@@ -416,7 +420,8 @@ run does not start it. The proposed rule therefore needs a gate that also runs a
 
 `hack/ci/release-group.py` rehearses the same rules for a merge group. It requires a record of every PR and commit, and a
 release PR must be alone in its group. It checks only that the record is consistent. A real gate must first verify the
-Git trees and the PRs. No merge queue or workflow uses the script.
+Git trees and the PRs. The command exits with status 0 only if the `active` simulation allows the group and the procedure
+does not hold its release PR. No merge queue or workflow uses the script.
 
 Keep `release:ready` until a separate decision replaces it. To return to the current rule after such a change, restore
 the label check in the gate, add the label again and rerun the gate. Do not merge a release PR in between.

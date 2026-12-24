@@ -71,6 +71,8 @@ class Groups(unittest.TestCase):
                 decision = release_group.decide(DATA["groups"][case["group"]], report)
                 self.assertEqual((decision["releases"], decision["active"]["allowed"], decision["proposed"]["allowed"]),
                                  (case["releases"], case["active"], case["proposed"]), decision)
+                self.assertEqual(decision["procedure"] and decision["procedure"]["clear_to_merge"], case["clear_to_merge"], decision)
+                self.assertTrue(decision["active"]["simulation"] and decision["proposed"]["simulation"])
                 self.assertEqual(bool(decision["problems"]), bool(case["problem"]), decision)
                 self.assertIn(case["problem"] or "", " ".join(decision["problems"]))
 
@@ -97,7 +99,7 @@ class Groups(unittest.TestCase):
                 self.assertFalse(decision["active"]["allowed"] or decision["proposed"]["allowed"], decision)
 
     def test_inconsistent_records_reject_the_group(self):
-        rules = {name: {"eligible": True, "missing": []} for name in release_group.RULES}
+        rules = {name: {"simulation": True, "eligible": True, "missing": []} for name in release_group.RULES}
         for name, record, change in (
                 ("no repository", "members", {"head_repository": None}), ("empty repository", "members", {"head_repository": ""}),
                 ("no number", "members", {"number": None}), ("repeated file", "members", {"files": [release_group.MANIFEST] * 2}),
@@ -107,10 +109,15 @@ class Groups(unittest.TestCase):
                 ("report number of another type", "report", {"candidate": {**DATA["reports"]["qualified"]["candidate"], "pull_request": 1002.0}}),
                 ("not ready", "report", {"ready": False, "blocking": ["qualification"]}), ("ready is null", "report", {"ready": None}),
                 ("ready with a blocker", "report", {"blocking": ["qualification"]}), ("blocking is null", "report", {"blocking": None}),
-                ("missing is null", "report", {"cut_rules": {**rules, "active": {"eligible": True, "missing": None}}}),
-                ("eligible is text", "report", {"cut_rules": {**rules, "active": {"eligible": "true", "missing": []}}}),
-                ("eligible with a gap", "report", {"cut_rules": {**rules, "proposed": {"eligible": True, "missing": ["x"]}}}),
-                ("not eligible without a gap", "report", {"cut_rules": {**rules, "active": {"eligible": False, "missing": []}}})):
+                ("missing is null", "report", {"cut_rules": {**rules, "active": {**rules["active"], "missing": None}}}),
+                ("eligible is text", "report", {"cut_rules": {**rules, "active": {**rules["active"], "eligible": "true"}}}),
+                ("eligible with a gap", "report", {"cut_rules": {**rules, "proposed": {**rules["proposed"], "missing": ["x"]}}}),
+                ("not eligible without a gap", "report", {"cut_rules": {**rules, "active": {**rules["active"], "eligible": False}}}),
+                ("not a simulation", "report", {"cut_rules": {**rules, "active": {**rules["active"], "simulation": False}}}),
+                ("clear without the merge step", "report", {"procedure": {"clear_to_merge": True, "next": "cut"}}),
+                ("merge step without clearance", "report", {"procedure": {"clear_to_merge": False, "next": "merge"}}),
+                ("clear is text", "report", {"procedure": {"clear_to_merge": "true", "next": "merge"}}),
+                ("clear against the active rule", "report", {"cut_rules": {**rules, "active": {**rules["active"], "eligible": False, "missing": ["x"]}}})):
             with self.subTest(name):
                 group, report = copy.deepcopy((DATA["groups"]["release"], DATA["reports"]["qualified"]))
                 (report if record == "report" else group[record][0]).update(change)
@@ -157,13 +164,43 @@ class Groups(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "group.json").write_text(json.dumps(DATA["groups"]["release"]))
-            for name, status in (("qualified", 0), ("approved before qualification", 0), ("approved without label", 1), ("held", 1)):
+            # The active rule allows an approval that is too old, but the release procedure does not.
+            for name, status in (("qualified", 0), ("approved before qualification", 1), ("rerun after approval", 1), ("approved without label", 1), ("held", 1)):
                 (root / "report.json").write_text(json.dumps(DATA["reports"][name]))
                 with self.subTest(name), contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(release_group.main(["--group", str(root / "group.json"), "--report", str(root / "report.json")]), status)
                 self.assertTrue(json.loads(output.getvalue())["rehearsal"])
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(release_group.main(["--group", str(root / "absent.json")]), 2)
+
+
+class Isolation(unittest.TestCase):
+    def test_fixtures_do_not_write_to_the_repository_of_the_caller(self):
+        """A Git hook can call these tests with variables that point to its own repository."""
+        def files(caller):
+            return {path.relative_to(caller): path.read_bytes() for path in caller.rglob("*") if path.is_file()}
+
+        with tempfile.TemporaryDirectory() as directory:
+            runs = []
+            for number, (script, test) in enumerate((
+                    ("test-release-readiness.py", "Readiness.test_runbook_keeps_candidate_code_out_of_the_report"),
+                    ("test-release-cut.py", "Procedure"))):
+                for names in (("GIT_INDEX_FILE",), ("GIT_DIR",), ("GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE")):
+                    caller = Path(directory) / f"{number}-{len(names)}-{names[0]}"
+                    git(directory, "init", "--quiet", str(caller))
+                    (caller / "sentinel").write_text("staged\n")
+                    git(caller, "add", "sentinel")
+                    locations = {"GIT_INDEX_FILE": ".git/index", "GIT_OBJECT_DIRECTORY": ".git/objects", "GIT_WORK_TREE": "."}
+                    before = files(caller)
+                    runs.append((script, names, caller, before, subprocess.Popen(
+                        [sys.executable, str(ROOT / "hack/ci" / script), test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                        env=ENV | {name: str(caller / locations.get(name, ".git")) for name in names})))
+            for script, names, caller, before, run in runs:
+                with self.subTest(script, names=names):
+                    output, _ = run.communicate()
+                    self.assertEqual(run.returncode, 0, output)
+                    after = files(caller)
+                    self.assertEqual([str(path) for path in before.keys() | after.keys() if before.get(path) != after.get(path)], [])
 
 
 class Procedure(unittest.TestCase):
