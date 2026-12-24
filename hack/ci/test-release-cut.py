@@ -116,6 +116,7 @@ class Groups(unittest.TestCase):
                 ("not a simulation", "report", {"cut_rules": {**rules, "active": {**rules["active"], "simulation": False}}}),
                 ("clear without the merge step", "report", {"procedure": {"clear_to_merge": True, "next": "cut"}}),
                 ("merge step without clearance", "report", {"procedure": {"clear_to_merge": False, "next": "merge"}}),
+                ("stale approval with a merge procedure", "report", {"decision": {"name": "cut"}}),
                 ("clear is text", "report", {"procedure": {"clear_to_merge": "true", "next": "merge"}}),
                 ("clear against the active rule", "report", {"cut_rules": {**rules, "active": {**rules["active"], "eligible": False, "missing": ["x"]}}})):
             with self.subTest(name):
@@ -170,6 +171,14 @@ class Groups(unittest.TestCase):
                 with self.subTest(name), contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(release_group.main(["--group", str(root / "group.json"), "--report", str(root / "report.json")]), status)
                 self.assertTrue(json.loads(output.getvalue())["rehearsal"])
+            # A changed procedure must not hide the decision of the same report.
+            stale = DATA["reports"]["rerun after approval"] | {"procedure": {"clear_to_merge": True, "next": "merge"}}
+            (root / "report.json").write_text(json.dumps(stale))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(release_group.main(["--group", str(root / "group.json"), "--report", str(root / "report.json")]), 1)
+            decision = json.loads(output.getvalue())
+            self.assertIn("contradicts its decision", " ".join(decision["problems"]))
+            self.assertFalse(decision["procedure"]["clear_to_merge"] or decision["active"]["allowed"])
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(release_group.main(["--group", str(root / "absent.json")]), 2)
 
@@ -184,7 +193,7 @@ class Isolation(unittest.TestCase):
             runs = []
             for number, (script, test) in enumerate((
                     ("test-release-readiness.py", "Readiness.test_runbook_keeps_candidate_code_out_of_the_report"),
-                    ("test-release-cut.py", "Procedure"))):
+                    ("test-release-cut.py", "Procedure"), ("test-release-candidate.sh", "--shell-only"))):
                 for names in (("GIT_INDEX_FILE",), ("GIT_DIR",), ("GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE")):
                     caller = Path(directory) / f"{number}-{len(names)}-{names[0]}"
                     git(directory, "init", "--quiet", str(caller))
@@ -193,7 +202,8 @@ class Isolation(unittest.TestCase):
                     locations = {"GIT_INDEX_FILE": ".git/index", "GIT_OBJECT_DIRECTORY": ".git/objects", "GIT_WORK_TREE": "."}
                     before = files(caller)
                     runs.append((script, names, caller, before, subprocess.Popen(
-                        [sys.executable, str(ROOT / "hack/ci" / script), test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                        ["bash" if script.endswith(".sh") else sys.executable, str(ROOT / "hack/ci" / script), test],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                         env=ENV | {name: str(caller / locations.get(name, ".git")) for name in names})))
             for script, names, caller, before, run in runs:
                 with self.subTest(script, names=names):

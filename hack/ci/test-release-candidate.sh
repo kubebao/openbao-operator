@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. The fixtures must not write to that repository.
+while read -r name; do
+  unset "${name}"
+done < <(git rev-parse --local-env-vars)
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILES_CHECK="${ROOT_DIR}/hack/ci/check-release-pr-files.sh"
 RUN_FINDER="${ROOT_DIR}/hack/ci/find-release-candidate-run.sh"
@@ -239,7 +244,10 @@ unset HEAD_SHA
   done
 )
 
-python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
-python3 "${ROOT_DIR}/hack/ci/test-release-cut.py"
+# test-release-cut.py runs this script again without the Python tests.
+if [[ "${1:-}" != --shell-only ]]; then
+  python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
+  python3 "${ROOT_DIR}/hack/ci/test-release-cut.py"
+fi
 
 echo "release candidate checks passed"

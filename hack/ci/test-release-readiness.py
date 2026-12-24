@@ -642,6 +642,44 @@ class Readiness(unittest.TestCase):
                     self.assertEqual([rule["eligible"] for rule in rules], [False, False] if published else eligible)
                     self.assertEqual(["an unpublished version" in rule["missing"] for rule in rules], [published] * 2)
 
+    def test_names_the_exception_for_a_local_migration_matrix_only_when_it_can_apply(self):
+        def run(**fields):
+            return lambda data, _: data["migration_run"].update(fields)
+
+        def absent(data, _):
+            data.update(migration_run=None)
+
+        def failed(data, _):
+            data["migration_run"]["cases"]["pkcs11"] = "failure"
+
+        def and_bundle(data, preview):
+            absent(data, preview)
+            data["bundles"][0].update(expired=True)
+
+        def and_preview(data, preview):
+            absent(data, preview)
+            preview["source"].update(tree="1" * 40)
+
+        def merged(data, preview):
+            absent(data, preview)
+            for name in ("pull_request", "pull_request_before"):
+                data[name].update(merged=True, state="closed")
+
+        for name, applies, change in (
+                ("no run", True, absent), ("complete", False, lambda data, _: None), ("failed case", False, failed),
+                ("other commit", False, run(head_sha="1" * 40)), ("still running", False, run(status="in_progress")),
+                ("missing case", False, lambda data, _: data["migration_run"]["cases"].pop("kmip")),
+                ("bundle expired too", False, and_bundle), ("preview is stale too", False, and_preview), ("merged", False, merged)):
+            with self.subTest(name):
+                data, preview = self.approved()
+                change(data, preview)
+                report = self.report(data, preview, at=LATER)
+                self.assertEqual("Record a local migration matrix" in readiness.markdown(report), applies)
+                self.assertEqual(report["procedure"]["clear_to_merge"], name == "complete")
+                self.assertEqual("full-migration" in report["blocking"], name != "complete")
+        guide = (ROOT / "website/content/contribute/release.md").read_text()
+        self.assertIn("\n### Record a local migration matrix\n", guide)
+
     def test_cut_rules_apply_to_each_release_branch(self):
         """Only the version and the target branch differ. The documentation preview has its own tests."""
         for version, branch in (("0.7.2", "release-0.7"), ("0.8.0-rc.1", "main"), ("0.8.0", "main")):
@@ -679,6 +717,7 @@ class Readiness(unittest.TestCase):
                 changes.get(name, lambda data: None)(data)
                 report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
                 self.assertEqual(example, {key: report[key] for key in ("observed_at", "ready", "blocking", "procedure", "cut_rules")} | {
+                                           "decision": {"name": report["decision"]["name"]},
                                            "candidate": {key: report["candidate"][key] for key in example["candidate"]}})
 
     def test_compares_with_the_current_gate(self):

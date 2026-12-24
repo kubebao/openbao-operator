@@ -325,6 +325,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "merge"},
    "procedure": {"clear_to_merge": true, "next": "merge"},
    "cut_rules": {"active": {"simulation": true, "eligible": true, "missing": []}, "proposed": {"simulation": true, "eligible": true, "missing": []}}
   },
@@ -333,6 +334,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "cut"},
    "procedure": {"clear_to_merge": false, "next": "cut"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["release:ready label", "approval of the current head by dc-tec", "a passed Release PR Gate"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["approval of the current head by dc-tec"]}}
   },
@@ -341,6 +343,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "cut"},
    "procedure": {"clear_to_merge": false, "next": "cut"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["release:ready label", "a passed Release PR Gate"]}, "proposed": {"simulation": true, "eligible": true, "missing": []}}
   },
@@ -349,6 +352,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "cut"},
    "procedure": {"clear_to_merge": false, "next": "cut"},
    "cut_rules": {"active": {"simulation": true, "eligible": true, "missing": []}, "proposed": {"simulation": true, "eligible": false, "missing": ["an approval after the qualification"]}}
   },
@@ -357,6 +361,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "cut"},
    "procedure": {"clear_to_merge": false, "next": "cut"},
    "cut_rules": {
     "active": {"simulation": true, "eligible": false, "missing": ["approval of the current head by dc-tec", "a passed Release PR Gate"]},
@@ -368,6 +373,7 @@
    "ready": false,
    "blocking": ["bundle"],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "qualify"},
    "procedure": {"clear_to_merge": false, "next": "qualify"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["evidence for bundle"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["evidence for bundle"]}}
   },
@@ -376,6 +382,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "cut"},
    "procedure": {"clear_to_merge": false, "next": "cut"},
    "cut_rules": {"active": {"simulation": true, "eligible": true, "missing": []}, "proposed": {"simulation": true, "eligible": false, "missing": ["an approval after the qualification"]}}
   },
@@ -384,6 +391,7 @@
    "ready": false,
    "blocking": ["qualification"],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "qualify"},
    "procedure": {"clear_to_merge": false, "next": "qualify"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["evidence for qualification"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["evidence for qualification"]}}
   },
@@ -392,6 +400,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "check-gate"},
    "procedure": {"clear_to_merge": false, "next": "check-gate"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["a passed Release PR Gate"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["a completed Release PR Gate without another failure"]}}
   },
@@ -400,6 +409,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "none"},
    "procedure": {"clear_to_merge": false, "next": "none"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["an unpublished version"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["an unpublished version"]}}
   },
@@ -408,6 +418,7 @@
    "ready": true,
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "decision": {"name": "none"},
    "procedure": {"clear_to_merge": false, "next": "none"},
    "cut_rules": {"active": {"simulation": true, "eligible": false, "missing": ["an unpublished version", "release:ready label", "a passed Release PR Gate"]}, "proposed": {"simulation": true, "eligible": false, "missing": ["an unpublished version"]}}
   }

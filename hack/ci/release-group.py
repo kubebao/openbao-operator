@@ -95,8 +95,9 @@ def release_problems(group, report):
             or (rule["eligible"] and not ready) for rule in rules):
         found.append("the readiness report contradicts itself")
     # The procedure is stricter than the active rule: it also rejects an approval that is older than the qualification.
-    if not isinstance(step, str) or clear is not (step == "merge") or (clear and not report["cut_rules"]["active"]["eligible"]):
-        found.append("the procedure in the readiness report contradicts its rules")
+    if not isinstance(step, str) or step != report["decision"]["name"] or clear is not (step == "merge") or (
+            clear and not report["cut_rules"]["active"]["eligible"]):
+        found.append("the procedure in the readiness report contradicts its decision or its rules")
     return found
 
 

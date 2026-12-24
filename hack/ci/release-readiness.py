@@ -975,6 +975,13 @@ def markdown(report):
               f"Next decision: {procedure['next']}.", ""]
     if report["cut_rules"]["active"]["eligible"] and not procedure["clear_to_merge"]:
         lines += ["The active rule does not see the reason for this hold. Follow the procedure.", ""]
+    # Only a matrix without any run on GitHub Actions can use the exception. A failed or incomplete run cannot.
+    migration = next((check for check in report["checks"] if check["id"] == "full-migration"), None)
+    if report["blocking"] == ["full-migration"] and decision["name"] == "complete-evidence" and (
+            migration["status"] == "unverified" and not migration["evidence"]) and not (pull["final"] or pull["original"])["merged"]:
+        lines += ["If the full migration matrix passed outside GitHub Actions, the release guide has an exception under \"Record a "
+                  "local migration matrix\". This report cannot check that record and keeps the hold. The record, the review, "
+                  "`release:ready` and the live gate stay mandatory.", ""]
     lines += ["| Simulated rule | Eligible | Missing |", "| --- | --- | --- |"]
     lines += [f"| {name} | {'yes' if rule['eligible'] else 'no'} | {cell('; '.join(rule['missing'])) or '-'} |"
               for name, rule in report["cut_rules"].items()]
