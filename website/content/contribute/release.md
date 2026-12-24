@@ -260,26 +260,49 @@ The gate runs its scripts from the default branch, not from the release PR or it
 `hack/ci/release-readiness.py` compares the evidence for one candidate with the revision that you intend to release.
 The report is advisory. It adds no label, approval, or tag, and it does not change the Release PR Gate.
 
-Create the report after qualification and the documentation preview. You need `gh`, Hugo, the release tags, and a
-checkout of the reviewed `main`. The E2E plan and reports expire after seven days. Collect them before then.
+Create the report after qualification and the documentation preview. You need `gh`, Go, Hugo, the release tags, and a
+clean checkout of the reviewed `main`. Run every command in this section from that checkout. Do not check out the
+release PR or run its scripts. The E2E plan and reports expire after seven days. Collect them before then.
 
-1. Fetch the release PR and its base, and record the identities that you reviewed. Do not copy them from the evidence.
+1. Record the target branch and the commits that you reviewed. Take the branch from
+   [Choose the source branch](#choose-the-source-branch), not from the PR or the evidence. Use `main` or `release-X.Y`,
+   without `origin/`. Two branches can have the same tip, and the qualification run records the base commit but not the
+   name of the branch.
 
    ```sh
    pr=<PR number>
-   git fetch origin main <base branch> "refs/pull/${pr}/head"
-   base="$(git rev-parse "origin/<base branch>")"
+   base_ref=<target branch of this release>
+   base=<tip of that branch that you reviewed>
    head=<PR head commit that you reviewed>
+   ```
+
+2. Compare the recorded commits with GitHub, and check the paths that the PR changes:
+
+   ```sh
+   git fetch origin main "${base_ref}" "refs/pull/${pr}/head"
+   test "$(git ls-remote origin "refs/heads/${base_ref}" | cut -f1)" = "${base}" && echo "base matches"
+   test "$(git ls-remote origin "refs/pull/${pr}/head" | cut -f1)" = "${head}" && echo "head matches"
+   git merge-base --is-ancestor "${base}" "${head}" && echo "head contains base"
+   git diff --name-only --no-renames "${base}" "${head}" | bash hack/ci/check-release-pr-files.sh && echo "paths allowed"
    tree="$(git rev-parse "${head}^{tree}")"
    ```
 
-2. Generate the test plan from a separate checkout of the candidate head:
+   Stop if one of the four messages is missing. After the merge, the tip of the target branch no longer matches. For a
+   later report, keep the base that you recorded before the merge.
+
+3. Generate the test plan from a snapshot of the reviewed base. The release PR cannot change the planner, so the plan
+   must match the one that the qualification run used. The report compares them.
 
    ```sh
-   make --silent e2e-release-matrix > <matrix file>
+   snapshot="$(mktemp -d)"
+   git archive "${base}" | tar -x -C "${snapshot}"
+   make --silent -C "${snapshot}" e2e-release-matrix > <matrix file>
    ```
 
-3. Collect the evidence. This command only reads from GitHub.
+   Make can print `fatal: not a git repository`, because the snapshot has no Git metadata. The matrix is still complete
+   if the command exits with status 0. Keep the matrix file and the recorded identities with the report.
+
+4. Collect the evidence. This command only reads from GitHub.
 
    ```sh
    python3 hack/ci/release-readiness.py collect \
@@ -297,14 +320,17 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
    the migration cases count, so another failed Nightly job does not block the cut.
 
    If the matrix ran outside GitHub Actions, omit the option and [record the results](#record-a-local-migration-matrix).
-4. Create the report. This command does not contact GitHub.
+5. Create the report. This command does not contact GitHub.
 
    ```sh
    python3 hack/ci/release-readiness.py report --evidence <evidence file> \
-     --version X.Y.Z --base "${base}" --head "${head}" --tree "${tree}" \
+     --version X.Y.Z --base-ref "${base_ref}" --base "${base}" --head "${head}" --tree "${tree}" \
      --run <Release Candidate run ID> --attempt <attempt> --matrix <matrix file> \
      --preview <result.json of the preview> --docs-base <reviewed commit on main> --output <new directory>
    ```
+
+The report blocks if the target branch differs from `--base-ref` before or after the downloads, also for a merged PR.
+It shows the expected and the observed branch. The command stops if `--base-ref` is missing or invalid.
 
 After a rerun, the report needs the E2E artifact of the latest execution of each lane. A lane that did not run again
 keeps its earlier artifact. If two lanes share one job name, the report compares the number of jobs and artifacts for
@@ -333,8 +359,9 @@ its candidate check is `unverified`.
 
 `current_gate` shows the last gate result for the original head. `waiting_for` lists the label or approval that the PR
 still lacked when it was last observed, at `waiting_head`. If the head changed, an approval of the new head counts there,
-but the candidate stays blocked. The gate state is `held` when the gate failed and still waits for
-the `release:ready` label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or qualification.
+but the candidate stays blocked. The gate state is `held` when the gate failed and still waits for the `release:ready`
+label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or
+qualification.
 The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the
 report is not ready. Keep the hold until you resolve the difference or, for a local migration matrix
 only, record it as described in the next section.
@@ -360,9 +387,9 @@ Collect the evidence again and create a new report immediately before the merge.
 requests, so the evidence is not an atomic snapshot. The PR can also change after the last request. When you merge, check
 these on GitHub yourself, whatever the report recommends:
 
-- The PR is open and not a draft. Its head SHA and the name of its target branch match `Head` and `Target branch` in
-  the report.
-- The tip of that branch still matches `Base` in the report.
+- The PR is open and not a draft. Its head SHA and the name of its target branch match the `head` and `base_ref` that
+  you recorded.
+- The tip of that branch still matches the `base` that you recorded.
 - `release:ready`, the `dc-tec` approval of the current head, and a passed `Release PR Gate` are all present.
 
 If one of them differs, do not merge. Collect the evidence again, and qualify the PR again if its head or base changed.

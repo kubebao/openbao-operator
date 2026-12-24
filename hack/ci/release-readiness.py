@@ -29,6 +29,7 @@ WORKFLOW = ".github/workflows/release-candidate.yml"
 NIGHTLY = ".github/workflows/nightly.yml"  # Runs every API migration case.
 MANAGER = "dc-tec"  # The release manager that the Release PR Gate requires.
 SHA = re.compile(r"[0-9a-f]{40}")
+BRANCH = re.compile(r"main|release-[0-9]+\.[0-9]+")  # The branches that the Release Candidate workflow accepts.
 HEX = re.compile(r"[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -427,10 +428,15 @@ class Report:
         return passed
 
     def candidate(self, check):
-        want, source, original = self.expected, self.data["source"], self.data["pull_request_before"]
-        check.summary = f"{want['version']} at PR head {want['head'][:12]}"
+        want, source = self.expected, self.data["source"]
+        check.summary = f"{want['version']} for {want['base_ref']} at PR head {want['head'][:12]}"
+        # Two branches can share one tip, and the run records only the base commit. So only the caller can name the target.
+        check.expect(self.pull["base_ref"] == want["base_ref"],
+                     f"target branch in the last observation is {self.pull['base_ref']}, not {want['base_ref']}")
+        original = self.data["pull_request_before"]
         check.expect(self.data["repository"] == REPOSITORY, f"evidence is for {self.data['repository']}")
         for label, actual, wanted in (
+                ("target branch in the first observation", original["base_ref"], want["base_ref"]),
                 ("PR head", original["head"], want["head"]), ("PR base", original["base"], want["base"]),
                 ("source tree", self.data["commits"]["head"]["tree"], want["tree"]),
                 ("manifest version", source["version"], want["version"]),
@@ -587,11 +593,11 @@ class Report:
         partial = sorted(key for key, row in rows.items() if not all(row.values()))
         check.need(not partial, f"the plan has incomplete lanes: {', '.join(partial)}")
         if self.matrix is None:
-            check.notes.append("The plan comes from the run. Use --matrix to compare it with a plan from the source.")
+            check.notes.append("The plan comes from the run. Use --matrix to compare it with a plan from the reviewed base.")
         else:
             wanted = {lane_key(row): {key: row[key] for key in next(iter(rows.values()))} for row in self.matrix["include"]}
             different = sorted(key for key in rows.keys() | wanted.keys() if rows.get(key) != wanted.get(key))
-            check.expect(not different, f"the plan of the run differs from the source: {', '.join(different)}")
+            check.expect(not different, f"the plan of the run differs from the reviewed base: {', '.join(different)}")
         lanes = {}
         for lane in self.data["lanes"]:
             match = LANE.fullmatch(lane["artifact"])
@@ -901,7 +907,8 @@ def markdown(report):
              f"Evidence observed at {report['observed_at']} and evaluated at {report['evaluated_at']}.", "",
              "| Identity | Value |", "| --- | --- |"]
     lines += [f"| {name} | {cell(value)} |" for name, value in (
-        ("Pull request", f"#{candidate['pull_request']}"), ("Target branch", candidate["base_ref"]),
+        ("Pull request", f"#{candidate['pull_request']}"), ("Expected target branch", report["expected"]["base_ref"]),
+        ("Target branch", candidate["base_ref"]),
         ("Base", candidate["base"]), ("Head", candidate["head"]),
         ("Source tree", candidate["source_tree"]), ("Merge commit", candidate["merge_commit"]),
         ("Merge tree", candidate["merge_tree"]),
@@ -941,6 +948,12 @@ def full_sha(value):
     return value
 
 
+def target_branch(value):
+    if not BRANCH.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected main or release-X.Y, without a remote or refs/heads/")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -952,11 +965,13 @@ def main(argv=None):
     command = commands.add_parser("report", help="evaluate collected evidence offline")
     command.add_argument("--evidence", type=Path, required=True)
     command.add_argument("--version", required=True)
+    command.add_argument("--base-ref", type=target_branch, required=True,
+                         help="expected target branch, main or release-X.Y; the evidence cannot supply it")
     for name, text in (("base", "base branch commit"), ("head", "PR head commit"), ("tree", "tree of the PR head")):
         command.add_argument(f"--{name}", type=full_sha, required=True, help=f"expected {text}")
     command.add_argument("--run", type=int, required=True, help="expected Release Candidate run")
     command.add_argument("--attempt", type=int, required=True, help="expected attempt of that run")
-    command.add_argument("--matrix", type=Path, help="output of make e2e-release-matrix on the candidate source")
+    command.add_argument("--matrix", type=Path, help="output of make e2e-release-matrix in a snapshot of the reviewed base commit")
     command.add_argument("--preview", type=Path, help="result.json of the documentation preview")
     command.add_argument("--docs-base", help="trusted documentation revision, such as the reviewed head of main")
     command.add_argument("--at", type=timestamp, help="evaluation time for recorded evidence (default: now)")
@@ -984,7 +999,7 @@ def main(argv=None):
         at = args.at or now
         if timestamp(evidence["observed_at"]) > at:
             raise ValueError("the evidence is newer than the evaluation time")
-        expected = {name: getattr(args, name) for name in ("version", "base", "head", "tree", "run", "attempt")}
+        expected = {name: getattr(args, name) for name in ("version", "base_ref", "base", "head", "tree", "run", "attempt")}
         inputs = [json.loads(path.read_text()) if path else None for path in (args.matrix, args.preview)]
         report = Report(evidence, expected, at, *inputs, args.docs_base).build()
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

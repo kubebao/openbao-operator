@@ -24,7 +24,7 @@ HOLD = ROOT / "hack/ci/testdata/release-readiness/0.7.1-hold.json"
 AT = "2026-12-20T13:41:00Z"
 LATER = "2026-12-20T14:30:00Z"
 EXPECTED = {
-    "version": "0.7.1", "run": 50618171922, "attempt": 1, "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+    "version": "0.7.1", "run": 50618171922, "attempt": 1, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
     "head": "53ab191ed7455f93f96c66b88963d95631de050c", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"}
 GATEWAY = "e2e-artifacts-release-gate-kind-1.37.0-upgrade-gateway-release-gate-1"
 SITE = {
@@ -273,7 +273,7 @@ class Readiness(unittest.TestCase):
             row["expected_case_ids"].remove(second)
             lane(data).update(passed=[first])
 
-        self.assert_blocked("e2e", "blocked", "differs from the source: 1.37.0-upgrade-gateway-release-gate", drop,
+        self.assert_blocked("e2e", "blocked", "differs from the reviewed base: 1.37.0-upgrade-gateway-release-gate", drop,
                             matrix={"include": copy.deepcopy(self.recorded["plan"]["rows"])})
 
     def rerun(self, data, *names, copies=True):
@@ -726,7 +726,7 @@ else:
         self.assertEqual((report["decision"]["name"], report["blocking"]), ("merge", []))
         # Two branches can share one tip, so the final check of the release manager needs the name of the target branch.
         self.assertEqual(report["candidate"]["base_ref"], "release-0.7")
-        self.assertIn("\n| Target branch | release-0.7 |\n", readiness.markdown(report))
+        self.assertIn("\n| Expected target branch | release-0.7 |\n| Target branch | release-0.7 |\n", readiness.markdown(report))
         self.assertIn("target branch name and tip", report["decision"]["action"])
         self.assertEqual(report["pull_request"]["changed"], [])
         self.assertEqual(report["pull_request"]["original"], report["pull_request"]["final"])
@@ -836,6 +836,66 @@ else:
         self.assertIn(f"In its only observation, the PR at head {EXPECTED['head']} still waited for:\n\n- The release:ready", text)
         self.assertNotIn("After the downloads, the PR", text)
 
+    def test_requires_the_expected_target_branch(self):
+        """Two branches with one tip give the same base and merge parents, so only the supplied name tells them apart."""
+        def observed(first=None, last=None, merged=False, **expected):
+            data, preview = self.complete()
+            for name, branch in (("pull_request_before", first), ("pull_request", last)):
+                data[name].update({"base_ref": branch} if branch else {}, merged=merged, state="closed" if merged else "open")
+            return self.report(data, preview, **expected)
+
+        on_first, on_last = ("target branch in the {} observation is main, not release-0.7".format(name) for name in ("first", "last"))
+        for merged in (False, True):
+            with self.subTest("same branch", merged=merged):
+                report = observed(merged=merged)
+                self.assertEqual((report["ready"], report["blocking"]), (True, []))
+                self.assertEqual((report["expected"]["base_ref"], report["candidate"]["base_ref"]), ("release-0.7",) * 2)
+            for first, last, messages in (("main", "main", {on_first, on_last}), ("main", None, {on_first}), (None, "main", {on_last})):
+                with self.subTest(first=first, last=last, merged=merged):
+                    report = observed(first, last, merged)
+                    self.assertEqual((report["ready"], report["blocking"], report["decision"]["name"]), (
+                        False, ["candidate"], "qualify"))
+                    self.assertEqual({item for item in self.check(report, "candidate")["details"]
+                                      if item.startswith("target branch")}, messages)
+                    self.assertEqual(self.check(report, "merge-tree")["status"], "passed")
+                    self.assertIn(f"\n| Expected target branch | release-0.7 |\n| Target branch | {first or 'release-0.7'} |\n",
+                                  readiness.markdown(report))
+        self.assertTrue(observed("main", "main", base_ref="main")["ready"])
+
+        # Evidence with one observation shows a wrong branch. With the right branch, it still cannot rule out a change.
+        for branch, status in (("main", "blocked"), ("release-0.7", "unverified")):
+            data, preview = self.complete()
+            data.pop("pull_request_before")
+            data["pull_request"]["base_ref"] = branch
+            report = self.report(data, preview)
+            self.assertEqual((self.check(report, "candidate")["status"], report["ready"]), (status, False))
+            self.assertIn(f"| Target branch | {branch} |", readiness.markdown(report))
+        for name in ("pull_request_before", "pull_request"):
+            self.assert_blocked("candidate", "unverified", "evidence is incomplete", lambda data, _: data[name].pop("base_ref"))
+
+    def test_runbook_keeps_candidate_code_out_of_the_report(self):
+        """Run the documented matrix commands on a repository whose candidate changed the planner."""
+        section = (ROOT / "website/content/contribute/release.md").read_text().split("## Create the readiness report\n")[1]
+        blocks = re.findall(r"^ *```sh\n(.*?)^ *```", section.split("\n### ")[0], re.M | re.S)
+        report = next(block for block in blocks if "release-readiness.py report" in block)
+        for option in ("version", "base-ref", "base", "head", "tree", "run", "attempt", "matrix"):
+            self.assertIn(f"--{option} ", report)
+        script = next(block for block in blocks if "e2e-release-matrix" in block)
+        with tempfile.TemporaryDirectory() as directory:
+            repo, output = Path(directory) / "repo", Path(directory) / "matrix.json"
+            repo.mkdir()
+            git(repo, "init", "--quiet", "-b", "main")
+            commits = []
+            for plan in ("reviewed", "candidate"):
+                (repo / "Makefile").write_text(f"e2e-release-matrix:\n\t@echo {plan}\n")
+                git(repo, "add", ".")
+                git(repo, "commit", "--quiet", "-m", plan)
+                commits.append(git(repo, "rev-parse", "HEAD"))
+            script = script.replace("<matrix file>", str(output))
+            subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=repo, check=True, capture_output=True,
+                           env=os.environ | {"base": commits[0], "head": commits[1], "TMPDIR": directory})
+            self.assertEqual(output.read_text(), "reviewed\n")
+
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()
         self.assertEqual(tuple(readiness.matrix_values(workflow, "case")), readiness.MIGRATIONS)
@@ -854,8 +914,8 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def run(name, evidence=HOLD, at=AT):
-                values = [item for key, value in EXPECTED.items() for item in (f"--{key}", str(value))]
+            def run(name, evidence=HOLD, at=AT, **expected):
+                values = [item for key, value in (EXPECTED | expected).items() if value is not None for item in (f"--{key.replace('_', '-')}", str(value))]
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     return readiness.main(["report", "--evidence", str(evidence), "--at", at,
                                            "--output", str(root / name), *values])
@@ -866,6 +926,14 @@ else:
                 self.assertIn(expected, text)
             self.assertEqual(json.loads((root / "hold/readiness.json").read_text())["schema_version"], "1")
             self.assertEqual(run("early", at="2026-12-20T13:40:59Z"), 2)
+            self.assertEqual(run("other-branch", base_ref="main"), 1)
+            self.assertIn("is release-0.7, not main", (root / "other-branch/readiness.md").read_text())
+            for name, value in (("absent", None), ("empty", ""), ("remote", "origin/release-0.7"), ("line", "release-0.7\n"),
+                                ("ref", "refs/heads/release-0.7"), ("tag", "0.7.1"), ("other", "release-please--branches--main")):
+                with self.subTest(name), self.assertRaises(SystemExit) as stopped:
+                    run(name, base_ref=value)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertFalse((root / name).exists())
             (root / "bad.json").write_text("{}")
             self.assertEqual(run("bad", root / "bad.json"), 2)
             self.assertFalse((root / "bad").exists())
