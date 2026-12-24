@@ -66,6 +66,33 @@ def tag_record(version, commit, tag_object):
             "verification": {"verified": True, "reason": "valid"}}
 
 
+def fixture_git(directory, *args):
+    return subprocess.run(["git", *args], cwd=directory, env=ENV, check=True, capture_output=True, text=True).stdout
+
+
+def fixture_clone(source, target):
+    """Clone with the historical 0.7.1 tag only. The fixture creates its own tags for later releases."""
+    fixture_git(target.parent, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags", str(source), str(target))
+    fixture_git(target, "fetch", "--quiet", "--no-tags", "origin", "refs/tags/0.7.1:refs/tags/0.7.1")
+    fixture_git(target, "remote", "remove", "origin")
+
+
+class FixtureTest(unittest.TestCase):
+    def test_source_tags_stay_unchanged(self):
+        """The rehearsal must keep working after the real 0.8.0 tag exists."""
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory) / "source", Path(directory) / "target"
+            fixture_git(directory, "clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(source))
+            fixture_git(source, "tag", "--no-sign", "--force", "-a", "0.8.0", "-m", "published", SITE)
+            before = fixture_git(source, "show-ref", "--tags")
+
+            fixture_clone(source, target)
+            self.assertEqual(f"{TAGS['0.7.1']} refs/tags/0.7.1\n", fixture_git(target, "show-ref", "--tags"))
+            fixture_git(target, "tag", "--no-sign", "-a", "0.8.0", "-m", "synthetic", RELEASED)
+            self.assertEqual(RELEASED, fixture_git(target, "rev-parse", "0.8.0^{commit}").strip())
+            self.assertEqual(before, fixture_git(source, "show-ref", "--tags"))
+
+
 class InputTest(unittest.TestCase):
     def test_preview_examples(self):
         examples = {path.stem: json.loads(path.read_text()) for path in TESTDATA.glob("*.json")}
@@ -201,10 +228,9 @@ class RehearsalTest(unittest.TestCase):
         cls.addClassCleanup(temporary.cleanup)
         cls.tmp = Path(temporary.name)
         cls.repo = cls.tmp / "repo"
-        cls.git("clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(cls.repo), cwd=cls.tmp)
+        fixture_clone(ROOT, cls.repo)
         cls.git("sparse-checkout", "set", "website", "release-notes", "mk", "hack", "charts")
         cls.git("checkout", "--quiet", "-B", "main", SITE)
-        cls.git("remote", "remove", "origin")
         # Test the current scripts against the fixed site.
         shutil.copytree(ROOT / "website/scripts", cls.repo / "website/scripts", dirs_exist_ok=True)
         shutil.copy(ROOT / "hack/docs/release-docs.py", cls.repo / "hack/docs/release-docs.py")
@@ -239,8 +265,8 @@ class RehearsalTest(unittest.TestCase):
         cls.results["rc-preview"] = cls.run_tool("preview", "rc-preview", "0.8.0-rc.1", cls.rc, cls.main)
 
     @classmethod
-    def git(cls, *args, cwd=None):
-        return subprocess.run(["git", *args], cwd=cwd or cls.repo, env=ENV, check=True, capture_output=True, text=True).stdout
+    def git(cls, *args):
+        return fixture_git(cls.repo, *args)
 
     @classmethod
     def commit(cls, message):
