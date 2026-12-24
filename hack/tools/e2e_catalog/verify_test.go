@@ -7,17 +7,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
+// generated starts the message that the catalog generator prints.
+const generated = "Wrote "
+
 // checkoutEdit replaces the first occurrence of old with text. Without old it
 // appends text, and without either it deletes the file.
 type checkoutEdit struct{ path, old, text string }
 
-// Run the actual Make target with the vendored Ginkgo CLI and an editable copy of the E2E sources.
+// Run the actual Make target with an editable copy of the E2E sources.
 func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 	t.Parallel()
 	const (
@@ -28,16 +32,7 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 		addedSpec = "package e2e\nimport . \"github.com/onsi/ginkgo/v2\"\n" +
 			"var _ = It(\"is added\", Label(\"case:added\"), func() {})\n"
 	)
-	root, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ginkgo := filepath.Join(t.TempDir(), "ginkgo")
-	build := exec.Command("go", "build", "-mod=vendor", "-o", ginkgo, "github.com/onsi/ginkgo/v2/ginkgo")
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Ginkgo: %v\n%s", err, output)
-	}
+	root, verify := verifyCommand(t)
 	for _, test := range []struct {
 		name  string
 		edits []checkoutEdit
@@ -64,7 +59,7 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 			t.Parallel()
 			dir := editableCheckout(t, root, test.edits)
 			before := snapshot(t, filepath.Join(dir, "test/e2e"))
-			output, err := runMake(t, dir, "-o", "ginkgo", "verify-e2e-manifest", "GINKGO="+ginkgo)
+			output, err := runMake(t, dir, verify...)
 			if (err == nil) != (test.want == "") || !strings.Contains(output, test.want) {
 				t.Errorf("verification = %v, want output containing %q:\n%s", err, test.want, output)
 			}
@@ -73,18 +68,72 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 			}
 		})
 	}
-	for name, script := range map[string]string{"failed": "exit 1", "empty": "exit 0"} {
-		t.Run(name+" temporary directory", func(t *testing.T) {
+	for _, target := range []string{
+		"e2e-manifest-validate", "e2e-ci-matrix-validate", "e2e-nightly-matrix-validate", "e2e-release-matrix-validate",
+	} {
+		t.Run(target+" reads the selected catalog", func(t *testing.T) {
 			t.Parallel()
-			dir, bin := editableCheckout(t, root, nil), t.TempDir()
-			before := snapshot(t, filepath.Join(dir, "test/e2e"))
-			if err := os.WriteFile(filepath.Join(bin, "mktemp"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
-				t.Fatal(err)
+			dir := editableCheckout(t, root, []checkoutEdit{{"empty.json", "", "[]\n"}})
+			if output, err := runMake(t, dir, target); err != nil {
+				t.Errorf("committed catalog rejected: %v\n%s", err, output)
 			}
-			path := "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
-			output, err := runMake(t, dir, "-o", "ginkgo", "verify-e2e-manifest", "GINKGO="+ginkgo, path)
-			if err == nil || strings.Contains(output, outdated) {
-				t.Errorf("verification continued without a temporary directory: %v\n%s", err, output)
+			if output, err := runMake(t, dir, target, "E2E_CATALOG=empty.json"); err == nil {
+				t.Errorf("selected catalog ignored:\n%s", output)
+			}
+		})
+	}
+}
+
+func TestVerifyE2EManifestRunsAndCleansUp(t *testing.T) {
+	t.Parallel()
+	root, verify := verifyCommand(t)
+	for flags, want := range map[string]int{"--dry-run": 0, "-knj4": 0, "--question": 1, "-qj4": 1, "--touch": 0} {
+		t.Run("without running "+flags, func(t *testing.T) {
+			t.Parallel()
+			// A run that executes the recipe fails with status 2, because the catalog is out of date.
+			dir := editableCheckout(t, root, []checkoutEdit{{"test/e2e/catalog/README.md", "", "stale\n"}})
+			cmd, checkTemp := makeCommand(t, dir, append(slices.Clone(verify), flags)...)
+			output, _ := cmd.CombinedOutput()
+			checkTemp()
+			if cmd.ProcessState.ExitCode() != want || strings.Contains(string(output), generated) {
+				t.Errorf("status = %d, want %d:\n%s", cmd.ProcessState.ExitCode(), want, output)
+			}
+		})
+	}
+	t.Run("parallel run", func(t *testing.T) {
+		t.Parallel()
+		args := append(slices.Clone(verify), "-j2")
+		// Only pipes depend on the recipe prefix. They are the default before Make 4.4.
+		if help, err := exec.Command("make", "--help").Output(); err != nil {
+			t.Fatal(err)
+		} else if strings.Contains(string(help), "--jobserver-style") {
+			args = append(args, "--jobserver-style=pipe")
+		}
+		output, err := runMake(t, editableCheckout(t, root, nil), args...)
+		if err != nil || !strings.Contains(output, generated) || strings.Contains(output, "jobserver unavailable") {
+			t.Errorf("the nested Make does not share the job slots: %v\n%s", err, output)
+		}
+	})
+	realTemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := fmt.Sprintf("dir=$('%s' -d) || exit 1; ", realTemp)
+	for _, test := range []struct{ name, script string }{
+		{"failed", "exit 1"},
+		{"empty", "exit 0"},
+		{"failed with an existing path", `echo "$TMPDIR"; exit 1`},
+		// Signal the whole process group, as a terminal does, before the recipe knows the new directory.
+		{"interrupt while creating", create + `kill -s INT 0; echo "$dir"`},
+		{"terminated while creating", create + `kill -s TERM 0; echo "$dir"`},
+	} {
+		t.Run(test.name+" temporary directory", func(t *testing.T) {
+			t.Parallel()
+			dir := editableCheckout(t, root, nil)
+			before := snapshot(t, filepath.Join(dir, "test/e2e"))
+			output, err := runMake(t, dir, append(slices.Clone(verify), stubCommand(t, "mktemp", test.script))...)
+			if err == nil || strings.Contains(output, generated) {
+				t.Errorf("verification continued: %v\n%s", err, output)
 			}
 			if !maps.Equal(before, snapshot(t, filepath.Join(dir, "test/e2e"))) {
 				t.Error("verification changed the checkout")
@@ -98,18 +147,12 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(signal.String(), func(t *testing.T) {
 			t.Parallel()
-			dir, bin := editableCheckout(t, root, nil), t.TempDir()
+			dir, ready := editableCheckout(t, root, nil), filepath.Join(t.TempDir(), "ready")
 			before := snapshot(t, filepath.Join(dir, "test/e2e"))
 			// Pause at the first validator, when the temporary catalog is complete.
-			ready := filepath.Join(bin, "ready")
-			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *hack/tools/e2e_manifest*) : > '%s'; exec sleep 60 ;; esac\n"+
-				"exec '%s' \"$@\"\n", ready, realGo)
-			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cmd, checkTemp := makeCommand(t, dir, "-o", "ginkgo", "verify-e2e-manifest", "GINKGO="+ginkgo,
-				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			script := fmt.Sprintf(`case "$*" in *hack/tools/e2e_manifest*) : > '%s'; exec sleep 60 ;; esac; exec '%s' "$@"`,
+				ready, realGo)
+			cmd, checkTemp := makeCommand(t, dir, append(slices.Clone(verify), stubCommand(t, "go", script))...)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -133,20 +176,22 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 			}
 		})
 	}
-	for _, target := range []string{
-		"e2e-manifest-validate", "e2e-ci-matrix-validate", "e2e-nightly-matrix-validate", "e2e-release-matrix-validate",
-	} {
-		t.Run(target+" reads the selected catalog", func(t *testing.T) {
-			t.Parallel()
-			dir := editableCheckout(t, root, []checkoutEdit{{"empty.json", "", "[]\n"}})
-			if output, err := runMake(t, dir, target); err != nil {
-				t.Errorf("committed catalog rejected: %v\n%s", err, output)
-			}
-			if output, err := runMake(t, dir, target, "E2E_CATALOG=empty.json"); err == nil {
-				t.Errorf("selected catalog ignored:\n%s", output)
-			}
-		})
+}
+
+// verifyCommand returns the repository and the Make arguments that verify the catalog with the vendored Ginkgo CLI.
+func verifyCommand(t *testing.T) (string, []string) {
+	t.Helper()
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
 	}
+	ginkgo := filepath.Join(t.TempDir(), "ginkgo")
+	build := exec.Command("go", "build", "-mod=vendor", "-o", ginkgo, "github.com/onsi/ginkgo/v2/ginkgo")
+	build.Dir = root
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build Ginkgo: %v\n%s", err, output)
+	}
+	return root, []string{"-o", "ginkgo", "verify-e2e-manifest", "GINKGO=" + ginkgo}
 }
 
 func editableCheckout(t *testing.T, root string, edits []checkoutEdit) string {
@@ -187,6 +232,16 @@ func editableCheckout(t *testing.T, root string, edits []checkoutEdit) string {
 	return dir
 }
 
+// stubCommand writes a shell script that replaces a command, and returns the PATH setting that selects it.
+func stubCommand(t *testing.T, name, script string) string {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
 func runMake(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd, checkTemp := makeCommand(t, dir, args...)
@@ -212,7 +267,10 @@ func makeCommand(t *testing.T, dir string, args ...string) (*exec.Cmd, func()) {
 	before := snapshot(t, temp)
 	cmd := exec.Command("make", append([]string{"--no-print-directory"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TMPDIR="+temp)
+	// Ignore the flags of the Make process that runs this test. Without trimmed paths, the Go cache keeps
+	// new executables for every copied checkout.
+	cmd.Env = append(os.Environ(), "TMPDIR="+temp, "MAKEFLAGS=", "GOFLAGS_VENDOR=-mod=vendor -trimpath")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd, func() {
 		t.Helper()
 		if after := snapshot(t, temp); !maps.Equal(before, after) {

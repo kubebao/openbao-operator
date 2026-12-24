@@ -775,14 +775,18 @@ e2e-release-matrix-validate: ## Validate that the release-gate E2E matrix can be
 		--lane core \
 		--kubernetes 1.37.0 >/dev/null
 
-.PHONY: verify-e2e-manifest
-verify-e2e-manifest: ginkgo ## Verify the E2E catalog, suite manifest, and CI matrices without changing files.
-	@set -e; \
-	tmp="$$(mktemp -d)"; \
+# The script holds back INT and TERM until it knows the new directory, and removes only that directory.
+define VERIFY_E2E_MANIFEST
+set -e; \
+	pending=""; \
+	trap 'pending=130' INT; \
+	trap 'pending=143' TERM; \
+	tmp="$$(trap '' INT TERM; exec mktemp -d)"; \
 	fresh="$${tmp:?}/catalog"; \
-	trap 'rm -rf -- "$${fresh:?}"; rmdir -- "$${tmp:?}"' EXIT; \
+	trap 'trap "" INT TERM; rm -rf -- "$${fresh:?}"; rmdir -- "$${tmp:?}"' EXIT; \
 	trap 'exit 130' INT; \
 	trap 'exit 143' TERM; \
+	if [ -n "$$pending" ]; then exit "$$pending"; fi; \
 	GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_catalog \
 		--ginkgo "$(GINKGO)" \
 		--input-dir test/e2e \
@@ -793,6 +797,19 @@ verify-e2e-manifest: ginkgo ## Verify the E2E catalog, suite manifest, and CI ma
 		echo "The E2E catalog is out of date. Run 'make e2e-catalog' and commit the result."; \
 		exit 1; \
 	}
+endef
+
+# The + prefix shares the job slots with the nested Make, but it also runs the script with -n, -q and -t.
+# MAKEFLAGS lists short options first or after the long ones. -I and -O take values, so ignore them.
+VERIFY_E2E_FLAGS := $(filter-out --% -I% -O%,$(firstword -$(MAKEFLAGS)) $(filter -%,$(MAKEFLAGS)))
+
+.PHONY: verify-e2e-manifest
+verify-e2e-manifest: ginkgo ## Verify the E2E catalog, suite manifest, and CI matrices without changing files.
+ifneq (,$(strip $(foreach flag,n q t,$(findstring $(flag),$(VERIFY_E2E_FLAGS)))))
+	@$(VERIFY_E2E_MANIFEST)
+else
+	+@$(VERIFY_E2E_MANIFEST)
+endif
 
 .PHONY: perf-baseline
 perf-baseline: perf-v2-capture ## Capture performance baseline samples and write v2 distribution baselines.
