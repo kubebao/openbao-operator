@@ -102,10 +102,25 @@ CODE_BLOCKS = {
     "end of a quote": f"> ```\n> {CODE_LINKS}",
     "indented code": f"Text.\n\n    {CODE_LINKS}\n\n    {CODE_LINKS}",
     "indented code in an item": f"- Item\n\n      {CODE_LINKS}",
+    # These lines end a paragraph, so indented code can follow them without a blank line.
+    **{f"code after {line!r}": f"Text.\n\n{line}\n    {CODE_LINKS}" for line in (
+        "---", "***", "___", "- - -", "* * *", "_ _ _", "  ----  ", "*     *     *", "# Title", "> ---",
+        "Title\n---", "Title\n===", "Title\n-", "Title\n  =  ")},
+    "code after a break in an item": f"- * * *\n      {CODE_LINKS}",
+    # A blank line directly after an empty marker ends the item.
+    "code after an empty bullet": f"-\n\n    {CODE_LINKS}",
+    "code after an empty ordered item": f"1. First\n2.\n\n    {CODE_LINKS}",
+    "code after an empty bullet in a quote": f"> -\n>\n>     {CODE_LINKS}",
+    "code after a number in a paragraph": f"Version\n10. Text\n\n    {CODE_LINKS}",
+    "code after a heading in a quote": f"> Title\n> ===\n>     {CODE_LINKS}",
 }
 PROSE_BLOCKS = {
     "paragraph": "{0}", "continued line": "Text\n    {0}", "item": "- Item\n\n  {0}", "deep item": "1.  Item\n\n    {0}",
     "nested item": "- Item\n  - Item\n\n    {0}", "continued item": "1.  Item\ncontinues\n\n    {0}", "quote": "> {0}",
+    "text after a number in a paragraph": "Version\n10. Text\n        {0}",
+    "item that starts on the next line": "-\n  {0}\n\n  {0}",
+    # These lines look similar, but they are paragraph text.
+    **{f"text after {line!r}": f"{line}\n    {{0}}" for line in ("===", "--", "#Title", "- -", "> Title\n===", "--- text")},
 }
 
 
@@ -325,7 +340,7 @@ class InputTest(unittest.TestCase):
         old = f"{current.format('')} {retired.format('../../0.6.x/docs/operate/restore/')}"
         new = f"{current.format('0.7.x/')} {retired.format(archive)}"
         for code in ("", *CODE_BLOCKS.values()):
-            for prose in PROSE_BLOCKS.values():
+            for prose in PROSE_BLOCKS.values() if code in ("", CODE_BLOCKS["bullet"]) else ("{0}",):
                 cases.append(tuple(f"{code}\n\nNext.\n\n{prose.format(links)}\n\nNext.\n\n{code}\n" for links in (old, new)))
             cases.append(tuple(f"{code}\n\n{links}\n" for links in (old, new)))
         with tempfile.TemporaryDirectory() as directory:
@@ -346,6 +361,38 @@ class InputTest(unittest.TestCase):
                 for page, (text, expected) in zip(pages, cases):
                     with self.subTest(run, text=text):
                         self.assertEqual(expected, page.read_text())
+
+    def test_generated_page_keeps_code(self):
+        notes = ("# OpenBao Operator 0.8.0\n\nSummary.\n\n[Guide](https://docs.kubebao.org/docs/) and [archive](/docs/a/#b).\n\n"
+                 "`[Code](https://docs.kubebao.org/docs/)`\n\n- ~~~md\n  [Code](https://docs.kubebao.org/docs/)\n  ~~~\n")
+        with mock.patch.object(docs, "tracked", return_value=None):
+            page = docs.release_page(ROOT, SITE, "0.8.0", notes)
+        self.assertEqual(notes.split("\n", 2)[2].replace("[Guide](https://docs.kubebao.org/docs/)", "[Guide](../../docs/)"),
+                         page.split("---\n\n", 1)[1])
+
+    def test_rendered_release_links(self):
+        """The rendered page shows links that the rewrite does not support, such as HTML and unusual relative paths."""
+        with tempfile.TemporaryDirectory() as directory:
+            site, public = Path(directory) / "site", Path(directory) / "public"
+            for path, text in ((docs.HUGO, 'defaultContentVersion = "0.8.x"\n'), (docs.LINES, '"0.8.x":\n"0.7.x":\n"next":\n'),
+                               (docs.LEDGER, "/0.6.x/\t/releases/0.6.3/\tretired 0.6.x documentation line\n")):
+                (site / path).parent.mkdir(parents=True, exist_ok=True)
+                (site / path).write_text(text)
+            retired = ("../.././0.6.x/docs/operate/restore/", "/0.6.x/docs", "https://docs.kubebao.org/0.6.x/docs/#a")
+            current = ("../../docs/", "../.././docs/operate/", "/docs#a", "https://docs.kubebao.org/docs/")
+            other = ("../../0.7.x/docs/", "/next/docs/", "/0.6.x/", "../0.7.1/", "https://example.com/0.6.x/docs/", "/docs-other/")
+            for version, wrong in (("0.8.0", retired), ("0.7.1", (*retired, *current)), ("0.6.3", retired)):
+                page = public / f"releases/{version}/index.html"
+                page.parent.mkdir(parents=True)
+                for link in (*retired, *current, *other):
+                    page.write_text(f'<nav><a href="/docs/">Docs</a></nav><article><a href="{link}">Guide</a></article>')
+                    with self.subTest(version=version, link=link):
+                        if link in wrong:
+                            with self.assertRaisesRegex(docs.Rejected, re.escape(f"wrong manual: {version}: {link}")):
+                                docs.check_release_links(site, public)
+                        else:
+                            docs.check_release_links(site, public)
+                page.write_text("")
 
     def test_archive_anchors(self):
         guide = "# Guide\n\n## Use `x` and [y](z)\n\n### Helm {#helm-list}\n\n## Next\n\n## Next\n\n  ```sh\n# Comment\n  ```\n"

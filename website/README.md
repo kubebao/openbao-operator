@@ -179,7 +179,8 @@ After publication and successful post-release verification, prepare the document
 5. Create a branch from the base commit in `result.json` and apply `docs.patch` with `git apply --index`. Review the
    rendered site, correct the wording and open a pull request.
 6. After the maintainer merges the pull request and Pages deploys, check each URL in `deployed_checks`. The list
-   contains every route of every retired line with the release page that it must redirect to.
+   contains every route of every retired line with the release page that it must redirect to. For an API reference,
+   compare the commit in `expected` with the `Documentation line` entry in the build log of the Pages run.
 
 The command validates its inputs in this order:
 
@@ -205,6 +206,9 @@ Every run also corrects Markdown links in the release pages:
 
 - On a page of an older line that is still published, a link to `/docs/` moves to the manual of that line.
 - A link to a guide on a retired line moves to its archived source. The command fails if the page or section is missing.
+
+After it renders the site, the command rejects a release page that still links to a retired guide, or from an older line
+to the default manual. Correct that link on the page.
 
 Other text, code, links and the signed `release-notes/X.Y.Z.md` stay as they are. Published manuals can still link to
 sections of a retired line. Those links follow the redirects. On other pages, such as `next` and the contributor

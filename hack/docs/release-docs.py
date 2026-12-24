@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "kubebao/openbao-operator"
@@ -383,37 +384,52 @@ def split_code(text):
 
     A quote or a list item can contain a block. The block ends with a matching fence or with its container.
     """
+    # A thematic break or a heading is a complete block. An underline turns the paragraph above it into a heading.
+    single = re.compile(r" {0,3}(?:([-*_])(?: *\1){2,}|#{1,6}(?: .*)?)$")
+    underline = re.compile(r" {0,3}(?:-+|=+)$")
     parts = [[False, ""]]
     containers = []  # ">" for a quote, or the indentation of the content of a list item.
-    fence, paragraph = None, False
+    fence, paragraph, empty = None, False, False
     for line in text.splitlines(keepends=True):
         rest = line.expandtabs(4).rstrip()
+        lazy = False
         for depth, container in enumerate(containers):
             inside = re.match(r" {0,3}> ?" if container == ">" else rf" {{{container}}}|$", rest)
             if not inside:
                 # A paragraph can continue without the prefix of its container.
-                if not paragraph or not rest or re.match(r" {0,3}([>#]|[-+*] |\d+[.)] |`{3}|~{3}|[-*_]{3})", rest):
+                lazy = paragraph and rest and not (
+                    single.match(rest) or re.match(r" {0,3}(>|(?:[-+*]|\d+[.)])(?: |$)|`{3}|~{3})", rest))
+                if not lazy:
                     fence, paragraph = None, False
                     del containers[depth:]
                 break
             rest = rest[inside.end():]
+        else:
+            if empty and not rest:
+                containers.pop()  # A blank line ends an item that has no content yet.
+        empty = False
 
-        code = fence is not None
+        code, complete = fence is not None, False
         if code:
             closer = re.fullmatch(r" {0,3}(`{3,}|~{3,})", rest)
             if closer and closer[1].startswith(fence):
                 fence = None
         else:
             while not (code := rest.startswith("    ") and not paragraph):
-                opened = re.match(r" {0,3}(?:(>) ?|(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)| |$))", rest)
-                if not opened:
+                complete = single.match(rest) or (paragraph and not lazy and underline.match(rest))
+                if complete:
+                    break
+                opened = re.match(r" {0,3}(?:(>) ?|(?:[-+*]|(\d{1,9})[.)])(?: {1,4}(?=\S)| |$))", rest)
+                # Only a list that starts at 1 can interrupt a paragraph.
+                if not opened or (paragraph and opened[2] and int(opened[2]) != 1):
                     break
                 containers.append(opened[1] or max(opened.end(), len(opened[0].rstrip()) + 1))
                 rest, paragraph = rest[opened.end():], False
+                empty = not opened[1] and not rest
             opener = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", rest)
             if opener and not code:
                 code, fence = True, opener[1]
-            paragraph = bool(rest) and not code and not re.match(r" {0,3}#", rest)
+            paragraph = bool(rest) and not code and not complete
 
         if code != parts[-1][0]:
             parts.append([code, ""])
@@ -504,7 +520,7 @@ def release_page(repo, commit, version, notes):
     if page:
         return page
     title, body = notes.split("\n", 1)
-    body = body.lstrip("\n").replace(f"{SITE_URL}/docs/", "../../docs/")
+    body = replace_links(body.lstrip("\n"), "", lambda url, path, fragment: f"{url.replace(SITE_URL, '../..')}/{path}{fragment}")
     summary = " ".join(body.split("\n\n", 1)[0].split())
     summary = re.sub(r"\[([^\]]+)\]\([^)]*\)|[*`]", lambda match: match[1] or "", summary)
     summary = re.match(r"(.+?[.!?])(?: |$)|(.+)", summary)[0].strip()
@@ -598,12 +614,15 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__(convert_charrefs=True)
         self.redirect = self.current = None
-        self.lines, self.text = [], []
-        self.menu = self.label = False
+        self.lines, self.text, self.links = [], [], []
+        self.menu = self.label = self.article = False
         self.feed(path.read_text())
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        self.article = self.article or tag == "article"
+        if self.article and tag == "a" and values.get("href"):
+            self.links.append(values["href"])
         if tag == "meta" and values.get("http-equiv") == "refresh":
             self.redirect = values["content"].split("url=", 1)[1]
         if tag == "summary" and (values.get("aria-label") or "").startswith("Documentation version, currently "):
@@ -612,6 +631,7 @@ class Page(HTMLParser):
         self.label = self.menu and tag == "span"
 
     def handle_endtag(self, tag):
+        self.article = self.article and tag != "article"
         self.menu = self.menu and tag != "div"
         self.label = False
 
@@ -665,6 +685,23 @@ def check_routes(site, public, version, manual):
     expected = expected_routes(lines, retired, version, manual)
     return lines, retired, [{"route": route, "expected": content, "status": "passed" if passed.get(route) else "failed"}
                             for route, content in expected.items()]
+
+
+def check_release_links(site, public):
+    """Reject rendered release pages that link to a retired guide, or from an older line to the default manual."""
+    default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
+    older = set(Lines((site / LINES).read_text()).blocks) - {default}
+    retired = [f"{SITE_URL}/{line}/docs/" for line, _ in ledger_retirements((site / LEDGER).read_text())]
+    wrong = []
+    for path in sorted((public / "releases").glob("*/index.html")):
+        version = path.parent.name
+        if VERSION.fullmatch(version):
+            prefixes = (*retired, f"{SITE_URL}/docs/") if line_of(version) in older else tuple(retired)
+            for link in Page(path).links:
+                target = urljoin(f"{SITE_URL}/releases/{version}/", link).split("#")[0].rstrip("/") + "/"
+                if target.startswith(prefixes):
+                    wrong.append(f"{version}: {link}")
+    require(not wrong, f"release pages link to the wrong manual: {', '.join(wrong[:20])}")
 
 
 def deployed_checks(routes, retirements):
@@ -733,6 +770,7 @@ def run(args, output, result):
         require(git(site, "merge-base", commit, manual).strip() == commit, "the documentation pin does not descend from --source")
         result["manual"] = {"commit": manual}
         lines, retired, routes = check_routes(site, public, version, manual)
+        check_release_links(site, public)
         result.update(documentation_lines=lines, retired_lines=retired, routes=routes)
         result["route_count"] = len(result["routes"])
         missing = sorted(base_routes - routes_in(public))
