@@ -378,9 +378,19 @@ class InputTest(unittest.TestCase):
                                (docs.LEDGER, "/0.6.x/\t/releases/0.6.3/\tretired 0.6.x documentation line\n")):
                 (site / path).parent.mkdir(parents=True, exist_ok=True)
                 (site / path).write_text(text)
-            retired = ("../.././0.6.x/docs/operate/restore/", "/0.6.x/docs", "https://docs.kubebao.org/0.6.x/docs/#a")
-            current = ("../../docs/", "../.././docs/operate/", "/docs#a", "https://docs.kubebao.org/docs/")
-            other = ("../../0.7.x/docs/", "/next/docs/", "/0.6.x/", "../0.7.1/", "https://example.com/0.6.x/docs/", "/docs-other/")
+            # Every form of a URL on this site, for the root of a manual and for a page in it.
+            forms = ("../..{}", "../.././next/..{}", "{}", "/./next/..{}", "//docs.kubebao.org{}", "https://docs.kubebao.org{}",
+                     "HTTPS://Docs.KubeBao.org:443{}", "http://docs.kubebao.org:80{}", "https://docs.kubebao.org/next/..{}")
+            ends = ("", "/", "?from=release", "/?from=/next/", "#a", "/operate/restore/", "/operate/restore?a=b#c", "/%6fperate/")
+            retired, current = ([form.format(manual + end) for form in forms for end in ends]
+                                for manual in ("/0.6.x/docs", "/docs"))
+            retired += ["/0.6.x/%64ocs/", "/docs/../0.6.x/docs/"]
+            current += ["/%64ocs/", "/0.6.x/docs/../../docs/"]
+            other = ("../../0.7.x/docs/", "/next/docs/", "/0.6.x/", "../0.7.1/", "https://example.com/0.6.x/docs/", "/docs-other/",
+                     "?next=/docs/", "#/docs/", "/0.7.x/docs?from=/0.6.x/docs/", "/0.6.x/docs-other?a", "/docs/../0.7.x/docs/",
+                     "https://docs.kubebao.org.example.com/docs/", "https://docs.kubebao.org@example.com/docs/",
+                     "https://example.com/?u=https://docs.kubebao.org/docs/", "https://docs.kubebao.org:8443/docs/",
+                     "https://example.com:port/docs/", "//docs/0.6.x/docs/", "mailto:docs@docs.kubebao.org")
             for version, wrong in (("0.8.0", retired), ("0.7.1", (*retired, *current)), ("0.6.3", retired)):
                 page = public / f"releases/{version}/index.html"
                 page.parent.mkdir(parents=True)

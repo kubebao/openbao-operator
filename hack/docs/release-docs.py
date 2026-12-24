@@ -12,12 +12,13 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "kubebao/openbao-operator"
@@ -687,19 +688,28 @@ def check_routes(site, public, version, manual):
                             for route, content in expected.items()]
 
 
+def site_path(page, link):
+    """Return the normalized path that a link on a page of this site opens, or None for another site."""
+    url = urlsplit(urljoin(f"{SITE_URL}{page}", link))
+    default_port = {"http": 80, "https": 443}.get(url.scheme)
+    if not default_port or url.hostname != urlsplit(SITE_URL).hostname or url.port not in (None, default_port):
+        return None
+    return posixpath.normpath("/" + unquote(url.path).lstrip("/")).rstrip("/") + "/"
+
+
 def check_release_links(site, public):
     """Reject rendered release pages that link to a retired guide, or from an older line to the default manual."""
     default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
     older = set(Lines((site / LINES).read_text()).blocks) - {default}
-    retired = [f"{SITE_URL}/{line}/docs/" for line, _ in ledger_retirements((site / LEDGER).read_text())]
+    retired = [f"/{line}/docs/" for line, _ in ledger_retirements((site / LEDGER).read_text())]
     wrong = []
     for path in sorted((public / "releases").glob("*/index.html")):
         version = path.parent.name
         if VERSION.fullmatch(version):
-            prefixes = (*retired, f"{SITE_URL}/docs/") if line_of(version) in older else tuple(retired)
+            prefixes = (*retired, "/docs/") if line_of(version) in older else tuple(retired)
             for link in Page(path).links:
-                target = urljoin(f"{SITE_URL}/releases/{version}/", link).split("#")[0].rstrip("/") + "/"
-                if target.startswith(prefixes):
+                target = site_path(f"/releases/{version}/", link)
+                if target and target.startswith(prefixes):
                     wrong.append(f"{version}: {link}")
     require(not wrong, f"release pages link to the wrong manual: {', '.join(wrong[:20])}")
 
