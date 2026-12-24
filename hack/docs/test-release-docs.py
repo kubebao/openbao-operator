@@ -145,7 +145,8 @@ def fixture_git(directory, *args):
 def fixture_clone(source, target):
     """Clone with the historical 0.7.1 tag only. The fixture creates its own tags for later releases."""
     fixture_git(target.parent, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags", str(source), str(target))
-    fixture_git(target, "fetch", "--quiet", "--no-tags", "origin", "refs/tags/0.7.1:refs/tags/0.7.1")
+    # Detached maintenance could still write here while a test removes the directory.
+    fixture_git(target, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", "origin", "refs/tags/0.7.1:refs/tags/0.7.1")
     fixture_git(target, "remote", "remove", "origin")
 
 
@@ -163,6 +164,18 @@ class FixtureTest(unittest.TestCase):
             fixture_git(target, "tag", "--no-sign", "-a", "0.8.0", "-m", "synthetic", RELEASED)
             self.assertEqual(RELEASED, fixture_git(target, "rev-parse", "0.8.0^{commit}").strip())
             self.assertEqual(before, fixture_git(source, "show-ref", "--tags"))
+
+    def test_clone_starts_no_background_maintenance(self):
+        """Detached maintenance can still write to the clone while the test removes its directory."""
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace.json"
+            with mock.patch.dict(ENV, GIT_TRACE2_EVENT=str(trace)):
+                fixture_clone(ROOT, Path(directory) / "target")
+            events = [json.loads(line) for line in trace.read_text().splitlines()]
+            commands = [event["argv"] for event in events if event["event"] in ("start", "child_start")]
+            self.assertTrue(any("fetch" in command for command in commands), commands)
+            # Git starts `maintenance run --auto`, or `gc --auto` in older versions, before it decides if there is work.
+            self.assertEqual([], [command for command in commands if {"maintenance", "gc"} & set(command)])
 
 
 class InputTest(unittest.TestCase):
