@@ -103,7 +103,8 @@ images, run, and attempt that the lane used.
 
 `unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
 without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
-for inherited jobs. Manual and label-triggered runs have the scope `supplementary` and do not replace a required result.
+for inherited jobs. If a required record is missing, the comparison stops without a `results.json`. Do not treat this
+as a pass. Manual and label-triggered runs have the scope `supplementary` and do not replace a required result.
 
 Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
 on Kubernetes 1.36, although the recorded gate succeeded:
@@ -120,8 +121,9 @@ replay --reports "$examples/failed-reports"
 ```
 
 Take `--sha`, `--tree`, `--run-id`, and `--attempt` from the checkout and the run that you want to verify, not from
-the downloaded records. For a merge group, set `--group` to the participants recorded when the group formed. The
-comparison checks their order and that each group commit contains the listed pull request head.
+the downloaded records. For a merge group, set `--group` to the participants recorded when the group formed and
+generate `plan.json` from the checkout. The comparison uses the commits in that plan to check the member order and
+that each group commit contains the listed pull request head.
 
 ### Preview a merge group
 

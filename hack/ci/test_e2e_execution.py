@@ -126,7 +126,8 @@ class LaneConfiguration(unittest.TestCase):
             return result, values
 
     def test_lane_record_identifies_the_attempt_and_configuration(self):
-        lanes = [self.rows[0]]
+        hardened = next(row for row in self.rows if row["hardened_init_image"])
+        lanes = [self.rows[0], hardened]
         for args in (["--format=github-nightly-matrix", "--profile=daily"], ["--format=github-nightly-matrix", "--profile=release-gate"]):
             planned = command(["go", "run", "-mod=vendor", "./hack/tools/e2e_plan", *args])
             self.assertEqual(planned.returncode, 0, planned.stdout)
@@ -147,6 +148,7 @@ class LaneConfiguration(unittest.TestCase):
                             "headSHA": source, "testedSHA": tested})
                         self.assertEqual((self.record["lane"], self.record["artifact"]), (row, "e2e-lane-2"))
                         self.assertEqual(self.record["images"], {key: values[key] for key in self.record["images"]})
+                        self.assertEqual(self.record["images"]["E2E_HARDENED_CONFIG_INIT_IMAGE"], row["hardened_init_image"])
 
     def test_two_step_upgrade_sequence_is_exported_and_cleared(self):
         row = dict(self.rows[0], upgrade_sequence="2.6.4,2.6.5,2.7.1")

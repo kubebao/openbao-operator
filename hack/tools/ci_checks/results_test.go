@@ -59,10 +59,24 @@ func (e *resultEvidence) setImages(key, image string) {
 	}
 }
 
+func (e *resultEvidence) renameArtifact(report int, name string) {
+	lane := e.Reports[report].Lane
+	for i := range e.Artifacts {
+		if e.Artifacts[i].Name == lane.Artifact {
+			e.Artifacts[i].Name = name
+		}
+	}
+	e.Reports[report].Path = strings.Replace(e.Reports[report].Path, lane.Artifact, name, 1)
+	lane.Artifact = name
+}
+
 // rerun turns the example into attempt 2. GitHub gives copied jobs the new attempt number and their old times.
 func (e *resultEvidence) rerun(fresh ...string) {
 	e.Attempt, e.Run.Attempt = 2, 2
 	e.Run.StartedAt = e.Run.StartedAt.Add(time.Hour)
+	for i := range e.Jobs {
+		e.Jobs[i].Attempt = 2
+	}
 	for _, name := range append(fresh, "CI Required") {
 		job := e.job(name)
 		start, end := job.StartedAt.Add(time.Hour), job.FinishedAt.Add(time.Hour)
@@ -90,7 +104,7 @@ func (e *resultEvidence) rerun(fresh ...string) {
 func (e *resultEvidence) replaceRun(id int64, attempt int) {
 	e.Run.ID, e.Run.Attempt = id, attempt
 	for i := range e.Jobs {
-		e.Jobs[i].RunID = id
+		e.Jobs[i].RunID, e.Jobs[i].Attempt = id, attempt
 	}
 	for i := range e.Artifacts {
 		e.Artifacts[i].Run.ID = id
@@ -128,7 +142,7 @@ func TestResultExamples(t *testing.T) {
 			script, condition = step.Run, step.If
 		}
 	}
-	if script == "" || condition != "${{ always() && steps.source.outcome == 'success' }}" {
+	if script == "" || condition != "${{ always() && steps.inventory.outcome == 'success' }}" {
 		t.Fatalf("missing advisory result step, condition %q", condition)
 	}
 	root, err := filepath.Abs("../../..")
@@ -228,6 +242,8 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"Nightly run", "run workflow", func(e *resultEvidence) { e.Run.Path = ".github/workflows/nightly.yml" }},
 		{"supplementary run", "run event", func(e *resultEvidence) { e.Run.Event = eventWorkflowDispatch }},
 		{"job from another run", "belongs to run 7", func(e *resultEvidence) { e.job("E2E").RunID = 7 }},
+		{"job from another attempt", "run 1001 attempt 3", func(e *resultEvidence) { e.Jobs[4].Attempt = 3 }},
+		{"job without an attempt", "run 1001 attempt 0", func(e *resultEvidence) { e.Jobs[4].Attempt = 0 }},
 		{"job from another head", "belongs to run", func(e *resultEvidence) { e.job("E2E").HeadSHA = otherCommit }},
 		{"changed job plan", "job plan differs", func(e *resultEvidence) {
 			e.Recorded.Checks = map[string]bool{"changes": true}
@@ -302,8 +318,27 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"unexpected KMIP", "E2E_KMIP_SERVER_IMAGE", func(e *resultEvidence) {
 			e.setImages("E2E_KMIP_SERVER_IMAGE", "kmip:x")
 		}},
-		{"images from another run", "not built for this attempt", func(e *resultEvidence) {
-			e.setImages("E2E_OPERATOR_IMAGE", "registry.example/manager:e2e-1002-1")
+		{"images from another run", newLane + "E2E_OPERATOR_IMAGE is", func(e *resultEvidence) {
+			e.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/pr-e2e-openbao-operator:e2e-1002-1")
+		}},
+		{"swapped images", newLane + "E2E_BACKUP_EXECUTOR_IMAGE is", func(e *resultEvidence) {
+			images := e.Reports[1].Lane.Images
+			images["E2E_OPERATOR_IMAGE"], images["E2E_BACKUP_EXECUTOR_IMAGE"] =
+				images["E2E_BACKUP_EXECUTOR_IMAGE"], images["E2E_OPERATOR_IMAGE"]
+		}},
+		{"one image for two roles", "E2E_CONFIG_INIT_IMAGE is", func(e *resultEvidence) {
+			for _, report := range e.Reports {
+				report.Lane.Images["E2E_CONFIG_INIT_IMAGE"] = report.Lane.Images["E2E_OPERATOR_IMAGE"]
+			}
+		}},
+		{"unrelated image repository", "E2E_UPGRADE_EXECUTOR_IMAGE is", func(e *resultEvidence) {
+			e.setImages("E2E_UPGRADE_EXECUTOR_IMAGE", "ghcr.io/other/tool:e2e-1001-1")
+		}},
+		{"main image in a pull request", "E2E_OPERATOR_IMAGE is", func(e *resultEvidence) {
+			e.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/ci-e2e-openbao-operator:e2e-1001-1")
+		}},
+		{"missing image", "E2E_OPERATOR_IMAGE is", func(e *resultEvidence) {
+			delete(e.Reports[1].Lane.Images, "E2E_OPERATOR_IMAGE")
 		}},
 		{"wrong platform", "linux/amd64", func(e *resultEvidence) { e.Reports[1].Binaries.GOARCH = "arm64" }},
 		{"executables from another run", "test executables", func(e *resultEvidence) {
@@ -365,6 +400,15 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"other selector", "used the selector", func(e *resultEvidence) {
 			e.Reports[1].Reports[0].SuiteConfig.LabelFilter = "smoke"
 		}},
+		{"two case labels", `"gateway-tls-health" has 2 case labels`, func(e *resultEvidence) {
+			cases(e)[1].LeafNodeLabels = append(cases(e)[1].LeafNodeLabels, "case:other")
+		}},
+		{"no case label", `"gateway-tls-health" has 0 case labels`, func(e *resultEvidence) {
+			cases(e)[1].LeafNodeLabels = nil
+		}},
+		{"case label on a suite node", `"gateway-tls-health": missing`, func(e *resultEvidence) {
+			cases(e)[1].LeafNodeType = types.NodeTypeBeforeSuite
+		}},
 		{"empty report", "no usable suite report", func(e *resultEvidence) { e.Reports[1].Reports = nil }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -407,16 +451,46 @@ func TestResultsSeparateInheritedWork(t *testing.T) {
 	evidence = exampleEvidence(t)
 	evidence.rerun("Build E2E Images", "Plan E2E", newLane)
 	requireResult(t, compareResults(evidence), statusFailed,
-		"not built for this attempt", "test executables were not built")
+		"openbao-operator:e2e-1001-2", "test executables were not built")
+
+	// A reused producer has one earlier attempt for every role and lane, never the current one.
+	images := func(attempt string, reports ...laneEvidence) {
+		for _, report := range reports {
+			for key, image := range report.Lane.Images {
+				report.Lane.Images[key] = strings.Replace(image, "e2e-1001-1", "e2e-1001-"+attempt, 1)
+			}
+		}
+	}
+	evidence = exampleEvidence(t)
+	evidence.rerun(oldLane, newLane)
+	requireResult(t, compareResults(evidence), statusIncomplete)
+	images("2", evidence.Reports...)
+	requireResult(t, compareResults(evidence), statusFailed, "does not name the attempt that built it")
+	evidence = exampleEvidence(t)
+	evidence.rerun(oldLane, newLane)
+	evidence.Reports[1].Binaries.Workflow.Attempt = 2
+	requireResult(t, compareResults(evidence), statusFailed, "test executables were not built")
+
+	evidence = exampleEvidence(t)
+	evidence.rerun(oldLane, newLane)
+	evidence.Attempt, evidence.Run.Attempt = 3, 3
+	for i := range evidence.Jobs {
+		evidence.Jobs[i].Attempt = 3
+	}
+	for i := range evidence.Reports {
+		evidence.Reports[i].Lane.Workflow.Attempt = 3
+		evidence.renameArtifact(i, strings.TrimSuffix(evidence.Reports[i].Lane.Artifact, "2")+"3")
+	}
+	requireResult(t, compareResults(evidence), statusIncomplete)
+	images("2", evidence.Reports[1])
+	requireResult(t, compareResults(evidence), statusFailed, `1.37.0: E2E_OPERATOR_IMAGE is`)
 
 	evidence = exampleEvidence(t)
 	evidence.rerun("Detect", "Build E2E Images", "Plan E2E", oldLane, newLane)
 	for i := range evidence.Reports {
 		evidence.Reports[i].Binaries.Workflow.Attempt = 2
-		for key, image := range evidence.Reports[i].Lane.Images {
-			evidence.Reports[i].Lane.Images[key] = strings.Replace(image, "e2e-1001-1", "e2e-1001-2", 1)
-		}
 	}
+	images("2", evidence.Reports...)
 	requireResult(t, compareResults(evidence), statusPassed)
 }
 
@@ -441,6 +515,20 @@ func TestResultsSeparateMissingTimes(t *testing.T) {
 	if len(record.Unverified) != 1 || !strings.Contains(record.Unverified[0], "1.36.0") {
 		t.Errorf("freshness without a start time: %q", record.Unverified)
 	}
+	// Reused work without a start time is unverified, but it is not missing or mismatched.
+	evidence = exampleEvidence(t)
+	evidence.rerun("E2E (Upgrade Gateway / 1.37.0")
+	for _, name := range []string{"Build E2E Images", "Plan E2E", "E2E (Upgrade Gateway / 1.36.0"} {
+		evidence.job(name).StartedAt = nil
+	}
+	record = compareResults(evidence)
+	requireResult(t, record, statusIncomplete)
+	if len(record.Unverified) != 3 || record.Lanes[0].Result != resultUnverified ||
+		record.Lanes[1].Result != statusPassed {
+		t.Errorf("reuse without a start time: %q %+v", record.Unverified, record.Lanes)
+	}
+	evidence.Reports[0].Lane.Images["E2E_OPERATOR_IMAGE"] = "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-3"
+	requireResult(t, compareResults(evidence), statusFailed, "does not name the attempt that built it")
 }
 
 func TestResultsAcceptPlannedOverrides(t *testing.T) {
@@ -448,10 +536,11 @@ func TestResultsAcceptPlannedOverrides(t *testing.T) {
 	for _, lane := range []previewLane{evidence.Plan.Lanes[1], evidence.Matrix[1], evidence.Reports[1].Lane.Lane} {
 		lane["id"] = sealLane
 	}
+	evidence.renameArtifact(1, "e2e-artifacts-ci-hsm-1.37.0-1")
 	seal := &evidence.Reports[1]
-	const softhsm = "ghcr.io/example/ci-e2e-openbao-softhsm:e2e-1001-1"
+	const softhsm = "ghcr.io/example/pr-e2e-openbao-softhsm:e2e-1001-1"
 	seal.Lane.Images["E2E_OPENBAO_IMAGE"], seal.Summary.OpenBao = softhsm, softhsm
-	seal.Lane.Images["E2E_KMIP_SERVER_IMAGE"] = "ghcr.io/example/ci-e2e-pykmip-server:e2e-1001-1"
+	seal.Lane.Images["E2E_KMIP_SERVER_IMAGE"] = "ghcr.io/example/pr-e2e-pykmip-server:e2e-1001-1"
 	record := compareResults(evidence)
 	requireResult(t, record, statusPassed)
 	if record.Lanes[1].OpenBaoImage != softhsm {
@@ -460,21 +549,63 @@ func TestResultsAcceptPlannedOverrides(t *testing.T) {
 	planned := evidence.Plan.Lanes[1].text("openbao_image")
 	seal.Lane.Images["E2E_OPENBAO_IMAGE"], seal.Summary.OpenBao = planned, planned
 	requireResult(t, compareResults(evidence), statusFailed, "E2E_OPENBAO_IMAGE")
+
+	evidence = exampleEvidence(t)
+	const hardened, hardenedInit = "ghcr.io/example/openbao-upgrade@sha256:0", "ghcr.io/example/openbao-init@sha256:1"
+	for _, lane := range []previewLane{evidence.Plan.Lanes[1], evidence.Matrix[1], evidence.Reports[1].Lane.Lane} {
+		lane["hardened_upgrade_executor_image"], lane["hardened_init_image"] = hardened, hardenedInit
+	}
+	requireResult(t, compareResults(evidence), statusFailed,
+		"E2E_UPGRADE_EXECUTOR_IMAGE", "E2E_HARDENED_CONFIG_INIT_IMAGE")
+	evidence.Reports[1].Lane.Images["E2E_UPGRADE_EXECUTOR_IMAGE"] = hardened
+	evidence.Reports[1].Lane.Images["E2E_HARDENED_CONFIG_INIT_IMAGE"] = hardenedInit
+	requireResult(t, compareResults(evidence), statusPassed)
+}
+
+func TestResultsMatchImageProducer(t *testing.T) {
+	fork := exampleEvidence(t)
+	fork.Plan.Fork, fork.Event.PullRequest.Head.Repo.FullName = true, "fork/operator"
+	fork.Workflow["fork-e2e"], fork.Workflow["build-e2e-image-artifacts"] =
+		fork.Workflow["e2e"], fork.Workflow["build-e2e-images"]
+	requireResult(t, compareResults(fork), statusFailed, `want "openbao-fork-e2e-manager:1001-1"`)
+	fork.setImages("E2E_OPERATOR_IMAGE", "openbao-fork-e2e-manager:1001-1")
+	fork.setImages("E2E_CONFIG_INIT_IMAGE", "openbao-fork-e2e-config-init:1001-1")
+	fork.setImages("E2E_BACKUP_EXECUTOR_IMAGE", "openbao-fork-e2e-backup-executor:1001-1")
+	fork.setImages("E2E_UPGRADE_EXECUTOR_IMAGE", "openbao-fork-e2e-upgrade-executor:1001-1")
+	requireResult(t, compareResults(fork), statusPassed)
+
+	push := exampleEvidence(t)
+	push.onRef(eventPush, mainRef)
+	push.Event.Before, push.Event.After = push.Plan.Base, push.SHA
+	requireResult(t, compareResults(push), statusPassed)
+	push.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1")
+	requireResult(t, compareResults(push), statusFailed, "E2E_OPERATOR_IMAGE is")
+}
+
+// onRef turns the example into a run on a branch, which has no pull request merge commit.
+func (e *resultEvidence) onRef(event, ref string) {
+	e.Run.Event, e.Recorded.Event, e.Plan.Expected.Event = event, event, event
+	e.Event = resultEvent{Ref: ref}
+	e.Run.HeadSHA = e.SHA
+	for i := range e.Jobs {
+		e.Jobs[i].HeadSHA = e.SHA
+	}
+	for _, report := range e.Reports {
+		report.Lane.Workflow.HeadSHA = e.SHA
+		if ref == mainRef {
+			for key, image := range report.Lane.Images {
+				report.Lane.Images[key] = strings.Replace(image, "/pr-e2e-", "/ci-e2e-", 1)
+			}
+		}
+	}
+	for i := range e.Reports {
+		e.Reports[i].Binaries.Workflow.HeadSHA = e.SHA
+	}
 }
 
 func TestSupplementaryResultsStaySeparate(t *testing.T) {
 	evidence := exampleEvidence(t)
-	evidence.Run.Event, evidence.Recorded.Event = eventWorkflowDispatch, eventWorkflowDispatch
-	evidence.Plan.Expected.Event = eventWorkflowDispatch
-	evidence.Event = resultEvent{Ref: mainRef}
-	evidence.Run.HeadSHA = evidence.SHA
-	for i := range evidence.Jobs {
-		evidence.Jobs[i].HeadSHA = evidence.SHA
-	}
-	for i := range evidence.Reports {
-		evidence.Reports[i].Lane.Workflow.HeadSHA = evidence.SHA
-		evidence.Reports[i].Binaries.Workflow.HeadSHA = evidence.SHA
-	}
+	evidence.onRef(eventWorkflowDispatch, "refs/heads/feature")
 	record := compareResults(evidence)
 	requireResult(t, record, statusFailed, `"CI Supplementary": missing`)
 	evidence.job("CI Required").Name = "CI Supplementary"
@@ -497,6 +628,11 @@ func TestLaneEvidenceLayouts(t *testing.T) {
 	evidence.Plan.Lanes, evidence.Matrix = evidence.Plan.Lanes[1:], evidence.Matrix[1:]
 	evidence.dropJob("E2E (Upgrade Gateway / 1.36.0")
 	requireResult(t, compareResults(evidence), statusPassed)
+	other := evidence.Artifacts[4]
+	other.ID, other.Name = 9, "e2e-artifacts-ci-core-1"
+	evidence.Artifacts = append(evidence.Artifacts, other)
+	evidence.Reports[0].Lane.Artifact = other.Name
+	requireResult(t, compareResults(evidence), statusFailed, `name artifact "e2e-artifacts-ci-core-1"`)
 
 	merged := t.TempDir()
 	if err := os.CopyFS(merged, os.DirFS(filepath.Join(examples, "e2e-measurements"))); err != nil {
@@ -545,6 +681,11 @@ func groupEvidence(t *testing.T, plan changePlan, group mergeGroup) resultEviden
 }
 
 func TestResultsBindGroupParticipants(t *testing.T) {
+	// Runners have no Git identity, and git merge --squash also needs one.
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		t.Setenv("GIT_"+role+"_NAME", "CI test")
+		t.Setenv("GIT_"+role+"_EMAIL", "ci@example.invalid")
+	}
 	dir := previewRepo(t)
 	target := commitFixture(t, dir)
 	t.Chdir(dir)
@@ -567,7 +708,6 @@ func TestResultsBindGroupParticipants(t *testing.T) {
 				commitFixture(t, dir)
 			} else {
 				gitCommand(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-					"-c", "user.name=CI test", "-c", "user.email=ci@example.invalid",
 					"merge", "--quiet", "--no-ff", "-m", "fixture", head)
 			}
 			fork := false

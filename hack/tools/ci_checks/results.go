@@ -30,6 +30,8 @@ const (
 	resultMissing   = "missing"
 	resultDuplicate = "duplicate"
 	resultInherited = "inherited"
+	// resultUnverified marks successful work that a rerun may have reused.
+	resultUnverified = "unverified"
 )
 
 // resultRecord compares one run attempt with its plan. It never replaces the CI gate.
@@ -150,6 +152,7 @@ type actionsRun struct {
 type actionsJob struct {
 	Name       string     `json:"name"`
 	RunID      int64      `json:"run_id"`
+	Attempt    int        `json:"run_attempt"`
 	HeadSHA    string     `json:"head_sha"`
 	Status     string     `json:"status"`
 	Conclusion string     `json:"conclusion"`
@@ -169,6 +172,10 @@ type ciJob struct {
 	Strategy struct {
 		Matrix yaml.Node `yaml:"matrix"`
 	} `yaml:"strategy"`
+	Steps []struct {
+		Uses string            `yaml:"uses"`
+		With map[string]string `yaml:"with"`
+	} `yaml:"steps"`
 }
 
 // laneEvidence is one downloaded report directory. Lane is nil if the evidence cannot be bound to a row.
@@ -283,7 +290,7 @@ func loadResults(dir, reports, event, workflow, group string) (resultEvidence, e
 		event: &e.Event,
 		filepath.Join(dir, "ci-measurements/run.json"):        &e.Run,
 		filepath.Join(dir, "ci-measurements/jobs.json"):       &jobs,
-		filepath.Join(dir, "ci-measurements/artifacts.json"):  &artifacts,
+		filepath.Join(dir, "change-plan/artifacts.json"):      &artifacts,
 		filepath.Join(dir, "ci-routing/expected-checks.json"): &e.Recorded,
 		filepath.Join(dir, "change-plan/plan.json"):           &e.Plan,
 	} {

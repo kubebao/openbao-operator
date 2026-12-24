@@ -22,10 +22,11 @@
     "parallel_nodes": 2
   },
   "images": {
-    "E2E_OPERATOR_IMAGE": "registry.example/manager:e2e-1001-1",
-    "E2E_CONFIG_INIT_IMAGE": "registry.example/init:e2e-1001-1",
-    "E2E_BACKUP_EXECUTOR_IMAGE": "registry.example/backup:e2e-1001-1",
-    "E2E_UPGRADE_EXECUTOR_IMAGE": "registry.example/upgrade:e2e-1001-1",
+    "E2E_OPERATOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1",
+    "E2E_CONFIG_INIT_IMAGE": "ghcr.io/example/pr-e2e-openbao-init:e2e-1001-1",
+    "E2E_HARDENED_CONFIG_INIT_IMAGE": "",
+    "E2E_BACKUP_EXECUTOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-backup:e2e-1001-1",
+    "E2E_UPGRADE_EXECUTOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-upgrade:e2e-1001-1",
     "E2E_OPENBAO_IMAGE": "ghcr.io/openbao/openbao:2.7.4",
     "E2E_KMIP_SERVER_IMAGE": ""
   }

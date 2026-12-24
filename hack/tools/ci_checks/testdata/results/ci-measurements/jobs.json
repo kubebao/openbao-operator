@@ -3,6 +3,7 @@
     {
       "name": "Detect Changes",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",
@@ -12,6 +13,7 @@
     {
       "name": "Plan E2E Matrix",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",
@@ -21,6 +23,7 @@
     {
       "name": "Build E2E Images Once",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",
@@ -30,6 +33,7 @@
     {
       "name": "E2E (Upgrade Gateway / 1.36.0)",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",
@@ -39,6 +43,7 @@
     {
       "name": "E2E (Upgrade Gateway / 1.37.0)",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",
@@ -48,6 +53,7 @@
     {
       "name": "Docs Build",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "skipped",
@@ -57,6 +63,7 @@
     {
       "name": "CI Required",
       "run_id": 1001,
+      "run_attempt": 1,
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "status": "completed",
       "conclusion": "success",

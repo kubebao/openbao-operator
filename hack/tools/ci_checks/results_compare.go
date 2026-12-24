@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2/types"
@@ -20,6 +21,8 @@ type comparison struct {
 	record   resultRecord
 	outcomes map[string]string // planned job name to result
 	binaries map[string]string
+	// imageAttempt is the attempt that built the E2E images.
+	imageAttempt int
 }
 
 func compareResults(e resultEvidence) resultRecord {
@@ -74,8 +77,9 @@ func (c *comparison) checkRun() {
 	c.same("run workflow", path, ciWorkflow)
 	c.same("run event", c.Run.Event, c.Recorded.Event)
 	for _, job := range c.Jobs {
-		if job.RunID != c.ID || job.HeadSHA != c.Run.HeadSHA {
-			c.problem("job %q belongs to run %d at %q", job.Name, job.RunID, job.HeadSHA)
+		// GitHub gives inherited jobs the attempt number of the rerun too.
+		if job.RunID != c.ID || job.Attempt != c.Attempt || job.HeadSHA != c.Run.HeadSHA {
+			c.problem("job %q belongs to run %d attempt %d at %q", job.Name, job.RunID, job.Attempt, job.HeadSHA)
 		}
 	}
 }
@@ -295,7 +299,9 @@ func (c *comparison) checkJobs() {
 		}
 		for _, name := range names {
 			record := c.checkJob(job, name, display)
-			c.outcomes[name] = record.Result
+			if c.outcomes[name] == "" {
+				c.outcomes[name] = record.Result
+			}
 			c.record.Jobs = append(c.record.Jobs, record)
 		}
 	}
@@ -341,6 +347,7 @@ func (c *comparison) checkJob(job, name, unexpanded string) jobRecord {
 		return record
 	case result.StartedAt == nil && c.Attempt > 1:
 		c.record.Unverified = append(c.record.Unverified, fmt.Sprintf("job %q", name))
+		c.outcomes[name] = resultUnverified
 	}
 	if result.StartedAt == nil || result.FinishedAt == nil || result.FinishedAt.Before(*result.StartedAt) {
 		c.record.Unmeasured = append(c.record.Unmeasured, fmt.Sprintf("job %q", name))
@@ -392,9 +399,10 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 		c.problem("%s: %v", name, err)
 	}
 	outcome := c.outcomes[display]
-	if outcome == resultInherited && len(found) == 0 {
-		// Its reports belong to the earlier attempt. The inherited job already marks the gap.
-		lane.Result = resultInherited
+	reusable := outcome == resultInherited || outcome == resultUnverified
+	if reusable && len(found) == 0 {
+		// Its reports can belong to an earlier attempt. The job already marks the gap.
+		lane.Result = outcome
 		return lane
 	}
 	problems := len(c.record.Problems)
@@ -402,7 +410,7 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 		c.problem("%s: found %d report sets, want 1", name, len(found))
 	}
 	// A failed or cancelled job never has a passing lane, even if its reports were saved first.
-	jobPassed := outcome == resultSuccess || outcome == resultInherited
+	jobPassed := outcome == resultSuccess || reusable
 	var reports []types.Report
 	if len(found) == 1 {
 		evidence := found[0]
@@ -412,7 +420,7 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 		lane.OpenBaoImage = evidence.Lane.Images["E2E_OPENBAO_IMAGE"]
 		lane.Platform = evidence.Binaries.GOOS + "/" + evidence.Binaries.GOARCH
 		lane.Executables = evidence.Binaries.SHA256
-		c.checkEvidence(name, row, evidence)
+		c.checkEvidence(name, job, row, evidence)
 		if len(evidence.Reports) == 0 && !slices.Contains(evidence.Errors, "ginkgo.json is missing") {
 			c.problem("%s: ginkgo.json has no usable suite report", name)
 		}
@@ -427,12 +435,15 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 }
 
 // checkEvidence binds one report set to this attempt and to the configuration that the lane received.
-func (c *comparison) checkEvidence(name string, row previewLane, evidence laneEvidence) {
+func (c *comparison) checkEvidence(name, job string, row previewLane, evidence laneEvidence) {
 	lane := evidence.Lane
 	want := evidenceRun{c.Run.Repository.FullName, fmt.Sprint(c.ID), c.Attempt, c.Run.HeadSHA, c.SHA}
 	if lane.Version != 1 || lane.Workflow != want {
 		c.problem("%s: reports belong to run %q attempt %d at %q", name,
 			lane.Workflow.RunID, lane.Workflow.Attempt, lane.Workflow.TestedSHA)
+	}
+	if artifact, err := c.artifactName(job, row); err != nil || lane.Artifact != artifact {
+		c.problem("%s: reports name artifact %q, want %q", name, lane.Artifact, artifact)
 	}
 	// download-artifact omits the artifact directory if only one artifact matches.
 	root, _, _ := strings.Cut(evidence.Path, "/")
@@ -440,31 +451,7 @@ func (c *comparison) checkEvidence(name string, row previewLane, evidence laneEv
 	if root != lane.Artifact && !single {
 		c.problem("%s: reports from artifact %q name %q", name, root, lane.Artifact)
 	}
-	imageJob := "build-e2e-images"
-	if c.Plan.Fork {
-		imageJob = "build-e2e-image-artifacts"
-	}
-	planned := map[string]string{"E2E_OPENBAO_IMAGE": row.text("openbao_image")}
-	if row.text("id") == sealLane {
-		// The seal lane replaces the planned OpenBao image with a SoftHSM build from this run.
-		delete(planned, "E2E_OPENBAO_IMAGE")
-	} else {
-		planned["E2E_KMIP_SERVER_IMAGE"] = ""
-	}
-	if image := row.text("hardened_upgrade_executor_image"); image != "" {
-		planned["E2E_UPGRADE_EXECUTOR_IMAGE"] = image
-	}
-	for _, key := range []string{"E2E_OPERATOR_IMAGE", "E2E_CONFIG_INIT_IMAGE", "E2E_BACKUP_EXECUTOR_IMAGE",
-		"E2E_UPGRADE_EXECUTOR_IMAGE", "E2E_OPENBAO_IMAGE", "E2E_KMIP_SERVER_IMAGE"} {
-		image := lane.Images[key]
-		if fixed, ok := planned[key]; ok {
-			if image != fixed {
-				c.problem("%s: %s is %q, want %q", name, key, image, fixed)
-			}
-		} else if !c.producedHere(imageAttempt(image, c.ID), imageJob) {
-			c.problem("%s: %s %q was not built for this attempt", name, key, image)
-		}
-	}
+	c.checkImages(name, row, lane.Images)
 	if evidence.Summary.Kubernetes != row.text("kind_node_image") ||
 		evidence.Summary.OpenBao != lane.Images["E2E_OPENBAO_IMAGE"] {
 		c.problem("%s: summary reports Kubernetes %q and OpenBao %q", name,
@@ -491,28 +478,101 @@ func (c *comparison) checkEvidence(name string, row previewLane, evidence laneEv
 	}
 }
 
+// artifactName renders the name that the tested workflow gives to a lane's reports.
+func (c *comparison) artifactName(job string, row previewLane) (string, error) {
+	for _, step := range c.Workflow[job].Steps {
+		if step.Uses == "./.github/actions/run-e2e-lane" {
+			name := strings.ReplaceAll(step.With["artifact-name"], "${{ github.run_attempt }}", fmt.Sprint(c.Attempt))
+			return renderJobName(name, row)
+		}
+	}
+	return "", errors.New("the tested workflow has no E2E lane step")
+}
+
 // executables match the bundle that hack/ci/e2e-binaries.py records and verifies on each runner.
 var executables = []string{"e2e.test", "ginkgo", "e2e_report"}
 
 var fileDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// producedHere accepts an earlier producer only if GitHub reused its job in this attempt.
+// producedHere accepts an earlier producer only if GitHub reused, or may have reused, its job in this attempt.
 func (c *comparison) producedHere(attempt int, job string) bool {
-	if attempt == c.Attempt {
-		return true
+	switch c.outcomes[c.Workflow[job].Name] {
+	case resultInherited:
+		return attempt > 0 && attempt < c.Attempt
+	case resultUnverified:
+		return attempt > 0 && attempt <= c.Attempt
 	}
-	return attempt > 0 && attempt < c.Attempt && c.outcomes[c.Workflow[job].Name] == resultInherited
+	return attempt == c.Attempt
 }
 
-var imageTag = regexp.MustCompile(`:(?:e2e-)?([0-9]+)-([1-9][0-9]*)$`)
+// builtImages lists the image names that ci.yml and hack/ci/e2e-images.py give to each role.
+// This run never builds the hardened init image.
+var builtImages = []struct{ key, registry, fork string }{
+	{"E2E_OPERATOR_IMAGE", "openbao-operator", "manager"},
+	{"E2E_CONFIG_INIT_IMAGE", "openbao-init", "config-init"},
+	{"E2E_HARDENED_CONFIG_INIT_IMAGE", "", ""},
+	{"E2E_BACKUP_EXECUTOR_IMAGE", "openbao-backup", "backup-executor"},
+	{"E2E_UPGRADE_EXECUTOR_IMAGE", "openbao-upgrade", "upgrade-executor"},
+	{"E2E_OPENBAO_IMAGE", "openbao-softhsm", "openbao-softhsm"},
+	{"E2E_KMIP_SERVER_IMAGE", "pykmip-server", "pykmip-server"},
+}
 
-func imageAttempt(image string, run int64) int {
-	match := imageTag.FindStringSubmatch(image)
-	var attempt int
-	if match == nil || match[1] != fmt.Sprint(run) {
+// checkImages requires the planned image, or the image that this run built, for every role in a lane.
+func (c *comparison) checkImages(name string, row previewLane, images map[string]string) {
+	planned := map[string]string{"E2E_HARDENED_CONFIG_INIT_IMAGE": row.text("hardened_init_image")}
+	if row.text("id") != sealLane {
+		// The seal lane replaces the planned OpenBao image and adds a KMIP server.
+		planned["E2E_OPENBAO_IMAGE"], planned["E2E_KMIP_SERVER_IMAGE"] = row.text("openbao_image"), ""
+	}
+	if image := row.text("hardened_upgrade_executor_image"); image != "" {
+		planned["E2E_UPGRADE_EXECUTOR_IMAGE"] = image
+	}
+	producer := "build-e2e-images"
+	if c.Plan.Fork {
+		producer = "build-e2e-image-artifacts"
+	}
+	// One job builds every image. A reused job keeps the tag of its own attempt in all lanes.
+	attempt := c.imageAttempt
+	if attempt == 0 {
+		attempt = c.Attempt
+		outcome := c.outcomes[c.Workflow[producer].Name]
+		if outcome == resultInherited || outcome == resultUnverified {
+			attempt = taggedAttempt(images["E2E_OPERATOR_IMAGE"])
+		}
+		if !c.producedHere(attempt, producer) {
+			c.problem("%s: E2E_OPERATOR_IMAGE %q does not name the attempt that built it", name,
+				images["E2E_OPERATOR_IMAGE"])
+			return
+		}
+		c.imageAttempt = attempt
+	}
+	owner, _, _ := strings.Cut(c.Run.Repository.FullName, "/")
+	prefix := "pr-e2e"
+	if c.Event.Ref == mainRef {
+		prefix = "ci-e2e"
+	}
+	for _, role := range builtImages {
+		want, ok := planned[role.key]
+		if !ok && c.Plan.Fork {
+			want = fmt.Sprintf("openbao-fork-e2e-%s:%d-%d", role.fork, c.ID, attempt)
+		} else if !ok {
+			want = fmt.Sprintf("ghcr.io/%s/%s-%s:e2e-%d-%d", owner, prefix, role.registry, c.ID, attempt)
+		}
+		if image := images[role.key]; image != want {
+			c.problem("%s: %s is %q, want %q", name, role.key, image, want)
+		}
+	}
+}
+
+var attemptSuffix = regexp.MustCompile(`-([1-9][0-9]*)$`)
+
+func taggedAttempt(image string) int {
+	match := attemptSuffix.FindStringSubmatch(image)
+	if match == nil {
 		return 0
 	}
-	if _, err := fmt.Sscan(match[2], &attempt); err != nil {
+	attempt, err := strconv.Atoi(match[1])
+	if err != nil {
 		return 0
 	}
 	return attempt
@@ -541,12 +601,20 @@ func (c *comparison) checkCases(name string, row previewLane, reports []types.Re
 			c.problem("%s: the suite started before this attempt", name)
 		}
 		for _, spec := range report.SpecReports {
-			id := caseID(spec)
-			if _, ok := planned[id]; ok {
-				planned[id] = append(planned[id], spec)
-			} else if spec.LeafNodeText != "" && !spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) &&
-				!spec.State.Is(types.SpecStateSkipped|types.SpecStatePending) {
-				c.problem("%s: unplanned case %q: %s", name, id, spec.State)
+			if spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) {
+				continue
+			}
+			// Ginkgo also reports the specs that the selector excluded.
+			ran := !spec.State.Is(types.SpecStateSkipped | types.SpecStatePending)
+			ids := caseIDs(spec)
+			if len(ids) != 1 {
+				if ran {
+					c.problem("%s: spec %q has %d case labels, want 1", name, spec.LeafNodeText, len(ids))
+				}
+			} else if _, ok := planned[ids[0]]; ok {
+				planned[ids[0]] = append(planned[ids[0]], spec)
+			} else if ran {
+				c.problem("%s: unplanned case %q: %s", name, ids[0], spec.State)
 			}
 		}
 	}
@@ -576,13 +644,14 @@ func (c *comparison) checkCases(name string, row previewLane, reports []types.Re
 	return cases
 }
 
-func caseID(spec types.SpecReport) string {
+func caseIDs(spec types.SpecReport) []string {
+	var ids []string
 	for _, label := range spec.Labels() {
 		if id, ok := strings.CutPrefix(label, "case:"); ok {
-			return id
+			ids = append(ids, id)
 		}
 	}
-	return ""
+	return ids
 }
 
 func (l previewLane) text(key string) string {
