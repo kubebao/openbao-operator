@@ -701,7 +701,7 @@ class Report:
 
     def full_migration(self, check):
         run, cases = self.data["migration_run"], self.data["source"]["migration_cases"]
-        if not check.need(run, "no run of the full migration matrix on this candidate"):
+        if not check.need(run, "no usable run of the full migration matrix was supplied"):
             return
         merge = self.data["commits"]["merge"]["sha"]
         check.summary = f"{len(cases)} cases on merge commit {merge[:12]}"
@@ -848,6 +848,9 @@ class Report:
         bundle = self.data["bundles"][0] if len(self.data["bundles"]) == 1 else {}
         commits = self.data["commits"]
         decision = self.decision(blocking, last, waiting, early, published)
+        # `collect` records null only if no run was supplied. An empty, malformed or failed run is not a reason for the exception.
+        local_matrix = blocking == ["full-migration"] and decision["name"] == "complete-evidence" and (
+            self.data.get("migration_run", False) is None and not self.pull["merged"])
         return {
             "schema_version": "1", "kind": "release-readiness", "advisory": True,
             "observed_at": self.data["observed_at"], "evaluated_at": self.now.isoformat().replace("+00:00", "Z"),
@@ -868,6 +871,7 @@ class Report:
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
             "procedure": {"clear_to_merge": decision["name"] == "merge", "next": decision["name"]},
+            "local_migration_matrix": local_matrix,
             "cut_rules": self.cut_rules(blocking, last, waiting, published),
             "current_gate": {
                 "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"],
@@ -975,13 +979,11 @@ def markdown(report):
               f"Next decision: {procedure['next']}.", ""]
     if report["cut_rules"]["active"]["eligible"] and not procedure["clear_to_merge"]:
         lines += ["The active rule does not see the reason for this hold. Follow the procedure.", ""]
-    # Only a matrix without any run on GitHub Actions can use the exception. A failed or incomplete run cannot.
-    migration = next((check for check in report["checks"] if check["id"] == "full-migration"), None)
-    if report["blocking"] == ["full-migration"] and decision["name"] == "complete-evidence" and (
-            migration["status"] == "unverified" and not migration["evidence"]) and not (pull["final"] or pull["original"])["merged"]:
-        lines += ["If the full migration matrix passed outside GitHub Actions, the release guide has an exception under \"Record a "
-                  "local migration matrix\". This report cannot check that record and keeps the hold. The record, the review, "
-                  "`release:ready` and the live gate stay mandatory.", ""]
+    if report["local_migration_matrix"]:
+        lines += ["No run of the full migration matrix was supplied. This does not show whether a run on GitHub Actions exists. If "
+                  "one exists, collect the evidence again with `--migration-run`. If the matrix passed outside GitHub Actions, the "
+                  "release guide has an exception under \"Record a local migration matrix\". This report cannot check that record "
+                  "and keeps the hold. The record, the review, `release:ready` and the live gate stay mandatory.", ""]
     lines += ["| Simulated rule | Eligible | Missing |", "| --- | --- | --- |"]
     lines += [f"| {name} | {'yes' if rule['eligible'] else 'no'} | {cell('; '.join(rule['missing'])) or '-'} |"
               for name, rule in report["cut_rules"].items()]

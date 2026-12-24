@@ -401,8 +401,10 @@ can be eligible while the procedure still holds the PR, for example when a rerun
 qualification. Then follow the procedure and approve the head again.
 
 `clear_to_merge` also stays false for a [local migration matrix](#record-a-local-migration-matrix). The report names that
-exception only if `full-migration` is the only blocking check and no run on GitHub Actions exists for the matrix. It
-cannot check your record. A failed or incomplete run, or another missing result, has no exception.
+exception only if `full-migration` is the only blocking check and you supplied no run with `--migration-run`. It does not
+know whether a run on GitHub Actions exists, so check that first and supply the run if there is one. The report cannot
+check your local record. A supplied run that is failed, incomplete or malformed, or another missing result, has no
+exception.
 
 | Rule | Requires, in addition to complete evidence for an open PR and an unpublished version |
 | --- | --- |

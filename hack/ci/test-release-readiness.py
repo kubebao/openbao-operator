@@ -666,7 +666,10 @@ class Readiness(unittest.TestCase):
                 data[name].update(merged=True, state="closed")
 
         for name, applies, change in (
-                ("no run", True, absent), ("complete", False, lambda data, _: None), ("failed case", False, failed),
+                ("no run supplied", True, absent), ("empty record", False, lambda data, _: data.update(migration_run={})),
+                ("no record", False, lambda data, _: data.pop("migration_run")),
+                ("malformed run", False, lambda data, _: data.update(migration_run={"id": 7})),
+                ("run without cases", False, run(cases={})), ("complete", False, lambda data, _: None), ("failed case", False, failed),
                 ("other commit", False, run(head_sha="1" * 40)), ("still running", False, run(status="in_progress")),
                 ("missing case", False, lambda data, _: data["migration_run"]["cases"].pop("kmip")),
                 ("bundle expired too", False, and_bundle), ("preview is stale too", False, and_preview), ("merged", False, merged)):
@@ -674,7 +677,10 @@ class Readiness(unittest.TestCase):
                 data, preview = self.approved()
                 change(data, preview)
                 report = self.report(data, preview, at=LATER)
-                self.assertEqual("Record a local migration matrix" in readiness.markdown(report), applies)
+                self.assertIs(report["local_migration_matrix"], applies)
+                text = readiness.markdown(report)
+                self.assertEqual("Record a local migration matrix" in text, applies)
+                self.assertEqual("does not show whether a run on GitHub Actions exists" in text, applies)
                 self.assertEqual(report["procedure"]["clear_to_merge"], name == "complete")
                 self.assertEqual("full-migration" in report["blocking"], name != "complete")
         guide = (ROOT / "website/content/contribute/release.md").read_text()
