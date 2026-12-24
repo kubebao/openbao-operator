@@ -259,17 +259,22 @@ def collect(args):
             "manifest": (source_file, ".release-please-manifest.json", merge),
             "chart": (source_file, "charts/openbao-operator/Chart.yaml", merge),
             "baseline": (source_file, "test/fixtures/operator-upgrade/versions.env", merge),
-            "nightly_workflow": (source_file, NIGHTLY, merge), "selected": (selected_run, head),
+            "nightly_workflow": (source_file, NIGHTLY, merge),
         }.items()}
-        migration = pool.submit(read_migration, args.migration_run) if args.migration_run else None
         found = {name: result.result() for name, result in later.items()}
         version = json.loads(found["manifest"])["."]
         artifacts = {name: [item for item in found["artifacts"] if item["name"] == name]
                      for name in ("release-candidate", "e2e-plan")}
-        bundles = pool.submit(lambda: [read_bundle(item) for item in artifacts["release-candidate"]])
+        reading = pool.submit(lambda: [read_bundle(item) for item in artifacts["release-candidate"]])
         lanes, catalog = read_lanes([item for item in found["artifacts"] if LANE.fullmatch(item["name"])])
         plans = [archive(item) for item in artifacts["e2e-plan"]]
         notes = source_file(f"release-notes/{version}.md", merge)
+        bundles = reading.result()
+    # The downloads take time. Another run can qualify, or a run can start again, before they finish. A rerun keeps the
+    # run ID, so read the attempt last.
+    migration = read_migration(args.migration_run) if args.migration_run else None
+    selected = selected_run(head)
+    after = read_run(get(f"actions/runs/{args.run}"))
 
     rows = only(plans[0], "matrix.json")["include"] if len(plans) == 1 and plans[0] else []
     planned = {case for row in rows for case in row["expected_case_ids"]}
@@ -300,14 +305,14 @@ def collect(args):
                                      "comment": item["comment"],
                                      "environments": [environment["name"] for environment in item["environments"]]}
                                     for item in found["approvals"]]},
-        "selected_run": found["selected"],
+        "selected_run": selected, "run_after": after,
         "jobs": [read_job(job) for job in found["jobs"]],
         "plan": {"rows": [{key: row[key] for key in fields} for row in rows], "excluded": sorted(catalog - planned)},
         "lanes": lanes,
-        "bundles": bundles.result(),
+        "bundles": bundles,
         "releases": [{"tag_name": item["tag_name"], "draft": item["draft"], "prerelease": item["prerelease"],
                       "published_at": item["published_at"]} for item in found["releases"]],
-        "migration_run": migration.result() if migration else None,
+        "migration_run": migration,
         "nightly": found["nightly"],
         "performance": {"weekly": found["weekly"], "candidate": found["comparison"]},
     }
@@ -444,6 +449,9 @@ class Report:
         selected = self.data["selected_run"]
         if check.need(selected, "the release workflow finds no qualified run for this head"):
             check.expect(selected == want["run"], f"the release workflow selects run {selected}, not {want['run']}")
+        for field in [field for field in run if field != "approvals"]:
+            after = self.data["run_after"][field]
+            check.expect(after == run[field], f"the run changed during the collection: {field} is {after}, not {run[field]}")
         newer = sorted({job["attempt"] for job in self.data["jobs"] if job["attempt"] > want["attempt"]})
         check.expect(not newer, f"evidence contains jobs from later attempt {newer}")
         for name in ("Prepare", "API Contract Gate", "Approve Candidate Publication"):

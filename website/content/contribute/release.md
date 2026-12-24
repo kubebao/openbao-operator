@@ -286,6 +286,9 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
      --pull-request "${pr}" --run <Release Candidate run ID> --output <evidence file>
    ```
 
+   After the downloads, the command reads the run again and records which run the gate selects. If either changed, the
+   report blocks. Collect the evidence again for the selected run.
+
    For a 0.7.x release, add `--migration-run <run ID>` with the Nightly run of the full migration matrix on the
    qualified merge commit. A run on the PR head does not count, even if both commits have the same tree. Wait until the
    Nightly attempt completes. Until then, the report calls its results provisional and keeps the check unverified. Only

@@ -287,6 +287,7 @@ class Readiness(unittest.TestCase):
             if ran or copies:
                 data["jobs"].append(copy.deepcopy(item) | {"id": number + 1, "attempt": 2} | (
                     {"completed_at": "2026-12-20T13:00:00Z", "conclusion": "success"} if ran else {}))
+        data["run_after"].update(attempt=2)
         data["run"].update(attempt=2, approvals=[])  # A partial rerun can lose the review history.
 
     def report_again(self, data, name):
@@ -331,6 +332,11 @@ class Readiness(unittest.TestCase):
                             lambda data, _: data.update(selected_run=7))
         self.assert_blocked("qualification", "unverified", "release workflow finds no qualified run",
                             lambda data, _: data.update(selected_run=None))
+        for change in ({"attempt": 2}, {"attempt": 2, "status": "in_progress", "conclusion": None}):
+            self.assert_blocked("qualification", "blocked", "changed during the collection: attempt is 2, not 1",
+                                lambda data, _: data["run_after"].update(change))
+        for change in (lambda data, _: data.pop("run_after"), lambda data, _: data["run_after"].clear()):
+            self.assert_blocked("qualification", "unverified", "evidence is incomplete", change)
 
     def test_requires_the_report_of_the_latest_execution(self):
         gateway, rolling, bluegreen = (f"E2E Gate ({name} / kind 1.37.0)" for name in (
@@ -623,6 +629,73 @@ else:
                 found = readiness.read_migration(1)
             self.assertEqual((found["attempt"], found["status"], found["changed"], found["cases"]),
                              (attempt, status, changed, {"ha": "success"}))
+
+    def test_collection_checks_the_selected_run_after_the_downloads(self):
+        def packed(files):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as output:
+                for name, content in files.items():
+                    output.writestr(name, content)
+            return buffer.getvalue()
+
+        run, merge, head = EXPECTED["run"], self.recorded["commits"]["merge"]["sha"], EXPECTED["head"]
+        archives = {1: ("release-candidate", packed({"image-digests.env": "MANAGER_DIGEST=x"})),
+                    2: ("e2e-plan", packed({"matrix.json": '{"include": []}'})), 3: (GATEWAY, packed({"kind.log": "failed"}))}
+        artifacts = [{"name": name, "id": number, "expired": False, "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                      "expires_at": AT, "created_at": AT, "workflow_run": {"id": run, "head_sha": head}}
+                     for number, (name, data) in archives.items()]
+        pull = {"number": 1002, "state": "open", "merged": False, "draft": False, "labels": [],
+                "head": {"sha": head, "repo": None}, "base": {"sha": EXPECTED["base"], "ref": "release-0.7"}}
+        sources = {".release-please-manifest.json": '{".": "0.7.1"}', "release-notes/0.7.1.md": "",
+                   ".github/workflows/nightly.yml": "        case: [ha]\n"}
+
+        def collected(after, selected):
+            """Answer each request like GitHub. The run and the selection change when the last archive is downloaded."""
+            waiting = set(archives)
+
+            def gh(path, *options):
+                path = path.removeprefix("repos/kubebao/openbao-operator/").split("?")[0]
+                if path.endswith("/zip"):
+                    number = int(path.split("/")[2])
+                    waiting.discard(number)
+                    return archives[number][1]
+                if path.startswith("contents/"):
+                    return sources.get(path.removeprefix("contents/"), "").encode()
+                if "--slurp" in options:
+                    key = path.rsplit("/", 1)[-1].replace("check-runs", "check_runs")
+                    items = artifacts if key == "artifacts" else []
+                    return json.dumps([{key: items} if key in ("artifacts", "jobs", "check_runs") else items]).encode()
+                if path == f"actions/runs/{run}":
+                    return json.dumps({
+                        "id": run, "path": "p", "event": "e", "status": "completed", "conclusion": "success", "head_sha": head,
+                        "created_at": AT, "run_attempt": 1, "head_repository": None, "referenced_workflows": [{"sha": merge}]}
+                        | ({} if waiting else after)).encode()
+                return json.dumps({
+                    "pulls/1002": pull, "branches/release-0.7": {"commit": {"sha": EXPECTED["base"]}},
+                    f"actions/runs/{run}/approvals": []}.get(path, {
+                        "sha": path.rsplit("/", 1)[-1], "tree": {"sha": "t"}, "parents": [], "workflow_runs": []})).encode()
+
+            args = mock.Mock(pull_request=1002, run=run, migration_run=None, at=AT)
+            with mock.patch.object(readiness, "gh", gh), mock.patch.object(
+                    readiness, "selected_run", lambda sha: run if waiting else selected):
+                return readiness.collect(args)
+
+        # A rerun of the same run keeps the selected run ID, so only the attempt shows it.
+        rerun = {"run_attempt": 2}
+        for after, selected, status, message in (
+                ({}, run, "passed", ""), ({}, 7, "blocked", "selects run 7, not"), ({}, None, "unverified", "finds no qualified run"),
+                (rerun, run, "blocked", "attempt is 2, not 1"),
+                (rerun | {"status": "in_progress", "conclusion": None}, None, "blocked", "status is in_progress, not completed")):
+            with self.subTest(after=after, selected=selected):
+                found = collected(after, selected)
+                self.assertEqual(found["run"]["attempt"], 1)
+                data, preview = self.complete()
+                data["selected_run"] = found["selected_run"]
+                data["run_after"].update({key: found["run_after"][key] for key in ("attempt", "status", "conclusion")})
+                report = self.report(data, preview)
+                check = self.check(report, "qualification")
+                self.assertEqual((check["status"], report["ready"]), (status, status == "passed"), check["details"])
+                self.assertIn(message, "\n".join(check["details"]))
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()

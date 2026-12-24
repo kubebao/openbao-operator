@@ -44,6 +44,7 @@
   "approvals": [{"user": "dc-tec", "type": "User", "state": "approved", "comment": "Approve candidate qualification for 0.7.1 on PR #1002 at 53ab191ed745. Stable release approval remains on hold.", "environments": ["release-candidate"]}]
  },
  "selected_run": 50618171922,
+ "run_after": {"id": 50618171922, "path": ".github/workflows/release-candidate.yml", "event": "pull_request", "status": "completed", "conclusion": "success", "head_sha": "53ab191ed7455f93f96c66b88963d95631de050c", "created_at": "2026-12-20T11:17:28Z", "attempt": 1, "head_repository": "kubebao/openbao-operator", "merge_commits": ["87ccff7cb8940cd040d014f07ba047619c516ac8"]},
  "jobs": [
   {"id": 156189564593, "name": "Prepare", "conclusion": "success", "completed_at": "2026-12-20T11:17:53Z", "attempt": 1, "steps": {}},
   {"id": 156189692228, "name": "API Contract Gate", "conclusion": "success", "completed_at": "2026-12-20T11:19:55Z", "attempt": 1, "steps": {}},
