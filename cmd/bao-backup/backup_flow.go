@@ -27,12 +27,19 @@ func run(ctx context.Context) error {
 		return categorizef(errConfigCategory, "failed to load configuration: %w", err)
 	}
 
-	leaderURL, err := findBackupLeader(ctx, cfg)
+	progress := newBackupProgress(os.Stdout)
+	defer progress.report()()
+
+	leaderURL, err := observePhase(progress, "leader_discovery", func() (string, error) {
+		return findBackupLeader(ctx, cfg)
+	})
 	if err != nil {
 		return categorizef(errLeaderCategory, "failed to find leader: %w", err)
 	}
 
-	token, err := authenticate(ctx, cfg, leaderURL)
+	token, err := observePhase(progress, "authentication", func() (string, error) {
+		return authenticate(ctx, cfg, leaderURL)
+	})
 	if err != nil {
 		return categorizef(errAuthCategory, "failed to authenticate: %w", err)
 	}
@@ -48,7 +55,9 @@ func run(ctx context.Context) error {
 		return categorizef(errConfigCategory, "failed to generate backup key: %w", err)
 	}
 
-	storageClient, err := openStorageClient(ctx, cfg, backupDestination)
+	storageClient, err := observePhase(progress, "storage_open", func() (blobstore.BlobStore, error) {
+		return openStorageClient(ctx, cfg, backupDestination)
+	})
 	if err != nil {
 		return categorizef(errStorageCategory, "failed to create storage client: %w", err)
 	}
@@ -56,18 +65,28 @@ func run(ctx context.Context) error {
 		_ = storageClient.Close()
 	}()
 
-	before, err := baoClient.Health(ctx)
+	before, err := observePhase(progress, "source_check", func() (*portopenbao.HealthStatus, error) {
+		return baoClient.Health(ctx)
+	})
 	if err != nil {
 		return categorizef(errSnapshotCategory, "observe snapshot source identity: %w", err)
 	}
 
 	digest := sha256.New()
-	objInfo, err := publishBackupSnapshot(ctx, baoClient, storageClient, backupKey, digest)
+	objInfo, err := publishBackupSnapshot(
+		ctx,
+		observedSnapshotSource{baoClient, progress},
+		observedBackupStore{storageClient, progress},
+		backupKey,
+		digest,
+	)
 	if err != nil {
 		return err
 	}
 
-	after, err := baoClient.Health(ctx)
+	after, err := observePhase(progress, "source_recheck", func() (*portopenbao.HealthStatus, error) {
+		return baoClient.Health(ctx)
+	})
 	if err != nil || before.ClusterID == "" || before.ClusterID != after.ClusterID || before.Version != after.Version {
 		return categorizef(errSnapshotCategory, "source identity or version was not stable across snapshot streaming")
 	}
