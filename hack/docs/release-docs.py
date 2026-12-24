@@ -123,23 +123,86 @@ def changelog_sections(text):
     return {re.match(r"## \[?([^\]\s]+)", part)[1]: part.rstrip() + "\n" for part in parts}
 
 
+def expected_routes(lines, retired, version, commit):
+    """Map every route that a complete result checks to its expected content.
+
+    `lines` starts with the default line and ends with next. `retired` lists the redirected lines.
+    """
+    default = lines[0]
+    labels = [*lines[:-1], "Next"]
+    expected = {}
+    for name, label in zip(lines, labels):
+        prefix = "/" if name == default else f"/{name}/"
+        expected[prefix] = f"{label} home"
+        expected[f"{prefix}docs/"] = f"{label} manual with version selector {', '.join(labels)}"
+    prefix = "/" if line_of(version) == default else f"/{line_of(version)}/"
+    for name in API_PAGES:
+        expected[f"{prefix}docs/reference/api/{name}/"] = f"API reference from {commit[:12]}"
+    expected[f"/releases/{version}/"] = "release notes"
+    expected["/releases/"] = f"release history with {version}"
+    for item in retired:
+        expected[f"/{item['line']}/"] = f"{item['routes']} retired routes redirect to /releases/{item['release']}/"
+    return expected
+
+
+def check_lines(lines, retired, version):
+    """Require the default, a previous and the next line, and redirects for the line before them."""
+    minor = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.x")
+    require(isinstance(lines, list) and all(isinstance(name, str) for name in lines), "preview is incomplete: no documentation lines")
+    served = [tuple(map(int, match.groups())) for name in lines[:-1] if (match := minor.fullmatch(name))]
+    require(len(lines) >= 3 and lines[-1] == "next" and len(served) == len(lines) - 1,
+            "preview is incomplete: it needs a default, a previous and the next documentation line")
+    require(served == sorted(set(served), reverse=True), "preview is inconsistent: documentation lines are out of order")
+    require(line_of(version) in lines, f"preview is inconsistent: {line_of(version)} is not a documentation line")
+
+    require(isinstance(retired, list) and all(
+        isinstance(item, dict) and isinstance(item.get("line"), str) and isinstance(item.get("release"), str)
+        and is_count(item.get("routes")) for item in retired), "preview is incomplete: no retired lines")
+    names = [item["line"] for item in retired]
+    require(len(set(names)) == len(names) and not set(names) & set(lines), "preview is inconsistent: a retired line repeats")
+    for item in retired:
+        require(line_of(item["release"]) == item["line"], f"preview is inconsistent: {item['line']} has the wrong final release")
+    major, oldest = served[-1]
+    require(oldest == 0 or f"{major}.{oldest - 1}.x" in names, f"preview is incomplete: {major}.{oldest - 1}.x is not retired")
+
+
+def is_count(value):
+    return type(value) is int and value > 0
+
+
 def check_preview(result, version, tree):
-    """Require a complete, passed preview of the tree that is about to be documented."""
+    """Require a complete, consistent and passed preview of the tree that is about to be documented.
+
+    The commit can differ from the release commit. The trees must match.
+    """
+    require(isinstance(result, dict), "input is not a preview result")
     require(result.get("schema_version") == "1" and result.get("kind") == "preview", "input is not a preview result")
     require(result.get("status") == "passed", f"preview did not pass: {result.get('error') or 'no status'}")
+    require(result.get("error", "missing") is None, "preview is inconsistent: a passed result has an error")
     require(result.get("version") == version, f"preview is for {result.get('version')}, not {version}")
-    require((result.get("source") or {}).get("tree") == tree, "preview is stale: its source tree does not match")
 
-    routes = result.get("routes") or []
+    source, base, existing, evidence = (
+        value if isinstance(value := result.get(name), dict) else {}
+        for name in ("source", "base", "existing_routes", "evidence"))
+    require(source.get("tree") == tree, "preview is stale: its source tree does not match")
+    for name, value, pattern in (("source commit", source.get("commit"), r"[0-9a-f]{40}"),
+                                 ("source tree", tree, r"[0-9a-f]{40}"),
+                                 ("base commit", base.get("commit"), r"[0-9a-f]{40}"),
+                                 ("site digest", result.get("site_digest"), r"sha256:[0-9a-f]{64}"),
+                                 ("evidence reference", evidence.get("reference"), r".*\S.*")):
+        require(isinstance(value, str) and re.fullmatch(pattern, value), f"preview is incomplete: no valid {name}")
+    require(is_count(existing.get("checked")) and existing.get("missing") == [],
+            "preview is incomplete: existing routes were not checked")
+
+    lines, retired = result.get("documentation_lines"), result.get("retired_lines")
+    check_lines(lines, retired, version)
+    routes = result.get("routes")
+    require(isinstance(routes, list) and all(isinstance(route, dict) for route in routes), "preview is incomplete: no routes")
     require(all(route.get("status") == "passed" for route in routes), "preview has failed routes")
-    names = {route.get("route") for route in routes}
-    missing = [route for route in ("/", "/docs/", "/next/", "/next/docs/", "/releases/", f"/releases/{version}/") if route not in names]
-    missing += [api for api in API_PAGES if not any(str(name).endswith(f"/docs/reference/api/{api}/") for name in names)]
-    require(not missing and len(routes) == result.get("route_count"), f"preview is incomplete: missing routes {missing}")
-    existing = result.get("existing_routes") or {}
-    require(existing.get("checked") and existing.get("missing") == [], "preview is incomplete: existing routes were not checked")
-    require((result.get("evidence") or {}).get("reference"), "preview is incomplete: no evidence reference")
-    require((result.get("base") or {}).get("commit") and result.get("site_digest"), "preview is incomplete: no base or site digest")
+    expected = list(expected_routes(lines, retired, version, source["commit"]).items())
+    actual = [(route.get("route"), route.get("expected")) for route in routes]
+    require(actual == expected and result.get("route_count") == len(expected),
+            f"preview is incomplete: it does not list the {len(expected)} expected routes exactly once and in order")
 
 
 def check_tag(record, version, commit, local_object):
@@ -348,7 +411,6 @@ def apply_release(site, version, commit, source_ref, base, base_routes, notes, s
             (site / name).write_text(content)
     update_index(site, version)
     update_changelog(site, version, section)
-    return default
 
 
 def logged(site, log, *command):
@@ -397,54 +459,52 @@ class Page(HTMLParser):
             self.lines.append(data.strip())
 
 
-def check_routes(site, public, version, commit, default):
-    """Check the routes that a release changes."""
-    lines = Lines((site / LINES).read_text())
-    labels = [default, *(name for name in lines.blocks if name not in (default, "next")), "Next"]
-    results = []
-
-    def record(route, expected, passed):
-        results.append({"route": route, "expected": expected, "status": "passed" if passed else "failed"})
+def check_routes(site, public, version, commit):
+    """Check the routes that a release changes. Return the served lines, the retired lines and the results."""
+    default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
+    names = Lines((site / LINES).read_text()).blocks
+    lines = [default, *(name for name in names if name not in (default, "next")), "next"]
+    labels = [*lines[:-1], "Next"]
+    passed = {}
 
     def page(route):
         path = public / route.strip("/") / "index.html"
         return Page(path) if path.is_file() else None
 
-    for name in lines.blocks:
+    for name, label in zip(lines, labels):
         prefix = "/" if name == default else f"/{name}/"
         home, docs = page(prefix), page(f"{prefix}docs/")
-        label = "Next" if name == "next" else name
-        record(prefix, f"{label} home", home and not home.redirect)
-        record(f"{prefix}docs/", f"{label} manual with version selector {', '.join(labels)}",
-               docs and docs.current == label and docs.lines == labels)
+        passed[prefix] = home and not home.redirect
+        passed[f"{prefix}docs/"] = docs and docs.current == label and docs.lines == labels
 
-    line = line_of(version)
-    prefix = "/" if line == default else f"/{line}/"
+    prefix = "/" if line_of(version) == default else f"/{line_of(version)}/"
     for name in API_PAGES:
         source = tracked(site, commit, f"{API}/{name}.md")
         require(source, f"source has no {name} API reference")
-        route = f"{prefix}docs/reference/api/{name}/"
-        rendered = page(route)
+        rendered = page(f"{prefix}docs/reference/api/{name}/")
         text = "".join(rendered.text) if rendered else ""
         headings = [heading.replace("`", "") for heading in re.findall(r"^#+ (.+)$", source, re.M)]
-        record(route, f"API reference from {commit[:12]}", headings and all(heading in text for heading in headings))
+        passed[f"{prefix}docs/reference/api/{name}/"] = headings and all(heading in text for heading in headings)
 
     release = page(f"/releases/{version}/")
-    record(f"/releases/{version}/", "release notes", release and not release.redirect)
+    passed[f"/releases/{version}/"] = release and not release.redirect
     index = page("/releases/")
-    record("/releases/", f"release history with {version}", index and version in "".join(index.text))
+    passed["/releases/"] = index and version in "".join(index.text)
 
-    retired = {}
+    redirects = {}
     for entry in (site / LEDGER).read_text().splitlines():
-        match = re.fullmatch(r"(/[^\t]+)\t(/releases/[^\t]+)\tretired (\S+) documentation line", entry)
+        match = re.fullmatch(r"(/[^\t]+)\t/releases/([^\t]+)/\tretired (\S+) documentation line", entry)
         if match:
-            retired.setdefault((match[3], match[2]), []).append(match[1])
-    for (name, target), sources in sorted(retired.items()):
-        redirected = [page(route) for route in sources]
-        record(f"/{name}/", f"{len(sources)} retired routes redirect to {target}",
-               all(item and item.redirect == target for item in redirected))
+            redirects.setdefault((match[3], match[2]), []).append(match[1])
+    retired = []
+    for (name, final), sources in sorted(redirects.items()):
+        retired.append({"line": name, "release": final, "routes": len(sources)})
+        pages = [page(route) for route in sources]
+        passed[f"/{name}/"] = all(item and item.redirect == f"/releases/{final}/" for item in pages)
 
-    return results
+    expected = expected_routes(lines, retired, version, commit)
+    return lines, retired, [{"route": route, "expected": content, "status": "passed" if passed.get(route) else "failed"}
+                            for route, content in expected.items()]
 
 
 def deployed_checks(routes):
@@ -496,14 +556,15 @@ def run(args, output, result):
         clone(site, base)
         log = output / "build.log"
         base_routes = current_routes(site, log)
-        default = apply_release(site, version, commit, version if stable else commit, base, base_routes, notes, section)
+        apply_release(site, version, commit, version if stable else commit, base, base_routes, notes, section)
         git(site, "add", "--all")
         changed = git(site, "diff", "--cached", "--name-only", "--no-renames", base).splitlines()
         unexpected = [name for name in changed if not PATCH_PATHS.fullmatch(name)]
         require(not unexpected, f"documentation changes outside its paths: {', '.join(unexpected)}")
         logged(site, log, "make", "docs-build")
         public = site / "website/public"
-        result["routes"] = check_routes(site, public, version, commit, default)
+        lines, retired, routes = check_routes(site, public, version, commit)
+        result.update(documentation_lines=lines, retired_lines=retired, routes=routes)
         result["route_count"] = len(result["routes"])
         missing = sorted(base_routes - routes_in(public))
         result["existing_routes"] = {"checked": len(base_routes), "missing": missing}
@@ -544,13 +605,17 @@ def main(argv=None):
     except FileExistsError:
         parser.error(f"output directory already exists: {args.output}")
     result = {"schema_version": "1", "kind": args.command, "version": args.version, "status": "failed", "error": None,
-              "source": None, "base": None, "routes": [], "route_count": 0, "existing_routes": None, "site_digest": None,
+              "source": None, "base": None, "documentation_lines": None, "retired_lines": None, "routes": [],
+              "route_count": 0, "existing_routes": None, "site_digest": None,
               "evidence": {"reference": getattr(args, "evidence_ref", None)}}
     try:
         run(args, args.output, result)
         result["status"] = "passed"
-    except (Rejected, OSError, ValueError, subprocess.CalledProcessError) as error:
-        result["error"] = str(error)
+        if args.command == "preview":
+            # A reader must accept every result that reports success.
+            check_preview(result, args.version, result["source"]["tree"])
+    except (Rejected, OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+        result.update(status="failed", error=str(error) or type(error).__name__)
         print(f"error: {error}", file=sys.stderr)
     (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"{args.command} {args.version}: {result['status']} ({args.output / 'result.json'})")

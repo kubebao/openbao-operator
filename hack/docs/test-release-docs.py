@@ -77,21 +77,81 @@ class InputTest(unittest.TestCase):
         with self.assertRaisesRegex(docs.Rejected, "not 0.8.1"):
             docs.check_preview(examples["passed"], "0.8.1", tree)
 
-    def test_truncated_preview_is_incomplete(self):
+    def rejected_previews(self, cases, message):
         passed = json.loads((TESTDATA / "passed.json").read_text())
-        tree = passed["source"]["tree"]
-        routes = passed["routes"]
-        for change in (
-            {"routes": []}, {"routes": routes[:1], "route_count": 1}, {"routes": routes[:-1]}, {"route_count": None},
-            {"existing_routes": None}, {"existing_routes": {"checked": 0, "missing": []}},
-            {"existing_routes": {"checked": 9, "missing": ["/docs/"]}}, {"evidence": {"reference": None}},
-            {"evidence": None}, {"base": None}, {"site_digest": None},
-            {"routes": routes[:1], "route_count": 1, "evidence": {"reference": None}},
-        ):
-            with self.subTest(change), self.assertRaisesRegex(docs.Rejected, "incomplete"):
-                docs.check_preview({**passed, **change}, "0.8.0", tree)
-        with self.assertRaisesRegex(docs.Rejected, "failed routes"):
-            docs.check_preview({**passed, "routes": [{**routes[0], "status": "failed"}, *routes[1:]]}, "0.8.0", tree)
+        for name, change in cases.items():
+            result = copy.deepcopy(passed)
+            change(result)
+            with self.subTest(name), self.assertRaisesRegex(docs.Rejected, message):
+                docs.check_preview(result, "0.8.0", passed["source"]["tree"])
+
+    def test_incomplete_preview(self):
+        def keep(result, test):
+            result["routes"] = [route for route in result["routes"] if test(route["route"])]
+            result["route_count"] = len(result["routes"])
+
+        def without_previous_line(result):
+            result["documentation_lines"].remove("0.7.x")
+            keep(result, lambda route: not route.startswith("/0.7.x/"))
+
+        def without_retired_line(result):
+            result["retired_lines"].pop()
+            keep(result, lambda route: route != "/0.6.x/")
+
+        self.rejected_previews({
+            "no routes": lambda result: result.update(routes=[], route_count=0),
+            "one route": lambda result: keep(result, lambda route: route == "/"),
+            "one route and no reference": lambda result: (keep(result, lambda route: route == "/"), result["evidence"].clear()),
+            "last route removed": lambda result: result["routes"].pop(),
+            "previous manual replaced by a duplicate": lambda result: result["routes"].__setitem__(3, dict(result["routes"][1])),
+            "previous line routes removed": lambda result: keep(result, lambda route: not route.startswith("/0.7.x/")),
+            "previous line removed everywhere": without_previous_line,
+            "retired routes removed": lambda result: keep(result, lambda route: route != "/0.6.x/"),
+            "retired line removed everywhere": without_retired_line,
+            "API route removed": lambda result: keep(result, lambda route: not route.endswith("/openbaotenant/")),
+            "extra route": lambda result: result["routes"].append(dict(result["routes"][0], route="/extra/")),
+            "different expectation": lambda result: result["routes"][1].update(expected="a manual"),
+            "API reference from another commit": lambda result: result["source"].update(commit="9" * 40),
+            "wrong count": lambda result: result.update(route_count=1),
+            "no count": lambda result: result.pop("route_count"),
+            "routes of another type": lambda result: result.update(routes=["/"]),
+            "no lines": lambda result: result.pop("documentation_lines"),
+            "no retired lines": lambda result: result.pop("retired_lines"),
+            "no source commit": lambda result: result["source"].pop("commit"),
+            "short source commit": lambda result: result["source"].update(commit="1" * 12),
+            "no base": lambda result: result.update(base=None),
+            "short base commit": lambda result: result["base"].update(commit="3" * 12),
+            "no digest": lambda result: result.update(site_digest=None),
+            "empty digest": lambda result: result.update(site_digest="sha256:"),
+            "blank reference": lambda result: result["evidence"].update(reference=" "),
+            "no evidence": lambda result: result.update(evidence=None),
+            "existing routes not checked": lambda result: result.update(existing_routes=None),
+            "no existing routes": lambda result: result["existing_routes"].update(checked=0),
+            "count of another type": lambda result: result["existing_routes"].update(checked=True),
+            "existing route missing": lambda result: result["existing_routes"].update(missing=["/docs/"]),
+        }, "incomplete")
+
+    def test_inconsistent_preview(self):
+        self.rejected_previews({
+            "passed with an error": lambda result: result.update(error="build failed"),
+            "no error field": lambda result: result.pop("error"),
+            "lines out of order": lambda result: result["documentation_lines"].__setitem__(slice(0, 2), ["0.7.x", "0.8.x"]),
+            "repeated retired line": lambda result: result["retired_lines"].append(result["retired_lines"][0]),
+            "wrong final release": lambda result: result["retired_lines"][2].update(release="0.5.3"),
+        }, "inconsistent")
+        self.rejected_previews({"failed route": lambda result: result["routes"][0].update(status="failed")}, "failed routes")
+
+    def test_preview_of_an_older_patch(self):
+        """A maintenance patch uses the prefix of its line. Its commit can differ from the release commit."""
+        result = json.loads((TESTDATA / "passed.json").read_text())
+        result["version"] = "0.7.2"
+        expected = docs.expected_routes(result["documentation_lines"], result["retired_lines"], "0.7.2", result["source"]["commit"])
+        result["routes"] = [{"route": route, "expected": content, "status": "passed"} for route, content in expected.items()]
+        self.assertIn("/0.7.x/docs/reference/api/openbaocluster/", expected)
+        docs.check_preview(result, "0.7.2", result["source"]["tree"])
+        result["documentation_lines"] = ["0.9.x", "0.8.x", "next"]
+        with self.assertRaisesRegex(docs.Rejected, "0.7.x is not a documentation line"):
+            docs.check_preview(result, "0.7.2", result["source"]["tree"])
 
     def test_tag_record(self):
         commit, tag_object = "1" * 40, "2" * 40
@@ -154,6 +214,8 @@ class RehearsalTest(unittest.TestCase):
         cls.minor = cls.release("0.8.0")
         cls.git("tag", "--no-sign", "-a", "0.8.0", "-m", "synthetic", cls.minor)
         cls.tag_object = cls.git("rev-parse", "refs/tags/0.8.0").strip()
+        # Qualification runs on a merge commit. The release commit differs, but has the same tree.
+        cls.qualified = cls.git("commit-tree", "-m", "fixture: qualified merge", f"{cls.minor}^{{tree}}").strip()
         cls.before_patch = cls.rewind_patch()
         cls.results = {}
 
@@ -169,7 +231,7 @@ class RehearsalTest(unittest.TestCase):
 
     @classmethod
     def rehearse_minor(cls):
-        cls.results["minor-preview"] = cls.run_tool("preview", "minor-preview", "0.8.0", cls.minor, cls.main)
+        cls.results["minor-preview"] = cls.run_tool("preview", "minor-preview", "0.8.0", cls.qualified, cls.main)
         cls.results["minor"] = cls.prepare("minor", "0.8.0", cls.minor, cls.main, "minor-preview")
 
     @classmethod
@@ -273,8 +335,11 @@ class RehearsalTest(unittest.TestCase):
         self.assertEqual("", self.git("diff", "--name-only", self.before_patch, "HEAD", "--", *UNTOUCHED))
 
     def test_minor_promotion(self):
-        self.assert_passed("minor-preview")
+        preview = self.assert_passed("minor-preview")
         result = self.assert_passed("minor")
+        self.assertNotEqual(preview["source"]["commit"], result["source"]["commit"])
+        self.assertEqual(preview["source"]["tree"], result["source"]["tree"])
+        self.assertEqual(["0.8.x", "0.7.x", "next"], result["documentation_lines"])
         public = self.tmp / "minor/public"
         routes = {route["route"]: route["expected"] for route in result["routes"]}
         self.assertIn("0.8.x manual with version selector 0.8.x, 0.7.x, Next", routes["/docs/"])
@@ -338,12 +403,11 @@ class RehearsalTest(unittest.TestCase):
         self.edit("release-notes/0.8.0.md", lambda text: text + "\nLate change.\n")
         late = self.commit("fixture: late change")
         self.assert_rejected("late", "preview is stale", "0.8.0", late, "minor-preview")
-        # The same tree on a commit that the signed tag does not name.
-        twin = self.git("commit-tree", "-m", "twin", f"{self.minor}^{{tree}}").strip()
-        self.assert_rejected("tag", "names another commit", "0.8.0", twin, "minor-preview")
+        # The qualified commit has the same tree, but the signed tag does not name it.
+        self.assert_rejected("tag", "names another commit", "0.8.0", self.qualified, "minor-preview")
 
         # The late change carries the same version, a matching preview and its own local tag.
-        preview = {**self.results["minor-preview"], "source": {"commit": late, "tree": self.git("rev-parse", f"{late}^{{tree}}").strip()}}
+        preview = {**self.results["minor-preview"], "source": {"commit": self.qualified, "tree": self.git("rev-parse", f"{late}^{{tree}}").strip()}}
         (self.tmp / "late-preview").mkdir()
         (self.tmp / "late-preview/result.json").write_text(json.dumps(preview))
         self.addCleanup(self.git, "update-ref", "refs/tags/0.8.0", self.tag_object)

@@ -11,6 +11,28 @@
   "base": {
     "commit": "3333333333333333333333333333333333333333"
   },
+  "documentation_lines": [
+    "0.8.x",
+    "0.7.x",
+    "next"
+  ],
+  "retired_lines": [
+    {
+      "line": "0.4.x",
+      "release": "0.4.2",
+      "routes": 57
+    },
+    {
+      "line": "0.5.x",
+      "release": "0.5.3",
+      "routes": 69
+    },
+    {
+      "line": "0.6.x",
+      "release": "0.6.3",
+      "routes": 69
+    }
+  ],
   "routes": [
     {
       "route": "/",

@@ -11,6 +11,8 @@
   "base": {
     "commit": "3333333333333333333333333333333333333333"
   },
+  "documentation_lines": null,
+  "retired_lines": null,
   "routes": [],
   "route_count": 0,
   "existing_routes": null,

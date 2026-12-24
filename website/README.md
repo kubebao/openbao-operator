@@ -99,13 +99,16 @@ defaults to `HEAD`, in a temporary clone. It writes these files to the output di
 | `schema_version`, `kind`, `version` | `"1"`, `preview` or `prepare`, and the requested version |
 | `status`, `error` | `passed` or `failed`, and the reason for a failure |
 | `source`, `base` | Commit and tree of the release, and commit of the documentation it changes |
+| `documentation_lines` | Lines in the version selector. The default line is first and `next` is last. |
+| `retired_lines` | Each retired line with its final release and number of redirected routes |
 | `routes`, `route_count` | Each checked route with its expected content and status, and the number of routes |
 | `existing_routes` | Number of current routes checked, and any that would disappear |
 | `site_digest` | SHA-256 digest of the rendered files |
 | `evidence.reference` | The supplied reference |
 
-A reader must reject a result unless it passed for the same version and source tree, and is complete. Use
-`check_preview` in the script as the reference. The files in `hack/docs/testdata/release-docs/` are synthetic
+A reader must reject a result unless it passed for the same version and source tree, and is complete. The routes must
+match the listed documentation lines exactly, without gaps or duplicates. The source commit can differ from the release
+commit when their trees match. Use `check_preview` in the script as the reference. The files in `hack/docs/testdata/release-docs/` are synthetic
 examples of a passed, a failed and a stale result.
 
 ### After a stable release
