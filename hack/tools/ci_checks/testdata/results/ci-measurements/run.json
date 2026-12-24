@@ -1,0 +1,12 @@
+{
+  "id": 1001,
+  "run_attempt": 1,
+  "event": "pull_request",
+  "path": ".github/workflows/ci.yml",
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run_started_at": "2026-01-01T10:00:00Z",
+  "html_url": "https://github.com/example/operator/actions/runs/1001",
+  "repository": {
+    "full_name": "example/operator"
+  }
+}

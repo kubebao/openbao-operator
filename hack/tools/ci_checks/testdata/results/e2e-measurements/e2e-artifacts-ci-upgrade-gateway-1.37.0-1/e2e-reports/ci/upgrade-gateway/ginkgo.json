@@ -1,0 +1,33 @@
+[
+  {
+    "SuiteSucceeded": true,
+    "SuiteConfig": {
+      "LabelFilter": "upgrade && gateway"
+    },
+    "StartTime": "2026-01-01T10:12:00Z",
+    "SpecReports": [
+      {
+        "LeafNodeType": "It",
+        "LeafNodeText": "gateway-http-cutover",
+        "LeafNodeLabels": [
+          "upgrade",
+          "gateway",
+          "case:gateway-http-cutover"
+        ],
+        "State": "passed",
+        "RunTime": 60000000000
+      },
+      {
+        "LeafNodeType": "It",
+        "LeafNodeText": "gateway-tls-health",
+        "LeafNodeLabels": [
+          "upgrade",
+          "gateway",
+          "case:gateway-tls-health"
+        ],
+        "State": "passed",
+        "RunTime": 60000000000
+      }
+    ]
+  }
+]

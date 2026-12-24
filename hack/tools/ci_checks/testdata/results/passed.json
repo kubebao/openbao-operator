@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "status": "passed",
+  "scope": "required",
+  "gate": "success",
+  "repository": "example/operator",
+  "run": {
+    "id": 1001,
+    "attempt": 1,
+    "event": "pull_request",
+    "url": "https://github.com/example/operator/actions/runs/1001"
+  },
+  "source": {
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "target": "refs/heads/main",
+    "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pullRequest": 42
+  },
+  "plan": {
+    "version": 1,
+    "sha256": "a87b95f2bd6750e8d94123c6c0066f2083a50460e18e196e4540625855757d8f",
+    "artifacts": [
+      {
+        "id": 1,
+        "name": "ci-routing",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "id": 2,
+        "name": "e2e-plan",
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "id": 3,
+        "name": "e2e-binaries",
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    ]
+  },
+  "jobs": [
+    {
+      "job": "build-e2e-images",
+      "name": "Build E2E Images Once",
+      "result": "success",
+      "seconds": 360
+    },
+    {
+      "job": "changes",
+      "name": "Detect Changes",
+      "result": "success",
+      "seconds": 60
+    },
+    {
+      "job": "e2e",
+      "name": "E2E (Upgrade Gateway / 1.36.0)",
+      "result": "success",
+      "seconds": 600
+    },
+    {
+      "job": "e2e",
+      "name": "E2E (Upgrade Gateway / 1.37.0)",
+      "result": "success",
+      "seconds": 720
+    },
+    {
+      "job": "e2e-matrix",
+      "name": "Plan E2E Matrix",
+      "result": "success",
+      "seconds": 180
+    }
+  ],
+  "lanes": [
+    {
+      "id": "upgrade-gateway",
+      "kubernetes": "1.36.0",
+      "nodeImage": "kindest/node:v1.36.0",
+      "openbaoImage": "ghcr.io/openbao/openbao:2.7.4",
+      "platform": "linux/amd64",
+      "result": "passed",
+      "artifact": {
+        "id": 4,
+        "name": "e2e-artifacts-ci-upgrade-gateway-1.36.0-1",
+        "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "executables": {
+        "e2e.test": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "e2e_report": "2222222222222222222222222222222222222222222222222222222222222222",
+        "ginkgo": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "cases": [
+        {
+          "id": "gateway-http-cutover",
+          "result": "passed",
+          "seconds": 60
+        },
+        {
+          "id": "gateway-tls-health",
+          "result": "passed",
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "upgrade-gateway",
+      "kubernetes": "1.37.0",
+      "nodeImage": "kindest/node:v1.37.0",
+      "openbaoImage": "ghcr.io/openbao/openbao:2.7.4",
+      "platform": "linux/amd64",
+      "result": "passed",
+      "artifact": {
+        "id": 5,
+        "name": "e2e-artifacts-ci-upgrade-gateway-1.37.0-1",
+        "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+      },
+      "executables": {
+        "e2e.test": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "e2e_report": "2222222222222222222222222222222222222222222222222222222222222222",
+        "ginkgo": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "cases": [
+        {
+          "id": "gateway-http-cutover",
+          "result": "passed",
+          "seconds": 60
+        },
+        {
+          "id": "gateway-tls-health",
+          "result": "passed",
+          "seconds": 60
+        }
+      ]
+    }
+  ],
+  "inherited": [],
+  "unverified": [],
+  "unmeasured": [],
+  "problems": []
+}

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "workflow": {
+    "repository": "example/operator",
+    "runId": "1001",
+    "buildAttempt": 1,
+    "headSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "testedSHA": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "artifact": "e2e-artifacts-ci-upgrade-gateway-1.36.0-1",
+  "lane": {
+    "id": "upgrade-gateway",
+    "name": "Upgrade Gateway",
+    "k8s": "1.36.0",
+    "kind_node_image": "kindest/node:v1.36.0",
+    "openbao_image": "ghcr.io/openbao/openbao:2.7.4",
+    "label_filter": "upgrade && gateway",
+    "expected_case_ids": [
+      "gateway-http-cutover",
+      "gateway-tls-health"
+    ],
+    "parallel_nodes": 2
+  },
+  "images": {
+    "E2E_OPERATOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1",
+    "E2E_CONFIG_INIT_IMAGE": "ghcr.io/example/pr-e2e-openbao-init:e2e-1001-1",
+    "E2E_HARDENED_CONFIG_INIT_IMAGE": "",
+    "E2E_BACKUP_EXECUTOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-backup:e2e-1001-1",
+    "E2E_UPGRADE_EXECUTOR_IMAGE": "ghcr.io/example/pr-e2e-openbao-upgrade:e2e-1001-1",
+    "E2E_OPENBAO_IMAGE": "ghcr.io/openbao/openbao:2.7.4",
+    "E2E_KMIP_SERVER_IMAGE": ""
+  }
+}

@@ -1478,6 +1478,7 @@ jobs:
             | jq '{jobs: [.[] | .jobs[]]}' > artifacts/ci-measurements/jobs.json
 
       - name: Download routing record and CI tools
+        id: routing
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-routing
@@ -1508,8 +1509,10 @@ jobs:
           path: artifacts/ci-measurements/
           retention-days: 30
 
-      # Keep the comparison downstream of both validation and timing collection.
+      # Keep the comparison downstream of both validation and timing collection. It also runs without timings.
       - name: Checkout tested revision for advisory comparison
+        id: source
+        if: ${{ always() && steps.routing.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
@@ -1517,20 +1520,49 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go for advisory comparison
+        if: ${{ always() && steps.source.outcome == 'success' }}
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: source/go.mod
           cache: false
 
       - name: Download any planned E2E matrix
+        if: ${{ always() && steps.source.outcome == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: e2e-plan
           path: artifacts/e2e-plan
 
       - name: Compare committed preview with CI routing and scenarios
+        if: ${{ always() && steps.source.outcome == 'success' }}
         working-directory: source
         run: bash hack/ci/compare-plan.sh ../artifacts
+
+      - name: List this run's artifacts
+        id: inventory
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/change-plan
+          gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+            | jq '{artifacts: [.[] | .artifacts[]]}' > artifacts/change-plan/artifacts.json
+
+      # Report failed, cancelled and inherited work even if the plan comparison stops early.
+      - name: Compare planned results with this attempt
+        if: ${{ always() && steps.inventory.outcome == 'success' }}
+        working-directory: source
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse --verify "${GITHUB_SHA}^{tree}")"
+          go run ./hack/tools/ci_checks results --artifacts ../artifacts \
+            --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
+            --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --out ../artifacts/change-plan/results.json | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload advisory change plan
         if: always()

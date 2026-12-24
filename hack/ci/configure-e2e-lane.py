@@ -4,6 +4,11 @@
 import json
 import os
 from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+
+from e2e_artifacts import run_identity
 
 
 def configure():
@@ -78,6 +83,12 @@ def configure():
             if "\n" in value or "\r" in value:
                 raise ValueError(f"E2E environment value {key} must fit on one line")
             output.write(f"{key}={value}\n")
+    # Bind the lane evidence to its planned row, effective images and attempt.
+    images = ("E2E_OPERATOR_IMAGE", "E2E_CONFIG_INIT_IMAGE", "E2E_HARDENED_CONFIG_INIT_IMAGE", "E2E_BACKUP_EXECUTOR_IMAGE",
+              "E2E_UPGRADE_EXECUTOR_IMAGE", "E2E_OPENBAO_IMAGE", "E2E_KMIP_SERVER_IMAGE")
+    record = {"version": 1, "workflow": run_identity(os.environ["GITHUB_SHA"]), "artifact": os.environ["ARTIFACT_NAME"],
+              "lane": row, "images": {key: values[key] for key in images}}
+    (report / "lane.json").write_text(json.dumps(record, indent=2) + "\n")
     (report / "expected-cases.json").write_text(json.dumps(expected, indent=2) + "\n")
 
 
