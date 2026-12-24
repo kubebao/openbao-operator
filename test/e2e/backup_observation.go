@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -186,10 +188,27 @@ func validateScheduledBackupAttempt(cluster *api.OpenBaoCluster, deadline time.T
 }
 
 const (
-	backupProgressPrefix   = "backup progress: "
 	maxBackupLogBytes      = 64 * 1024
 	maxBackupProgressLines = 60
+
+	backupPhasePattern = `(leader_discovery|authentication|storage_open|source_check|snapshot|upload|` +
+		`object_metadata|cleanup|source_recheck)`
+	backupElapsedPattern = ` elapsed=([0-9]{1,4}h)?([0-9]{1,2}m)?[0-9]{1,3}(\.[0-9]{1,3})?m?s`
+	backupBytesPattern   = ` bytes=[0-9]{1,19}`
 )
+
+// backupProgressLine matches a complete phase line of the backup executor and nothing else.
+var backupProgressLine = regexp.MustCompile(`^backup progress: phase=` + backupPhasePattern + ` status=(started|` +
+	`(completed|failed)` + backupElapsedPattern + `(` + backupBytesPattern + `)?|` +
+	`running` + backupElapsedPattern + `(` + backupBytesPattern + ` waiting_for=(openbao|storage|snapshot|upload))?` +
+	` last_completed=(none|` + backupPhasePattern + `))\n$`)
+
+// reportedContainerReasons are the kubelet's fixed reason codes. A runtime can set other text.
+var reportedContainerReasons = []string{
+	"Completed", "ContainerCannotRun", "ContainerCreating", "CrashLoopBackOff", "CreateContainerConfigError",
+	"CreateContainerError", "ErrImageNeverPull", "ErrImagePull", "Error", "ImagePullBackOff", "InvalidImageName",
+	"OOMKilled", "PodInitializing", "RunContainerError", "StartError",
+}
 
 // recordBackupProgress reports the state of OpenBao and object storage with the executor's phases.
 // Call it before cleanup removes the backup Pod. It never fails the spec.
@@ -225,11 +244,12 @@ func recordBackupProgress(ctx context.Context, cfg *rest.Config, c client.Client
 	ginkgo.AddReportEntry("backup-progress", backends+"\n"+strings.Join(progress, "\n"))
 }
 
-// backupProgressLines keeps only the executor's phase lines. Other lines can name objects and addresses.
+// backupProgressLines keeps only complete phase lines with known fields and values. Other lines can name
+// objects and addresses.
 func backupProgressLines(logs string) []string {
 	var lines []string
 	for line := range strings.Lines(logs) {
-		if strings.HasPrefix(line, backupProgressPrefix) {
+		if backupProgressLine.MatchString(line) {
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
@@ -244,6 +264,14 @@ func backendState(backend, container string, pods []corev1.Pod, err error) strin
 	var found, ready int
 	var restarts int32
 	var reasons []string
+	addReason := func(reason string) {
+		if !slices.Contains(reportedContainerReasons, reason) {
+			reason = "other"
+		}
+		if !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
 	for i := range pods {
 		for _, status := range pods[i].Status.ContainerStatuses {
 			if status.Name != container {
@@ -255,10 +283,10 @@ func backendState(backend, container string, pods []corev1.Pod, err error) strin
 				ready++
 			}
 			if waiting := status.State.Waiting; waiting != nil {
-				reasons = append(reasons, waiting.Reason)
+				addReason(waiting.Reason)
 			}
 			if last := status.LastTerminationState.Terminated; last != nil {
-				reasons = append(reasons, last.Reason)
+				addReason(last.Reason)
 			}
 		}
 	}

@@ -421,6 +421,14 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 	)
 
 	BeforeAll(func() {
+		// Ginkgo runs AfterAll before the last spec's DeferCleanup callbacks, which collect evidence
+		// from this fixture. A cleanup registered here runs after them.
+		DeferCleanup(func() {
+			if tenantFW != nil {
+				cleanupUpgradeFixture(ctx, tenantFW)
+			}
+		})
+
 		var err error
 
 		cfg, err = ctrlconfig.GetConfig()
@@ -530,12 +538,6 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 			framework.DefaultPollInterval,
 		)
 		Expect(err).NotTo(HaveOccurred())
-	})
-
-	AfterAll(func() {
-		if tenantFW != nil {
-			cleanupUpgradeFixture(ctx, tenantFW)
-		}
 	})
 
 	It("processes a completed backup before starting a rolling upgrade", Label(
