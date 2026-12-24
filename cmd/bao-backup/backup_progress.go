@@ -35,8 +35,11 @@ type backupPhase struct {
 	transfer *backupTransfer
 }
 
-// backupTransfer counts the bytes that crossed one end of the snapshot stream. A pending
-// call means that this phase waits for the other end, not for its own backend.
+// backupTransfer observes one end of the local pipe between the snapshot and the upload.
+// bytes counts what the pipe passed at this end. A client can still buffer those bytes, so
+// they are not proof of what a backend sent or stored. pending is set during a pipe call:
+// the phase then waits for its peer. Otherwise it runs in its client, which can be waiting
+// for the backend or the network, or working locally. Neither state proves a backend fault.
 type backupTransfer struct {
 	bytes   atomic.Int64
 	pending atomic.Bool

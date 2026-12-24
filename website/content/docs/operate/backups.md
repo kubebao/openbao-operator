@@ -296,14 +296,21 @@ repeats the elapsed time every 30 seconds, for up to one hour:
 kubectl -n <namespace> logs job/<job-name-from-operation-lock> | grep '^backup progress:'
 {{< /command >}}
 
-The snapshot is uploaded while OpenBao produces it, so `snapshot` and `upload` run at the same time. For these phases,
-`bytes` shows how much data has passed and `waiting_for` shows what the phase was waiting for at that moment:
+The snapshot is uploaded while it is downloaded, so `snapshot` and `upload` run at the same time. A local pipe inside
+the executor connects them. `bytes` and `waiting_for` describe each phase's end of that pipe when the line was logged:
 
 | Running phase | Meaning |
 | --- | --- |
-| `snapshot` with `waiting_for=openbao` | OpenBao has not sent the next part of the snapshot. |
-| `upload` with `waiting_for=storage` | Object storage has not accepted the data or confirmed the upload. |
-| `object_metadata` | The upload finished. The executor is reading the object's size to verify it. |
+| `snapshot` with `waiting_for=openbao` | The OpenBao client is not writing to the pipe. |
+| `snapshot` with `waiting_for=upload` | The OpenBao client has data, but the upload has not read it yet. |
+| `upload` with `waiting_for=storage` | The storage client is not reading from the pipe. |
+| `upload` with `waiting_for=snapshot` | The storage client is ready for data, but the pipe has none yet. |
+| `object_metadata` | The upload finished. The executor is requesting the object's size to verify it. |
+
+`waiting_for=openbao` and `waiting_for=storage` show where to look first, but do not prove that the service is at fault.
+The client can be waiting for a network response or working on data it has buffered. In the same way, `bytes` counts
+data that passed through the pipe, not data that OpenBao sent or object storage saved. Compare several lines, then
+check the network and the service's own logs.
 
 These lines contain no object names, addresses or error details. Other lines in the same log can.
 
