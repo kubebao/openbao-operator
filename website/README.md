@@ -79,17 +79,46 @@ considerations and acknowledgements. Start the upgrade heading with "Before upgr
 "Compatibility" and "Security" in those headings. If the source has no `website/content/releases/X.Y.Z.md`, the
 command derives that page from the notes.
 
-Run the command from a current checkout of `main`. `--source` selects the candidate, and `--base` selects the
-documentation that the release changes. For a stable version, use a base from the history of `main`. Otherwise,
-`prepare` rejects the preview.
+`--source` selects the candidate, and `--base` selects the documentation that the release changes. For a stable
+version, use a base from the history of `main`. Otherwise, `prepare` rejects the preview.
 
-```sh
-python3 hack/docs/release-docs.py preview \
-  --version X.Y.Z \
-  --source <full candidate commit SHA> \
-  --evidence-ref <qualification run URL> \
-  --output <new directory>
-```
+The Release Candidate workflow qualifies the merge commit that GitHub creates for the PR. A checkout of `main` does not
+contain this commit. Fetch it before you merge the PR, because GitHub removes the merge ref when the PR closes:
+
+1. Update `main` and the release tags:
+
+   ```sh
+   git switch main
+   git pull --ff-only --tags origin main
+   ```
+
+2. Read the merge ref and commit that the successful Release Candidate run used:
+
+   ```sh
+   run=<Release Candidate run ID>
+   gh api "repos/kubebao/openbao-operator/actions/runs/${run}" --jq '
+     select(.name == "Release Candidate" and .conclusion == "success")
+     | .head_sha, (.referenced_workflows | map(.ref, .sha) | unique[])'
+   ```
+
+   The command prints three lines: the PR head, the qualified merge commit and `refs/pull/<PR>/merge`. Stop if it prints
+   anything else, or if the first line is not the current head of the PR.
+3. Fetch the merge ref, and preview only if it still names the qualified commit:
+
+   ```sh
+   pr=<PR number>
+   qualified=<qualified merge commit>
+   git fetch origin "refs/pull/${pr}/merge" &&
+     test "$(git rev-parse FETCH_HEAD)" = "${qualified}" &&
+     python3 hack/docs/release-docs.py preview \
+       --version X.Y.Z \
+       --source "${qualified}" \
+       --evidence-ref "https://github.com/kubebao/openbao-operator/actions/runs/${run}" \
+       --output <new directory>
+   ```
+
+If the fetch or the comparison fails, no preview starts. The PR or its base changed after qualification, or the PR is
+closed. Do not use the new merge commit. Qualify the current PR again and use the new run.
 
 The command needs Hugo, the full Git history and the release tags. It builds the committed site at `--base`, which
 defaults to `HEAD`, in a temporary clone. It writes these files to the output directory:
@@ -149,11 +178,17 @@ After publication and successful post-release verification, prepare the document
 4. Complete the checks in `operator_checks`. The command compares files offline. It cannot prove where they came from.
 5. Create a branch from the base commit in `result.json` and apply `docs.patch` with `git apply --index`. Review the
    rendered site, correct the wording and open a pull request.
-6. After the maintainer merges the pull request and Pages deploys, check each URL in `deployed_checks`.
+6. After the maintainer merges the pull request and Pages deploys, check each URL in `deployed_checks`. The list
+   contains every route of every retired line with the release page that it must redirect to.
 
-The command rejects RCs, failed or incomplete evidence, a stale preview, a preview base outside the history of
-`--base`, and a local tag that differs from the signed tag. It makes these checks before it renders any site. It never
-pushes, opens a pull request, merges or deploys.
+The command validates its inputs in this order:
+
+1. It rejects RCs, failed or incomplete evidence, and a local tag that differs from the signed tag.
+2. It rejects a preview that failed, has another version or source tree, or has a base outside the history of `--base`.
+3. It renders the recorded base, and rejects a preview whose lines, redirects, routes or counts do not match it.
+4. It renders the documentation change with the strict checks and writes the patch.
+
+It runs no script from the repository before the third step. It never pushes, opens a pull request, merges or deploys.
 
 | Checked offline | Checked by the maintainer |
 | --- | --- |
@@ -164,9 +199,17 @@ pushes, opens a pull request, merges or deploys.
 
 A patch release updates the pin and notice of its minor line. A new minor release becomes the default line at `/docs/`
 and moves the previous line to its prefix. It also retires the oldest line: every route redirects to the final release
-note, and a snapshot is deleted. Release pages, including the new one, link to the archived source of the retired
-guides. The signed `release-notes/X.Y.Z.md` stays as it is. Published manuals can still link to a retired line. Those
-links follow the redirects.
+note, and a snapshot is deleted. The final release page records the archived source.
+
+Every run also corrects Markdown links in the release pages:
+
+- On a page of an older line that is still published, a link to `/docs/` moves to the manual of that line.
+- A link to a guide on a retired line moves to its archived source. The command fails if the page or section is missing.
+
+Other text, code, links and the signed `release-notes/X.Y.Z.md` stay as they are. Published manuals can still link to
+sections of a retired line. Those links follow the redirects. On other pages, such as `next` and the contributor
+guide, the strict build rejects them. Before a line retires, change these links on `main` to the current manual or to
+an archived source.
 
 To update the change after `main` moves or a reviewer edits it, commit the edits and run `prepare` again with
 `--base <branch>`. Review the branch first, because the command runs its build scripts. Existing release pages, index

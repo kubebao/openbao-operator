@@ -2,8 +2,10 @@
 """Rehearse release documentation with local fixtures. Needs Hugo, full history and tag 0.7.1; never uses the network."""
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -18,9 +20,17 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 TESTDATA = ROOT / "hack/docs/testdata/release-docs"
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("release_docs", ROOT / "hack/docs/release-docs.py")
-docs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(docs)
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+docs = load("release_docs", "hack/docs/release-docs.py")
+checker = load("check_rendered_site", "website/scripts/check-rendered-site.py")
 
 # Fixed inputs keep the rehearsal stable while main moves.
 SITE = "6186cc8ed081f108b3151e301d9ae23fa4517509"
@@ -254,6 +264,46 @@ class InputTest(unittest.TestCase):
                 docs.parse_version(version)
 
 
+    def test_archive_anchors(self):
+        guide = "# Guide\n\n## Use `x` and [y](z)\n\n### Helm {#helm-list}\n\n## Next\n\n## Next\n\n```sh\n# Comment\n```\n"
+        self.assertEqual({"guide": "guide", "use-x-and-y": "use-x-and-y", "helm-list": "helm-helm-list",
+                          "next": "next", "next-1": "next-1"}, docs.heading_ids(guide))
+
+    def test_only_published_manuals_can_link_to_retired_sections(self):
+        redirect = '<meta http-equiv="refresh" content="0; url={0}"><link rel="canonical" href="https://docs.kubebao.org{0}">'
+        targets = {
+            "/0.4.x/docs/operate/": "/releases/0.4.2/",  # A retired guide that redirects as the ledger states.
+            "/0.4.x/docs/configure/": "/releases/0.5.3/",  # A retired guide that redirects to another note.
+            "/unrelated-guide/": "/releases/0.4.2/",  # A redirect that no retired line owns.
+        }
+        manuals = ("/", "/docs/", "/0.7.x/", "/0.7.x/docs/")
+        others = ("/next/", "/next/docs/", "/contribute/", "/project/", "/releases/0.8.1/", "/docs-other/")
+        with tempfile.TemporaryDirectory() as directory:
+            site, public = Path(directory) / "website", Path(directory) / "public"
+            (site / "redirects").mkdir(parents=True)
+            shutil.copy(ROOT / docs.LEDGER, site / "redirects")
+            (site / "hugo.toml").write_text(
+                'defaultContentVersion = "0.8.x"\n[versions."0.8.x"]\n[versions."0.7.x"]\n[versions.next]\n')
+            pages = {**{route: redirect.format(note) for route, note in targets.items()},
+                     **dict.fromkeys(("/releases/0.4.2/", "/releases/0.5.3/", *manuals, *others), "")}
+            for route, text in pages.items():
+                (public / route.strip("/")).mkdir(parents=True, exist_ok=True)
+                (public / route.strip("/") / "index.html").write_text(text)
+
+            for source in (*manuals, *others):
+                for target in targets:
+                    page = public / source.strip("/") / "index.html"
+                    page.write_text(f'<a href="{target}#a-section">Guide</a>')
+                    allowed = source in manuals and target == "/0.4.x/docs/operate/"
+                    errors = io.StringIO()
+                    with self.subTest(source=source, target=target), mock.patch.object(checker, "SITE_DIR", site), \
+                            mock.patch.object(sys, "argv", ["check", str(public)]), \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                        self.assertEqual(0 if allowed else 1, checker.main())
+                        self.assertEqual("" if allowed else f"missing fragment: {source}: {target}#a-section\n", errors.getvalue())
+                    page.write_text("")
+
+
 class RehearsalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -267,6 +317,10 @@ class RehearsalTest(unittest.TestCase):
         # Test the current scripts against the fixed site.
         shutil.copytree(ROOT / "website/scripts", cls.repo / "website/scripts", dirs_exist_ok=True)
         shutil.copy(ROOT / "hack/docs/release-docs.py", cls.repo / "hack/docs/release-docs.py")
+        # Pages on main must not link to a section of the line that 0.8.0 retires.
+        cls.edit("website/content/docs/reference/compatibility.md",
+                 lambda text: text.replace("(/0.6.x/docs/reference/compatibility/#earlier-focused-qualification)",
+                                           f"(https://github.com/{docs.REPOSITORY}/blob/{SITE}/website/snapshots/0.6.x/docs/reference/compatibility.md)"))
         cls.main = cls.commit("fixture: current site")
 
         cls.rc = cls.release("0.8.0-rc.1")
@@ -406,8 +460,20 @@ class RehearsalTest(unittest.TestCase):
         self.assertIn("0.8.x manual with version selector 0.8.x, 0.7.x, Next", routes["/docs/"])
         for route in ("/0.7.x/docs/", "/next/docs/", "/releases/0.8.0/", "/docs/reference/api/openbaocluster/", "/0.6.x/"):
             self.assertIn(route, routes)
-        self.assertEqual([{"url": docs.SITE_URL + route["route"], "expected": route["expected"], "status": "pending"}
-                          for route in result["routes"]], result["deployed_checks"])
+        # The preview summarizes each retired line. The deployment checklist names each of its routes.
+        self.assertNotIn("deployed_checks", preview)
+        self.assertEqual({"pending"}, {check["status"] for check in result["deployed_checks"]})
+        checks = {check["url"].removeprefix(docs.SITE_URL): check["expected"] for check in result["deployed_checks"]}
+        self.assertEqual(len(result["deployed_checks"]), len(checks))
+        for item in result["retired_lines"]:
+            redirects = {route: checks.pop(route) for route in list(checks) if route.startswith(f"/{item['line']}/")}
+            self.assertEqual(item["routes"], len(redirects))
+            self.assertEqual({f"redirect to {docs.SITE_URL}/releases/{item['release']}/"}, set(redirects.values()))
+            self.assertIn(f"/{item['line']}/docs/", redirects)
+            del routes[f"/{item['line']}/"]
+        self.assertEqual(routes, checks)
+        self.assertEqual({"0.4.x": 57, "0.5.x": 69, "0.6.x": 69},
+                         {item["line"]: item["routes"] for item in result["retired_lines"]})
         # Nested pages, and links in the signed 0.7.1 manual, reach the final 0.6 release note.
         for route in ("0.6.x", "0.6.x/docs", "0.6.x/docs/operate/restore/new-cluster", "0.6.x/docs/reference/api/openbaocluster"):
             self.assertEqual("/releases/0.6.3/", docs.Page(public / route / "index.html").redirect, route)
@@ -427,6 +493,11 @@ class RehearsalTest(unittest.TestCase):
         for path, fragment in links:
             headings = re.findall(r"^#+ (.+)$", self.published(path, self.main), re.M)
             self.assertIn(fragment, [re.sub(r"[^a-z0-9 -]", "", heading.lower()).replace(" ", "-") for heading in headings])
+        # The previous line moved. Its release notes follow it, and nothing else in them changes.
+        for version, count in (("0.7.0", 5), ("0.7.1", 6)):
+            page = f"website/content/releases/{version}.md"
+            self.assertEqual(count, self.published(page).count("](../../0.7.x/docs/"), page)
+            self.assertEqual(self.published(page, self.main), self.published(page).replace("](../../0.7.x/docs/", "](../../docs/"))
         self.assertEqual("", self.git("ls-files", "website/snapshots/0.6.x", "website/data/navigation_0_6_x.yaml"))
         self.assertIn("Retired documentation line", self.published("website/content/releases/0.6.3.md"))
         self.assertIn("(../../docs/operate/upgrade-operator/)", self.published("website/content/releases/0.8.0.md"))
@@ -443,6 +514,84 @@ class RehearsalTest(unittest.TestCase):
         with self.assertRaisesRegex(docs.Rejected, "documentation lines must be 0.7.x"):
             docs.check_preview({**older, "base": {"commit": self.main}, "existing_routes": preview["existing_routes"]},
                                "0.7.2", preview["source"]["tree"], base, self.repo)
+
+    def apply_later_release(self, version, page, notes=None):
+        """Apply a release on top of the promoted site and return its page. The strict build has its own rehearsals."""
+        notes = notes or NOTES.format(version=version)
+        self.git("checkout", "--quiet", "--force", "-B", f"later-{version}", "docs-minor")
+        if page:
+            (self.repo / docs.RELEASES / f"{version}.md").write_text(page)
+        source = self.commit(f"fixture: release {version}") if page else self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "--quiet", "-B", f"later-{version}", "docs-minor")
+        section = f"## [{version}](https://example.com)\n\n* synthetic\n"
+
+        def run():
+            docs.apply_release(self.repo, version, source, source, self.git("rev-parse", "docs-minor").strip(), frozenset(), notes, section)
+            return self.git("status", "--porcelain"), self.git("diff", "HEAD")
+
+        self.assertEqual(run(), run(), "a rerun changes the result")
+        self.assertEqual(notes, (self.repo / f"release-notes/{version}.md").read_text())
+        return (self.repo / docs.RELEASES / f"{version}.md").read_text()
+
+    def test_later_releases_keep_useful_links(self):
+        self.assert_passed("minor")
+        self.open_pull_request("minor", self.main)
+        self.addCleanup(self.git, "clean", "--quiet", "--force", "-d", "website/content/releases", "release-notes")
+        self.addCleanup(self.git, "reset", "--quiet", "--hard")
+        self.assertEqual("docs-minor", self.git("branch", "--show-current").strip())
+        archive = f"https://github.com/{docs.REPOSITORY}/blob/{self.main}/website/snapshots/0.6.x/docs"
+        restore = f"{archive}/operate/restore/_index.md#restore-larger-snapshots"
+        reviewed = REVIEWED_PAGE + (
+            "\n[Absolute](https://docs.kubebao.org/docs/operate/backups/#trigger-and-verify-a-backup), "
+            "[root](/docs/), [next](/next/docs/), [notes](../0.7.1/), [`code`](../../docs#top) and "
+            "`[code](../../docs/)`.\n\n```md\n[block](/0.6.x/docs/)\n```\n\n[ref]: /docs/configure/\n")
+        for version, prefix in (("0.7.2", "/0.7.x"), ("0.8.1", "")):
+            page = self.apply_later_release(version, reviewed)
+            self.git("reset", "--quiet", "--hard")
+            self.git("clean", "--quiet", "--force", "-d", "website/content/releases", "release-notes")
+            expected = reviewed
+            for old, new in (
+                ("(../../docs/operate/upgrade-operator/)", f"(../..{prefix}/docs/operate/upgrade-operator/)"),
+                ("(https://docs.kubebao.org/docs/operate/backups/", f"(https://docs.kubebao.org{prefix}/docs/operate/backups/"),
+                ("[root](/docs/)", f"[root]({prefix}/docs/)"), ("(../../docs#top)", f"(../..{prefix}/docs#top)"),
+                ("[ref]: /docs/", f"[ref]: {prefix}/docs/"),
+                ("(../../0.6.x/docs/operate/restore/#restore-larger-snapshots)", f"({restore})"),
+                ("(/0.6.x/docs/operate/upgrades/)", f"({archive}/operate/upgrades.md)"),
+                ("(https://docs.kubebao.org/0.6.x/docs/)", f"({archive}/_index.md)"),
+            ):
+                self.assertEqual(1, expected.count(old), old)
+                expected = expected.replace(old, new)
+            self.assertEqual(expected, page)
+
+            generated = self.apply_later_release(version, None)
+            self.git("reset", "--quiet", "--hard")
+            self.git("clean", "--quiet", "--force", "-d", "website/content/releases", "release-notes")
+            self.assertIn(f"(../..{prefix}/docs/operate/upgrade-operator/)", generated)
+            self.assertIn(f"({restore})", generated)
+
+        # A reviewer adds the links to pages that already exist.
+        def edit(name, text):
+            self.git("reset", "--quiet", "--hard")
+            self.edit(f"{docs.RELEASES}/{name}.md", lambda page: page + f"\n{text}\n")
+            docs.bind_links(self.repo, docs.Lines((self.repo / docs.LINES).read_text()), "0.8.x")
+            docs.archive_links(self.repo)
+            return (self.repo / docs.RELEASES / f"{name}.md").read_text().splitlines()[-1]
+
+        self.assertEqual(f"[a]({restore})", edit("0.8.0", "[a](/0.6.x/docs/operate/restore/#restore-larger-snapshots)"))
+        self.assertEqual("[a](../../0.7.x/docs/)", edit("0.7.1", "[a](../../docs/)"))
+        # Older lines record their archive in the same place.
+        self.assertRegex(edit("0.8.0", "[a](/0.5.x/docs/)"),
+                         rf"^\[a\]\(https://github\.com/{docs.REPOSITORY}/blob/[0-9a-f]{{40}}/website/content-versions/0\.5\.x/docs/_index\.md\)$")
+        # Notes of a line without a manual keep their links to the current one.
+        self.assertEqual("[a](../../docs/)", edit("0.5.3", "[a](../../docs/)"))
+        for text, message in (("[a](/0.6.x/docs/operate/unknown/)", "page that 0.6.x does not contain: docs/operate/unknown"),
+                              ("[a](/0.6.x/docs/operate/restore/#typo)", "section that 0.6.x does not contain: docs/operate/restore#typo")):
+            with self.assertRaisesRegex(docs.Rejected, message):
+                edit("0.8.0", text)
+        self.git("reset", "--quiet", "--hard")
+        self.edit(f"{docs.RELEASES}/0.6.3.md", lambda page: page.replace("/tree/", "/commits/"))
+        with self.assertRaisesRegex(docs.Rejected, "0.6.3 records no archive for 0.6.x"):
+            docs.archive_of(self.repo, "0.6.x", "0.6.3")
 
     def test_reviewed_pull_request_and_manual_merge(self):
         self.assert_passed("minor")
@@ -465,7 +614,7 @@ class RehearsalTest(unittest.TestCase):
         self.assertIn("This corrected page is generated",
                       "".join(docs.Page(self.tmp / "minor-rerun/public/docs/reference/api/openbaotenant/index.html").text))
         for checks, key in ((rerun["routes"], "route"), (rerun["deployed_checks"], "url")):
-            api = [check["expected"] for check in checks if "/docs/reference/api/" in check[key]]
+            api = [check["expected"] for check in checks if re.search(r"^(https://docs\.kubebao\.org)?/docs/reference/api/", check[key])]
             self.assertEqual([f"API reference from {fix[:12]}"] * 3, api)
         self.assertEqual("", (self.tmp / "minor-rerun/docs.patch").read_text())
         result = self.results["minor"]

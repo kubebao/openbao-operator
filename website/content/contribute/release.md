@@ -214,8 +214,9 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    Record the commit and link the results in the release PR. This is a manual check. If any result is missing,
    failed or from a different commit, withhold approval and leave `release:ready` unset.
    For every release, [preview the website](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#preview-a-release)
-   with the qualified merge commit as the source and `main` as the documentation base. Review the rendered notes and
-   manual. Keep `result.json` for step 10.
+   with the qualified merge commit as the source and `main` as the documentation base. Fetch that commit and compare
+   it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
+   you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
 6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
@@ -296,8 +297,9 @@ To fix an unpublished release:
    fix PR. Do not reuse results from the superseded candidate.
 4. For every release, [preview the website](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#preview-a-release)
    again with the replacement candidate's qualified merge commit as the source and `main` as the documentation base.
-   Review the rendered notes and manual before you merge the fix. Keep the new `result.json` for the
-   documentation change. The preview of the superseded candidate is stale.
+   Fetch that commit from the fix PR and compare it with the replacement qualification run. If they differ, stop and
+   qualify the fix PR again. Review the rendered notes and manual before you merge the fix. Keep the new `result.json`
+   for the documentation change. The preview of the superseded candidate is stale.
 5. Merge the fix only after all required checks pass. Before retagging, verify that the release branch head has
    the same tree as the qualified replacement candidate. If the tree differs, stop and qualify the new revision.
 6. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the

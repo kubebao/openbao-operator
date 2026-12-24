@@ -288,7 +288,7 @@ def replace_once(text, old, new):
 
 
 def promote(site, lines, version, source_ref, base, base_routes):
-    """Make a new minor line the default, keep the previous one and retire the rest. Return the retired sources."""
+    """Make a new minor line the default, keep the previous one and retire the rest."""
     hugo_path = site / HUGO
     hugo = hugo_path.read_text()
     line = line_of(version)
@@ -326,16 +326,14 @@ def promote(site, lines, version, source_ref, base, base_routes):
     require(len(kept) == len(mounts) + 1 - len(retired), "hugo.toml mounts do not match the documentation lines")
     hugo_path.write_text("".join(kept))
 
-    archives = []
     for name in retired:
-        archives.append((name, *retire(site, lines, name, base, base_routes)))
+        retire(site, lines, name, base, base_routes)
         del lines.blocks[name]
     lines.blocks = {line: block, **lines.blocks}
-    return archives
 
 
 def retire(site, lines, line, base, base_routes):
-    """Redirect every route of a retired line to its final release note. Return the revision and path of its source."""
+    """Redirect every route of a retired line to its final release note, and record its source there."""
     release = lines.get(line, "release")
     target = f"/releases/{release}/"
     ledger = site / LEDGER
@@ -369,34 +367,91 @@ def retire(site, lines, line, base, base_routes):
     if root.startswith("website/snapshots/"):
         shutil.rmtree(site / root)
         (site / f"website/data/navigation_{line.replace('.', '_')}.yaml").unlink(missing_ok=True)
-    return source_ref, root
 
 
-def archive_links(site, line, source_ref, root):
-    """Point release notes at the archived source of a retired guide. Its route only leads to a release note."""
-    link = re.compile(rf"(\]\(|^\[[^\]\n]+\]: )(?:{re.escape(SITE_URL)}|\.\./\.\.)?/{re.escape(line)}/"
-                      r"(docs(?:/[^)#\s]+?)?)/?(#[^)\s]*)?(?=[)\s])", re.M)
-
-    def archived(match):
-        for path in (f"{root}/{match[2]}.md", f"{root}/{match[2]}/_index.md"):
-            if tracked(site, source_ref, path):
-                return f"{match[1]}https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{match[3] or ''}"
-        raise Rejected(f"release notes link to a page that {line} does not contain: {match[2]}")
-
+def edit_release_pages(site, change):
+    """Rewrite release pages. `change` receives the version and text of each page."""
     for page in sorted((site / RELEASES).glob("*.md")):
         text = page.read_text()
-        updated = link.sub(archived, text)
+        updated = change(page.stem, text) if VERSION.fullmatch(page.stem) else text
         if updated != text:
             page.write_text(updated)
 
 
-def release_page(repo, commit, version, notes, docs):
+def replace_links(text, prefix, replace):
+    """Replace Markdown links to a manual below `prefix`. Code stays unchanged.
+
+    The match has the text before the URL, the site part of the URL, the page path and the fragment.
+    """
+    link = re.compile(r"^```.*?^```|`[^`\n]+`|"
+                      rf"(\]\(|^\[[^\]\n]+\]: )({re.escape(SITE_URL)}|\.\./\.\.|){re.escape(prefix)}/"
+                      r"(docs(?:/[^)#\s]+?)?/?)(#[^)\s]*)?(?=[)\s])", re.M | re.S)
+    return link.sub(lambda match: match[0] if match[3] is None else replace(match), text)
+
+
+def bind_links(site, lines, default):
+    """Point the release pages of an older served line at its own manual. An unversioned link follows the default line."""
+    def bind(version, text):
+        line = line_of(version)
+        if line not in lines.blocks or line == default:
+            return text
+        return replace_links(text, "", lambda match: f"{match[1]}{match[2]}/{line}/{match[3]}{match[4] or ''}")
+
+    edit_release_pages(site, bind)
+
+
+def archive_of(site, line, release):
+    """Return the revision and path that the final release page of a retired line records for its source."""
+    page = site / RELEASES / f"{release}.md"
+    text = page.read_text() if page.is_file() else ""
+    found = re.search(rf"\]\(https://github\.com/{REPOSITORY}/tree/([^/)\s]+)/([^)\s]+)/docs\)", text)
+    require("Retired documentation line" in text and found, f"release page {release} records no archive for {line}")
+    commit_of(site, found[1])
+    return found[1], found[2]
+
+
+def heading_ids(text):
+    """Map the anchors that Hugo gives to the headings of a Markdown page to the anchors on GitHub."""
+    ids = {}
+    for heading in re.findall(r"^#+ +(.+?)[ #]*$", re.sub(r"^```.*?^```", "", text, flags=re.M | re.S), re.M):
+        name = re.sub(r"[^\w\- ]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).lower()).replace(" ", "-")
+        anchor = name
+        while anchor in ids.values():
+            anchor = f"{name}-{int(anchor[len(name) + 1:] or 0) + 1}"
+        # GitHub does not support explicit IDs. It treats them as heading text.
+        explicit = re.search(r"\{#([\w-]+)\}$", heading)
+        ids[explicit[1] if explicit else anchor] = anchor
+    return ids
+
+
+def archive_links(site):
+    """Point release pages at the archived source of retired guides. Their routes only lead to a release note."""
+    def archive(line, release, text):
+        def archived(match):
+            source_ref, root = archive_of(site, line, release)
+            name = match[3].rstrip("/")
+            for path in (f"{root}/{name}.md", f"{root}/{name}/_index.md"):
+                guide = tracked(site, source_ref, path)
+                if guide:
+                    anchor = heading_ids(guide).get(match[4][1:]) if match[4] else ""
+                    require(anchor is not None,
+                            f"release notes link to a section that {line} does not contain: {name}{match[4]}")
+                    return f"{match[1]}https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{anchor and '#' + anchor}"
+            raise Rejected(f"release notes link to a page that {line} does not contain: {name}")
+
+        return replace_links(text, f"/{line}", archived)
+
+    for line, release in ledger_retirements((site / LEDGER).read_text()):
+        edit_release_pages(site, lambda _, text: archive(line, release, text))
+
+
+def release_page(repo, commit, version, notes):
     """Use the reviewed page from the source, or derive one from its release notes."""
     page = tracked(repo, commit, f"{RELEASES}/{version}.md")
     if page:
         return page
     title, body = notes.split("\n", 1)
-    body = body.lstrip("\n").replace(f"{SITE_URL}/docs/", docs)
+    body = body.lstrip("\n").replace(f"{SITE_URL}/docs/", "../../docs/")
     summary = " ".join(body.split("\n\n", 1)[0].split())
     summary = re.sub(r"\[([^\]]+)\]\([^)]*\)|[*`]", lambda match: match[1] or "", summary)
     summary = re.match(r"(.+?[.!?])(?: |$)|(.+)", summary)[0].strip()
@@ -440,9 +495,8 @@ def apply_release(site, version, commit, source_ref, base, base_routes, notes, s
     """Edit the site for a release. Existing pages, rows and sections keep their editorial corrections."""
     line = line_of(version)
     lines = Lines((site / LINES).read_text())
-    archives = []
     if line not in lines.blocks:
-        archives = promote(site, lines, version, source_ref, base, base_routes)
+        promote(site, lines, version, source_ref, base, base_routes)
     else:
         current = lines.get(line, "release")
         require(parse_version(version) >= parse_version(current), f"{line} already documents {current}")
@@ -457,14 +511,13 @@ def apply_release(site, version, commit, source_ref, base, base_routes, notes, s
     default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
     for name, content in (
         (f"release-notes/{version}.md", notes),
-        (f"{RELEASES}/{version}.md",
-         release_page(site, commit, version, notes, "../../docs/" if line == default else f"../../{line}/docs/")),
+        (f"{RELEASES}/{version}.md", release_page(site, commit, version, notes)),
     ):
         if not (site / name).exists():
             (site / name).write_text(content)
-    # Run this after adding the release page, which can also link to a retired guide.
-    for archive in archives:
-        archive_links(site, *archive)
+    # Check every release page on every run. New and edited pages can contain these links too.
+    bind_links(site, lines, default)
+    archive_links(site)
     update_index(site, version)
     update_changelog(site, version, section)
 
@@ -561,9 +614,13 @@ def check_routes(site, public, version, manual):
                             for route, content in expected.items()]
 
 
-def deployed_checks(routes):
-    """List what to check on the public site after an authorized deployment."""
-    return [{"url": SITE_URL + route["route"], "expected": route["expected"], "status": "pending"} for route in routes]
+def deployed_checks(routes, retirements):
+    """List what to check on the public site after an authorized deployment, with every retired route."""
+    summaries = {f"/{line}/" for line, _ in retirements}
+    expected = [(route["route"], route["expected"]) for route in routes if route["route"] not in summaries]
+    expected += [(route, f"redirect to {SITE_URL}/releases/{release}/")
+                 for (_, release), sources in retirements.items() for route in sources]
+    return [{"url": SITE_URL + route, "expected": content, "status": "pending"} for route, content in expected]
 
 
 def site_digest(public):
@@ -634,7 +691,7 @@ def run(args, output, result):
         require(not missing, f"existing routes disappeared; add redirects to the ledger: {', '.join(missing[:20])}")
         if stable:
             result["operator_checks"] = OPERATOR_CHECKS
-            result["deployed_checks"] = deployed_checks(result["routes"])
+            result["deployed_checks"] = deployed_checks(routes, ledger_retirements((site / LEDGER).read_text()))
             result["changed_files"] = changed
             patch = subprocess.run(["git", "-C", str(site), "diff", "--cached", "--binary", "--no-ext-diff", "--no-color", base],
                                    check=True, capture_output=True).stdout
