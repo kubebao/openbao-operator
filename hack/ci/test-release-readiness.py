@@ -766,10 +766,30 @@ else:
                     self.assertIn("| {} | {} | **{}** |\n".format(*map(readiness.cell, (
                         field, observed["original"][field], observed["final"][field]))), text)
 
-        # An approval of the new head does not approve the candidate, and the old approval does not cover the new head.
+        # What the PR waits for comes from the last observation. The gate result and the timing belong to the original head.
         moved = {"head": {"sha": other, "repo": {"full_name": "kubebao/openbao-operator"}}}
-        for change in (moved, moved | {"reviews": [approval | {"commit_id": other}]}):
-            self.assertEqual(decide(change=change)[2]["current_gate"]["waiting_for"], ["approval of the current head by dc-tec"])
+        missing, early = "approval of the current head by dc-tec", "older than the qualification"
+        before = "2026-12-20T11:30:00Z"
+        for name, (change, waiting, old) in {
+            "approval of the original head": (moved, [missing], False),
+            "early approval of the original head": (moved | {"reviews": [approval | {"submitted_at": before}]}, [missing], True),
+            "approval of the new head": (moved | {"reviews": [approval | {"commit_id": other}]}, [], False),
+            "early approval of the new head": (
+                moved | {"reviews": [approval | {"commit_id": other, "submitted_at": before}]}, [], False),
+            "new head without the label": (
+                moved | {"labels": [], "reviews": [approval | {"commit_id": other}]}, ["release:ready label"], False),
+        }.items():
+            with self.subTest(name):
+                _, _, report = decide(change=change)
+                gate_result, text = report["current_gate"], readiness.markdown(report)
+                self.assertEqual((report["decision"]["name"], report["blocking"]), ("qualify", ["candidate"]))
+                self.assertEqual((gate_result["head"], gate_result["conclusion"]), (EXPECTED["head"], "success"))
+                self.assertEqual((gate_result["waiting_for"], gate_result["waiting_head"]), (waiting, other))
+                self.assertEqual(early in " ".join(gate_result["differences"]), old)
+                self.assertEqual(early in text, old)
+                self.assertEqual(f"After the downloads, the PR at head {other} still waited for:\n\n" in text, bool(waiting))
+                for item in (missing, "release:ready label"):
+                    self.assertEqual(f"\n- The {item}.\n" in text, item in waiting)
 
         # These changes keep the candidate, but the merge recommendation depends on them.
         for name, (change, decision) in {
@@ -793,6 +813,12 @@ else:
             _, _, report = decide(before=merged | {"tip": "3" * 40}, change=change)
             self.assertEqual((report["decision"]["name"], report["blocking"], report["pull_request"]["changed"]), ("publish", [], []))
             self.assertEqual(report["pull_request"]["final"]["base_tip"], change.get("tip", "3" * 40))
+            text = readiness.markdown(report)
+            self.assertNotIn("changed during the collection", text)
+            self.assertIn("| base\\_tip | {} | {} |\n".format("3" * 40, change.get("tip", "3" * 40)), text)
+        # Only the tip can move. Every other difference still blocks, also for a merged PR.
+        _, _, report = decide(before=merged, change={"tip": other, "base": {"sha": other, "ref": "release-0.7"}})
+        self.assertEqual((report["blocking"], report["pull_request"]["changed"]), (["candidate"], ["base"]))
 
         for change in (lambda data, _: data.pop("pull_request_before"), lambda data, _: data["pull_request_before"].clear(),
                        lambda data, _: data["pull_request_before"].pop("base_tip")):
@@ -803,7 +829,10 @@ else:
         data.pop("pull_request_before")
         report = self.report(data, preview)
         self.assertEqual((report["candidate"]["head"], report["pull_request"]["final"]), (EXPECTED["head"], None))
-        self.assertIn("The evidence has no observation of the PR after the downloads.", readiness.markdown(report))
+        text = readiness.markdown(report)
+        self.assertIn("The evidence has no observation of the PR after the downloads.", text)
+        self.assertIn(f"In its only observation, the PR at head {EXPECTED['head']} still waited for:\n\n- The release:ready", text)
+        self.assertNotIn("After the downloads, the PR", text)
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()

@@ -288,7 +288,8 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
 
    After the downloads, the command reads the run and the PR again and records which run the gate selects. If the run,
    the PR head, its base, its state or the tip of its target branch changed, the report blocks. Collect the evidence
-   again. The report uses the label, reviews and checks as they are after the downloads.
+   again. One change is allowed: if the PR was already merged both times, the tip of its target branch can move. The
+   report uses the label, reviews and checks as they are after the downloads.
 
    For a 0.7.x release, add `--migration-run <run ID>` with the Nightly run of the full migration matrix on the
    qualified merge commit. A run on the PR head does not count, even if both commits have the same tree. Wait until the
@@ -325,9 +326,14 @@ runtime budget warnings. In `readiness.json`, `later` lists evidence that exists
 
 The report describes the PR as it was before the downloads. The source tree, the required checks and the gate result
 belong to that head. `Pull request observations`, and `pull_request` in `readiness.json`, also show the PR after the
-downloads. If they differ, the report names the changed fields at the top and blocks.
+downloads. If they differ, the report names the changed fields at the top and blocks. The exception is a PR that was
+already merged both times. If only the tip of its target branch moved, the report shows both tips, does not name the
+field as changed, and does not block for it. Evidence without an observation after the downloads stays readable, but
+its candidate check is `unverified`.
 
-`current_gate` shows the last gate result in the evidence. Its state is `held` when the gate failed and still waits for
+`current_gate` shows the last gate result for the original head. `waiting_for` lists the label or approval that the PR
+still lacked when it was last observed, at `waiting_head`. If the head changed, an approval of the new head counts there,
+but the candidate stays blocked. The gate state is `held` when the gate failed and still waits for
 the `release:ready` label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or qualification.
 The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the
 report is not ready. Keep the hold until you resolve the difference or, for a local migration matrix

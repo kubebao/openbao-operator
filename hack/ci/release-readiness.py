@@ -391,7 +391,7 @@ class Report:
         self.matrix, self.preview, self.docs_base = matrix, preview, docs_base
         self.run, self.pull = evidence["run"], evidence["pull_request"]
         # The source, the checks and the gate were read for the head of the first observation. Labels and reviews come
-        # from the last one. Older evidence has a single observation.
+        # from the last one. Older evidence has a single observation, made before the downloads.
         self.original = evidence.get("pull_request_before", self.pull)
         self.changed = [field for field in PULL_STATE if self.differs(field)]
         self.url = f"{GITHUB}/actions/runs/{self.run['id']}"
@@ -773,18 +773,20 @@ class Report:
         self.observed(check, "candidate measurement", self.data["performance"]["candidate"])
 
     def gate(self):
-        """Compare the last observed gate result with what the gate was still waiting for at that time."""
+        """Return the last gate result for the original head, and what the PR still waited for when it was last observed."""
         found = [item for item in self.pull["checks"] if item["name"] == GATE]
         # A queued check has no start time yet. It is newer than every check that started.
         last = max(found, key=lambda item: item["started_at"] or "9") if found else {"conclusion": None, "url": None}
         reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
         review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
-        approved = bool(review) and review["state"] == "APPROVED" and (
-            review["commit"] == self.pull["head"] == self.original.get("head"))
+        approved = review["commit"] if review and review["state"] == "APPROVED" else None
         finished = [job["completed_at"] for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
-        waiting = [name for name, present in (("release:ready label", "release:ready" in self.pull["labels"]),
-                                              (f"approval of the current head by {MANAGER}", approved)) if not present]
-        early = approved and bool(finished) and timestamp(review["submitted_at"]) < timestamp(max(finished))
+        waiting = [name for name, present in (
+            ("release:ready label", "release:ready" in self.pull["labels"]),
+            (f"approval of the current head by {MANAGER}", approved and approved == self.pull["head"])) if not present]
+        # The qualification ran for the original head, so only an approval of that head can be too early.
+        early = bool(approved and finished) and approved == self.original.get("head") and (
+            timestamp(review["submitted_at"]) < timestamp(max(finished)))
         return last, waiting, early
 
     def build(self):
@@ -832,7 +834,8 @@ class Report:
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
             "current_gate": {
-                "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"], "waiting_for": waiting,
+                "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"],
+                "waiting_for": waiting, "waiting_head": self.pull["head"],
                 "state": self.gate_state(blocking, last, waiting),
                 "differences": ["The PR changed, so this result may not apply to it now"] * bool(self.changed)
                 + self.differences(blocking, last, early)}}
@@ -924,9 +927,12 @@ def markdown(report):
     lines += [f"| {item['evidence_needed']} | {item['after']} |" for item in report["later"]]
     lines += ["", "## Current gate", "", f"Last observed result for original head {gate['head']}: "
               f"{gate['conclusion'] or 'none'}. State: {gate['state']}.", ""]
-    lines += [f"- Waiting for the {item}." for item in gate["waiting_for"]]
+    if gate["waiting_for"]:
+        when = "After the downloads" if pull["final"] else "In its only observation"
+        lines += [f"{when}, the PR at head {gate['waiting_head']} still waited for:", ""]
+        lines += [*(f"- The {item}." for item in gate["waiting_for"]), ""]
     lines += [f"- {cell(item)}." for item in gate["differences"]]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def full_sha(value):
