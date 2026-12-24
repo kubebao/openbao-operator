@@ -34,6 +34,15 @@ func previewRepo(t *testing.T) string {
 	return dir
 }
 
+func laneCases(lane previewLane) []string {
+	ids := lane["expected_case_ids"].([]any)
+	cases := make([]string, 0, len(ids))
+	for _, id := range ids {
+		cases = append(cases, id.(string))
+	}
+	return cases
+}
+
 func makePlan(t *testing.T, dir, base string, options ...string) changePlan {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
@@ -156,7 +165,7 @@ func TestCommittedPreviewMatchesWorkflow(t *testing.T) {
 				t.Fatal("lane count mismatch")
 			}
 			for i, lane := range expected {
-				if got.Lanes[i].ID != lane.ID || !slices.Equal(got.Lanes[i].Cases, lane.Cases) {
+				if got.Lanes[i]["id"] != lane.ID || !slices.Equal(laneCases(got.Lanes[i]), lane.Cases) {
 					t.Fatalf("scenario mismatch for %s", lane.ID)
 				}
 			}
@@ -174,6 +183,10 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=", "--manual=backup,unknown"},
 		{"--mode=committed", "--event-name=push", "--fork=true"},
+		{"--mode=committed", "--event-name=push", "--labels=ci:backup"},
+		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--group=missing.json"},
+		{"--mode=committed", "--event-name=merge_group"},
+		{"--mode=committed", "--event-name=merge_group", "--group=missing.json"},
 	} {
 		if err := preview(append([]string{"--base=" + base}, args...)); err == nil {
 			t.Errorf("accepted %v", args)
@@ -265,7 +278,12 @@ func TestAdvisoryComparison(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare(eventPullRequest, false)
-	plan.Lanes[0].Cases[0] = "stale-case"
+	image := plan.Lanes[0]["openbao_image"]
+	plan.Lanes[0]["openbao_image"] = "stale-image"
+	record(plan)
+	compare(eventPullRequest, false)
+	plan.Lanes[0]["openbao_image"] = image
+	plan.Lanes[0]["expected_case_ids"] = []string{"stale-case"}
 	record(plan)
 	compare(eventPullRequest, false)
 

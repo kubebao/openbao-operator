@@ -40,6 +40,38 @@ func commitFixture(t *testing.T, dir string) string {
 	return gitCommand(t, dir, "rev-parse", "HEAD")
 }
 
+func gitPaths(t *testing.T, dir string, args ...string) []string {
+	t.Helper()
+	return strings.FieldsFunc(gitCommand(t, dir, args...), func(r rune) bool { return r == 0 })
+}
+
+func readOutputs(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			outputs[key] = value
+		}
+	}
+	return outputs
+}
+
+// checkGoRoutes compares the Go matcher with the outputs of the workflow for the same diff.
+func checkGoRoutes(t *testing.T, paths []string, outputs map[string]string) {
+	t.Helper()
+	routes, _, err := routePaths(repoRoot, paths)
+	if err == nil {
+		err = addManual(routes, "")
+	}
+	if err != nil || !maps.Equal(routes, outputs) {
+		t.Errorf("Go matcher differs for %q: %v\n%v\nwant %v", paths, err, routes, outputs)
+	}
+}
+
 func runRouting(
 	t *testing.T, base, head, failure, event string, extraPaths ...string,
 ) (map[string]string, error) {
@@ -69,6 +101,7 @@ func runRouting(
 		commitFixture(t, dir)
 	}
 	headSHA := gitCommand(t, dir, "rev-parse", "HEAD")
+	paths := gitPaths(t, dir, "diff", "--no-renames", "--name-only", "-z", baseSHA, headSHA)
 	for _, name := range []string{
 		"route-paths.sh", "e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
 		"e2e-execution-paths.txt", "e2e-selection-paths.txt", "e2e-hardened-paths.txt",
@@ -84,6 +117,7 @@ func runRouting(
 	}
 	if base == "initial push" {
 		baseSHA = strings.Repeat("0", 40)
+		paths = gitPaths(t, dir, "ls-tree", "-r", "--name-only", "-z", headSHA)
 	}
 	outputPath := filepath.Join(t.TempDir(), "outputs")
 	writeFile(t, outputPath, "")
@@ -147,15 +181,9 @@ exec "$CI_TEST_REAL_GIT" "$@"
 			t.Fatalf("Git %s fault injection was not reached: marker=%q, error=%v", failure, marker, markerErr)
 		}
 	}
-	data, readErr := os.ReadFile(outputPath)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	outputs := make(map[string]string)
-	for _, line := range strings.Split(string(data), "\n") {
-		if key, value, ok := strings.Cut(line, "="); ok {
-			outputs[key] = value
-		}
+	outputs := readOutputs(t, outputPath)
+	if err == nil {
+		checkGoRoutes(t, paths, outputs)
 	}
 	return outputs, err
 }
