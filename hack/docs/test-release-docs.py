@@ -37,6 +37,10 @@ SITE = "6186cc8ed081f108b3151e301d9ae23fa4517509"
 RELEASED = "7d0bb98920521b75083fb8ae9d7b0bbdcd199e09"  # 0.7.1
 TAGS = {"0.7.1": "0d4ceaeea644cadff89c6ae4527ae2380d7edcac"}  # The signed tag object on GitHub.
 UNTOUCHED = (".release-please-manifest.json", "charts", "api", "config")
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. Remove them for this process and every command that it starts.
+# The fixtures must not write to that repository.
+for name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():
+    os.environ.pop(name, None)
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
        "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.com",
        "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.com"}
@@ -139,7 +143,8 @@ def tag_record(version, commit, tag_object):
 
 
 def fixture_git(directory, *args):
-    return subprocess.run(["git", *args], cwd=directory, env=ENV, check=True, capture_output=True, text=True).stdout
+    # Detached maintenance could still write to a repository while a test removes its directory.
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=directory, env=ENV, check=True, capture_output=True, text=True).stdout
 
 
 def fixture_clone(source, target):
@@ -163,6 +168,39 @@ class FixtureTest(unittest.TestCase):
             fixture_git(target, "tag", "--no-sign", "-a", "0.8.0", "-m", "synthetic", RELEASED)
             self.assertEqual(RELEASED, fixture_git(target, "rev-parse", "0.8.0^{commit}").strip())
             self.assertEqual(before, fixture_git(source, "show-ref", "--tags"))
+
+    def test_fixture_starts_no_background_maintenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trace, target = Path(directory) / "trace.json", Path(directory) / "target"
+            with mock.patch.dict(ENV, GIT_TRACE2_EVENT=str(trace)), mock.patch.object(RehearsalTest, "repo", target, create=True):
+                fixture_clone(ROOT, target)
+                (target / "page.md").write_text("synthetic\n")
+                RehearsalTest.commit("fixture: trace")
+            events = [json.loads(line) for line in trace.read_text().splitlines()]
+            commands = [event["argv"] for event in events if event["event"] in ("start", "child_start")]
+            for name in ("fetch", "commit"):
+                self.assertTrue(any(name in command for command in commands), commands)
+            # Git starts `maintenance run --auto`, or `gc --auto` in older versions, before it decides if there is work.
+            self.assertEqual([], [command for command in commands if {"maintenance", "gc"} & set(command)])
+
+    def test_fixture_does_not_write_to_the_repository_of_the_caller(self):
+        def files(caller):
+            return {str(path.relative_to(caller)): path.read_bytes() for path in caller.rglob("*") if path.is_file()}
+
+        locations = {"GIT_INDEX_FILE": ".git/index", "GIT_DIR": ".git", "GIT_COMMON_DIR": ".git",
+                     "GIT_OBJECT_DIRECTORY": ".git/objects", "GIT_WORK_TREE": "."}
+        for names in (("GIT_INDEX_FILE",), ("GIT_DIR",), tuple(locations)):
+            with self.subTest(names), tempfile.TemporaryDirectory() as directory:
+                caller = Path(directory)
+                fixture_git(caller, "init", "--quiet")
+                (caller / "sentinel").write_text("staged\n")
+                fixture_git(caller, "add", "sentinel")
+                before = files(caller)
+                done = subprocess.run([sys.executable, __file__, "FixtureTest.test_fixture_starts_no_background_maintenance"],
+                                      env=ENV | {name: str(caller / locations[name]) for name in names}, capture_output=True, text=True)
+                self.assertEqual(0, done.returncode, done.stderr)
+                after = files(caller)
+                self.assertEqual([], sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name)))
 
 
 class InputTest(unittest.TestCase):

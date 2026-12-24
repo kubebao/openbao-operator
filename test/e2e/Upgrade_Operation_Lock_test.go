@@ -163,6 +163,7 @@ func runBackupFirstUpgradeCase(
 	// Register after controller restoration so failure evidence is captured
 	// before cleanup restarts reconciliation or removes the backup workload.
 	DeferCleanup(func() {
+		recordBackupProgress(ctx, cfg, admin, clusterKey)
 		if !CurrentSpecReport().Failed() {
 			return
 		}
@@ -420,6 +421,14 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 	)
 
 	BeforeAll(func() {
+		// Ginkgo runs AfterAll before the last spec's DeferCleanup callbacks, which collect evidence
+		// from this fixture. A cleanup registered here runs after them.
+		DeferCleanup(func() {
+			if tenantFW != nil {
+				cleanupUpgradeFixture(ctx, tenantFW)
+			}
+		})
+
 		var err error
 
 		cfg, err = ctrlconfig.GetConfig()
@@ -531,12 +540,6 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	AfterAll(func() {
-		if tenantFW != nil {
-			cleanupUpgradeFixture(ctx, tenantFW)
-		}
-	})
-
 	It("processes a completed backup before starting a rolling upgrade", Label(
 		"e2e-anchor",
 		"case:backup-first-rolling-operation-order",
@@ -576,6 +579,7 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 	), func() {
 		clusterKey := types.NamespacedName{Name: lockCluster.Name, Namespace: tenantNamespace}
 		preTriggerJobUIDs := map[types.UID]struct{}{}
+		DeferCleanup(func() { recordBackupProgress(ctx, cfg, admin, clusterKey) })
 
 		By("starting a rolling upgrade")
 		Eventually(func(g Gomega) {

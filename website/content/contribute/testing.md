@@ -94,7 +94,9 @@ parallelism. When you add an E2E scenario or change its scope:
 
 1. Give it one unique `case:<id>` label. Keep the ID when the title, file, or lane changes.
 2. Update its suite in `suites.yaml`, including the owning lanes in `ci.lanes`.
-3. Run `make verify-e2e-manifest`.
+3. Run `make e2e-catalog` to update the generated catalog in `test/e2e/catalog`, and commit the result.
+4. Run `make verify-e2e-manifest`. It checks the suites and CI matrices against a freshly generated catalog and
+   fails if the committed one is out of date. It doesn't change your files.
 
 CI requires every planned scenario in a lane to pass exactly once, so a missing or duplicated case ID fails the lane.
 Suite-specific notes, such as upgrade version sequences and restore fixtures, are in
