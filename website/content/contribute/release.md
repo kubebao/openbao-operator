@@ -407,7 +407,7 @@ review, the label and the live gate stay mandatory.
 
 The proposed rule accepts a gate that passed. If the label is missing, it also accepts a gate that failed, because the
 active gate must fail then. The report does not know why the gate failed, so read the gate log. A gate that is running or
-has no result is not accepted.
+has no result is not accepted. This is a limit of the rehearsal: its `proposed` result still depends on the active gate.
 
 The proposed rule rejects an approval in the same second as the qualification, because the recorded times do not show the
 order. If you approve while the evidence is collected, collect it again. A rerun of the qualification on the same head

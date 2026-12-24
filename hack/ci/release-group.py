@@ -37,6 +37,7 @@ def group_problems(group):
         if not condition:
             found.append(message)
 
+    expect(datetime.fromisoformat(group["formed_at"]).tzinfo, "the time of the group has no time zone")
     expect(re.fullmatch(r"\S+", target["ref"]), "the group has no target branch")
     history = [target["sha"], *(commit["sha"] for commit in commits)]
     expect(all(SHA.fullmatch(sha) for sha in (*history, candidate["tree"], *(member["head"] for member in members),

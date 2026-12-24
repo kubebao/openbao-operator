@@ -16,7 +16,10 @@ import unittest
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 DATA = json.loads((ROOT / "hack/ci/testdata/release-group/cases.json").read_text())
-ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Test",
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. The fixtures must not write to that repository.
+LOCATION = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split()
+ENV = {**{key: value for key, value in os.environ.items() if key not in LOCATION},
+       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Test",
        "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
 
 spec = importlib.util.spec_from_file_location("release_group", ROOT / "hack/ci/release-group.py")
@@ -80,11 +83,12 @@ class Groups(unittest.TestCase):
                     yield from fields(item, (*path, key))
 
         records = {"group": DATA["groups"]["release"], "report": DATA["reports"]["qualified"]}
-        for path in fields(records):
+        ordinary = {"group": DATA["groups"]["ordinary"], "report": None}
+        for original, path in [(records, path) for path in fields(records)] + [(ordinary, path) for path in fields(ordinary)]:
             if len(path) == 1:
                 continue
-            with self.subTest(path):
-                changed = copy.deepcopy(records)
+            with self.subTest(path, ordinary=original is ordinary):
+                changed = copy.deepcopy(original)
                 record = changed
                 for key in path[:-1]:
                     record = record[key]
@@ -117,6 +121,11 @@ class Groups(unittest.TestCase):
         group = copy.deepcopy(DATA["groups"]["ordinary"])
         group["members"][1]["head_repository"] = None
         self.assertFalse(release_group.decide(group)["active"]["allowed"])
+
+    def test_time_of_the_group_needs_a_time_zone(self):
+        for formed in ("", None, "2026-12-20", "2026-12-20T14:15:00"):
+            with self.subTest(formed):
+                self.assertFalse(release_group.decide(DATA["groups"]["ordinary"] | {"formed_at": formed})["active"]["allowed"])
 
     def test_target_branch_needs_a_name(self):
         for ref in ("", " ", None):
