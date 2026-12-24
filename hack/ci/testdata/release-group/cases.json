@@ -1,0 +1,389 @@
+{
+ "note": "Synthetic merge groups around the 0.7.1 candidate. Data only. `problem` is part of the expected message.",
+ "groups": {
+  "ordinary": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "release": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "missing member": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [{"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]}],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "reordered members": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]},
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "changed predecessor": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "dddddddddddddddddddddddddddddddddddddddd", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "unlisted path": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": [".release-please-manifest.json", "docs/two.md"]}
+   ]
+  },
+  "other target branch": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "main", "files": ["docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "other base": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "dddddddddddddddddddddddddddddddddddddddd"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "dddddddddddddddddddddddddddddddddddddddd",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "other head": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "other tree": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "ffffffffffffffffffffffffffffffffffffffff"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "ffffffffffffffffffffffffffffffffffffffff",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "later group": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:30:01Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "overlapping ordinary PRs": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md", "docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": []}
+   ]
+  },
+  "release from a fork": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "empty release commit": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [{"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2", "pull_request": 1002, "paths": []}]
+  },
+  "release commit without manifest": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [{"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2", "pull_request": 1002, "paths": ["CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}]
+  },
+  "tested commit is the target": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "members": [{"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}],
+   "commits": [
+    {
+     "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  },
+  "release with ordinary PR": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/two.md"]}
+   ],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    },
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "reverted release": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "8888888888888888888888888888888888888888"},
+   "members": [
+    {"number": 1002, "head": "53ab191ed7455f93f96c66b88963d95631de050c", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]},
+    {"number": 3, "head": "3333333333333333333333333333333333333333", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]}
+   ],
+   "commits": [
+    {
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb",
+     "tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2",
+     "pull_request": 1002,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    },
+    {
+     "sha": "cccccccccccccccccccccccccccccccccccccccc",
+     "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "tree": "8888888888888888888888888888888888888888",
+     "pull_request": 3,
+     "paths": [".release-please-manifest.json", "CHANGELOG.md", "charts/openbao-operator/Chart.yaml"]
+    }
+   ]
+  }
+ },
+ "reports": {
+  "qualified": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": true, "missing": []}, "proposed": {"eligible": true, "missing": []}}
+  },
+  "held": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["release:ready label", "approval of the current head by dc-tec", "a passed Release PR Gate"]}, "proposed": {"eligible": false, "missing": ["approval of the current head by dc-tec"]}}
+  },
+  "approved without label": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["release:ready label", "a passed Release PR Gate"]}, "proposed": {"eligible": true, "missing": []}}
+  },
+  "approved before qualification": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": true, "missing": []}, "proposed": {"eligible": false, "missing": ["an approval after the qualification"]}}
+  },
+  "dismissed approval": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {
+    "active": {"eligible": false, "missing": ["approval of the current head by dc-tec", "a passed Release PR Gate"]},
+    "proposed": {"eligible": false, "missing": ["approval of the current head by dc-tec", "a completed Release PR Gate without another failure"]}
+   }
+  },
+  "expired bundle": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": false,
+   "blocking": ["bundle"],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["evidence for bundle"]}, "proposed": {"eligible": false, "missing": ["evidence for bundle"]}}
+  },
+  "rerun after approval": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": true, "missing": []}, "proposed": {"eligible": false, "missing": ["an approval after the qualification"]}}
+  },
+  "rerun in progress": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": false,
+   "blocking": ["qualification"],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["evidence for qualification"]}, "proposed": {"eligible": false, "missing": ["evidence for qualification"]}}
+  },
+  "gate pending": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["a passed Release PR Gate"]}, "proposed": {"eligible": false, "missing": ["a completed Release PR Gate without another failure"]}}
+  }
+ },
+ "cases": [
+  {"name": "ordinary PRs, one from a fork", "group": "ordinary", "report": null, "releases": [], "active": true, "proposed": true, "problem": null},
+  {"name": "missing member", "group": "missing member", "report": null, "releases": [], "active": false, "proposed": false, "problem": "the commits and the PRs of the group differ"},
+  {"name": "reordered members", "group": "reordered members", "report": null, "releases": [], "active": false, "proposed": false, "problem": "the commits and the PRs of the group differ"},
+  {"name": "changed predecessor", "group": "changed predecessor", "report": null, "releases": [], "active": false, "proposed": false, "problem": "does not follow"},
+  {"name": "unlisted path", "group": "unlisted path", "report": null, "releases": [], "active": false, "proposed": false, "problem": "changes paths that its PR does not list"},
+  {"name": "other target branch", "group": "other target branch", "report": null, "releases": [], "active": false, "proposed": false, "problem": "targets main, not release-0.7"},
+  {"name": "overlapping ordinary PRs", "group": "overlapping ordinary PRs", "report": null, "releases": [], "active": true, "proposed": true, "problem": null},
+  {"name": "qualified release", "group": "release", "report": "qualified", "releases": [1002], "active": true, "proposed": true, "problem": null},
+  {"name": "held", "group": "release", "report": "held", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "approved without label", "group": "release", "report": "approved without label", "releases": [1002], "active": false, "proposed": true, "problem": null},
+  {"name": "approved before qualification", "group": "release", "report": "approved before qualification", "releases": [1002], "active": true, "proposed": false, "problem": null},
+  {"name": "dismissed approval", "group": "release", "report": "dismissed approval", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "expired bundle", "group": "release", "report": "expired bundle", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "rerun after approval", "group": "release", "report": "rerun after approval", "releases": [1002], "active": true, "proposed": false, "problem": null},
+  {"name": "rerun in progress", "group": "release", "report": "rerun in progress", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "gate pending", "group": "release", "report": "gate pending", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "release without report", "group": "release", "report": null, "releases": [1002], "active": false, "proposed": false, "problem": "has no readiness report"},
+  {"name": "other base", "group": "other base", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has base"},
+  {"name": "other head", "group": "other head", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has head"},
+  {"name": "other tree", "group": "other tree", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has tree"},
+  {"name": "later group", "group": "later group", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "older than the group"},
+  {"name": "release from a fork", "group": "release from a fork", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "comes from fork/openbao-operator"},
+  {"name": "empty release commit", "group": "empty release commit", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "exactly the paths of its PR"},
+  {"name": "release commit without manifest", "group": "release commit without manifest", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "exactly the paths of its PR"},
+  {"name": "tested commit is the target", "group": "tested commit is the target", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "repeats a commit"},
+  {"name": "release with ordinary PR", "group": "release with ordinary PR", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "must be alone"},
+  {"name": "reverted release", "group": "reverted release", "report": "qualified", "releases": [1002, 3], "active": false, "proposed": false, "problem": "must be alone"}
+ ]
+}

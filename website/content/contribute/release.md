@@ -20,6 +20,7 @@ verifiedBy:
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
   - hack/ci/release-readiness.py
+  - hack/ci/release-group.py
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
@@ -389,6 +390,27 @@ PR with:
 
 If a case is missing or failed, or ran on another commit, withhold approval. This record covers only the migration
 matrix. It does not replace another check, the review, `release:ready` or the publication approval.
+
+### Compare the cut rules
+
+`cut_rules` in the report compares two rules for the merge. Follow only the `active` rule. The comparison is a rehearsal
+and changes no gate.
+
+| Rule | Requires, in addition to complete evidence for an open PR |
+| --- | --- |
+| `active` | `release:ready`, a last `dc-tec` review that approves the current head, and a passed `Release PR Gate` |
+| `proposed` | The same review, submitted after the qualification passed and before the evidence was observed. No label. |
+
+The proposed rule rejects an approval in the same second as the qualification, because the recorded times do not show the
+order. If you approve while the evidence is collected, collect it again. A rerun of the qualification on the same head
+makes an earlier approval too old. The active gate does not notice that: it does not compare times, and a qualification
+run does not start it. The proposed rule therefore needs a gate that also runs after each qualification.
+
+`hack/ci/release-group.py` rehearses the same rules for a merge group. It requires a record of every PR and commit, and a
+release PR must be alone in its group. No merge queue or workflow uses it.
+
+Keep `release:ready` until a separate decision replaces it. To return to the current rule after such a change, restore
+the label check in the gate, add the label again and rerun the gate. Do not merge a release PR in between.
 
 ### Repeat the report before the merge
 

@@ -35,6 +35,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 QUALIFIED = "Qualified Release Candidate"
 GATE = "Gate Release PR Merge"
+READY = "release:ready label"
 PULL_STATE = ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip")
 HEAD_CHECKS = ("CI Required", "CodeQL Required", "DCO")
 IMAGES = {"MANAGER_DIGEST": "openbao-operator", "CONFIG_INIT_DIGEST": "openbao-init",
@@ -783,17 +784,40 @@ class Report:
         found = [item for item in self.pull["checks"] if item["name"] == GATE]
         # A queued check has no start time yet. It is newer than every check that started.
         last = max(found, key=lambda item: item["started_at"] or "9") if found else {"conclusion": None, "url": None}
-        reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
-        review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
-        approved = review["commit"] if review and review["state"] == "APPROVED" else None
-        finished = [job["completed_at"] for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
+        review, finished = self.approval()
+        approved = review and review["commit"]
         waiting = [name for name, present in (
-            ("release:ready label", "release:ready" in self.pull["labels"]),
+            (READY, "release:ready" in self.pull["labels"]),
             (f"approval of the current head by {MANAGER}", approved and approved == self.pull["head"])) if not present]
         # The qualification ran for the original head, so only an approval of that head can be too early.
         early = bool(approved and finished) and approved == self.original.get("head") and (
-            timestamp(review["submitted_at"]) < timestamp(max(finished)))
+            timestamp(review["submitted_at"]) < finished)
         return last, waiting, early
+
+    def approval(self):
+        """Return the last review of the release manager if it approves, and the time when the qualification last passed."""
+        reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
+        review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
+        finished = [timestamp(job["completed_at"]) for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
+        return review if review and review["state"] == "APPROVED" else None, max(finished) if finished else None
+
+    def cut_rules(self, blocking, last, waiting):
+        """Compare the active merge rule with a proposed rule that does not use the release:ready label.
+
+        The proposal needs an approval that is newer than the qualification. This comparison changes no gate."""
+        review, finished = self.approval()
+        common = [f"evidence for {name}" for name in blocking] + ["an open PR"] * bool(self.pull["merged"])
+        passed = last["conclusion"] == "success"
+        active = [*common, *waiting, *["a passed Release PR Gate"] * (not passed)]
+        proposed = [*common, *(item for item in waiting if item != READY)]
+        if review and not (finished and timestamp(review["submitted_at"]) > finished):
+            proposed.append("an approval after the qualification")
+        if review and timestamp(review["submitted_at"]) > timestamp(self.data["observed_at"]):
+            proposed.append("evidence collected after the approval")
+        # Without the label, the active gate must fail. That failure says nothing about the proposal.
+        if not passed and not (READY in waiting and last["conclusion"] == "failure"):
+            proposed.append("a completed Release PR Gate without another failure")
+        return {name: {"eligible": not missing, "missing": missing} for name, missing in (("active", active), ("proposed", proposed))}
 
     def build(self):
         specs = [("candidate", "Candidate identity"), ("merge_tree", "Qualified merge tree"),
@@ -839,6 +863,7 @@ class Report:
             "decision": self.decision(blocking, last, waiting, early, published), "checks": checks,
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
+            "cut_rules": self.cut_rules(blocking, last, waiting),
             "current_gate": {
                 "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"],
                 "waiting_for": waiting, "waiting_head": self.pull["head"],
@@ -939,6 +964,10 @@ def markdown(report):
         lines += [f"{when}, the PR at head {gate['waiting_head']} still waited for:", ""]
         lines += [*(f"- The {item}." for item in gate["waiting_for"]), ""]
     lines += [f"- {cell(item)}." for item in gate["differences"]]
+    lines += ["", "## Cut rules", "", "The active rule applies. The proposed rule is a rehearsal and changes no gate.", "",
+              "| Rule | Eligible | Missing |", "| --- | --- | --- |"]
+    lines += [f"| {name} | {'yes' if rule['eligible'] else 'no'} | {cell('; '.join(rule['missing'])) or '-'} |"
+              for name, rule in report["cut_rules"].items()]
     return "\n".join(lines).rstrip() + "\n"
 
 

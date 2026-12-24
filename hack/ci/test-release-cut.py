@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Rehearse the cut offline: the merge group rule, and the tag and recovery scripts in dry-run mode on local repositories."""
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+DATA = json.loads((ROOT / "hack/ci/testdata/release-group/cases.json").read_text())
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Test",
+       "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+
+spec = importlib.util.spec_from_file_location("release_group", ROOT / "hack/ci/release-group.py")
+release_group = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release_group)
+
+# Serve one PR, one qualified run and one release. Refuse every command that is not a read.
+GH = f"""#!{sys.executable}
+import json, os, sys
+args, state = sys.argv[1:], json.loads(os.environ["STATE"])
+path = next((arg for arg in args if arg.startswith("repos/")), "").removeprefix(f"repos/{{os.environ['REPO']}}/")
+head, merge = state["head"], state["merge"]
+if args[:2] == ["pr", "list"]:
+    print(json.dumps([{{"number": 7, "title": state["title"], "url": "u"}}]))
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps({{"number": 7, "state": "MERGED", "body": "notes", "mergeCommit": {{"oid": merge}}}}))
+elif args[:2] == ["release", "view"] and state["release"]:
+    print(json.dumps({{"tagName": args[2], "name": args[2], "isDraft": state["release"] == "draft", "isPrerelease": "-" in args[2]}}))
+elif args[:2] == ["release", "view"]:
+    sys.exit(1)
+elif "--method" in args or args[0] != "api":
+    sys.exit(f"unexpected write: {{args}}")
+elif path == f"commits/{{merge}}/pulls":
+    print(json.dumps([{{"number": 7, "merged_at": "t", "merge_commit_sha": merge}}]))
+elif path == "pulls/7":
+    print(json.dumps({{"head": {{"sha": head, "repo": {{"full_name": os.environ["REPO"]}}}}}}))
+elif path.startswith("actions/workflows/"):
+    print(json.dumps({{"workflow_runs": [{{"id": 101, "path": ".github/workflows/release-candidate.yml", "head_sha": head,
+        "event": "pull_request", "conclusion": "success", "head_repository": {{"full_name": os.environ["REPO"]}}}}]}}))
+elif "/jobs?" in path:
+    print(json.dumps({{"jobs": [{{"name": "Qualified Release Candidate", "conclusion": "success"}}]}}))
+elif path.endswith("/approvals"):
+    print(json.dumps([{{"state": "approved", "user": {{"login": "dc-tec", "type": "User"}},
+                       "environments": [{{"name": "release-candidate"}}]}}]))
+else:
+    sys.exit(f"unexpected request: {{args}}")
+"""
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=ENV).stdout.strip()
+
+
+class Groups(unittest.TestCase):
+    def test_examples(self):
+        for case in DATA["cases"]:
+            with self.subTest(case["name"]):
+                report = DATA["reports"][case["report"]] if case["report"] else None
+                decision = release_group.decide(DATA["groups"][case["group"]], report)
+                self.assertEqual((decision["releases"], decision["active"]["allowed"], decision["proposed"]["allowed"]),
+                                 (case["releases"], case["active"], case["proposed"]), decision)
+                self.assertEqual(bool(decision["problems"]), bool(case["problem"]), decision)
+                self.assertIn(case["problem"] or "", " ".join(decision["problems"]))
+
+    def test_missing_fields_reject_the_group(self):
+        def fields(value, path=()):
+            for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+                if isinstance(value, dict):
+                    yield *path, key
+                if isinstance(item, (dict, list)):
+                    yield from fields(item, (*path, key))
+
+        records = {"group": DATA["groups"]["release"], "report": DATA["reports"]["qualified"]}
+        for path in fields(records):
+            if len(path) == 1:
+                continue
+            with self.subTest(path):
+                changed = copy.deepcopy(records)
+                record = changed
+                for key in path[:-1]:
+                    record = record[key]
+                del record[path[-1]]
+                decision = release_group.decide(changed["group"], changed["report"])
+                self.assertFalse(decision["active"]["allowed"] or decision["proposed"]["allowed"], decision)
+
+    def test_inconsistent_records_reject_the_group(self):
+        rules = {name: {"eligible": True, "missing": []} for name in release_group.RULES}
+        for name, record, change in (
+                ("no repository", "members", {"head_repository": None}), ("empty repository", "members", {"head_repository": ""}),
+                ("no number", "members", {"number": None}), ("repeated file", "members", {"files": [release_group.MANIFEST] * 2}),
+                ("repeated path", "commits", {"paths": [*DATA["groups"]["release"]["commits"][0]["paths"], release_group.MANIFEST]}),
+                ("paths are null", "commits", {"paths": None}), ("empty commit", "commits", {"sha": ""}),
+                ("not ready", "report", {"ready": False, "blocking": ["qualification"]}), ("ready is null", "report", {"ready": None}),
+                ("ready with a blocker", "report", {"blocking": ["qualification"]}), ("blocking is null", "report", {"blocking": None}),
+                ("missing is null", "report", {"cut_rules": {**rules, "active": {"eligible": True, "missing": None}}}),
+                ("eligible is text", "report", {"cut_rules": {**rules, "active": {"eligible": "true", "missing": []}}}),
+                ("eligible with a gap", "report", {"cut_rules": {**rules, "proposed": {"eligible": True, "missing": ["x"]}}}),
+                ("not eligible without a gap", "report", {"cut_rules": {**rules, "active": {"eligible": False, "missing": []}}})):
+            with self.subTest(name):
+                group, report = copy.deepcopy((DATA["groups"]["release"], DATA["reports"]["qualified"]))
+                (report if record == "report" else group[record][0]).update(change)
+                decision = release_group.decide(group, report)
+                self.assertTrue(decision["problems"])
+                self.assertFalse(decision["active"]["allowed"] or decision["proposed"]["allowed"], decision)
+        # An ordinary group needs no report, but it must also name each head repository.
+        group = copy.deepcopy(DATA["groups"]["ordinary"])
+        group["members"][1]["head_repository"] = None
+        self.assertFalse(release_group.decide(group)["active"]["allowed"])
+
+    def test_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "group.json").write_text(json.dumps(DATA["groups"]["release"]))
+            for name, status in (("qualified", 0), ("approved before qualification", 0), ("approved without label", 1), ("held", 1)):
+                (root / "report.json").write_text(json.dumps(DATA["reports"][name]))
+                with self.subTest(name), contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(release_group.main(["--group", str(root / "group.json"), "--report", str(root / "report.json")]), status)
+                self.assertTrue(json.loads(output.getvalue())["rehearsal"])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(release_group.main(["--group", str(root / "absent.json")]), 2)
+
+
+class Procedure(unittest.TestCase):
+    def test_tag_and_recovery_keep_the_qualified_commit(self):
+        for branch, version in (("release-0.7", "0.7.2"), ("main", "0.8.0-rc.1"), ("main", "0.8.0")):
+            with self.subTest(version), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repo, origin = root / "repo", root / "origin.git"
+                git(root, "init", "--quiet", "-b", branch, str(repo))
+                git(root, "init", "--quiet", "--bare", str(origin))
+                git(repo, "remote", "add", "origin", str(origin))
+                chart = repo / "charts/openbao-operator/Chart.yaml"
+                chart.parent.mkdir(parents=True)
+
+                def commit(name, message):
+                    (repo / ".release-please-manifest.json").write_text(json.dumps({".": name}))
+                    chart.write_text(f"version: {name}\nappVersion: {name}\n")
+                    git(repo, "add", ".")
+                    git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
+                    return git(repo, "rev-parse", "HEAD")
+
+                commit("0.7.1", "base")
+                git(repo, "switch", "--quiet", "-c", "release")
+                head = commit(version, "release")
+                git(repo, "switch", "--quiet", branch)
+                merge = commit(version, f"chore({branch}): release {version} (#7)")
+                git(repo, "push", "--quiet", "origin", branch, "release:refs/pull/7/head")
+                # The branch can move on before the tag exists. The tag must still name the merge commit.
+                later = commit(version, "later")
+                (root / "gh").write_text(GH)
+                (root / "gh").chmod(0o755)
+
+                def run(script, release=None, **variables):
+                    state = {"title": f"chore({branch}): release {version}", "head": head, "merge": merge, "release": release}
+                    return subprocess.run(["bash", str(ROOT / "hack/ci" / script)], cwd=repo, capture_output=True, text=True, env=ENV | {
+                        "PATH": f"{root}{os.pathsep}{ENV['PATH']}", "STATE": json.dumps(state), "REPO": "kubebao/openbao-operator",
+                        "GH_TOKEN": "none", "GITHUB_OUTPUT": "/dev/stdout"} | variables)
+
+                def tag(release=None):
+                    done = run("create-release-tag-and-draft.sh", release, DRY_RUN="1", BASE_BRANCH=branch)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    return done.stdout + done.stderr
+
+                new_tag, new_draft = f"would create signed annotated tag {version} at {merge}", f"would create draft release {version}"
+                output = tag()
+                self.assertIn(new_tag, output)
+                self.assertIn(new_draft, output)
+                self.assertEqual(git(repo, "tag", "--list") + git(origin, "tag", "--list"), "")
+
+                # The workflow stopped after it pushed the tag. A new run keeps the tag and creates only the draft.
+                git(repo, "tag", "-a", version, "-m", version, merge)
+                git(repo, "push", "--quiet", "origin", f"refs/tags/{version}")
+                pushed = git(origin, "rev-parse", f"refs/tags/{version}")
+                git(repo, "tag", "--delete", version)
+                output = tag()
+                self.assertNotIn(new_tag, output)
+                self.assertIn(new_draft, output)
+                self.assertIn(f"would refresh draft release {version}", tag("draft"))
+                self.assertIn("is published; leaving it unchanged", tag("published"))
+                self.assertEqual(git(origin, "rev-parse", f"refs/tags/{version}"), pushed)
+
+                # Publication starts from the qualification of the exact PR head, on the first run and on each rerun.
+                for _ in range(2):
+                    done = run("resolve-release-candidate.sh", TAG_SHA=merge)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn(f"head_sha={head}\ncandidate_run_id=101\n", done.stdout)
+
+                # A tag on another commit stops the recovery.
+                git(repo, "tag", "--force", "-a", version, "-m", version, later)
+                done = run("create-release-tag-and-draft.sh", DRY_RUN="1", BASE_BRANCH=branch)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f"local tag {version} points at {later}, expected {merge}", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
