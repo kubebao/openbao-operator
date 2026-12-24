@@ -1,0 +1,14 @@
+# Small workflow for the result examples. Job names match the recorded jobs.
+jobs:
+  changes:
+    name: Detect Changes
+  docs:
+    name: Docs Build
+  build-e2e-images:
+    name: Build E2E Images Once
+  e2e-matrix:
+    name: Plan E2E Matrix
+  e2e:
+    name: E2E (${{ matrix.name }} / ${{ matrix.k8s }})
+    strategy:
+      matrix: ${{ fromJSON(needs.e2e-matrix.outputs.matrix) }}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "workflow": {
+    "repository": "example/operator",
+    "runId": "1001",
+    "buildAttempt": 1,
+    "headSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "testedSHA": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "goos": "linux",
+  "goarch": "amd64",
+  "sha256": {
+    "e2e.test": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "ginkgo": "1111111111111111111111111111111111111111111111111111111111111111",
+    "e2e_report": "2222222222222222222222222222222222222222222222222222222222222222"
+  }
+}

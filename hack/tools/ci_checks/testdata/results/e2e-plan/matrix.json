@@ -1,0 +1,30 @@
+{
+  "include": [
+    {
+      "id": "upgrade-gateway",
+      "name": "Upgrade Gateway",
+      "k8s": "1.36.0",
+      "kind_node_image": "kindest/node:v1.36.0",
+      "openbao_image": "ghcr.io/openbao/openbao:2.7.4",
+      "label_filter": "upgrade && gateway",
+      "expected_case_ids": [
+        "gateway-http-cutover",
+        "gateway-tls-health"
+      ],
+      "parallel_nodes": 2
+    },
+    {
+      "id": "upgrade-gateway",
+      "name": "Upgrade Gateway",
+      "k8s": "1.37.0",
+      "kind_node_image": "kindest/node:v1.37.0",
+      "openbao_image": "ghcr.io/openbao/openbao:2.7.4",
+      "label_filter": "upgrade && gateway",
+      "expected_case_ids": [
+        "gateway-http-cutover",
+        "gateway-tls-health"
+      ],
+      "parallel_nodes": 2
+    }
+  ]
+}

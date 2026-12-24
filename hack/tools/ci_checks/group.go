@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 )
@@ -30,6 +31,50 @@ type groupMember struct {
 	Commit   string   `json:"commit"`
 	Fork     *bool    `json:"fork"`
 	Requests []string `json:"requests"`
+}
+
+// testedCommit records what Git stores for a tested commit, or for each commit of a group.
+type testedCommit struct {
+	Commit  string   `json:"commit"`
+	Tree    string   `json:"tree"`
+	Parents []string `json:"parents"`
+	// Merged is the tree from merging the member head into the preceding commit. A squashed
+	// commit has no other link to that head.
+	Merged string `json:"merged,omitempty"`
+}
+
+func (p *changePlan) recordSource(sha string) error {
+	members := []groupMember{{Commit: sha}}
+	if p.Group != nil {
+		members = p.Group.Members
+	}
+	for _, member := range members {
+		data, err := gitOutput("show", "-s", "--format=%T %P", member.Commit)
+		if err != nil {
+			return err
+		}
+		fields := strings.Fields(data)
+		if len(fields) == 0 {
+			return fmt.Errorf("commit %s has no tree", member.Commit)
+		}
+		source := testedCommit{Commit: member.Commit, Tree: fields[0], Parents: fields[1:]}
+		if p.Group != nil && len(source.Parents) == 1 {
+			if source.Merged, err = mergedTree(source.Parents[0], member.Head); err != nil {
+				return err
+			}
+		}
+		p.Source = append(p.Source, source)
+	}
+	return nil
+}
+
+func mergedTree(base, head string) (string, error) {
+	tree, err := gitOutput("merge-tree", "--write-tree", base, head)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "conflict", nil
+	}
+	return strings.TrimSpace(tree), err
 }
 
 // collectGroup records the cumulative paths and returns the combined CI requests.

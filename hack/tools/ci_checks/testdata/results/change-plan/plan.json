@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "mode": "committed",
+  "matcher": "shell",
+  "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "fork": false,
+  "source": [
+    {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "tree": "dddddddddddddddddddddddddddddddddddddddd",
+      "parents": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    }
+  ],
+  "paths": [
+    "internal/service/upgrade/gateway.go"
+  ],
+  "routing": {},
+  "expected": {
+    "version": 1,
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "event": "pull_request",
+    "checks": {
+      "build-e2e-images": true,
+      "changes": true,
+      "docs": false,
+      "e2e": true,
+      "e2e-matrix": true
+    },
+    "e2eSelection": {
+      "full": false,
+      "scopes": {
+        "upgrade": true
+      },
+      "includePentest": false
+    }
+  },
+  "reasons": {},
+  "lanes": [
+    {
+      "id": "upgrade-gateway",
+      "name": "Upgrade Gateway",
+      "k8s": "1.36.0",
+      "kind_node_image": "kindest/node:v1.36.0",
+      "openbao_image": "ghcr.io/openbao/openbao:2.7.4",
+      "label_filter": "upgrade && gateway",
+      "expected_case_ids": [
+        "gateway-http-cutover",
+        "gateway-tls-health"
+      ],
+      "parallel_nodes": 2
+    },
+    {
+      "id": "upgrade-gateway",
+      "name": "Upgrade Gateway",
+      "k8s": "1.37.0",
+      "kind_node_image": "kindest/node:v1.37.0",
+      "openbao_image": "ghcr.io/openbao/openbao:2.7.4",
+      "label_filter": "upgrade && gateway",
+      "expected_case_ids": [
+        "gateway-http-cutover",
+        "gateway-tls-health"
+      ],
+      "parallel_nodes": 2
+    }
+  ]
+}

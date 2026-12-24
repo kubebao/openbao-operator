@@ -13,6 +13,9 @@ verifiedBy:
   - hack/tools/ci_checks/preview.go
   - hack/tools/ci_checks/routes.go
   - hack/tools/ci_checks/group.go
+  - hack/tools/ci_checks/results.go
+  - hack/tools/ci_checks/results_compare.go
+  - hack/ci/configure-e2e-lane.py
   - hack/ci/route-paths.sh
   - hack/ci/compare-plan.sh
   - test/e2e/suites.yaml
@@ -81,6 +84,44 @@ After validation, **CI Measurement (advisory)** compares the shell and Go plans 
 outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for both plans
 and any differences. If a rerun reuses an earlier routing or matrix job, the comparison reports that it
 cannot verify the current attempt. Comparison failures do not affect the CI gate.
+
+### Compare results with the plan
+
+**CI Measurement (advisory)** also compares the plan with the jobs, E2E reports, and artifacts of the current run
+attempt. It writes `results.json` to the `ci-change-plan-<attempt>` artifact. `CI Required` remains the merge gate.
+
+Each planned job needs one successful result. Each planned E2E lane needs one set of reports for its exact matrix row,
+and each case in that lane must pass once. A case planned on two Kubernetes minors needs two results. The reports must
+come from the tested commit and the same run and attempt. `lane.json` in each E2E artifact records the matrix row,
+images, run, and attempt that the lane used.
+
+| Status | Meaning |
+| --- | --- |
+| `passed` | This attempt ran all planned work successfully. |
+| `incomplete` | Nothing failed, but `inherited` lists jobs reused from an earlier attempt, or `unverified` lists jobs without the start time needed to rule that out. |
+| `failed` | `problems` lists missing, duplicate, skipped, cancelled, failed, or mismatched results. |
+
+`unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
+without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
+for inherited jobs. Manual and label-triggered runs have the scope `supplementary` and do not replace a required result.
+
+Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
+on Kubernetes 1.36, although the recorded gate succeeded:
+
+```sh
+examples=hack/tools/ci_checks/testdata/results
+replay() {
+  go run ./hack/tools/ci_checks results --artifacts "$examples" --event "$examples/event.json" \
+    --workflow "$examples/ci.yml" --sha "$(printf 'c%.0s' {1..40})" --tree "$(printf 'd%.0s' {1..40})" \
+    --run-id 1001 --attempt 1 --out /tmp/results.json "$@"
+}
+replay
+replay --reports "$examples/failed-reports"
+```
+
+Take `--sha`, `--tree`, `--run-id`, and `--attempt` from the checkout and the run that you want to verify, not from
+the downloaded records. For a merge group, set `--group` to the participants recorded when the group formed. The
+comparison checks their order and that each group commit contains the listed pull request head.
 
 ### Preview a merge group
 

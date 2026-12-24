@@ -1,0 +1,5 @@
+{
+  "lane": "Upgrade Gateway",
+  "kubernetesVersion": "kindest/node:v1.37.0",
+  "openbaoVersion": "ghcr.io/openbao/openbao:2.7.4"
+}

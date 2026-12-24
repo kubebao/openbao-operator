@@ -32,6 +32,7 @@ type changePlan struct {
 	Head     string              `json:"head"`
 	Fork     bool                `json:"fork"`
 	Group    *mergeGroup         `json:"group,omitempty"`
+	Source   []testedCommit      `json:"source,omitempty"`
 	Paths    []string            `json:"paths"`
 	Unrouted []string            `json:"unrouted,omitempty"`
 	Routing  map[string]string   `json:"routing"`
@@ -95,6 +96,11 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if p.Mode == committed {
+		if err := p.recordSource(sha); err != nil {
+			return err
+		}
 	}
 	return p.plan(event, sha, labels, manual)
 }

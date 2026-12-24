@@ -122,7 +122,31 @@ class LaneConfiguration(unittest.TestCase):
                 return result, {}
             values = dict(line.split("=", 1) for line in (root / "environment").read_text().splitlines())
             self.assertEqual(json.loads((root / "reports/expected-cases.json").read_text()), row["expected_case_ids"])
+            self.record = json.loads((root / "reports/lane.json").read_text())
             return result, values
+
+    def test_lane_record_identifies_the_attempt_and_configuration(self):
+        lanes = [self.rows[0]]
+        for args in (["--format=github-nightly-matrix", "--profile=daily"], ["--format=github-nightly-matrix", "--profile=release-gate"]):
+            planned = command(["go", "run", "-mod=vendor", "./hack/tools/e2e_plan", *args])
+            self.assertEqual(planned.returncode, 0, planned.stdout)
+            lanes.append(json.loads(planned.stdout)["include"][0])
+        head, tested = "a" * 40, "c" * 40
+        for event, source in (({"pull_request": {"head": {"sha": head}}}, head), ({"inputs": {}}, tested)):
+            with tempfile.NamedTemporaryFile("w", suffix=".json") as payload:
+                json.dump(event, payload)
+                payload.flush()
+                for row in lanes:
+                    with self.subTest(event=list(event), lane=row["name"]):
+                        result, values = self.configure(
+                            row, GITHUB_ACTIONS="true", GITHUB_SHA=tested, GITHUB_EVENT_PATH=payload.name,
+                            GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="2")
+                        self.assertEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(self.record["workflow"], {
+                            "repository": "owner/repo", "runId": "7", "buildAttempt": 2,
+                            "headSHA": source, "testedSHA": tested})
+                        self.assertEqual((self.record["lane"], self.record["artifact"]), (row, "e2e-lane-2"))
+                        self.assertEqual(self.record["images"], {key: values[key] for key in self.record["images"]})
 
     def test_two_step_upgrade_sequence_is_exported_and_cleared(self):
         row = dict(self.rows[0], upgrade_sequence="2.6.4,2.6.5,2.7.1")

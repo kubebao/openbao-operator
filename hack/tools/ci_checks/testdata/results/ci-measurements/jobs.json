@@ -1,0 +1,67 @@
+{
+  "jobs": [
+    {
+      "name": "Detect Changes",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:01:00Z",
+      "completed_at": "2026-01-01T10:02:00Z"
+    },
+    {
+      "name": "Plan E2E Matrix",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:02:00Z",
+      "completed_at": "2026-01-01T10:05:00Z"
+    },
+    {
+      "name": "Build E2E Images Once",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:02:00Z",
+      "completed_at": "2026-01-01T10:08:00Z"
+    },
+    {
+      "name": "E2E (Upgrade Gateway / 1.36.0)",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:10:00Z",
+      "completed_at": "2026-01-01T10:20:00Z"
+    },
+    {
+      "name": "E2E (Upgrade Gateway / 1.37.0)",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:10:00Z",
+      "completed_at": "2026-01-01T10:22:00Z"
+    },
+    {
+      "name": "Docs Build",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-01-01T10:02:00Z",
+      "completed_at": "2026-01-01T10:02:00Z"
+    },
+    {
+      "name": "CI Required",
+      "run_id": 1001,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-01-01T10:23:00Z",
+      "completed_at": "2026-01-01T10:24:00Z"
+    }
+  ]
+}
