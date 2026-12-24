@@ -137,6 +137,9 @@ class Procedure(unittest.TestCase):
                 repo, origin = root / "repo", root / "origin.git"
                 git(root, "init", "--quiet", "-b", branch, str(repo))
                 git(root, "init", "--quiet", "--bare", str(origin))
+                # Detached maintenance could still write to a repository while the test removes its directory.
+                git(repo, "config", "--local", "maintenance.auto", "false")
+                git(origin, "config", "--local", "receive.autogc", "false")
                 git(repo, "remote", "add", "origin", str(origin))
                 chart = repo / "charts/openbao-operator/Chart.yaml"
                 chart.parent.mkdir(parents=True)
