@@ -287,6 +287,26 @@ If the snapshot stream fails during upload, the executor aborts the write, so th
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they
 differ. That deletion can fail on object-lock or write-only buckets, so check for leftover objects after a failed run.
 
+### Find where a running backup is waiting
+
+The backup executor logs a `backup progress` line when each phase starts and ends. While a phase is still running, it
+repeats the elapsed time every 30 seconds, for up to one hour:
+
+{{< command label="inspect" title="Show backup phases" >}}
+kubectl -n <namespace> logs job/<job-name-from-operation-lock> | grep '^backup progress:'
+{{< /command >}}
+
+The snapshot is uploaded while OpenBao produces it, so `snapshot` and `upload` run at the same time. For these phases,
+`bytes` shows how much data has passed and `waiting_for` shows what the phase was waiting for at that moment:
+
+| Running phase | Meaning |
+| --- | --- |
+| `snapshot` with `waiting_for=openbao` | OpenBao has not sent the next part of the snapshot. |
+| `upload` with `waiting_for=storage` | Object storage has not accepted the data or confirmed the upload. |
+| `object_metadata` | The upload finished. The executor is reading the object's size to verify it. |
+
+These lines contain no object names, addresses or error details. Other lines in the same log can.
+
 ## Set retention and pre-upgrade snapshots
 
 `maxCount: 0` and an empty `maxAge` mean unlimited retention. The operator applies retention after a successful
