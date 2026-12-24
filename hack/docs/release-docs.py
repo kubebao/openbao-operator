@@ -188,11 +188,19 @@ def rendered_routes(repo, base):
         return frozenset(current_routes(site, Path(directory) / "build.log"))
 
 
-def check_preview(result, version, tree, repo=ROOT, base_routes=None):
+def check_base(repo, recorded, trusted):
+    """Require a recorded base from the history that the caller trusts. Rendering a base runs its scripts."""
+    done = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", recorded, commit_of(repo, trusted)],
+                          capture_output=True)
+    require(done.returncode == 0, "preview base is not in the history of the selected documentation base")
+
+
+def check_preview(result, version, tree, base, repo=ROOT, base_routes=None):
     """Require a complete, consistent and passed preview of the tree that is about to be documented.
 
-    The commit can differ from the release commit. The trees must match. `repo` must contain the recorded base commit.
-    Hugo renders that base unless the caller already has its routes.
+    The commit can differ from the release commit. The trees must match. The caller selects `base`, a documentation
+    revision that it trusts. The recorded base must be that revision or an ancestor, because Hugo and the scripts of the
+    recorded base run unless the caller already has its routes.
     """
     require(isinstance(result, dict), "input is not a preview result")
     require(result.get("schema_version") == "1" and result.get("kind") == "preview", "input is not a preview result")
@@ -200,24 +208,25 @@ def check_preview(result, version, tree, repo=ROOT, base_routes=None):
     require(result.get("error", "missing") is None, "preview is inconsistent: a passed result has an error")
     require(result.get("version") == version, f"preview is for {result.get('version')}, not {version}")
 
-    source, base, manual, existing, evidence = (
+    source, recorded, manual, existing, evidence = (
         value if isinstance(value := result.get(name), dict) else {}
         for name in ("source", "base", "manual", "existing_routes", "evidence"))
     require(source.get("tree") == tree, "preview is stale: its source tree does not match")
     for name, value, pattern in (("source commit", source.get("commit"), r"[0-9a-f]{40}"),
                                  ("source tree", tree, r"[0-9a-f]{40}"),
                                  ("manual commit", manual.get("commit"), re.escape(str(source.get("commit")))),
-                                 ("base commit", base.get("commit"), r"[0-9a-f]{40}"),
+                                 ("base commit", recorded.get("commit"), r"[0-9a-f]{40}"),
                                  ("site digest", result.get("site_digest"), r"sha256:[0-9a-f]{64}"),
                                  ("evidence reference", evidence.get("reference"), r".*\S.*")):
         require(isinstance(value, str) and re.fullmatch(pattern, value), f"preview is incomplete: no valid {name}")
     require(existing.get("missing") == [], "preview is incomplete: existing routes were not checked")
+    check_base(repo, recorded["commit"], base)
 
     lines, retired = result.get("documentation_lines"), result.get("retired_lines")
     if base_routes is None:
-        base_routes = rendered_routes(repo, base["commit"])
+        base_routes = rendered_routes(repo, recorded["commit"])
     require(existing.get("checked") == len(base_routes), f"preview is incomplete: its base has {len(base_routes)} routes")
-    check_lines(repo, base["commit"], version, lines, retired, base_routes)
+    check_lines(repo, recorded["commit"], version, lines, retired, base_routes)
     routes = result.get("routes")
     require(isinstance(routes, list) and all(isinstance(route, dict) for route in routes), "preview is incomplete: no routes")
     require(all(route.get("status") == "passed" for route in routes), "preview has failed routes")
@@ -279,7 +288,7 @@ def replace_once(text, old, new):
 
 
 def promote(site, lines, version, source_ref, base, base_routes):
-    """Make a new minor line the default, keep the previous one and retire the rest."""
+    """Make a new minor line the default, keep the previous one and retire the rest. Return the retired sources."""
     hugo_path = site / HUGO
     hugo = hugo_path.read_text()
     line = line_of(version)
@@ -317,14 +326,16 @@ def promote(site, lines, version, source_ref, base, base_routes):
     require(len(kept) == len(mounts) + 1 - len(retired), "hugo.toml mounts do not match the documentation lines")
     hugo_path.write_text("".join(kept))
 
+    archives = []
     for name in retired:
-        retire(site, lines, name, base, base_routes)
+        archives.append((name, *retire(site, lines, name, base, base_routes)))
         del lines.blocks[name]
     lines.blocks = {line: block, **lines.blocks}
+    return archives
 
 
 def retire(site, lines, line, base, base_routes):
-    """Redirect every route of a retired line to its final release note."""
+    """Redirect every route of a retired line to its final release note. Return the revision and path of its source."""
     release = lines.get(line, "release")
     target = f"/releases/{release}/"
     ledger = site / LEDGER
@@ -345,7 +356,6 @@ def retire(site, lines, line, base, base_routes):
 
     root = lines.get(line, "contentRoot")
     source_ref = lines.get(line, "sourceRef") or base
-    archive_links(site, line, source_ref, root)
     page = site / RELEASES / f"{release}.md"
     text = page.read_text()
     if "Retired documentation line" not in text:
@@ -359,17 +369,19 @@ def retire(site, lines, line, base, base_routes):
     if root.startswith("website/snapshots/"):
         shutil.rmtree(site / root)
         (site / f"website/data/navigation_{line.replace('.', '_')}.yaml").unlink(missing_ok=True)
+    return source_ref, root
 
 
 def archive_links(site, line, source_ref, root):
     """Point release notes at the archived source of a retired guide. Its route only leads to a release note."""
-    link = re.compile(rf"\]\((?:\.\./\.\.)?/{re.escape(line)}/(docs/[^)#\s]*?)/?(#[^)\s]*)?\)")
+    link = re.compile(rf"(\]\(|^\[[^\]\n]+\]: )(?:{re.escape(SITE_URL)}|\.\./\.\.)?/{re.escape(line)}/"
+                      r"(docs(?:/[^)#\s]+?)?)/?(#[^)\s]*)?(?=[)\s])", re.M)
 
     def archived(match):
-        for path in (f"{root}/{match[1]}.md", f"{root}/{match[1]}/_index.md"):
+        for path in (f"{root}/{match[2]}.md", f"{root}/{match[2]}/_index.md"):
             if tracked(site, source_ref, path):
-                return f"](https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{match[2] or ''})"
-        raise Rejected(f"release notes link to a page that {line} does not contain: {match[1]}")
+                return f"{match[1]}https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{match[3] or ''}"
+        raise Rejected(f"release notes link to a page that {line} does not contain: {match[2]}")
 
     for page in sorted((site / RELEASES).glob("*.md")):
         text = page.read_text()
@@ -428,8 +440,9 @@ def apply_release(site, version, commit, source_ref, base, base_routes, notes, s
     """Edit the site for a release. Existing pages, rows and sections keep their editorial corrections."""
     line = line_of(version)
     lines = Lines((site / LINES).read_text())
+    archives = []
     if line not in lines.blocks:
-        promote(site, lines, version, source_ref, base, base_routes)
+        archives = promote(site, lines, version, source_ref, base, base_routes)
     else:
         current = lines.get(line, "release")
         require(parse_version(version) >= parse_version(current), f"{line} already documents {current}")
@@ -449,6 +462,9 @@ def apply_release(site, version, commit, source_ref, base, base_routes, notes, s
     ):
         if not (site / name).exists():
             (site / name).write_text(content)
+    # Run this after adding the release page, which can also link to a retired guide.
+    for archive in archives:
+        archive_links(site, *archive)
     update_index(site, version)
     update_changelog(site, version, section)
 
@@ -579,12 +595,13 @@ def run(args, output, result):
     notes, section = check_source(ROOT, commit, version)
 
     if stable:
-        check_preview(json.loads(args.preview.read_text()), version, tree)
         raw = args.evidence.read_bytes()
         evidence = json.loads(raw)
         check_publication(evidence, version)
         local_object = git(ROOT, "rev-parse", "--verify", f"refs/tags/{version}").strip()
         check_tag(json.loads(args.tag_record.read_text()), version, commit, local_object)
+        # This check renders the recorded base. Run it only for a verified release.
+        check_preview(json.loads(args.preview.read_text()), version, tree, base, ROOT)
         result["evidence"] = {"reference": evidence["verification_run"]["url"],
                               "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
                               "tag_object": local_object}
@@ -624,7 +641,7 @@ def run(args, output, result):
             (output / "docs.patch").write_bytes(patch)
         else:
             # A reader must accept every preview that reports success.
-            check_preview({**result, "status": "passed"}, version, tree, base_routes=base_routes)
+            check_preview({**result, "status": "passed"}, version, tree, base, ROOT, base_routes)
 
 
 def main(argv=None):

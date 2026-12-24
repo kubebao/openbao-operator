@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTDATA = ROOT / "hack/docs/testdata/release-docs"
@@ -42,6 +43,8 @@ Review the [threat model](https://docs.kubebao.org/docs/security/threat-model/).
 
 Follow the [operator upgrade guide](https://docs.kubebao.org/docs/operate/upgrade-operator/).
 
+If you still run 0.6, use its [restore guide](https://docs.kubebao.org/0.6.x/docs/operate/restore/#restore-larger-snapshots).
+
 ## Compatibility and release artifacts
 
 See the [compatibility matrix](https://docs.kubebao.org/docs/reference/compatibility/).
@@ -49,6 +52,20 @@ See the [compatibility matrix](https://docs.kubebao.org/docs/reference/compatibi
 ## Acknowledgements
 
 Thank you to everyone who contributed.
+"""
+
+
+# A page that a reviewer already corrected in the release pull request.
+REVIEWED_PAGE = """---
+title: OpenBao Operator 0.8.0-rc.1
+description: Reviewed release page.
+weight: 0
+---
+
+Corrected text about `/0.6.x/docs/` stays. See the [current guide](../../docs/operate/upgrade-operator/),
+the [restore guide](../../0.6.x/docs/operate/restore/#restore-larger-snapshots),
+the [upgrade guide](/0.6.x/docs/operate/upgrades/) and the [old manual](https://docs.kubebao.org/0.6.x/docs/).
+Another site has [its own guide](https://example.com/0.6.x/docs/operate/restore/).
 """
 
 
@@ -97,12 +114,12 @@ class InputTest(unittest.TestCase):
     def test_preview_examples(self):
         examples = {path.stem: json.loads(path.read_text()) for path in TESTDATA.glob("*.json")}
         tree = examples["passed"]["source"]["tree"]
-        docs.check_preview(examples["passed"], "0.8.0", tree)
+        docs.check_preview(examples["passed"], "0.8.0", tree, SITE)
         for name, message in (("failed", "did not pass"), ("stale", "stale")):
             with self.subTest(name), self.assertRaisesRegex(docs.Rejected, message):
-                docs.check_preview(examples[name], "0.8.0", tree)
+                docs.check_preview(examples[name], "0.8.0", tree, SITE)
         with self.assertRaisesRegex(docs.Rejected, "not 0.8.1"):
-            docs.check_preview(examples["passed"], "0.8.1", tree)
+            docs.check_preview(examples["passed"], "0.8.1", tree, SITE)
 
     def rejected_previews(self, cases, message):
         passed = json.loads((TESTDATA / "passed.json").read_text())
@@ -110,7 +127,17 @@ class InputTest(unittest.TestCase):
             result = copy.deepcopy(passed)
             change(result)
             with self.subTest(name), self.assertRaisesRegex(docs.Rejected, message):
-                docs.check_preview(result, "0.8.0", passed["source"]["tree"])
+                docs.check_preview(result, "0.8.0", passed["source"]["tree"], SITE)
+
+    def test_untrusted_base_is_not_rendered(self):
+        passed = json.loads((TESTDATA / "passed.json").read_text())
+        for name, recorded, selected in (("later than the selected base", SITE, f"{SITE}^"), ("unknown", "3" * 40, SITE)):
+            passed["base"]["commit"] = recorded
+            with self.subTest(name), mock.patch.object(docs, "clone") as clone, mock.patch.object(docs, "logged") as logged:
+                with self.assertRaisesRegex(docs.Rejected, "not in the history"):
+                    docs.check_preview(passed, "0.8.0", passed["source"]["tree"], selected)
+                clone.assert_not_called()
+                logged.assert_not_called()
 
     def test_incomplete_preview(self):
         def keep(result, test):
@@ -298,6 +325,8 @@ class RehearsalTest(unittest.TestCase):
         url = f"https://github.com/{docs.REPOSITORY}/compare/0.7.0...{version}"
         cls.edit("CHANGELOG.md", lambda text: text.replace("## [", f"## [{version}]({url}) (2027-01-15)\n\n* synthetic\n\n## [", 1))
         (cls.repo / f"release-notes/{version}.md").write_text(NOTES.format(version=version))
+        if version == "0.8.0-rc.1":
+            (cls.repo / docs.RELEASES / f"{version}.md").write_text(REVIEWED_PAGE)
         return cls.commit(f"fixture: release {version}")
 
     @classmethod
@@ -387,7 +416,11 @@ class RehearsalTest(unittest.TestCase):
         self.open_pull_request("minor", self.main)
         # Release notes keep working links to the retired guides.
         for page in (self.repo / docs.RELEASES).glob("*.md"):
-            self.assertNotRegex(page.read_text(), r"\]\([./]*/0\.6\.x/", page.name)
+            self.assertNotRegex(page.read_text(), r"\]\((https://docs\.kubebao\.org|[./]*)/0\.6\.x/", page.name)
+        archive = f"https://github.com/{docs.REPOSITORY}/blob/{self.main}/website/snapshots/0.6.x/docs"
+        self.assertIn(f"({archive}/operate/restore/_index.md#restore-larger-snapshots)",
+                      self.published("website/content/releases/0.8.0.md"))
+        self.assertEqual(NOTES.format(version="0.8.0"), self.published("release-notes/0.8.0.md"))
         links = re.findall(rf"/blob/{self.main}/(website/snapshots/0\.6\.x/[^)#]+)#([^)]+)",
                            self.published("website/content/releases/0.6.3.md"))
         self.assertEqual(3, len(links))
@@ -406,10 +439,10 @@ class RehearsalTest(unittest.TestCase):
         self.assertIn("/0.7.x/docs/reference/api/openbaocluster/", expected)
         older["existing_routes"] = {"checked": len(docs.rendered_routes(self.repo, base)), "missing": []}
         older["routes"] = [{"route": route, "expected": content, "status": "passed"} for route, content in expected.items()]
-        docs.check_preview(older, "0.7.2", preview["source"]["tree"], self.repo)
+        docs.check_preview(older, "0.7.2", preview["source"]["tree"], base, self.repo)
         with self.assertRaisesRegex(docs.Rejected, "documentation lines must be 0.7.x"):
             docs.check_preview({**older, "base": {"commit": self.main}, "existing_routes": preview["existing_routes"]},
-                               "0.7.2", preview["source"]["tree"], self.repo)
+                               "0.7.2", preview["source"]["tree"], base, self.repo)
 
     def test_reviewed_pull_request_and_manual_merge(self):
         self.assert_passed("minor")
@@ -447,6 +480,13 @@ class RehearsalTest(unittest.TestCase):
 
     def test_release_candidate_is_preview_only(self):
         self.assert_passed("rc-preview")
+        # Only links to the retired guides change in a reviewed page.
+        page = (self.tmp / "rc-preview/public/releases/0.8.0-rc.1/index.html").read_text()
+        archive = f"https://github.com/{docs.REPOSITORY}/blob/{self.main}/website/snapshots/0.6.x/docs"
+        for link in (f"{archive}/operate/restore/_index.md#restore-larger-snapshots", f"{archive}/operate/upgrades.md",
+                     f"{archive}/_index.md", "https://example.com/0.6.x/docs/operate/restore/", "../../docs/operate/upgrade-operator/"):
+            self.assertRegex(page, rf'href="?{re.escape(link)}[" >]')
+        self.assertIn("<code>/0.6.x/docs/</code> stays", page)
         self.assertFalse((self.tmp / "rc-preview/docs.patch").exists())
         self.assert_rejected("rc", "release candidate", "0.8.0-rc.1", self.rc, "rc-preview")
 
@@ -467,7 +507,6 @@ class RehearsalTest(unittest.TestCase):
         self.git("checkout", "--quiet", "--detach", self.minor)
         self.edit("release-notes/0.8.0.md", lambda text: text + "\nLate change.\n")
         late = self.commit("fixture: late change")
-        self.assert_rejected("late", "preview is stale", "0.8.0", late, "minor-preview")
         # The qualified commit has the same tree, but the signed tag does not name it.
         self.assert_rejected("tag", "names another commit", "0.8.0", self.qualified, "minor-preview")
 
@@ -478,10 +517,39 @@ class RehearsalTest(unittest.TestCase):
         self.addCleanup(self.git, "update-ref", "refs/tags/0.8.0", self.tag_object)
         self.git("tag", "--no-sign", "--force", "-a", "0.8.0", "-m", "local", late)
         moved = self.git("rev-parse", "refs/tags/0.8.0").strip()
+        self.assert_rejected("late", "preview is stale", "0.8.0", late, "minor-preview", record=tag_record("0.8.0", late, moved))
         self.assert_rejected("moved-tag", "names another commit", "0.8.0", late, "late-preview")
         unsigned = {**tag_record("0.8.0", late, moved), "verification": {"verified": False, "reason": "unsigned"}}
         self.assert_rejected("unsigned-tag", "not verified: unsigned", "0.8.0", late, "late-preview", record=unsigned)
         self.assert_rejected("other-tag", "not the signed tag object", "0.8.0", self.minor, "minor-preview")
+
+    def test_rejected_inputs_run_no_build(self):
+        """A preview file must not select the scripts that run, and an unverified release must not start a build."""
+        # The commit holds the site tree, but no trusted branch contains it.
+        unrelated = self.git("commit-tree", "-m", "fixture: unrelated", f"{self.main}^{{tree}}").strip()
+        preview = {**self.results["minor-preview"], "base": {"commit": unrelated}}
+        self.assertEqual("passed", preview["status"], preview["error"])
+        failed = publication("0.8.0")
+        failed["checks"]["image_signatures_verified"] = False
+        record = tag_record("0.8.0", self.minor, self.tag_object)
+        for name, result, evidence, tag, message in (
+            ("base", preview, publication("0.8.0"), record, "not in the history"),
+            ("evidence", self.results["minor-preview"], failed, record, "image_signatures_verified"),
+            ("tag", self.results["minor-preview"], publication("0.8.0"), {**record, "verification": None}, "not verified"),
+        ):
+            inputs = self.tmp / f"inert-{name}"
+            inputs.mkdir()
+            for path, value in (("preview", result), ("evidence", evidence), ("tag-record", tag)):
+                (inputs / path).write_text(json.dumps(value))
+            with self.subTest(name), mock.patch.object(docs, "ROOT", self.repo), \
+                    mock.patch.object(docs, "clone") as clone, mock.patch.object(docs, "logged") as logged:
+                status = docs.main(["prepare", "--version", "0.8.0", "--source", self.minor, "--base", self.main,
+                                    "--output", str(inputs / "output"), "--preview", str(inputs / "preview"),
+                                    "--evidence", str(inputs / "evidence"), "--tag-record", str(inputs / "tag-record")])
+                self.assertEqual(1, status)
+                self.assertRegex(json.loads((inputs / "output/result.json").read_text())["error"], message)
+                clone.assert_not_called()
+                logged.assert_not_called()
 
     def test_rejects_incomplete_notes(self):
         for heading, name in (("## Security considerations", "security"), ("## Before upgrading from 0.7.1", "upgrade"),

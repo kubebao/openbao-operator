@@ -79,6 +79,10 @@ considerations and acknowledgements. Start the upgrade heading with "Before upgr
 "Compatibility" and "Security" in those headings. If the source has no `website/content/releases/X.Y.Z.md`, the
 command derives that page from the notes.
 
+Run the command from a current checkout of `main`. `--source` selects the candidate, and `--base` selects the
+documentation that the release changes. For a stable version, use a base from the history of `main`. Otherwise,
+`prepare` rejects the preview.
+
 ```sh
 python3 hack/docs/release-docs.py preview \
   --version X.Y.Z \
@@ -109,9 +113,14 @@ defaults to `HEAD`, in a temporary clone. It writes these files to the output di
 
 A reader must reject a result unless it passed for the same version and source tree, and is complete. The served and
 retired lines and their route counts must match the recorded base commit. The source commit can differ from the release
-commit when their trees match. Use `check_preview` in the script as the reference. It renders the base again to count
-its routes, so it needs Hugo and a checkout that contains the base commit and the pinned revisions. The files in
-`hack/docs/testdata/release-docs/` are synthetic examples of a passed, a failed and a stale result.
+commit when their trees match.
+
+Use `check_preview` in the script as the reference. It renders the recorded base again to count its routes, so it needs
+Hugo and a checkout that contains the base commit and the pinned revisions. Rendering runs scripts from that commit.
+The caller must therefore pass a documentation revision that it trusts, such as the reviewed head of `main`. Never take
+this revision from the result. The reader rejects a recorded base that is not this revision or one of its ancestors
+before it runs anything. The counts still come from the recorded base, so a preview stays valid when `main` moves.
+The files in `hack/docs/testdata/release-docs/` are synthetic examples of a passed, a failed and a stale result.
 
 ### After a stable release
 
@@ -142,8 +151,9 @@ After publication and successful post-release verification, prepare the document
    rendered site, correct the wording and open a pull request.
 6. After the maintainer merges the pull request and Pages deploys, check each URL in `deployed_checks`.
 
-The command rejects RCs, failed or incomplete evidence, a stale preview, and a local tag that differs from the signed
-tag. It never pushes, opens a pull request, merges or deploys.
+The command rejects RCs, failed or incomplete evidence, a stale preview, a preview base outside the history of
+`--base`, and a local tag that differs from the signed tag. It makes these checks before it renders any site. It never
+pushes, opens a pull request, merges or deploys.
 
 | Checked offline | Checked by the maintainer |
 | --- | --- |
@@ -154,12 +164,14 @@ tag. It never pushes, opens a pull request, merges or deploys.
 
 A patch release updates the pin and notice of its minor line. A new minor release becomes the default line at `/docs/`
 and moves the previous line to its prefix. It also retires the oldest line: every route redirects to the final release
-note, and a snapshot is deleted. Release notes link to the archived source of the retired guides. Published manuals can still
-link to a retired line. Those links follow the redirects.
+note, and a snapshot is deleted. Release pages, including the new one, link to the archived source of the retired
+guides. The signed `release-notes/X.Y.Z.md` stays as it is. Published manuals can still link to a retired line. Those
+links follow the redirects.
 
 To update the change after `main` moves or a reviewer edits it, commit the edits and run `prepare` again with
-`--base <branch>`. Existing release pages, index entries, changelog sections and pins stay as they are. The new patch
-contains only what is missing. If the result lists a route that would disappear, add a redirect to the ledger first.
+`--base <branch>`. Review the branch first, because the command runs its build scripts. Existing release pages, index
+entries, changelog sections and pins stay as they are. The new patch contains only what is missing. If the result lists
+a route that would disappear, add a redirect to the ledger first.
 
 A line that is still a snapshot must move to git before its next patch release. Before tagging, copy `snapshots/X.Y.x/`
 to `website/content/` and `data/navigation_X_Y_x.yaml` to `website/data/navigation.yaml` on `release-X.Y`. Then replace
