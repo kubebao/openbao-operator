@@ -36,7 +36,7 @@ case "$CI_PLAN_EVENT" in
   *) exit 1 ;;
 esac
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-make --no-print-directory ci-plan > "$out/plan.json"
+make --no-print-directory ci-plan CI_PLAN_MATCHER=shell > "$out/plan.json"
 
 # A failed-job rerun can inherit an older artifact with the same name and SHA.
 # Require successful producers in this attempt before claiming parity.
@@ -52,14 +52,24 @@ jq -e --slurpfile expected "$artifacts/ci-routing/expected-checks.json" --arg sh
   exit 1
 }
 
-jq -S '{routing, expected, lanes}' "$out/plan.json" > "$out/preview.json"
 if jq -e '.checks["e2e-matrix"]' "$artifacts/ci-routing/expected-checks.json" >/dev/null; then
-  jq -e '[.include[] | {id, pr_scope, label_filter, expected_case_ids}] | select(length > 0)' "$matrix" > "$out/lanes.json"
+  jq -e '.include | select(length > 0)' "$matrix" > "$out/lanes.json"
 else
   test ! -e "$matrix"
   echo '[]' > "$out/lanes.json"
 fi
 jq -eS -s 'select(length == 3) | {routing: .[0], expected: .[1], lanes: .[2]}' "$artifacts/ci-routing/routing.json" \
   "$artifacts/ci-routing/expected-checks.json" "$out/lanes.json" > "$out/recorded.json"
-diff -u "$out/recorded.json" "$out/preview.json" | tee "$out/comparison.diff"
-echo "The committed CI preview matches the recorded routes, job expectations and E2E scenarios." >> "$GITHUB_STEP_SUMMARY"
+jq -S '{routing, expected, lanes}' "$out/plan.json" > "$out/preview.json"
+matched=true
+diff -u "$out/recorded.json" "$out/preview.json" | tee "$out/comparison.diff" || matched=false
+# The shell matcher drives CI. Plan the same inputs independently with the Go matcher.
+if make --no-print-directory ci-plan CI_PLAN_MATCHER=go > "$out/go-plan.json"; then
+  jq -S '{routing, expected, lanes}' "$out/go-plan.json" > "$out/go-preview.json"
+  diff -u "$out/recorded.json" "$out/go-preview.json" | tee -a "$out/comparison.diff" || matched=false
+else
+  echo "The Go matcher did not produce a plan." | tee -a "$out/comparison.diff"
+  matched=false
+fi
+test "$matched" = true
+echo "The shell and Go previews match the recorded routes, job expectations and complete E2E matrix." >> "$GITHUB_STEP_SUMMARY"
