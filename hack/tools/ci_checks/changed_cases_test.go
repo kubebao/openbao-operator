@@ -127,7 +127,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 
 func TestSpecConsumersFollowSharedCode(t *testing.T) {
 	t.Parallel()
-	const header = "package e2e\n\n"
+	const header = "package e2e\n\nimport . \"github.com/onsi/ginkgo/v2\"\n\n"
 	sources := map[string]string{
 		"one_test.go":       header + `var _ = Describe("one", func() { direct() })`,
 		"two_test.go":       header + `var _ = Describe("two", func() { fixture{}.start() })`,
@@ -135,12 +135,19 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		"indirect.go":       header + `func indirect() {}`,
 		"method.go":         header + "type fixture struct{}\n\nfunc (fixture) start() {}",
 		"unused.go":         header + `func unused() {}`,
-		"contract_test.go":  header + `func TestContract(t *testing.T) { indirect() }`,
+		"contract_test.go":  "package e2e\n\n" + `func TestContract(t *testing.T) { indirect() }`,
 		"setup.go":          header + `func setup() {}`,
 		"suite_test.go":     header + `var _ = BeforeSuite(func() { setup() })`,
 		"version.go":        header + `func init() {}`,
 		"tools/exported.go": "package tools\n\nfunc Exported() {}\n\nfunc direct() {}",
-		"three_test.go":     header + `var _ = Describe("three", func() { tools.Exported() })`,
+		"named_test.go":     header + `var registration = Describe("named", func() { named() })`,
+		"named.go":          header + `func named() {}`,
+		"wrapped_test.go": header + "func init() { register() }\n\n" +
+			"func register() bool { return Describe(`wrapped`, wrapped) }",
+		"wrapped.go":    header + `func wrapped() {}`,
+		"hook_test.go":  header + `var hook = BeforeEach(func(ctx context.Context) { hooked() })`,
+		"hook.go":       header + `func hooked() {}`,
+		"three_test.go": header + `var _ = Describe("three", func() { tools.Exported() })`,
 	}
 	for _, test := range []struct {
 		name, extra, content string
@@ -152,6 +159,10 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		{name: "method", changed: []string{"method.go"}, want: []string{"two_test.go"}},
 		{name: "two files", changed: []string{"direct.go", "method.go"}, want: []string{"one_test.go", "two_test.go"}},
 		{name: "other package", changed: []string{"tools/exported.go"}, want: []string{"three_test.go"}},
+		{name: "named registration", changed: []string{"named_test.go"}, want: []string{"named_test.go"}},
+		{name: "helper of a named registration", changed: []string{"named.go"}, want: []string{"named_test.go"}},
+		{name: "wrapped registration", changed: []string{"wrapped.go"}, want: []string{"wrapped_test.go"}, uncertain: true},
+		{name: "named hook", changed: []string{"hook.go"}, uncertain: true},
 		{name: "fixture test", changed: []string{"contract_test.go"}},
 		{name: "suite hook", changed: []string{"setup.go"}, uncertain: true},
 		{name: "init", changed: []string{"version.go"}, uncertain: true},
@@ -302,8 +313,34 @@ func TestPreviewSelectsRenamedAndNewSpecs(t *testing.T) {
 	}
 	added := commitFixture(t, dir)
 	// Until the catalog lists a new spec, its scenarios and lane are unknown.
-	writeFile(t, filepath.Join(dir, "test/e2e/New_test.go"), "package e2e\n\nvar _ = Describe(\"new\", func() {})\n")
+	writeFile(t, filepath.Join(dir, "test/e2e/New_test.go"),
+		"package e2e\n\nimport . \"github.com/onsi/ginkgo/v2\"\n\nvar fresh = Describe(\"new\", func() {})\n")
 	if plan := makePlan(t, dir, added); !slices.Contains(plan.Expected.E2E.Cases, "dr-azure-retention") {
 		t.Errorf("a spec missing from the catalog did not select every scenario: %+v", plan.Expected.E2E)
+	}
+}
+
+// The catalog finds these scenarios whatever variable holds the registration, so CI must too.
+func TestPreviewSelectsNamedRegistration(t *testing.T) {
+	t.Parallel()
+	dir := editableSpecs(t)
+	base := commitFixture(t, dir)
+	spec := filepath.Join(dir, managerSpecs)
+	data, err := os.ReadFile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := strings.Replace(string(data), "var _ = Describe(", "var managerResilienceRegistration = Describe(", 1)
+	if named == string(data) {
+		t.Fatal("the manager outage test no longer uses a blank registration")
+	}
+	writeFile(t, spec, named)
+	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
+	for _, matcher := range []string{shellMatcher, goMatcher} {
+		plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher)
+		if !slices.Equal(plan.Expected.E2E.Cases, want) ||
+			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+			t.Errorf("the %s matcher does not run the changed scenario: %+v", matcher, plan.Expected.E2E)
+		}
 	}
 }

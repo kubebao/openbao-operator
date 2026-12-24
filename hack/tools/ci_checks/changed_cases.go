@@ -49,6 +49,9 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	for file := range specs {
 		certain = certain && cataloged[file]
 	}
+	for _, path := range changed {
+		specs[path] = specs[path] || cataloged[path]
+	}
 	for _, scenario := range cases {
 		if !certain || specs[scenario.file] {
 			p.E2E.Cases = append(p.E2E.Cases, scenario.id)
@@ -110,18 +113,25 @@ func automaticCases(root string) ([]automaticCase, map[string]bool, error) {
 	return cases, files, nil
 }
 
+var (
+	ginkgoContainer = regexp.MustCompile(`^[FPX]?(Describe|DescribeTable|DescribeTableSubtree|Context|When)$`)
+	ginkgoSuite     = regexp.MustCompile(`^(RunSpecs|(Synchronized|Report)?(Before|After)Suite)$`)
+)
+
 // declaration is one top-level Go declaration and every identifier it contains.
 type declaration struct {
-	file         string
-	names, uses  map[string]bool
-	specs, suite bool
+	file        string
+	names, uses map[string]bool
+	suite       bool
 }
 
-// specConsumers follows references by name from each changed file to the files that register specs.
+// specConsumers follows references by name from each changed file to the spec files. Like the catalog,
+// it finds specs by their container calls in test files that import Ginkgo, however they are registered.
 // Names can match unrelated declarations, which only adds consumers. The result is uncertain for
 // deleted or unreadable sources, suite-wide code, unknown file types and helpers without a consumer.
 func specConsumers(root string, changed []string) (map[string]bool, bool, error) {
 	declarations := map[string][]*declaration{}
+	specFiles := map[string]bool{}
 	certain := true
 	err := fs.WalkDir(os.DirFS(filepath.Join(root, e2eSources)), ".",
 		func(path string, _ fs.DirEntry, err error) error {
@@ -134,6 +144,11 @@ func specConsumers(root string, changed []string) (map[string]bool, bool, error)
 				certain = false
 				return nil
 			}
+			_, container := ginkgoCalls(source)
+			specFiles[file] = container && strings.HasSuffix(file, "_test.go") &&
+				slices.ContainsFunc(source.Imports, func(imported *ast.ImportSpec) bool {
+					return imported.Path.Value == `"github.com/onsi/ginkgo/v2"`
+				})
 			declarations[file] = []*declaration{}
 			for _, node := range source.Decls {
 				declarations[file] = append(declarations[file], newDeclaration(file, node))
@@ -156,7 +171,7 @@ func specConsumers(root string, changed []string) (map[string]bool, bool, error)
 				continue
 			}
 			seen[next] = true
-			if next.specs {
+			if specFiles[next.file] {
 				specs[next.file], found = true, true
 			}
 			certain = certain && !next.suite
@@ -181,13 +196,15 @@ func newDeclaration(file string, node ast.Decl) *declaration {
 	ast.Inspect(node, func(child ast.Node) bool {
 		if identifier, ok := child.(*ast.Ident); ok {
 			d.uses[identifier.Name] = true
+			d.suite = d.suite || ginkgoSuite.MatchString(identifier.Name)
 		}
 		return true
 	})
 	switch node := node.(type) {
 	case *ast.FuncDecl:
-		d.names[node.Name.Name] = true
-		d.suite = node.Name.Name == "init" || node.Name.Name == "TestMain" || d.uses["RunSpecs"]
+		initializer := node.Name.Name == "init"
+		d.names[node.Name.Name] = !initializer // Go code cannot refer to init.
+		d.suite = d.suite || initializer || node.Name.Name == "TestMain"
 	case *ast.GenDecl:
 		for _, spec := range node.Specs {
 			switch spec := spec.(type) {
@@ -195,18 +212,37 @@ func newDeclaration(file string, node ast.Decl) *declaration {
 				d.names[spec.Name.Name] = true
 			case *ast.ValueSpec:
 				for _, name := range spec.Names {
-					if name.Name != "_" {
-						d.names[name.Name] = true
-						continue
-					}
-					// Ginkgo containers and suite hooks register themselves as blank variables.
-					d.specs = d.specs || d.uses["Describe"]
-					d.suite = d.suite || !d.uses["Describe"]
+					d.names[name.Name] = name.Name != "_"
 				}
+				// Calls in a variable run before the suite and can register a hook for every spec. Only a container
+				// limits its hooks to its own specs.
+				calls, container := ginkgoCalls(spec)
+				d.suite = d.suite || (node.Tok == token.VAR && calls && !container)
 			}
 		}
 	}
 	return d
+}
+
+// ginkgoCalls reports whether node calls any function, and whether it calls a Ginkgo container.
+func ginkgoCalls(node ast.Node) (calls, container bool) {
+	ast.Inspect(node, func(child ast.Node) bool {
+		call, ok := child.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch called := call.Fun.(type) {
+		case *ast.ArrayType: // A conversion, such as []rune("abc"), calls no function.
+			return true
+		case *ast.Ident:
+			container = container || ginkgoContainer.MatchString(called.Name)
+		case *ast.SelectorExpr:
+			container = container || ginkgoContainer.MatchString(called.Sel.Name)
+		}
+		calls = true
+		return true
+	})
+	return calls, container
 }
 
 // usedBy reports a reference to d. Other packages can use only exported names outside test files.
@@ -215,8 +251,8 @@ func (d *declaration) usedBy(other *declaration) bool {
 	if !local && strings.HasSuffix(d.file, "_test.go") {
 		return false
 	}
-	for name := range d.names {
-		if other.uses[name] && (local || ast.IsExported(name)) {
+	for name, named := range d.names {
+		if named && other.uses[name] && (local || ast.IsExported(name)) {
 			return true
 		}
 	}
