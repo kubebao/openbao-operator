@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -48,19 +49,29 @@ const trimmedBuild = "-mod=vendor -trimpath"
 
 func makePlan(t *testing.T, dir, base string, options ...string) changePlan {
 	t.Helper()
-	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
-	cmd.Stderr = os.Stderr
-	data, err := cmd.Output()
+	plan, err := tryPlan(dir, base, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var plan changePlan
-	if err := json.Unmarshal(data, &plan); err != nil {
-		t.Fatalf("invalid change plan: %v\n%s", err, data)
-	}
 	return plan
+}
+
+// tryPlan returns the output of a failed preview in its error.
+func tryPlan(dir, base string, options ...string) (changePlan, error) {
+	var plan changePlan
+	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	var log strings.Builder
+	cmd.Stderr = &log
+	data, err := cmd.Output()
+	if err != nil {
+		return plan, fmt.Errorf("make ci-plan: %w\n%s", err, &log)
+	}
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return plan, fmt.Errorf("invalid change plan: %w\n%s", err, data)
+	}
+	return plan, nil
 }
 
 func TestDirtyPreviewPreservesCheckout(t *testing.T) {

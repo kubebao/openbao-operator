@@ -190,7 +190,7 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		"test/fixtures/cilium/ciliumnetworkpolicies.yaml", "test/fixtures/hardenedcontract/fixtures.go",
 		"test/integration/suite_test.go", "test/manifests/argocd/health_test.go",
 		"test/integration/testdata/input.yaml", "test/manifests/argocd/testdata/input.yaml",
-		"test/utils/testdata/input.yaml", "test/utils/testdata/source_test.go",
+		"test/utils/testdata/input.yaml", "test/utils/testdata/source_test.go", "test/utils/input.yaml",
 	} {
 		unrelated := change(nil, path)
 		unrelated.noJobs = true
@@ -284,8 +284,10 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 			`var _ = Describe("generated", func() { generated.Use() })`,
 		"embed_test.go": header + `var _ = Describe("embed", func() { apply(lib.Embedded) })`,
 		"../lib/embed.go": "package lib\n\nimport \"embed\"\n\n" +
-			"//go:embed testdata/one.yaml \"all:data/v*.json\"\nvar Embedded embed.FS",
-		"../lib/testdata/generated/use.go": "package generated\n\nfunc Use() {}",
+			"//go:embed testdata/one.yaml \"all:data/v*.json\"\nvar Embedded embed.FS\n\n" +
+			"//go:embed held.yaml\nvar unused string",
+		"../lib/testdata/generated/use.go": "package generated\n\n//go:embed held.yaml\nvar held string\n\n" +
+			"func Use() { apply(held); run(\"test/lib/testdata/generated/named.yaml\") }",
 		"added_test.go": header +
 			`var _ = Describe("added", func() { apply(("test" + "/manifests/") + "crds/v1") })`,
 	}
@@ -329,6 +331,16 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		{name: "unread testdata of a test package", changed: []string{"../lib/testdata/two.yaml", "../lib/data/two.json"}},
 		{name: "imported testdata package", changed: []string{"../lib/testdata/generated/use.go"},
 			want: []string{"generated_test.go"}},
+		{name: "unread files beside imported code",
+			changed: []string{"../lib/data.yaml", "../lib/notes.txt", "../lib/testdata/generated/data.yaml"}},
+		{name: "embedded beside imported code", changed: []string{"../lib/testdata/generated/held.yaml"},
+			want: []string{"generated_test.go"}},
+		{name: "named beside imported code", changed: []string{"../lib/testdata/generated/named.yaml"},
+			want: []string{"generated_test.go"}},
+		{name: "read by an unused helper beside imported code", changed: []string{"../lib/held.yaml"}, uncertain: true},
+		{name: "routed file beside imported code", changed: []string{"../lib/routed.yaml"}, uncertain: true},
+		{name: "source deleted from an imported testdata package",
+			changed: []string{"../lib/testdata/generated/gone.go"}, uncertain: true},
 		{name: "unused test package", changed: []string{"../other/other.go", "../manifests/other.yaml"}},
 		{name: "invalid source", extra: "broken.go", content: "package", changed: []string{"one_test.go"},
 			want: []string{"one_test.go"}, uncertain: true},
@@ -347,7 +359,7 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 				changed = append(changed, filepath.Join(e2eSources, name))
 			}
 			consumers, err := specConsumers(root, changed, func(path string) bool {
-				return strings.HasPrefix(path, "test/manifests/routed/")
+				return strings.HasPrefix(path, "test/manifests/routed/") || path == "test/lib/routed.yaml"
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -439,7 +451,7 @@ func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 		writeFile(t, helper, strings.ReplaceAll(string(source), literal, expression))
 		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
 		plan.E2E.Scopes = map[string]bool{}
-		err := plan.selectChangedCases(dir, []string{fixture})
+		err := plan.selectChangedCases(dir, []string{fixture}, goMatcher)
 		return plan.E2E.Cases, err
 	}
 	const crd = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
@@ -493,7 +505,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	selected := func(full bool, paths ...string) ([]string, error) {
 		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
 		plan.E2E = e2eSelection{Full: full, Scopes: map[string]bool{}, Cases: []string{}}
-		err := plan.selectChangedCases(dir, paths)
+		err := plan.selectChangedCases(dir, paths, shellMatcher)
 		return plan.E2E.Cases, err
 	}
 	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
@@ -509,7 +521,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 		}
 	}
 	unread := []string{"test/manifests/example/testdata/unread.yaml", "test/utils/testdata/unread.yaml",
-		"test/manifests/\xff.yaml", "internal/\xff.go"}
+		"test/utils/unread.yaml", "test/manifests/\xff.yaml", "internal/\xff.go"}
 	for _, test := range []struct{ paths, want []string }{
 		{unread, []string{}},
 		{[]string{manual}, []string{}}, // Its scenarios stay opt-in.
@@ -564,72 +576,158 @@ func editableSpecs(t *testing.T) string {
 	return dir
 }
 
-// Run the workflow's own routing, planning and matrix steps, so a missing input fails here.
-func TestWorkflowPlansChangedCases(t *testing.T) {
-	t.Parallel()
-	dir := editableSpecs(t)
-	base := commitFixture(t, dir)
+// workflowPlan runs the workflow's own routing, planning and matrix steps for a pull request, so a missing input
+// fails here.
+func workflowPlan(t *testing.T, dir, base, head string, fork bool) (checkPlan, []previewLane, error) {
+	t.Helper()
+	const target = "target/operator"
+	source := map[bool]string{false: target, true: "contributor/operator"}[fork]
+	temp := t.TempDir()
+	event, output := filepath.Join(temp, "event.json"), filepath.Join(temp, "output")
+	if err := writeJSON(event, prEvent(source)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, output, "")
+	env := append(os.Environ(), "EVENT_NAME="+eventPullRequest, "GITHUB_EVENT_NAME="+eventPullRequest,
+		"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
+		"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
+		"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
+	artifacts := filepath.Join(dir, "artifacts")
+	defer func() { _ = os.RemoveAll(artifacts) }()
+	jobs := readChannelWorkflow(t, "../../../.github/workflows/ci.yml").Jobs
+	for _, step := range []struct{ job, id string }{{"changes", "diff"}, {"changes", "plan"}, {"e2e-matrix", "plan"}} {
+		script := ""
+		for _, candidate := range jobs[step.job].Steps {
+			if candidate.ID == step.id {
+				script = candidate.Run
+			}
+		}
+		if script == "" {
+			t.Fatalf("the workflow has no %s step %s", step.job, step.id)
+		}
+		routing, err := json.Marshal(readOutputs(t, output))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Dir, cmd.Env = dir, append(env, "ROUTING_JSON="+string(routing))
+		if log, err := cmd.CombinedOutput(); err != nil {
+			return checkPlan{}, nil, fmt.Errorf("%s step %s: %w\n%s", step.job, step.id, err, log)
+		}
+	}
+	var recorded checkPlan
+	var matrix struct {
+		Include []previewLane `json:"include"`
+	}
+	if err := readJSON(filepath.Join(artifacts, "ci-routing/expected-checks.json"), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if err := readJSON(filepath.Join(artifacts, "e2e-plan/matrix.json"), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	return recorded, matrix.Include, nil
+}
+
+// changeSpec edits the manager scenarios below dir.
+func changeSpec(t *testing.T, dir, added string) {
+	t.Helper()
 	spec := filepath.Join(dir, managerSpecs)
 	data, err := os.ReadFile(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, spec, string(data)+"\n// Changed.\n")
+	writeFile(t, spec, string(data)+"\n"+added+"\n")
+}
+
+func TestWorkflowPlansChangedCases(t *testing.T) {
+	t.Parallel()
+	dir := editableSpecs(t)
+	base := commitFixture(t, dir)
+	changeSpec(t, dir, "// Changed.")
 	head := commitFixture(t, dir)
-	temp := t.TempDir()
-	event, output := filepath.Join(temp, "event.json"), filepath.Join(temp, "output")
-	const target = "target/operator"
-	jobs := readChannelWorkflow(t, "../../../.github/workflows/ci.yml").Jobs
-	for source, fork := range map[string]bool{target: false, "contributor/operator": true} {
-		if err := writeJSON(event, prEvent(source)); err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, output, "")
-		env := append(os.Environ(), "EVENT_NAME="+eventPullRequest, "GITHUB_EVENT_NAME="+eventPullRequest,
-			"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
-			"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
-			"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
-		for _, step := range []struct{ job, id string }{{"changes", "diff"}, {"changes", "plan"}, {"e2e-matrix", "plan"}} {
-			script := ""
-			for _, candidate := range jobs[step.job].Steps {
-				if candidate.ID == step.id {
-					script = candidate.Run
-				}
-			}
-			routing, err := json.Marshal(readOutputs(t, output))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", "-c", script)
-			cmd.Dir, cmd.Env = dir, append(env, "ROUTING_JSON="+string(routing))
-			if log, err := cmd.CombinedOutput(); err != nil || script == "" {
-				t.Fatalf("%s step %s: %v\n%s", step.job, step.id, err, log)
-			}
-		}
-		var recorded checkPlan
-		var matrix struct {
-			Include []previewLane `json:"include"`
-		}
-		if err := readJSON(filepath.Join(dir, "artifacts/ci-routing/expected-checks.json"), &recorded); err != nil {
-			t.Fatal(err)
-		}
-		if err := readJSON(filepath.Join(dir, "artifacts/e2e-plan/matrix.json"), &matrix); err != nil {
+	for _, fork := range []bool{false, true} {
+		recorded, lanes, err := workflowPlan(t, dir, base, head, fork)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if recorded.Checks["fork-e2e"] != fork || recorded.Checks["build-e2e-image-artifacts"] != fork {
 			t.Errorf("fork = %t selects the wrong image transport", fork)
 		}
-		if !slices.Contains(plannedCases(matrix.Include)["core"], outageCase) {
+		if !slices.Contains(plannedCases(lanes)["core"], outageCase) {
 			t.Errorf("fork = %t: the workflow matrix lacks %s", fork, outageCase)
 		}
-		if err := os.RemoveAll(filepath.Join(dir, "artifacts")); err != nil {
-			t.Fatal(err)
-		}
-		preview := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_FORK="+map[bool]string{
-			true: routingTrue, false: routingFalse}[fork])
-		if !reflect.DeepEqual(preview.Expected, recorded) || !reflect.DeepEqual(preview.Lanes, matrix.Include) {
+		preview := makePlan(t, dir, base, "CI_PLAN_MODE=committed", fmt.Sprintf("CI_PLAN_FORK=%t", fork))
+		if !reflect.DeepEqual(preview.Expected, recorded) || !reflect.DeepEqual(preview.Lanes, lanes) {
 			t.Errorf("fork = %t: the preview differs from the workflow", fork)
 		}
+	}
+}
+
+// Changed cases use the matcher of their plan, so an advisory Go rule cannot block or hide anything in CI.
+func TestChangedCasesUseTheMatcherOfTheirPlan(t *testing.T) {
+	t.Parallel()
+	const (
+		fixture  = "test/extra/input.yaml"
+		grepOnly = `^(x)\1$` + "\n" // Valid for grep, unsupported by Go.
+		e2eRule  = "|test/e2e/|Dockerfile"
+	)
+	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
+	for _, test := range []struct {
+		name, rules, old, new string // Replaces old, or adds new if old is empty.
+		changed               []string
+		missing               string
+		shellPasses, goPasses bool
+	}{
+		{name: "general rule that Go rejects", rules: sealPaths, new: grepOnly, shellPasses: true},
+		{name: "fixture rule that Go rejects", rules: fixturePaths, new: "^test/extra/\n" + grepOnly,
+			changed: []string{fixture}, shellPasses: true},
+		{name: "rule that only the shell has", rules: "hack/ci/route-paths.sh", old: e2eRule,
+			new: "|test/e2e/|test/extra/|Dockerfile", changed: []string{fixture}, missing: fixture, shellPasses: true},
+		{name: "rule that only Go has", rules: "hack/ci/route-paths.sh", old: e2eRule, new: "|Dockerfile",
+			changed: []string{"internal/other.go"}, missing: managerSpecs, goPasses: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			dir := editableSpecs(t)
+			copySelector(t, dir)
+			rules := filepath.Join(dir, test.rules)
+			data, err := os.ReadFile(rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.old != "" && strings.Count(string(data), test.old) != 1 {
+				t.Fatalf("%s no longer contains %q once", test.rules, test.old)
+			}
+			if test.old == "" {
+				writeFile(t, rules, string(data)+test.new)
+			} else {
+				writeFile(t, rules, strings.Replace(string(data), test.old, test.new, 1))
+			}
+			base := commitFixture(t, dir)
+			changeSpec(t, dir, `var _ = Describe("data", func() { readFile("../../`+fixture+`") })`)
+			for _, path := range test.changed {
+				writeFile(t, filepath.Join(dir, path), "changed\n")
+			}
+			head := commitFixture(t, dir)
+
+			check := func(source string, passes bool, plan checkPlan, lanes []previewLane, err error) {
+				t.Helper()
+				switch {
+				case !passes && (err == nil || !strings.Contains(err.Error(), test.missing)):
+					t.Errorf("%s does not report %q: %v", source, test.missing, err)
+				case passes && err != nil:
+					t.Errorf("%s: %v", source, err)
+				case passes && (!slices.Equal(plan.E2E.Cases, want) || !slices.Contains(plannedCases(lanes)["core"], outageCase)):
+					t.Errorf("%s selects %q, want %q", source, plan.E2E.Cases, want)
+				}
+			}
+			recorded, lanes, err := workflowPlan(t, dir, base, head, false)
+			check("the workflow", test.shellPasses, recorded, lanes, err)
+			for matcher, passes := range map[string]bool{shellMatcher: test.shellPasses, goMatcher: test.goPasses} {
+				plan, err := tryPlan(dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_MATCHER="+matcher)
+				check("the "+matcher+" preview", passes, plan.Expected, plan.Lanes, err)
+			}
+		})
 	}
 }
 

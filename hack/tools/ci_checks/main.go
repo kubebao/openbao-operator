@@ -123,7 +123,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := plan.selectChangedCases(".", paths); err != nil {
+		if err := plan.selectChangedCases(".", paths, shellMatcher); err != nil {
 			return err
 		}
 		if err := writeJSON(*planPath, plan); err != nil {

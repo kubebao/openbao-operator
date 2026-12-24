@@ -21,6 +21,7 @@ const (
 	modulePath  = "github.com/kubebao/openbao-operator/"
 	testSources = "test/"
 	e2eSources  = testSources + "e2e/"
+	goSource    = ".go"
 	// Suite setup applies these files only in lanes with installCSIHostPath.
 	csiFixtures = testSources + "manifests/csi-hostpath/"
 )
@@ -46,8 +47,9 @@ type automaticCase struct {
 
 // selectChangedCases adds the scenarios that use changed E2E files or shared fixtures, and the scopes of
 // their lanes. It never removes a selection. Every automatic scenario is added when the consumers are uncertain.
-// It fails if a fixture with automatic scenarios would not select E2E on its own, whatever else changed.
-func (p *checkPlan) selectChangedCases(root string, paths []string) error {
+// It fails if a fixture with automatic scenarios would not select E2E on its own, whatever else changed. The
+// path rules are read only with the given matcher, so a rule that Go rejects cannot block CI.
+func (p *checkPlan) selectChangedCases(root string, paths []string, matcher string) error {
 	var changed []string
 	for _, path := range paths {
 		if !strings.HasPrefix(path, testSources) || routedE2EPaths.MatchString(path) ||
@@ -63,15 +65,11 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	fixtures, err := routeRule{files: []string{fixturePaths}}.compile(root)
+	fixtures, err := matchFixtures(root, changed, matcher)
 	if err != nil {
 		return err
 	}
-	consumers, err := specConsumers(root, changed, fixtures.MatchString)
-	if err != nil {
-		return err
-	}
-	matchers, err := loadRoutes(root)
+	consumers, err := specConsumers(root, changed, func(path string) bool { return slices.Contains(fixtures, path) })
 	if err != nil {
 		return err
 	}
@@ -95,7 +93,14 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 				p.E2E.Scopes[scenario.scope] = true
 			}
 		}
-		if used && (!p.Checks["e2e-matrix"] || !matchers.selectE2E(path)) {
+		if !used {
+			continue
+		}
+		routes, err := matchRoutes(root, []string{path}, matcher)
+		if err != nil {
+			return err
+		}
+		if !p.Checks["e2e-matrix"] || !selectsE2E(routes) {
 			unrouted = append(unrouted, strconv.Quote(path))
 		}
 	}
@@ -184,7 +189,7 @@ func loadE2ECode(root string) (*e2eCode, error) {
 	var pending []string
 	err := fs.WalkDir(os.DirFS(filepath.Join(root, e2eSources)), ".",
 		func(path string, _ fs.DirEntry, err error) error {
-			if err == nil && filepath.Ext(path) == ".go" {
+			if err == nil && filepath.Ext(path) == goSource {
 				pending = append(pending, code.add(root, e2eSources+path)...)
 			}
 			return err
@@ -205,7 +210,7 @@ func loadE2ECode(root string) (*e2eCode, error) {
 		}
 		for _, entry := range entries {
 			path := dir + "/" + entry.Name()
-			if filepath.Ext(path) == ".go" && !goTestPaths.MatchString(path) {
+			if filepath.Ext(path) == goSource && !goTestPaths.MatchString(path) {
 				pending = append(pending, code.add(root, path)...)
 			}
 		}
@@ -284,7 +289,9 @@ func specConsumers(root string, changed []string, routed func(string) bool) (map
 	for _, path := range changed {
 		pending, exists := code.files[path]
 		pending = slices.Clone(pending)
-		if !strings.HasPrefix(path, e2eSources) && !code.packages[filepath.Dir(path)] {
+		// An import uses the Go code of a directory, not the other files there.
+		imported := code.packages[filepath.Dir(path)] && filepath.Ext(path) == goSource
+		if !strings.HasPrefix(path, e2eSources) && !imported {
 			pending = code.readers(path)
 			if exists = len(pending) != 0; !exists && (!routed(path) || goTestdata.MatchString(path)) {
 				continue

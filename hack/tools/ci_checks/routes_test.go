@@ -39,7 +39,7 @@ func TestRoutePathsMatchesUnusualNames(t *testing.T) {
 		if !gnu {
 			continue
 		}
-		if shell, err := selectorRouting(t.TempDir(), []string{path}); err != nil || !maps.Equal(shell, routes) {
+		if shell, err := selectorRouting(".", []string{path}); err != nil || !maps.Equal(shell, routes) {
 			t.Errorf("%q: shell selected %q, %v", path, selectedRoutes(shell), err)
 		}
 	}
