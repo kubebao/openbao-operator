@@ -125,6 +125,112 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 	}
 }
 
+// Fixtures outside test/e2e add exactly the scenarios that use them.
+func TestSharedFixturesSelectTheirCases(t *testing.T) {
+	const (
+		utils      = "test/utils/utils.go"
+		csi        = "test/manifests/csi-hostpath/rbac.yaml"
+		gatewayDir = "test/manifests/gateway-api/v1.5.1/"
+		gatewayCRD = gatewayDir + "crds/gateway.networking.k8s.io_gateways.yaml"
+	)
+	gateway := catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")
+	manager := catalogIDs(t, managerSpecs)
+	t.Chdir(repoRoot)
+	// The full matrix shows every automatic scenario, and the lanes that install the CSI driver.
+	var all, storage []string
+	for _, lane := range replayPlans(t, []replayCase{{labels: "ci:full-e2e"}}, shellMatcher)[0].Lanes {
+		for _, id := range lane["expected_case_ids"].([]any) {
+			all = append(all, id.(string))
+			if lane["install_csi_hostpath"] == routingTrue {
+				storage = append(storage, id.(string))
+			}
+		}
+	}
+	if len(storage) == 0 || len(storage) == len(all) || len(gateway) == 0 {
+		t.Fatalf("%d of %d scenarios use the CSI driver and %d use Gateway API", len(storage), len(all), len(gateway))
+	}
+	type fixtureCase struct {
+		replayCase
+		want   []string
+		noJobs bool
+	}
+	change := func(want []string, paths ...string) fixtureCase {
+		return fixtureCase{replayCase: replayCase{name: strings.Join(paths, " "), paths: paths}, want: want}
+	}
+	tests := []fixtureCase{
+		change(all, utils),
+		change(all, "test/utils/deleted.go"),
+		change(gateway, gatewayDir+"crds/deleted.yaml"),
+		change(all, "README.md", csi, gatewayCRD, utils),
+		change(slices.Concat(gateway, manager), managerSpecs, gatewayCRD),
+		change(slices.Concat(gateway, storage), csi, gatewayCRD),
+		change(slices.Concat(gateway, storage, manager), managerSpecs, csi, gatewayCRD, "website/content/_index.md"),
+		// Its only consumer needs an OpenShift cluster.
+		change(nil, "test/utils/openshift.go"),
+	}
+	for pattern, want := range map[string][]string{
+		"test/manifests/csi-hostpath/*.yaml": storage, "test/manifests/csi-hostpath/*/*.yaml": storage,
+		gatewayDir + "crds/*.yaml": gateway,
+	} {
+		files, err := filepath.Glob(pattern)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("no files match %s: %v", pattern, err)
+		}
+		for _, file := range files {
+			tests = append(tests, change(want, file))
+		}
+	}
+	for _, path := range []string{
+		gatewayDir + "README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
+		"test/fixtures/cilium/ciliumnetworkpolicies.yaml", "test/fixtures/hardenedcontract/fixtures.go",
+		"test/integration/suite_test.go", "test/manifests/argocd/health_test.go",
+	} {
+		unrelated := change(nil, path)
+		unrelated.noJobs = true
+		tests = append(tests, unrelated)
+	}
+	for i := range len(tests) {
+		fork, group := tests[i], tests[i]
+		fork.name, fork.fork = "fork "+fork.name, true
+		tests = append(tests, fork)
+		if len(group.paths) > 1 {
+			group.name, group.event = "group "+group.name, eventMergeGroup
+			tests = append(tests, group)
+		}
+	}
+	replays := make([]replayCase, len(tests))
+	for i, test := range tests {
+		replays[i] = test.replayCase
+	}
+	shellPlans, goPlans := replayPlans(t, replays, shellMatcher), replayPlans(t, replays, goMatcher)
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plan := shellPlans[i]
+			if !reflect.DeepEqual(plan.Expected, goPlans[i].Expected) || !reflect.DeepEqual(plan.Lanes, goPlans[i].Lanes) {
+				t.Error("the matchers produce different plans")
+			}
+			want := slices.Compact(slices.Sorted(slices.Values(test.want)))
+			if !slices.Equal(plan.Expected.E2E.Cases, want) {
+				t.Errorf("selected %q, want %q", plan.Expected.E2E.Cases, want)
+			}
+			planned := slices.Concat(slices.Collect(maps.Values(plannedCases(plan.Lanes)))...)
+			for _, id := range want {
+				if !slices.Contains(planned, id) {
+					t.Errorf("no lane runs %s", id)
+				}
+			}
+			for _, id := range planned {
+				if !slices.Contains(all, id) {
+					t.Errorf("%s needs a manual environment", id)
+				}
+			}
+			if plan.Expected.Checks["e2e-matrix"] == test.noJobs {
+				t.Errorf("E2E selected = %t", !test.noJobs)
+			}
+		})
+	}
+}
+
 func TestSpecConsumersFollowSharedCode(t *testing.T) {
 	t.Parallel()
 	const header = "package e2e\n\nimport . \"github.com/onsi/ginkgo/v2\"\n\n"
@@ -152,6 +258,14 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		"hook_test.go":  header + `var hook = BeforeEach(func(ctx context.Context) { hooked() })`,
 		"hook.go":       header + `func hooked() {}`,
 		"three_test.go": header + `var _ = Describe("three", func() { tools.Exported() })`,
+		"four_test.go": header + "import \"" + modulePath + "test/lib\"\n\n" +
+			`var _ = Describe("four", func() { lib.Install(); apply(manifests + "/one.yaml") })`,
+		"manifests.go":        header + `const manifests = "test/manifests/shared"`,
+		"../lib/install.go":   "package lib\n\nimport `" + modulePath + "test/deep`\n\nfunc Install() { deep.Apply() }",
+		"../lib/lib_test.go":  "package lib\n\n" + `const unit = "test/manifests/unit.yaml"`,
+		"../deep/apply.go":    "package deep\n\n" + `func Apply() { run("kubectl apply -f ./test/manifests/deep.yaml") }`,
+		"../deep/template.go": "package deep\n\n" + `func Apply2() { Apply(); run(Sprintf("test/manifests/v%s/a.yaml", v)) }`,
+		"../other/other.go":   "package other\n\n" + `func Other() { run("test/manifests/other.yaml") }`,
 	}
 	for _, test := range []struct {
 		name, extra, content string
@@ -174,6 +288,15 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		{name: "unused helper", changed: []string{"unused.go"}, uncertain: true},
 		{name: "deleted", changed: []string{"gone_test.go"}, uncertain: true},
 		{name: "data file", extra: "data.yaml", changed: []string{"data.yaml"}, uncertain: true},
+		{name: "other test package", changed: []string{"../lib/install.go"}, want: []string{"four_test.go"}},
+		{name: "indirect test package", changed: []string{"../deep/apply.go"}, want: []string{"four_test.go"}},
+		{name: "deleted from a test package", changed: []string{"../lib/gone.go"}, uncertain: true},
+		// The fixtures do not exist, so these cases also cover deleted and renamed files.
+		{name: "fixture in a command", changed: []string{"../manifests/deep.yaml"}, want: []string{"four_test.go"}},
+		{name: "fixture in a directory", changed: []string{"../manifests/shared/one.yaml"}, want: []string{"four_test.go"}},
+		{name: "fixture without a consumer", changed: []string{"../manifests/v2/a.yaml"}, uncertain: true},
+		{name: "fixture of a Go test", changed: []string{"../manifests/unit.yaml"}},
+		{name: "unused test package", changed: []string{"../other/other.go", "../manifests/other.yaml"}},
 		{name: "invalid source", extra: "broken.go", content: "package", changed: []string{"one_test.go"},
 			want: []string{"one_test.go"}, uncertain: true},
 	} {
@@ -188,9 +311,9 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 			}
 			var changed []string
 			for _, name := range test.changed {
-				changed = append(changed, e2eSources+name)
+				changed = append(changed, filepath.Join(e2eSources, name))
 			}
-			specs, certain, err := specConsumers(root, changed)
+			specs, uncertain, err := specConsumers(root, changed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,8 +322,8 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 				got = append(got, strings.TrimPrefix(file, e2eSources))
 			}
 			slices.Sort(got)
-			if certain == test.uncertain || !slices.Equal(got, test.want) {
-				t.Errorf("consumers = %q, certain = %t; want %q, %t", got, certain, test.want, !test.uncertain)
+			if (len(uncertain) != 0) != test.uncertain || !slices.Equal(got, test.want) {
+				t.Errorf("consumers = %q, uncertain = %q; want %q, %t", got, uncertain, test.want, test.uncertain)
 			}
 		})
 	}

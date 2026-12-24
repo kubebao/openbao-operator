@@ -21,7 +21,7 @@ func previewRepo(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	gitCommand(t, dir, "init", "--quiet")
-	for _, path := range []string{"go.mod", "go.sum", "vendor", "hack/ci", "hack/tools", "test/e2e", "mk"} {
+	for _, path := range []string{"go.mod", "go.sum", "vendor", "hack/ci", "hack/tools", "test/e2e", "test/utils", "mk"} {
 		dest := filepath.Join(dir, path)
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			t.Fatal(err)

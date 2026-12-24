@@ -13,6 +13,7 @@ const (
 	accessPaths    = "hack/ci/e2e-access-paths.txt"
 	backupPaths    = "hack/ci/e2e-backup-paths.txt"
 	executionPaths = "hack/ci/e2e-execution-paths.txt"
+	fixturePaths   = "hack/ci/e2e-fixture-paths.txt"
 	hardenedPaths  = "hack/ci/e2e-hardened-paths.txt"
 	lifecyclePaths = "hack/ci/e2e-lifecycle-paths.txt"
 	sealPaths      = "hack/ci/e2e-seal-paths.txt"
@@ -89,7 +90,7 @@ var routeRules = map[string]routeRule{
 	"fuzz": {patterns: []string{
 		`^(internal/|cmd/|go\.(mod|sum)$|hack/ci/fuzz\.sh|mk/|Makefile|\.github/workflows/(ci|nightly)\.yml)`,
 	}},
-	"e2e": {files: []string{accessPaths, executionPaths, selectionPaths}, patterns: []string{
+	"e2e": {files: []string{accessPaths, executionPaths, fixturePaths, selectionPaths}, patterns: []string{
 		`^config/(prometheus|victoriametrics)/.*\.ya?ml$`,
 		`^(internal/|cmd/|api/|test/e2e/|Dockerfile(\..*)?$|hack/ci/|hack/dev/tool-versions\.env$)`,
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/)`,

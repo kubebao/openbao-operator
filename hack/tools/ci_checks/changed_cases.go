@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -18,22 +17,39 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const e2eSources = "test/e2e/"
+const (
+	modulePath  = "github.com/kubebao/openbao-operator/"
+	testSources = "test/"
+	e2eSources  = testSources + "e2e/"
+	// Suite setup applies these files only in lanes with installCSIHostPath.
+	csiFixtures = testSources + "manifests/csi-hostpath/"
+)
 
-// routedE2EPaths contain no scenario code. The path rules already select their consumers.
-var routedE2EPaths = regexp.MustCompile(
-	`^test/e2e/(catalog/|suites\.yaml$|images/(openbao-softhsm|pykmip-server)/|.*\.md$)`)
+var (
+	// routedE2EPaths contain no scenario code. The path rules already select their consumers.
+	routedE2EPaths = regexp.MustCompile(
+		`^test/e2e/(catalog/|suites\.yaml$|images/(openbao-softhsm|pykmip-server)/)|\.md$`)
+	// goTestPaths belong to the Go tests of other packages, which E2E code cannot import.
+	goTestPaths = regexp.MustCompile(`_test\.go$|/testdata/`)
+	// testPath finds a repository path in a string, up to the first formatting verb.
+	testPath = regexp.MustCompile(`test/[^\s"'%]*`)
+)
 
-type automaticCase struct{ id, file, scope string }
+type automaticCase struct {
+	id, file, scope string
+	csi             bool
+}
 
-// selectChangedCases adds the scenarios that run changed E2E files, and the scopes of their lanes.
-// It never removes a selection. Every automatic scenario is added when the consumers are uncertain.
+// selectChangedCases adds the scenarios that use changed E2E files or shared fixtures, and the scopes of
+// their lanes. It never removes a selection. Every automatic scenario is added when the consumers are uncertain.
 func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	var changed []string
 	for _, path := range paths {
-		if strings.HasPrefix(path, e2eSources) && !routedE2EPaths.MatchString(path) {
-			changed = append(changed, path)
+		if !strings.HasPrefix(path, testSources) || routedE2EPaths.MatchString(path) ||
+			(!strings.HasPrefix(path, e2eSources) && goTestPaths.MatchString(path)) {
+			continue
 		}
+		changed = append(changed, path)
 	}
 	// A full run already includes every automatic scenario.
 	if p.E2E.Full || len(changed) == 0 {
@@ -43,25 +59,30 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	specs, certain, err := specConsumers(root, changed)
+	specs, uncertain, err := specConsumers(root, changed)
 	if err != nil {
 		return err
 	}
+	all, csi := false, false
 	for file := range specs {
-		certain = certain && cataloged[file]
+		all = all || !cataloged[file]
+	}
+	for _, path := range uncertain {
+		fixture := strings.HasPrefix(path, csiFixtures)
+		all, csi = all || !fixture, csi || fixture
 	}
 	for _, path := range changed {
 		specs[path] = specs[path] || cataloged[path]
 	}
 	for _, scenario := range cases {
-		if !certain || specs[scenario.file] {
+		if all || specs[scenario.file] || (csi && scenario.csi) {
 			p.E2E.Cases = append(p.E2E.Cases, scenario.id)
 			p.E2E.Scopes[scenario.scope] = true
 		}
 	}
 	slices.Sort(p.E2E.Cases)
 	if len(p.E2E.Cases) != 0 && !p.Checks["e2e-matrix"] {
-		return errors.New("changed E2E scenarios need the E2E matrix, but the path routes do not select it")
+		return fmt.Errorf("the path routes do not select E2E for these changes; add their fixtures to %s", fixturePaths)
 	}
 	return nil
 }
@@ -75,6 +96,7 @@ func automaticCases(root string) ([]automaticCase, map[string]bool, error) {
 			Filter  string `yaml:"labelFilter"`
 			Scope   string `yaml:"prScope"`
 			Include *bool  `yaml:"includeInPRMatrix"`
+			CSI     bool   `yaml:"installCSIHostPath"`
 		} `yaml:"ciLanes"`
 	}
 	data, err := os.ReadFile(filepath.Join(root, e2eSources, "suites.yaml"))
@@ -107,7 +129,7 @@ func automaticCases(root string) ([]automaticCase, map[string]bool, error) {
 		}
 		for _, scenario := range catalog {
 			if selected(scenario.Labels) {
-				cases = append(cases, automaticCase{scenario.ID, scenario.File, lane.Scope})
+				cases = append(cases, automaticCase{scenario.ID, scenario.File, lane.Scope, lane.CSI})
 			}
 		}
 	}
@@ -119,53 +141,118 @@ var (
 	ginkgoSuite     = regexp.MustCompile(`^(RunSpecs|(Synchronized|Report)?(Before|After)Suite)$`)
 )
 
-// declaration is one top-level Go declaration and every identifier it contains.
+// declaration is one top-level Go declaration, every identifier it contains and the test paths in its strings.
 type declaration struct {
 	file        string
 	names, uses map[string]bool
+	paths       []string
 	suite       bool
 }
 
-// specConsumers follows references by name from each changed file to the spec files. Like the catalog,
-// it finds specs by their container calls in test files that import Ginkgo, however they are registered.
-// Names can match unrelated declarations, which only adds consumers. The result is uncertain for
-// deleted or unreadable sources, suite-wide code, unknown file types and helpers without a consumer.
-func specConsumers(root string, changed []string) (map[string]bool, bool, error) {
-	declarations := map[string][]*declaration{}
-	specFiles := map[string]bool{}
-	certain := true
+// e2eCode holds the declarations of test/e2e and of the other test packages it imports.
+type e2eCode struct {
+	files    map[string][]*declaration
+	specs    map[string]bool
+	packages map[string]bool // Directories outside test/e2e.
+	broken   bool
+}
+
+func loadE2ECode(root string) (*e2eCode, error) {
+	code := &e2eCode{files: map[string][]*declaration{}, specs: map[string]bool{}, packages: map[string]bool{}}
+	var pending []string
 	err := fs.WalkDir(os.DirFS(filepath.Join(root, e2eSources)), ".",
 		func(path string, _ fs.DirEntry, err error) error {
-			if err != nil || filepath.Ext(path) != ".go" {
-				return err
+			if err == nil && filepath.Ext(path) == ".go" {
+				pending = append(pending, code.add(root, e2eSources+path)...)
 			}
-			file := e2eSources + path
-			source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, file), nil, parser.SkipObjectResolution)
-			if err != nil {
-				certain = false
-				return nil
-			}
-			_, container := ginkgoCalls(source)
-			specFiles[file] = container && strings.HasSuffix(file, "_test.go") &&
-				slices.ContainsFunc(source.Imports, func(imported *ast.ImportSpec) bool {
-					path, err := strconv.Unquote(imported.Path.Value)
-					return err == nil && path == "github.com/onsi/ginkgo/v2"
-				})
-			declarations[file] = []*declaration{}
-			for _, node := range source.Decls {
-				declarations[file] = append(declarations[file], newDeclaration(file, node))
-			}
-			return nil
+			return err
 		})
 	if err != nil {
-		return nil, false, fmt.Errorf("read E2E sources: %w", err)
+		return nil, fmt.Errorf("read E2E sources: %w", err)
+	}
+	for len(pending) != 0 {
+		dir := pending[0]
+		pending = pending[1:]
+		if code.packages[dir] || strings.HasPrefix(dir+"/", e2eSources) {
+			continue
+		}
+		code.packages[dir] = true
+		entries, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			code.broken = true
+		}
+		for _, entry := range entries {
+			path := dir + "/" + entry.Name()
+			if filepath.Ext(path) == ".go" && !goTestPaths.MatchString(path) {
+				pending = append(pending, code.add(root, path)...)
+			}
+		}
+	}
+	return code, nil
+}
+
+// add records one source file and returns the directories of the test packages it imports. Like the
+// catalog, it finds specs by their container calls in test files that import Ginkgo, however they are
+// registered.
+func (c *e2eCode) add(root, file string) []string {
+	source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, file), nil, parser.SkipObjectResolution)
+	if err != nil {
+		c.broken = true
+		return nil
+	}
+	var packages []string
+	ginkgo := false
+	for _, imported := range source.Imports {
+		path, err := strconv.Unquote(imported.Path.Value)
+		ginkgo = ginkgo || (err == nil && path == "github.com/onsi/ginkgo/v2")
+		if dir, ok := strings.CutPrefix(path, modulePath); ok && strings.HasPrefix(dir, testSources) {
+			packages = append(packages, dir)
+		}
+	}
+	_, container := ginkgoCalls(source)
+	c.specs[file] = ginkgo && container && strings.HasSuffix(file, "_test.go")
+	c.files[file] = []*declaration{}
+	for _, node := range source.Decls {
+		c.files[file] = append(c.files[file], newDeclaration(file, node))
+	}
+	return packages
+}
+
+// readers returns the declarations with a string that names path or one of its parent directories.
+func (c *e2eCode) readers(path string) []*declaration {
+	var found []*declaration
+	for _, declarations := range c.files {
+		for _, d := range declarations {
+			if slices.ContainsFunc(d.paths, func(named string) bool { return strings.HasPrefix(path, named) }) {
+				found = append(found, d)
+			}
+		}
+	}
+	return found
+}
+
+// specConsumers follows references by name from each changed file to the spec files. Names can match
+// unrelated declarations, which only adds consumers. It also returns the changed files whose consumers are
+// uncertain: deleted or unreadable sources, suite-wide code, unknown file types and helpers without a
+// consumer. Files outside the E2E packages matter only when E2E code names their path.
+func specConsumers(root string, changed []string) (map[string]bool, []string, error) {
+	code, err := loadE2ECode(root)
+	if err != nil {
+		return nil, nil, err
 	}
 	specs := map[string]bool{}
+	var uncertain []string
 	for _, path := range changed {
-		pending, exists := declarations[path]
+		pending, exists := code.files[path]
 		pending = slices.Clone(pending)
+		if !strings.HasPrefix(path, e2eSources) && !code.packages[filepath.Dir(path)] {
+			if pending = code.readers(path); len(pending) == 0 {
+				continue
+			}
+			exists = true
+		}
 		seen := map[*declaration]bool{}
-		found := false
+		found, suite := false, false
 		for len(pending) != 0 {
 			next := pending[0]
 			pending = pending[1:]
@@ -173,11 +260,11 @@ func specConsumers(root string, changed []string) (map[string]bool, bool, error)
 				continue
 			}
 			seen[next] = true
-			if specFiles[next.file] {
+			if code.specs[next.file] {
 				specs[next.file], found = true, true
 			}
-			certain = certain && !next.suite
-			for _, others := range declarations {
+			suite = suite || next.suite
+			for _, others := range code.files {
 				for _, other := range others {
 					if !seen[other] && next.usedBy(other) {
 						pending = append(pending, other)
@@ -186,19 +273,24 @@ func specConsumers(root string, changed []string) (map[string]bool, bool, error)
 			}
 		}
 		// Go tests of the fixtures have no consumer. An unused helper is unexpected.
-		if !exists || (!found && !strings.HasSuffix(path, "_test.go")) {
-			certain = false
+		if code.broken || suite || !exists || (!found && !strings.HasSuffix(path, "_test.go")) {
+			uncertain = append(uncertain, path)
 		}
 	}
-	return specs, certain, nil
+	return specs, uncertain, nil
 }
 
 func newDeclaration(file string, node ast.Decl) *declaration {
 	d := &declaration{file: file, names: map[string]bool{}, uses: map[string]bool{}}
 	ast.Inspect(node, func(child ast.Node) bool {
-		if identifier, ok := child.(*ast.Ident); ok {
-			d.uses[identifier.Name] = true
-			d.suite = d.suite || ginkgoSuite.MatchString(identifier.Name)
+		switch child := child.(type) {
+		case *ast.Ident:
+			d.uses[child.Name] = true
+			d.suite = d.suite || ginkgoSuite.MatchString(child.Name)
+		case *ast.BasicLit:
+			if text, err := strconv.Unquote(child.Value); err == nil && child.Kind == token.STRING {
+				d.paths = append(d.paths, testPath.FindAllString(text, -1)...)
+			}
 		}
 		return true
 	})

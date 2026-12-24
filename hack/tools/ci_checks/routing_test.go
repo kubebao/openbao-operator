@@ -104,7 +104,7 @@ func runRouting(
 	paths := gitPaths(t, dir, "diff", "--no-renames", "--name-only", "-z", baseSHA, headSHA)
 	for _, name := range []string{
 		"route-paths.sh", "e2e-access-paths.txt", "e2e-backup-paths.txt", "e2e-lifecycle-paths.txt", "e2e-seal-paths.txt",
-		"e2e-execution-paths.txt", "e2e-selection-paths.txt", "e2e-hardened-paths.txt",
+		"e2e-execution-paths.txt", "e2e-fixture-paths.txt", "e2e-selection-paths.txt", "e2e-hardened-paths.txt",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "ci", name))
 		if err != nil {
