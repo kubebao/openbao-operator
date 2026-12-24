@@ -74,7 +74,11 @@ func (p *changePlan) collectGroup(path, sha string) (string, error) {
 		}
 		p.Fork = p.Fork || *member.Fork
 		for _, request := range member.Requests {
-			requests = append(requests, strings.ToLower(request))
+			request = strings.ToLower(request)
+			if !slices.Contains(requestLabels, request) {
+				return "", fmt.Errorf("member #%d: unknown CI request label %q", member.Number, request)
+			}
+			requests = append(requests, request)
 		}
 		previous = member.Commit
 	}
@@ -98,10 +102,12 @@ func (p *changePlan) broaden(requests string) (string, error) {
 	return strings.Join(slices.Compact(all), ","), nil
 }
 
-func (g *mergeGroup) validate(targetBranch, sha string) error {
-	branch, err := commitSHA(targetBranch)
-	if err != nil {
-		return fmt.Errorf("resolve target branch %q: %w", targetBranch, err)
+// validate requires the caller to pin the original target. A branch name can advance past the first
+// member and hide its omission.
+func (g *mergeGroup) validate(originalTarget, sha string) error {
+	if err := requireCommits(originalTarget); err != nil || g.Target != originalTarget {
+		return fmt.Errorf("set the base to the full SHA of the original target commit, got %q for target %q",
+			originalTarget, g.Target)
 	}
 	commits := []string{}
 	numbers := map[int]bool{}
@@ -120,9 +126,6 @@ func (g *mergeGroup) validate(targetBranch, sha string) error {
 	}
 	if g.Head != sha {
 		return errors.New("merge group head must be the tested commit")
-	}
-	if _, err := gitOutput("merge-base", "--is-ancestor", g.Target, branch); err != nil {
-		return errors.New("target is not on the target branch; include the members that precede the event base")
 	}
 	history, err := gitOutput("rev-list", "--first-parent", "--reverse", g.Target+".."+g.Head)
 	if err != nil {

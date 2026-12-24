@@ -18,7 +18,6 @@ func queueFixture(t *testing.T) (string, mergeGroup) {
 	t.Helper()
 	dir := previewRepo(t)
 	target := commitFixture(t, dir)
-	gitCommand(t, dir, "branch", "target")
 	group := mergeGroup{Target: target}
 	pullRequest := func(base string, change func()) string {
 		gitCommand(t, dir, "checkout", "--quiet", "--detach", base)
@@ -66,13 +65,13 @@ func (g *mergeGroup) tip() string {
 	return g.Members[len(g.Members)-1].Commit
 }
 
-func planGroup(t *testing.T, group mergeGroup, matcher string) (changePlan, error) {
+func planGroup(t *testing.T, target string, group mergeGroup, matcher string) (changePlan, error) {
 	t.Helper()
 	data, err := json.Marshal(group)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return planGroupFile(t, string(data), "target", matcher)
+	return planGroupFile(t, string(data), target, matcher)
 }
 
 func planGroupFile(t *testing.T, data, target, matcher string) (changePlan, error) {
@@ -91,11 +90,11 @@ func TestGroupPlanIncludesEveryMember(t *testing.T) {
 	if diff != "website/docs.md\nwebsite/other.md" {
 		t.Fatalf("fixture must hide the reverted upgrade from the cumulative diff: %s", diff)
 	}
-	shell, err := planGroup(t, group, shellMatcher)
+	shell, err := planGroup(t, group.Target, group, shellMatcher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := planGroup(t, group, goMatcher)
+	got, err := planGroup(t, group.Target, group, goMatcher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +123,13 @@ func TestGroupPlanIncludesEveryMember(t *testing.T) {
 func TestGroupPlanBroadensUnknownImpact(t *testing.T) {
 	dir := previewRepo(t)
 	target := commitFixture(t, dir)
-	gitCommand(t, dir, "branch", "target")
 	writeFile(t, filepath.Join(dir, "new-component/main.rs"), "head\n")
 	head := commitFixture(t, dir)
 	t.Chdir(dir)
 	fork := false
 	group := mergeGroup{target, target, head, []groupMember{{21, head, head, &fork, []string{}}}}
 	for _, matcher := range []string{shellMatcher, goMatcher} {
-		plan, err := planGroup(t, group, matcher)
+		plan, err := planGroup(t, target, group, matcher)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +159,7 @@ func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 	}{
 		{"no members", membership, func(g *mergeGroup) { g.Members = nil }},
 		{"missing predecessor", membership, func(g *mergeGroup) { g.Members = g.Members[1:] }},
-		{"target is a predecessor", "precede the event base", func(g *mergeGroup) {
+		{"target is a predecessor", "original target commit", func(g *mergeGroup) {
 			g.Target, g.Members = g.Members[0].Commit, g.Members[1:]
 		}},
 		{"missing middle member", membership, func(g *mergeGroup) { g.Members = slices.Delete(g.Members, 1, 2) }},
@@ -172,6 +170,12 @@ func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 		{"missing requests", incomplete, func(g *mergeGroup) { g.Members[1].Requests = nil }},
 		{"missing fork status", incomplete, func(g *mergeGroup) { g.Members[2].Fork = nil }},
 		{"unknown request", "unknown CI request", func(g *mergeGroup) { g.Members[1].Requests = []string{"ci:unknown"} }},
+		{"empty request", "unknown CI request", func(g *mergeGroup) {
+			g.Members[0].Requests, g.Members[1].Requests, g.Members[2].Requests = []string{""}, []string{}, []string{}
+		}},
+		{"joined requests", "unknown CI request", func(g *mergeGroup) {
+			g.Members[1].Requests = []string{"ci:backup,ci:seal"}
+		}},
 		{"unavailable head", revision, func(g *mergeGroup) { g.Members[1].Head = strings.Repeat("f", 40) }},
 		{"symbolic head", revision, func(g *mergeGroup) { g.Members[1].Head = "HEAD" }},
 		{"untested head", "tested commit", func(g *mergeGroup) {
@@ -183,7 +187,7 @@ func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 		group := valid
 		group.Members = slices.Clone(valid.Members)
 		test.change(&group)
-		if _, err := planGroup(t, group, goMatcher); err == nil || !strings.Contains(err.Error(), test.want) {
+		if _, err := planGroup(t, valid.Target, group, goMatcher); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v, want an error containing %q", test.name, err, test.want)
 		}
 	}
@@ -197,14 +201,27 @@ func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 		"second group":    string(data) + "\n" + string(data) + "\n",
 		"trailing text":   string(data) + "\nx",
 	} {
-		if _, err := planGroupFile(t, input, "target", goMatcher); err == nil {
+		if _, err := planGroupFile(t, input, valid.Target, goMatcher); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
-	if _, err := planGroupFile(t, string(data)+" \n\t\n", "target", goMatcher); err != nil {
+	if _, err := planGroupFile(t, string(data)+" \n\t\n", valid.Target, goMatcher); err != nil {
 		t.Errorf("rejected trailing whitespace: %v", err)
 	}
-	if _, err := planGroupFile(t, string(data), "missing", goMatcher); err == nil {
-		t.Error("accepted a missing target branch")
+	// After the target branch advances to the first member, its name resolves to the event base.
+	gitCommand(t, dir, "branch", "advanced", valid.Base)
+	short := valid
+	short.Target, short.Members = valid.Base, valid.Members[1:]
+	for _, base := range []string{"advanced", "missing", valid.Target[:12], valid.Target} {
+		if _, err := planGroup(t, base, short, goMatcher); err == nil ||
+			!strings.Contains(err.Error(), "original target commit") {
+			t.Errorf("omitted predecessor with base %s: %v", base, err)
+		}
+	}
+	if _, err := planGroup(t, "advanced", valid, goMatcher); err == nil {
+		t.Error("accepted a branch name as the original target")
+	}
+	if _, err := planGroup(t, valid.Target, valid, goMatcher); err != nil {
+		t.Errorf("rejected the complete group after the target branch advanced: %v", err)
 	}
 }

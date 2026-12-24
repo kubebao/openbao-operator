@@ -22,6 +22,8 @@ const (
 	goMatcher    = "go"
 )
 
+var requestLabels = []string{"ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal"}
+
 type changePlan struct {
 	Version  int                 `json:"version"`
 	Mode     string              `json:"mode"`
@@ -52,7 +54,7 @@ func preview(args []string) error {
 	labels := flags.String("labels", "", "comma-separated CI request labels")
 	manual := flags.String("manual", "", "comma-separated manual suite requests")
 	flags.StringVar(&plan.Matcher, "matcher", shellMatcher, "path matcher: shell drives CI, go is compared with it")
-	group := flags.String("group", "", "merge group JSON path; --base names the target branch")
+	group := flags.String("group", "", "merge group JSON path; --base pins the original target SHA")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -370,9 +372,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	}
 	if labels != "" {
 		for label := range strings.SplitSeq(strings.ToLower(labels), ",") {
-			switch label {
-			case "ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal":
-			default:
+			if !slices.Contains(requestLabels, label) {
 				return fmt.Errorf("unknown CI request label %q", label)
 			}
 			one := payload

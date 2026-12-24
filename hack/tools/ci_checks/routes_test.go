@@ -56,38 +56,89 @@ func selectedRoutes(routes map[string]string) string {
 	return strings.Join(selected, " ")
 }
 
-// Group tracked files by their Go routes. The shell must select the same routes for each group,
-// so a rule changed in only one matcher fails here.
-func TestMatchersAgreeOnTrackedFiles(t *testing.T) {
-	t.Chdir(repoRoot)
-	tracked, err := gitOutput("ls-files", "-z", "--", ".", ":!vendor")
+// shellRoutesByFile runs the selector once per path without starting grep for every pattern.
+// Bash applies the same extended regular expressions. The Git fixtures cover the selector with grep.
+const shellRoutesByFile = `set -euo pipefail
+export LC_ALL=C
+grep() {
+  [[ "$1" == -zE ]] || exit 2
+  if [[ "$2" == -f ]]; then
+    local pattern
+    while IFS= read -r pattern; do [[ "$path" =~ $pattern ]] && return 0; done < "$3"
+    return 1
+  fi
+  [[ "$path" =~ $2 ]]
+}
+while IFS= read -r -d '' path; do
+  routes="$(source hack/ci/route-paths.sh unused)"
+  printf '%s\0' "$routes"
+done`
+
+// mismatchedFiles returns the paths for which the selector below root and the Go matcher differ.
+func mismatchedFiles(t *testing.T, root string, paths []string) []string {
+	t.Helper()
+	matchers, err := loadRoutes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchers, err := loadRoutes(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	groups := map[string][]string{}
-	for _, path := range strings.Split(strings.TrimSuffix(tracked, "\x00"), "\x00") {
-		routes, _ := matchers.route([]string{path})
-		key := selectedRoutes(routes)
-		groups[key] = append(groups[key], path)
-	}
+	var mu sync.Mutex
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 4)
-	for want, paths := range groups {
-		dir := t.TempDir()
-		slots <- struct{}{}
+	var mismatches []string
+	for chunk := range slices.Chunk(paths, len(paths)/4+1) {
 		wg.Go(func() {
-			defer func() { <-slots }()
-			routes, err := selectorRouting(dir, paths)
-			if got := selectedRoutes(routes); err != nil || got != want {
-				t.Errorf("shell selected %q (%v), Go selected %q for %q", got, err, want, paths[:min(len(paths), 5)])
+			cmd := exec.Command("bash", "-c", shellRoutesByFile)
+			cmd.Dir = root
+			cmd.Stdin = strings.NewReader(strings.Join(chunk, "\x00") + "\x00")
+			output, err := cmd.Output()
+			results := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || len(results) != len(chunk) {
+				t.Errorf("selector returned %d results for %d paths: %v", len(results), len(chunk), err)
+				return
+			}
+			for i, path := range chunk {
+				shell := map[string]string{}
+				for _, line := range strings.Split(results[i], "\n") {
+					key, value, _ := strings.Cut(line, "=")
+					shell[key] = value
+				}
+				if routes, _ := matchers.route([]string{path}); !maps.Equal(routes, shell) {
+					mismatches = append(mismatches, path)
+				}
 			}
 		})
 	}
 	wg.Wait()
+	return mismatches
+}
+
+func TestMatchersAgreeOnEveryTrackedFile(t *testing.T) {
+	t.Parallel()
+	paths := gitPaths(t, repoRoot, "ls-files", "-z", "--", ".", ":!vendor")
+	if mismatches := mismatchedFiles(t, repoRoot, paths); len(mismatches) != 0 {
+		t.Errorf("shell and Go matchers differ for %q", mismatches)
+	}
+
+	// Other documentation must not hide one file that only the shell stops selecting.
+	root := t.TempDir()
+	if err := os.CopyFS(filepath.Join(root, "hack/ci"), os.DirFS(filepath.Join(repoRoot, "hack/ci"))); err != nil {
+		t.Fatal(err)
+	}
+	selector := filepath.Join(root, "hack/ci/route-paths.sh")
+	data, err := os.ReadFile(selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = `hugo-version$|website/|release-notes/`
+	if strings.Count(string(data), rule) != 1 {
+		t.Fatal("expected one documentation rule")
+	}
+	writeFile(t, selector, strings.Replace(string(data), rule, `hugo-version$|website/content/docs/|release-notes/`, 1))
+	docs := []string{"website/content/docs/_index.md", "website/content/contribute/ci.md", "README.md"}
+	if got := mismatchedFiles(t, root, docs); !slices.Equal(got, docs[1:2]) {
+		t.Errorf("lost documentation route reported for %q, want %q", got, docs[1:2])
+	}
 }
 
 func TestRoutePathsRejectsIncompleteRules(t *testing.T) {

@@ -85,7 +85,7 @@ cannot verify the current attempt. Comparison failures do not affect the CI gate
 ### Preview a merge group
 
 The preview can plan several pull requests as one group. CI does not run on `merge_group` events. Check out the
-group head, set `CI_PLAN_BASE` to the target branch, and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
+group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
 
 ```json
 {
@@ -100,13 +100,16 @@ group head, set `CI_PLAN_BASE` to the target branch, and describe the group in a
 ```
 
 ```sh
-make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE=origin/main CI_PLAN_GROUP=/tmp/group.json
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE="$target_sha" CI_PLAN_GROUP=/tmp/group.json
 ```
 
-Use full commit SHAs. List every member in order, including members already contained in the event base. The plan
+Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
+The target branch can advance to an earlier member, and a later replay from that commit would leave the member out.
+
+List every member in order, including members already contained in the event base. The plan
 combines the paths and requests of all members, even if a later member reverts a change. The preview rejects
 missing or reordered members. If a path matches no rule, the plan selects every route and the full E2E matrix.
-A fork member selects the fork image jobs for the group.
+If the group needs E2E images and any member comes from a fork, the plan selects the fork image jobs.
 
 ## Pull-request jobs
 
