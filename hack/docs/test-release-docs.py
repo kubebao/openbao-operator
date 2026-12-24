@@ -121,9 +121,19 @@ class InputTest(unittest.TestCase):
             result["documentation_lines"].remove("0.7.x")
             keep(result, lambda route: not route.startswith("/0.7.x/"))
 
-        def without_retired_line(result):
-            result["retired_lines"].pop()
-            keep(result, lambda route: route != "/0.6.x/")
+        def without_retired_line(index):
+            def change(result):
+                line = result["retired_lines"].pop(index)["line"]
+                keep(result, lambda route: route != f"/{line}/")
+            return change
+
+        def redirect_count(index, count):
+            def change(result):
+                item = result["retired_lines"][index]
+                item["routes"] = count
+                route = next(route for route in result["routes"] if route["route"] == f"/{item['line']}/")
+                route["expected"] = f"{count} retired routes redirect to /releases/{item['release']}/"
+            return change
 
         self.rejected_previews({
             "no routes": lambda result: result.update(routes=[], route_count=0),
@@ -134,7 +144,18 @@ class InputTest(unittest.TestCase):
             "previous line routes removed": lambda result: keep(result, lambda route: not route.startswith("/0.7.x/")),
             "previous line removed everywhere": without_previous_line,
             "retired routes removed": lambda result: keep(result, lambda route: route != "/0.6.x/"),
-            "retired line removed everywhere": without_retired_line,
+            "newly retired line removed everywhere": without_retired_line(2),
+            "older retired line removed everywhere": without_retired_line(0),
+            "fewer redirects than the ledger": redirect_count(0, 56),
+            "only the retired pages, without their aliases": redirect_count(2, 67),
+            "one redirect too few": redirect_count(2, 68),
+            "one redirect too many": redirect_count(2, 70),
+            "existing routes from another base": lambda result: result["existing_routes"].update(checked=1037),
+            "wrong final release": lambda result: result["retired_lines"][2].update(release="0.5.3"),
+            "repeated retired line": lambda result: result["retired_lines"].append(result["retired_lines"][0]),
+            "lines out of order": lambda result: result["documentation_lines"].__setitem__(slice(0, 2), ["0.7.x", "0.8.x"]),
+            "no manual commit": lambda result: result.pop("manual"),
+            "manual from another commit": lambda result: result["manual"].update(commit="9" * 40),
             "API route removed": lambda result: keep(result, lambda route: not route.endswith("/openbaotenant/")),
             "extra route": lambda result: result["routes"].append(dict(result["routes"][0], route="/extra/")),
             "different expectation": lambda result: result["routes"][1].update(expected="a manual"),
@@ -162,23 +183,8 @@ class InputTest(unittest.TestCase):
         self.rejected_previews({
             "passed with an error": lambda result: result.update(error="build failed"),
             "no error field": lambda result: result.pop("error"),
-            "lines out of order": lambda result: result["documentation_lines"].__setitem__(slice(0, 2), ["0.7.x", "0.8.x"]),
-            "repeated retired line": lambda result: result["retired_lines"].append(result["retired_lines"][0]),
-            "wrong final release": lambda result: result["retired_lines"][2].update(release="0.5.3"),
         }, "inconsistent")
         self.rejected_previews({"failed route": lambda result: result["routes"][0].update(status="failed")}, "failed routes")
-
-    def test_preview_of_an_older_patch(self):
-        """A maintenance patch uses the prefix of its line. Its commit can differ from the release commit."""
-        result = json.loads((TESTDATA / "passed.json").read_text())
-        result["version"] = "0.7.2"
-        expected = docs.expected_routes(result["documentation_lines"], result["retired_lines"], "0.7.2", result["source"]["commit"])
-        result["routes"] = [{"route": route, "expected": content, "status": "passed"} for route, content in expected.items()]
-        self.assertIn("/0.7.x/docs/reference/api/openbaocluster/", expected)
-        docs.check_preview(result, "0.7.2", result["source"]["tree"])
-        result["documentation_lines"] = ["0.9.x", "0.8.x", "next"]
-        with self.assertRaisesRegex(docs.Rejected, "0.7.x is not a documentation line"):
-            docs.check_preview(result, "0.7.2", result["source"]["tree"])
 
     def test_tag_record(self):
         commit, tag_object = "1" * 40, "2" * 40
@@ -379,25 +385,58 @@ class RehearsalTest(unittest.TestCase):
         self.assertRegex((public / "0.7.x/docs/index.html").read_text(), r'href="?/0\.6\.x/docs/')
 
         self.open_pull_request("minor", self.main)
+        # Release notes keep working links to the retired guides.
+        for page in (self.repo / docs.RELEASES).glob("*.md"):
+            self.assertNotRegex(page.read_text(), r"\]\([./]*/0\.6\.x/", page.name)
+        links = re.findall(rf"/blob/{self.main}/(website/snapshots/0\.6\.x/[^)#]+)#([^)]+)",
+                           self.published("website/content/releases/0.6.3.md"))
+        self.assertEqual(3, len(links))
+        for path, fragment in links:
+            headings = re.findall(r"^#+ (.+)$", self.published(path, self.main), re.M)
+            self.assertIn(fragment, [re.sub(r"[^a-z0-9 -]", "", heading.lower()).replace(" ", "-") for heading in headings])
         self.assertEqual("", self.git("ls-files", "website/snapshots/0.6.x", "website/data/navigation_0_6_x.yaml"))
         self.assertIn("Retired documentation line", self.published("website/content/releases/0.6.3.md"))
         self.assertIn("(../../docs/operate/upgrade-operator/)", self.published("website/content/releases/0.8.0.md"))
         self.assertEqual("", self.git("diff", "--name-only", self.main, "HEAD", "--", *UNTOUCHED))
 
+        # An older patch then uses the prefix of its line. Its preview must match this documentation base.
+        base = self.git("rev-parse", "HEAD").strip()
+        older = {**preview, "version": "0.7.2", "base": {"commit": base}}
+        expected = docs.expected_routes(preview["documentation_lines"], preview["retired_lines"], "0.7.2", self.qualified)
+        self.assertIn("/0.7.x/docs/reference/api/openbaocluster/", expected)
+        older["existing_routes"] = {"checked": len(docs.rendered_routes(self.repo, base)), "missing": []}
+        older["routes"] = [{"route": route, "expected": content, "status": "passed"} for route, content in expected.items()]
+        docs.check_preview(older, "0.7.2", preview["source"]["tree"], self.repo)
+        with self.assertRaisesRegex(docs.Rejected, "documentation lines must be 0.7.x"):
+            docs.check_preview({**older, "base": {"commit": self.main}, "existing_routes": preview["existing_routes"]},
+                               "0.7.2", preview["source"]["tree"], self.repo)
+
     def test_reviewed_pull_request_and_manual_merge(self):
         self.assert_passed("minor")
+        # A later documentation fix changes a field description and keeps every API heading.
+        self.git("checkout", "--quiet", "-B", "release-0.8", self.minor)
+        self.edit(f"{docs.API}/openbaotenant.md", lambda text: text.replace("This page is generated", "This corrected page is generated"))
+        fix = self.commit("fixture: correct the published manual")
         self.open_pull_request("minor", self.main)
         # A reviewer corrects the page, the index, the changelog and the pin of the manual.
-        self.git("branch", "--force", "release-0.8", self.minor)
         self.edit("website/content/releases/0.8.0.md", lambda text: text.replace("It changes nothing.", "Reviewed wording."))
         self.edit("website/content/releases/_index.md", lambda text: re.sub(r"(\| \[0\.8\.0\].*\| ).* \|", r"\1Reviewed summary |", text))
         self.edit("CHANGELOG.md", lambda text: text.replace("* synthetic", "* reviewed entry"))
-        self.edit(docs.LINES, lambda text: text.replace('sourceRef: "0.8.0"', f'sourceRef: "{self.minor}"'))
+        self.edit(docs.LINES, lambda text: text.replace('sourceRef: "0.8.0"', f'sourceRef: "{fix}"'))
         reviewed = self.commit("docs: apply review corrections")
         rerun = self.prepare("minor-rerun", "0.8.0", self.minor, reviewed, "minor-preview")
         self.assertEqual("passed", rerun["status"], rerun["error"])
         self.assertEqual([], rerun["changed_files"])
+        # The result separates the signed release from the revision that the site renders.
+        self.assertEqual((self.minor, fix), (rerun["source"]["commit"], rerun["manual"]["commit"]))
+        self.assertIn("This corrected page is generated",
+                      "".join(docs.Page(self.tmp / "minor-rerun/public/docs/reference/api/openbaotenant/index.html").text))
+        for checks, key in ((rerun["routes"], "route"), (rerun["deployed_checks"], "url")):
+            api = [check["expected"] for check in checks if "/docs/reference/api/" in check[key]]
+            self.assertEqual([f"API reference from {fix[:12]}"] * 3, api)
         self.assertEqual("", (self.tmp / "minor-rerun/docs.patch").read_text())
+        result = self.results["minor"]
+        self.assertEqual(result["source"]["commit"], result["manual"]["commit"])
 
         # The maintainer squash-merges by hand. Only a local fixture branch moves.
         self.git("checkout", "--quiet", "-B", "merge-target", self.main)

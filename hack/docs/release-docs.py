@@ -6,6 +6,7 @@ publish or change the checkout they run from. See website/README.md for the resu
 """
 
 import argparse
+import functools
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -123,10 +124,11 @@ def changelog_sections(text):
     return {re.match(r"## \[?([^\]\s]+)", part)[1]: part.rstrip() + "\n" for part in parts}
 
 
-def expected_routes(lines, retired, version, commit):
+def expected_routes(lines, retired, version, manual):
     """Map every route that a complete result checks to its expected content.
 
     `lines` starts with the default line and ends with next. `retired` lists the redirected lines.
+    `manual` is the commit that the manual is built from.
     """
     default = lines[0]
     labels = [*lines[:-1], "Next"]
@@ -137,7 +139,7 @@ def expected_routes(lines, retired, version, commit):
         expected[f"{prefix}docs/"] = f"{label} manual with version selector {', '.join(labels)}"
     prefix = "/" if line_of(version) == default else f"/{line_of(version)}/"
     for name in API_PAGES:
-        expected[f"{prefix}docs/reference/api/{name}/"] = f"API reference from {commit[:12]}"
+        expected[f"{prefix}docs/reference/api/{name}/"] = f"API reference from {manual[:12]}"
     expected[f"/releases/{version}/"] = "release notes"
     expected["/releases/"] = f"release history with {version}"
     for item in retired:
@@ -145,35 +147,52 @@ def expected_routes(lines, retired, version, commit):
     return expected
 
 
-def check_lines(lines, retired, version):
-    """Require the default, a previous and the next line, and redirects for the line before them."""
-    minor = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.x")
-    require(isinstance(lines, list) and all(isinstance(name, str) for name in lines), "preview is incomplete: no documentation lines")
-    served = [tuple(map(int, match.groups())) for name in lines[:-1] if (match := minor.fullmatch(name))]
-    require(len(lines) >= 3 and lines[-1] == "next" and len(served) == len(lines) - 1,
-            "preview is incomplete: it needs a default, a previous and the next documentation line")
-    require(served == sorted(set(served), reverse=True), "preview is inconsistent: documentation lines are out of order")
-    require(line_of(version) in lines, f"preview is inconsistent: {line_of(version)} is not a documentation line")
-
-    require(isinstance(retired, list) and all(
-        isinstance(item, dict) and isinstance(item.get("line"), str) and isinstance(item.get("release"), str)
-        and is_count(item.get("routes")) for item in retired), "preview is incomplete: no retired lines")
-    names = [item["line"] for item in retired]
-    require(len(set(names)) == len(names) and not set(names) & set(lines), "preview is inconsistent: a retired line repeats")
-    for item in retired:
-        require(line_of(item["release"]) == item["line"], f"preview is inconsistent: {item['line']} has the wrong final release")
-    major, oldest = served[-1]
-    require(oldest == 0 or f"{major}.{oldest - 1}.x" in names, f"preview is incomplete: {major}.{oldest - 1}.x is not retired")
+def lines_after(repo, base, version):
+    """Return the lines that a release serves on top of a documentation revision, and those that it retires."""
+    lines = Lines(tracked(repo, base, LINES) or "")
+    default = re.search(r'^defaultContentVersion = "([^"]+)"$', tracked(repo, base, HUGO) or "", re.M)
+    require(default and default[1] in lines.blocks, "documentation base has no default line")
+    others = [name for name in lines.blocks if name not in (default[1], "next")]
+    if line_of(version) in lines.blocks:
+        return [default[1], *others, "next"], []
+    return [line_of(version), default[1], "next"], [(name, lines) for name in others]
 
 
-def is_count(value):
-    return type(value) is int and value > 0
+def ledger_retirements(text):
+    """Group the redirects of retired lines by line and final release."""
+    redirects = {}
+    for entry in text.splitlines():
+        match = re.fullmatch(r"(/[^\t]+)\t/releases/([^\t]+)/\tretired (\S+) documentation line", entry)
+        if match:
+            redirects.setdefault((match[3], match[2]), []).append(match[1])
+    return dict(sorted(redirects.items()))
 
 
-def check_preview(result, version, tree):
+def check_lines(repo, base, version, lines, retired, base_routes):
+    """Require the served lines and the exact redirects that follow from the recorded documentation base."""
+    served, dropped = lines_after(repo, base, version)
+    require(lines == served, f"preview is incomplete: its documentation lines must be {', '.join(served)}")
+    counts = {key: len(routes) for key, routes in ledger_retirements(tracked(repo, base, LEDGER) or "").items()}
+    for name, config in dropped:
+        counts[(name, config.get(name, "release"))] = sum(route.startswith(f"/{name}/") for route in base_routes)
+    expected = [{"line": name, "release": release, "routes": count} for (name, release), count in sorted(counts.items())]
+    require(retired == expected, "preview is incomplete: its retired lines and route counts do not match the documentation base")
+
+
+@functools.lru_cache(maxsize=None)
+def rendered_routes(repo, base):
+    """Render a documentation revision in a temporary clone and return its routes."""
+    with tempfile.TemporaryDirectory() as directory:
+        site = Path(directory) / "site"
+        clone(repo, site, base)
+        return frozenset(current_routes(site, Path(directory) / "build.log"))
+
+
+def check_preview(result, version, tree, repo=ROOT, base_routes=None):
     """Require a complete, consistent and passed preview of the tree that is about to be documented.
 
-    The commit can differ from the release commit. The trees must match.
+    The commit can differ from the release commit. The trees must match. `repo` must contain the recorded base commit.
+    Hugo renders that base unless the caller already has its routes.
     """
     require(isinstance(result, dict), "input is not a preview result")
     require(result.get("schema_version") == "1" and result.get("kind") == "preview", "input is not a preview result")
@@ -181,21 +200,24 @@ def check_preview(result, version, tree):
     require(result.get("error", "missing") is None, "preview is inconsistent: a passed result has an error")
     require(result.get("version") == version, f"preview is for {result.get('version')}, not {version}")
 
-    source, base, existing, evidence = (
+    source, base, manual, existing, evidence = (
         value if isinstance(value := result.get(name), dict) else {}
-        for name in ("source", "base", "existing_routes", "evidence"))
+        for name in ("source", "base", "manual", "existing_routes", "evidence"))
     require(source.get("tree") == tree, "preview is stale: its source tree does not match")
     for name, value, pattern in (("source commit", source.get("commit"), r"[0-9a-f]{40}"),
                                  ("source tree", tree, r"[0-9a-f]{40}"),
+                                 ("manual commit", manual.get("commit"), re.escape(str(source.get("commit")))),
                                  ("base commit", base.get("commit"), r"[0-9a-f]{40}"),
                                  ("site digest", result.get("site_digest"), r"sha256:[0-9a-f]{64}"),
                                  ("evidence reference", evidence.get("reference"), r".*\S.*")):
         require(isinstance(value, str) and re.fullmatch(pattern, value), f"preview is incomplete: no valid {name}")
-    require(is_count(existing.get("checked")) and existing.get("missing") == [],
-            "preview is incomplete: existing routes were not checked")
+    require(existing.get("missing") == [], "preview is incomplete: existing routes were not checked")
 
     lines, retired = result.get("documentation_lines"), result.get("retired_lines")
-    check_lines(lines, retired, version)
+    if base_routes is None:
+        base_routes = rendered_routes(repo, base["commit"])
+    require(existing.get("checked") == len(base_routes), f"preview is incomplete: its base has {len(base_routes)} routes")
+    check_lines(repo, base["commit"], version, lines, retired, base_routes)
     routes = result.get("routes")
     require(isinstance(routes, list) and all(isinstance(route, dict) for route in routes), "preview is incomplete: no routes")
     require(all(route.get("status") == "passed" for route in routes), "preview has failed routes")
@@ -322,11 +344,12 @@ def retire(site, lines, line, base, base_routes):
         kept + [f"{route}\t{target}\tretired {line} documentation line" for route in routes]) + "\n")
 
     root = lines.get(line, "contentRoot")
+    source_ref = lines.get(line, "sourceRef") or base
+    archive_links(site, line, source_ref, root)
     page = site / RELEASES / f"{release}.md"
     text = page.read_text()
     if "Retired documentation line" not in text:
         front, body = re.match(r"(---\n.*?\n---\n)(.*)", text, re.S).groups()
-        source_ref = lines.get(line, "sourceRef") or base
         page.write_text(
             f'{front}\n{{{{< callout type="note" title="Retired documentation line" >}}}}\n'
             f"The {line} manual is no longer published. Its final source remains in the repository at\n"
@@ -336,6 +359,23 @@ def retire(site, lines, line, base, base_routes):
     if root.startswith("website/snapshots/"):
         shutil.rmtree(site / root)
         (site / f"website/data/navigation_{line.replace('.', '_')}.yaml").unlink(missing_ok=True)
+
+
+def archive_links(site, line, source_ref, root):
+    """Point release notes at the archived source of a retired guide. Its route only leads to a release note."""
+    link = re.compile(rf"\]\((?:\.\./\.\.)?/{re.escape(line)}/(docs/[^)#\s]*?)/?(#[^)\s]*)?\)")
+
+    def archived(match):
+        for path in (f"{root}/{match[1]}.md", f"{root}/{match[1]}/_index.md"):
+            if tracked(site, source_ref, path):
+                return f"](https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{match[2] or ''})"
+        raise Rejected(f"release notes link to a page that {line} does not contain: {match[1]}")
+
+    for page in sorted((site / RELEASES).glob("*.md")):
+        text = page.read_text()
+        updated = link.sub(archived, text)
+        if updated != text:
+            page.write_text(updated)
 
 
 def release_page(repo, commit, version, notes, docs):
@@ -459,7 +499,7 @@ class Page(HTMLParser):
             self.lines.append(data.strip())
 
 
-def check_routes(site, public, version, commit):
+def check_routes(site, public, version, manual):
     """Check the routes that a release changes. Return the served lines, the retired lines and the results."""
     default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
     names = Lines((site / LINES).read_text()).blocks
@@ -479,30 +519,28 @@ def check_routes(site, public, version, commit):
 
     prefix = "/" if line_of(version) == default else f"/{line_of(version)}/"
     for name in API_PAGES:
-        source = tracked(site, commit, f"{API}/{name}.md")
+        source = tracked(site, manual, f"{API}/{name}.md")
         require(source, f"source has no {name} API reference")
         rendered = page(f"{prefix}docs/reference/api/{name}/")
         text = "".join(rendered.text) if rendered else ""
         headings = [heading.replace("`", "") for heading in re.findall(r"^#+ (.+)$", source, re.M)]
-        passed[f"{prefix}docs/reference/api/{name}/"] = headings and all(heading in text for heading in headings)
+        # Hugo reads the extracted file. Require the recorded revision, not just the same headings.
+        built = site / "website/release-lines" / line_of(version) / f"content/docs/reference/api/{name}.md"
+        passed[f"{prefix}docs/reference/api/{name}/"] = (
+            built.is_file() and built.read_text() == source and headings and all(heading in text for heading in headings))
 
     release = page(f"/releases/{version}/")
     passed[f"/releases/{version}/"] = release and not release.redirect
     index = page("/releases/")
     passed["/releases/"] = index and version in "".join(index.text)
 
-    redirects = {}
-    for entry in (site / LEDGER).read_text().splitlines():
-        match = re.fullmatch(r"(/[^\t]+)\t/releases/([^\t]+)/\tretired (\S+) documentation line", entry)
-        if match:
-            redirects.setdefault((match[3], match[2]), []).append(match[1])
     retired = []
-    for (name, final), sources in sorted(redirects.items()):
+    for (name, final), sources in ledger_retirements((site / LEDGER).read_text()).items():
         retired.append({"line": name, "release": final, "routes": len(sources)})
         pages = [page(route) for route in sources]
         passed[f"/{name}/"] = all(item and item.redirect == f"/releases/{final}/" for item in pages)
 
-    expected = expected_routes(lines, retired, version, commit)
+    expected = expected_routes(lines, retired, version, manual)
     return lines, retired, [{"route": route, "expected": content, "status": "passed" if passed.get(route) else "failed"}
                             for route, content in expected.items()]
 
@@ -519,8 +557,8 @@ def site_digest(public):
     return "sha256:" + digest.hexdigest()
 
 
-def clone(directory, commit):
-    git(ROOT, "clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(directory))
+def clone(repo, directory, commit):
+    git(repo, "clone", "--quiet", "--shared", "--no-checkout", str(repo), str(directory))
     # The build needs the site, its Make target and the release notes. Root files are always included.
     git(directory, "sparse-checkout", "set", "website", "release-notes", "mk", "hack")
     git(directory, "checkout", "--quiet", "--detach", commit)
@@ -553,7 +591,7 @@ def run(args, output, result):
 
     with tempfile.TemporaryDirectory() as directory:
         site = Path(directory) / "site"
-        clone(site, base)
+        clone(ROOT, site, base)
         log = output / "build.log"
         base_routes = current_routes(site, log)
         apply_release(site, version, commit, version if stable else commit, base, base_routes, notes, section)
@@ -563,7 +601,11 @@ def run(args, output, result):
         require(not unexpected, f"documentation changes outside its paths: {', '.join(unexpected)}")
         logged(site, log, "make", "docs-build")
         public = site / "website/public"
-        lines, retired, routes = check_routes(site, public, version, commit)
+        # A corrected pin can point at a documentation fix after the release.
+        manual = commit_of(site, Lines((site / LINES).read_text()).get(line_of(version), "sourceRef"))
+        require(git(site, "merge-base", commit, manual).strip() == commit, "the documentation pin does not descend from --source")
+        result["manual"] = {"commit": manual}
+        lines, retired, routes = check_routes(site, public, version, manual)
         result.update(documentation_lines=lines, retired_lines=retired, routes=routes)
         result["route_count"] = len(result["routes"])
         missing = sorted(base_routes - routes_in(public))
@@ -580,6 +622,9 @@ def run(args, output, result):
             patch = subprocess.run(["git", "-C", str(site), "diff", "--cached", "--binary", "--no-ext-diff", "--no-color", base],
                                    check=True, capture_output=True).stdout
             (output / "docs.patch").write_bytes(patch)
+        else:
+            # A reader must accept every preview that reports success.
+            check_preview({**result, "status": "passed"}, version, tree, base_routes=base_routes)
 
 
 def main(argv=None):
@@ -605,15 +650,12 @@ def main(argv=None):
     except FileExistsError:
         parser.error(f"output directory already exists: {args.output}")
     result = {"schema_version": "1", "kind": args.command, "version": args.version, "status": "failed", "error": None,
-              "source": None, "base": None, "documentation_lines": None, "retired_lines": None, "routes": [],
+              "source": None, "base": None, "manual": None, "documentation_lines": None, "retired_lines": None, "routes": [],
               "route_count": 0, "existing_routes": None, "site_digest": None,
               "evidence": {"reference": getattr(args, "evidence_ref", None)}}
     try:
         run(args, args.output, result)
         result["status"] = "passed"
-        if args.command == "preview":
-            # A reader must accept every result that reports success.
-            check_preview(result, args.version, result["source"]["tree"])
     except (Rejected, OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         result.update(status="failed", error=str(error) or type(error).__name__)
         print(f"error: {error}", file=sys.stderr)
