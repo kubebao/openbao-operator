@@ -4,8 +4,8 @@ This directory contains the OpenBao Operator documentation site. Hugo builds the
 without a JavaScript package or browser-bundle dependency graph.
 
 - `content/` is the `next` line and the shared project, release, and contributor pages. It tracks `main`.
-- The build reads the 0.7.x manual from the tag or commit pinned in `data/version_lines.yaml`.
-  The 0.6.x manual remains a snapshot under `snapshots/0.6.x/`.
+- The build reads each stable manual from the tag or commit pinned in `data/version_lines.yaml`. A line without a
+  pin is a snapshot under `snapshots/`.
 - Repository-owned Hugo layouts, CSS, and a small search script; no theme, Node.js, or npm.
 
 ## Run locally
@@ -41,8 +41,8 @@ In a shallow clone, extracted pages show the reading time and omit the Git date.
 
 | Route | Source |
 | --- | --- |
-| `/` and `/docs/` | Current stable manual from the pinned revision of `release-0.7` |
-| `/0.6.x/` | Previous stable line: snapshot in `snapshots/0.6.x/` |
+| `/` and `/docs/` | Current stable line, from its pinned revision |
+| `/X.Y.x/` | Previous stable line, from its pinned revision or snapshot |
 | `/next/` | `content/` on `main`; unreleased behavior, never a stable contract |
 | `/releases/`, `/project/`, `/contribute/` | `content/` on `main`, rendered once |
 
@@ -51,8 +51,8 @@ In a shallow clone, extracted pages show the reading time and omit the Git date.
 `data/navigation_<line>.yaml` are frozen on `main`. Layouts and shared pages always come from `main`, so every line
 must render with the current templates. Docs link to shared pages with root paths, such as `/releases/0.7.0/`, so a
 tree renders the same under any prefix. Patch releases update their minor line; they do not create
-a route. Retired lines redirect to their final release note: `/0.5.x/` to 0.5.3 and `/0.4.x/` to 0.4.2. `/latest/`
-routes redirect to the equivalent unprefixed stable pages.
+a route. Each route of a retired line redirects to its final release note. `/latest/` routes redirect to the
+equivalent unprefixed stable pages.
 
 Pages deploys from `main` only, and only while the default line's `release` is a published, non-prerelease GitHub
 release. Release workflows do not publish the site. Pages preserves the independently published `edge/` and
@@ -68,30 +68,98 @@ For a git-built line:
 
 For a snapshot line, edit `snapshots/X.Y.x/` on `main`.
 
-### After a patch release
+### Preview a release
 
-On `main`, set the line's `sourceRef` and `release` to the new tag, update its `notice`, and add the release page under
-`content/releases/`.
+`hack/docs/release-docs.py preview` shows how the site will look after a release. It works for a stable version or a
+release candidate (RC). The source must be a commit whose manifest and chart already carry the version. It must also
+contain the changelog section and the reviewed `release-notes/X.Y.Z.md`.
 
-A snapshot line moves to git at its next patch release. Before tagging, copy `snapshots/X.Y.x/` to
-`website/content/` and `data/navigation_X_Y_x.yaml` to `website/data/navigation.yaml` on `release-X.Y`. After
-publication, set the line's `sourceRef` to the tag and its `branch` to `release-X.Y`, point its mount at
-`release-lines/X.Y.x/content`, and delete the snapshot and its navigation file.
+The notes need highlights before the first heading and sections for upgrade actions, compatibility, security
+considerations and acknowledgements. Start the upgrade heading with "Before upgrading" or "Upgrade". Include
+"Compatibility" and "Security" in those headings. If the source has no `website/content/releases/X.Y.Z.md`, the
+command derives that page from the notes.
 
-### After a new minor release
+```sh
+python3 hack/docs/release-docs.py preview \
+  --version X.Y.Z \
+  --source <full candidate commit SHA> \
+  --evidence-ref <qualification run URL> \
+  --output <new directory>
+```
 
-On `main`:
+The command needs Hugo, the full Git history and the release tags. It builds the committed site at `--base`, which
+defaults to `HEAD`, in a temporary clone. It writes these files to the output directory:
 
-1. Add the `X.Y.x` line to `data/version_lines.yaml` with `sourceRef: "X.Y.0"`, `branch: "release-X.Y"`, and
-   `contentRoot: "website/content"`.
-2. Add its `release-lines/X.Y.x/content` mount to `hugo.toml` with the project, release, and contributor mounts, and
-   make it `defaultContentVersion`.
-3. Move the previous line to its prefixed route. Retire the oldest line: remove it from both files and delete its
-   snapshot, redirect its routes in `redirects/legacy_redirects.tsv`, and add a retirement callout to its final
-   release page.
-4. Add the release page under `content/releases/`.
+- `public/` is the rendered site.
+- `build.log` is the build output.
+- `result.json` is the result. A failed run exits with status 1 and records `error`.
 
-Merge this PR after the GitHub release is published; Pages does not deploy while the default release is unpublished.
+| Field in `result.json` | Content |
+| --- | --- |
+| `schema_version`, `kind`, `version` | `"1"`, `preview` or `prepare`, and the requested version |
+| `status`, `error` | `passed` or `failed`, and the reason for a failure |
+| `source`, `base` | Commit and tree of the release, and commit of the documentation it changes |
+| `routes`, `route_count` | Each checked route with its expected content and status, and the number of routes |
+| `existing_routes` | Number of current routes checked, and any that would disappear |
+| `site_digest` | SHA-256 digest of the rendered files |
+| `evidence.reference` | The supplied reference |
+
+A reader must reject a result unless it passed for the same version and source tree, and is complete. Use
+`check_preview` in the script as the reference. The files in `hack/docs/testdata/release-docs/` are synthetic
+examples of a passed, a failed and a stale result.
+
+### After a stable release
+
+After publication and successful post-release verification, prepare the documentation change for `main`:
+
+1. Save GitHub's record of the signed tag:
+
+   ```sh
+   git fetch origin "refs/tags/X.Y.Z:refs/tags/X.Y.Z"
+   gh api "repos/kubebao/openbao-operator/git/tags/$(git rev-parse refs/tags/X.Y.Z)" > tag.json
+   ```
+
+2. Download `post-release-verification.json` from the Post-Release Verification run.
+3. From a current checkout of `main`, prepare the change with the passed preview of the same source tree:
+
+   ```sh
+   python3 hack/docs/release-docs.py prepare \
+     --version X.Y.Z \
+     --source <full commit SHA of the release tag> \
+     --preview <preview directory>/result.json \
+     --evidence post-release-verification.json \
+     --tag-record tag.json \
+     --output <new directory>
+   ```
+
+4. Complete the checks in `operator_checks`. The command compares files offline. It cannot prove where they came from.
+5. Create a branch from the base commit in `result.json` and apply `docs.patch` with `git apply --index`. Review the
+   rendered site, correct the wording and open a pull request.
+6. After the maintainer merges the pull request and Pages deploys, check each URL in `deployed_checks`.
+
+The command rejects RCs, failed or incomplete evidence, a stale preview, and a local tag that differs from the signed
+tag. It never pushes, opens a pull request, merges or deploys.
+
+| Checked offline | Checked by the maintainer |
+| --- | --- |
+| The evidence records a published stable release with every verification check passed. | The evidence is the artifact of the linked run, and that run succeeded. |
+| GitHub's tag record reports a valid signature. It names the source commit and the same tag object as the local tag. | GitHub returned the record, and the project release key made the signature. |
+| The preview passed, is complete and has the same source tree as the tag. | The preview reference points to the qualification of this release. |
+| The patch changes only documentation, the changelog and release notes. | The release is still published, and the content is ready to merge. |
+
+A patch release updates the pin and notice of its minor line. A new minor release becomes the default line at `/docs/`
+and moves the previous line to its prefix. It also retires the oldest line: every route redirects to the final release
+note, and a snapshot is deleted. Published manuals can still link to a retired line. Those links follow the redirects.
+
+To update the change after `main` moves or a reviewer edits it, commit the edits and run `prepare` again with
+`--base <branch>`. Existing release pages, index entries, changelog sections and pins stay as they are. The new patch
+contains only what is missing. If the result lists a route that would disappear, add a redirect to the ledger first.
+
+A line that is still a snapshot must move to git before its next patch release. Before tagging, copy `snapshots/X.Y.x/`
+to `website/content/` and `data/navigation_X_Y_x.yaml` to `website/data/navigation.yaml` on `release-X.Y`. Then replace
+the snapshot on `main` with a `sourceRef` and a `release-lines/X.Y.x/content` mount.
+
+Pages does not deploy while the default release is unpublished.
 
 ## Source boundary
 

@@ -13,7 +13,7 @@ Mappings follow these boundaries:
 
 - unprefixed and `latest` routes resolve to the current unprefixed stable line;
 - Docusaurus `0.4.0` routes resolve to the release archive;
-- retired Hugo `0.4.x` and `0.5.x` routes resolve to the final release note of their line;
+- routes of a retired Hugo line, such as `0.5.x`, resolve to the final release note of that line;
 - `docs/next` and `dev` routes remain on the unreleased `/next/` line;
 - unsupported `0.1.x`, `0.2.x`, and `0.3.x` snapshots resolve to their release archive rather than a newer runtime
   contract; and

@@ -23,6 +23,7 @@ verifiedBy:
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
   - test/fixtures/operator-upgrade/versions.env
+  - hack/docs/release-docs.py
 ---
 
 A release is qualified before it merges. The release-please PR runs the full release profile against its merge
@@ -134,7 +135,8 @@ Do these in normal PRs before the release PR:
   qualification supplies the candidate version instead.
 - Add or update API migration fixtures only when a manifest migration needs coverage, and wire each fixture into a test.
 - Make sure the documentation on the source branch describes the release. A minor release's documentation is the
-  `website/content/docs/` tree on `main` at the release commit.
+  `website/content/docs/` tree on `main` at the release commit. Update the documentation lines in
+  `docs/reference/release-lifecycle.md` for the routes that the new minor release adds and retires.
 
 Review current `main`, Nightly, and performance results before you start.
 
@@ -210,6 +212,8 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    with the 0.7.x tooling on the same merge commit as the qualified candidate. Include the PKCS#11 and KMIP cases.
    Record the commit and link the results in the release PR. This is a manual check. If any result is missing,
    failed or from a different commit, withhold approval and leave `release:ready` unset.
+   For every release, [preview the website](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#preview-a-release)
+   from the qualified merge commit and review the rendered notes and manual.
 6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
@@ -219,12 +223,12 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
 9. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
-10. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
-    `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
-    the new tag. For a stable patch, copy its generated section from the signed tag into `CHANGELOG.md` on `main`
-    without changing the release manifest or chart versions. A new minor release also becomes the default line. Follow the
-    [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
-    Merging the PR deploys the site.
+10. **Publish the documentation.** Release workflows do not deploy the site. After verification passes,
+    [prepare the documentation change](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#after-a-stable-release)
+    from the signed tag, the verification evidence and the matching preview. Review the patch, correct the wording and
+    open a separate PR to `main`. The patch adds the release page and the changelog section, and pins the documentation
+    line to the new tag. It leaves the release manifest and chart unchanged. Merge the PR manually to deploy the site,
+    then check the deployed routes listed in the result. A release candidate has a preview but no documentation PR.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That

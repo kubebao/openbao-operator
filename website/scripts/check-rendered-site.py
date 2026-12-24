@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import sys
+import tomllib
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 BASE_PATH = ""
 PUBLIC_HOST = "docs.kubebao.org"
+SITE_DIR = Path(__file__).resolve().parents[1]
 MOJIBAKE_MARKERS = ("Ã", "â€", "â€™", "â€œ", "â€˜", "ï¿½", "�")
 
 
@@ -204,6 +206,13 @@ def validate_navigation(routes: dict[str, Path], documents: dict[Path, Document]
     return errors
 
 
+def version_routes() -> list[str]:
+    """Return the home route of every documentation line in hugo.toml."""
+    config = tomllib.loads((SITE_DIR / "hugo.toml").read_text(encoding="utf-8"))
+    default = config["defaultContentVersion"]
+    return ["/" if line == default else f"/{line}/" for line in config["versions"]]
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {Path(sys.argv[0]).name} PUBLIC_DIR", file=sys.stderr)
@@ -219,8 +228,7 @@ def main() -> int:
     documents: dict[Path, Document] = {}
     errors: list[str] = []
 
-    required_routes = ("/", "/docs/", "/0.6.x/", "/next/")
-    for route in required_routes:
+    for route in ("/docs/", *version_routes()):
         if route not in routes:
             errors.append(f"missing required route: {route}")
 
@@ -259,6 +267,10 @@ def main() -> int:
 
             if fragment:
                 target_document = load_document(target_file, documents)
+                # Published manuals keep links to sections of lines that have since retired.
+                # Those pages redirect to a release note, which has no matching section.
+                if target_document.is_redirect and "/releases/" in (target_document.canonical or ""):
+                    continue
                 if fragment not in target_document.ids:
                     errors.append(f"missing fragment: {route}: {href}")
 

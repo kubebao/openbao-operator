@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Rehearse release documentation with local fixtures. Needs Hugo, full history and tag 0.7.1; never uses the network."""
+
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+TESTDATA = ROOT / "hack/docs/testdata/release-docs"
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("release_docs", ROOT / "hack/docs/release-docs.py")
+docs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(docs)
+
+# Fixed inputs keep the rehearsal stable while main moves.
+SITE = "6186cc8ed081f108b3151e301d9ae23fa4517509"
+RELEASED = "7d0bb98920521b75083fb8ae9d7b0bbdcd199e09"  # 0.7.1
+TAGS = {"0.7.1": "0d4ceaeea644cadff89c6ae4527ae2380d7edcac"}  # The signed tag object on GitHub.
+UNTOUCHED = (".release-please-manifest.json", "charts", "api", "config")
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+       "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.com",
+       "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.com"}
+
+NOTES = """# OpenBao Operator {version}
+
+OpenBao Operator {version} is a synthetic release for the documentation rehearsal. It changes nothing.
+
+## Security considerations
+
+Review the [threat model](https://docs.kubebao.org/docs/security/threat-model/).
+
+## Before upgrading from 0.7.1
+
+Follow the [operator upgrade guide](https://docs.kubebao.org/docs/operate/upgrade-operator/).
+
+## Compatibility and release artifacts
+
+See the [compatibility matrix](https://docs.kubebao.org/docs/reference/compatibility/).
+
+## Acknowledgements
+
+Thank you to everyone who contributed.
+"""
+
+
+def publication(version):
+    return {
+        "schema_version": "1", "repository": docs.REPOSITORY, "version": version,
+        "verification_run": {"id": "1", "url": "https://example.com/runs/1"},
+        "release": {"tag": version, "draft": False, "prerelease": False},
+        "checks": {name: True for name in docs.RELEASE_CHECKS},
+    }
+
+
+def tag_record(version, commit, tag_object):
+    return {"tag": version, "sha": tag_object, "object": {"type": "commit", "sha": commit},
+            "verification": {"verified": True, "reason": "valid"}}
+
+
+class InputTest(unittest.TestCase):
+    def test_preview_examples(self):
+        examples = {path.stem: json.loads(path.read_text()) for path in TESTDATA.glob("*.json")}
+        tree = examples["passed"]["source"]["tree"]
+        docs.check_preview(examples["passed"], "0.8.0", tree)
+        for name, message in (("failed", "did not pass"), ("stale", "stale")):
+            with self.subTest(name), self.assertRaisesRegex(docs.Rejected, message):
+                docs.check_preview(examples[name], "0.8.0", tree)
+        with self.assertRaisesRegex(docs.Rejected, "not 0.8.1"):
+            docs.check_preview(examples["passed"], "0.8.1", tree)
+
+    def test_truncated_preview_is_incomplete(self):
+        passed = json.loads((TESTDATA / "passed.json").read_text())
+        tree = passed["source"]["tree"]
+        routes = passed["routes"]
+        for change in (
+            {"routes": []}, {"routes": routes[:1], "route_count": 1}, {"routes": routes[:-1]}, {"route_count": None},
+            {"existing_routes": None}, {"existing_routes": {"checked": 0, "missing": []}},
+            {"existing_routes": {"checked": 9, "missing": ["/docs/"]}}, {"evidence": {"reference": None}},
+            {"evidence": None}, {"base": None}, {"site_digest": None},
+            {"routes": routes[:1], "route_count": 1, "evidence": {"reference": None}},
+        ):
+            with self.subTest(change), self.assertRaisesRegex(docs.Rejected, "incomplete"):
+                docs.check_preview({**passed, **change}, "0.8.0", tree)
+        with self.assertRaisesRegex(docs.Rejected, "failed routes"):
+            docs.check_preview({**passed, "routes": [{**routes[0], "status": "failed"}, *routes[1:]]}, "0.8.0", tree)
+
+    def test_tag_record(self):
+        commit, tag_object = "1" * 40, "2" * 40
+        docs.check_tag(tag_record("0.8.0", commit, tag_object), "0.8.0", commit, tag_object)
+        for change, message in (
+            ({"verification": {"verified": False, "reason": "unsigned"}}, "not verified: unsigned"),
+            ({"verification": None}, "not verified"), ({"tag": "0.7.1"}, "for 0.7.1"),
+            ({"object": {"type": "commit", "sha": "3" * 40}}, "names another commit"),
+            ({"sha": "3" * 40}, "not the signed tag object"),
+        ):
+            with self.subTest(change), self.assertRaisesRegex(docs.Rejected, message):
+                docs.check_tag({**tag_record("0.8.0", commit, tag_object), **change}, "0.8.0", commit, tag_object)
+
+    def test_publication_evidence(self):
+        docs.check_publication(publication("0.8.0"), "0.8.0")
+        for path, value in (
+            (("version",), "0.7.1"), (("release", "tag"), "0.8.0-rc.1"), (("release", "draft"), True),
+            (("release", "prerelease"), True), (("repository",), "example/fork"), (("schema_version",), "2"),
+            (("checks", "checksums_signature_verified"), False), (("checks", "a_new_check"), False),
+            (("checks",), {}), (("verification_run", "url"), None),
+        ):
+            evidence = copy.deepcopy(publication("0.8.0"))
+            target = evidence
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(docs.Rejected):
+                docs.check_publication(evidence, "0.8.0")
+
+    def test_release_checks_match_the_verifier(self):
+        verifier = (ROOT / "hack/ci/verify-post-release.sh").read_text()
+        checks = verifier.split("checks: {", 1)[1].split("}", 1)[0]
+        self.assertEqual(docs.RELEASE_CHECKS, set(re.findall(r"(\w+): true", checks)))
+
+    def test_versions(self):
+        ordered = ["0.7.1", "0.8.0-rc.1", "0.8.0-rc.2", "0.8.0", "0.8.1", "0.10.0"]
+        self.assertEqual(ordered, sorted(reversed(ordered), key=docs.parse_version))
+        for version in ("0.8", "v0.8.0", "0.8.0-beta.1", "0.8.0+1", "../0.8.0"):
+            with self.subTest(version), self.assertRaises(docs.Rejected):
+                docs.parse_version(version)
+
+
+class RehearsalTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.tmp = Path(temporary.name)
+        cls.repo = cls.tmp / "repo"
+        cls.git("clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(cls.repo), cwd=cls.tmp)
+        cls.git("sparse-checkout", "set", "website", "release-notes", "mk", "hack", "charts")
+        cls.git("checkout", "--quiet", "-B", "main", SITE)
+        cls.git("remote", "remove", "origin")
+        # Test the current scripts against the fixed site.
+        shutil.copytree(ROOT / "website/scripts", cls.repo / "website/scripts", dirs_exist_ok=True)
+        shutil.copy(ROOT / "hack/docs/release-docs.py", cls.repo / "hack/docs/release-docs.py")
+        cls.main = cls.commit("fixture: current site")
+
+        cls.rc = cls.release("0.8.0-rc.1")
+        cls.minor = cls.release("0.8.0")
+        cls.git("tag", "--no-sign", "-a", "0.8.0", "-m", "synthetic", cls.minor)
+        cls.tag_object = cls.git("rev-parse", "refs/tags/0.8.0").strip()
+        cls.before_patch = cls.rewind_patch()
+        cls.results = {}
+
+        # The three releases are independent, so rehearse them at the same time.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for done in [pool.submit(run) for run in (cls.rehearse_patch, cls.rehearse_minor, cls.rehearse_candidate)]:
+                done.result()
+
+    @classmethod
+    def rehearse_patch(cls):
+        cls.results["patch-preview"] = cls.run_tool("preview", "patch-preview", "0.7.1", RELEASED, cls.before_patch)
+        cls.results["patch"] = cls.prepare("patch", "0.7.1", RELEASED, cls.before_patch, "patch-preview")
+
+    @classmethod
+    def rehearse_minor(cls):
+        cls.results["minor-preview"] = cls.run_tool("preview", "minor-preview", "0.8.0", cls.minor, cls.main)
+        cls.results["minor"] = cls.prepare("minor", "0.8.0", cls.minor, cls.main, "minor-preview")
+
+    @classmethod
+    def rehearse_candidate(cls):
+        cls.results["rc-preview"] = cls.run_tool("preview", "rc-preview", "0.8.0-rc.1", cls.rc, cls.main)
+
+    @classmethod
+    def git(cls, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or cls.repo, env=ENV, check=True, capture_output=True, text=True).stdout
+
+    @classmethod
+    def commit(cls, message):
+        cls.git("add", "--all")
+        cls.git("commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message)
+        return cls.git("rev-parse", "HEAD").strip()
+
+    @classmethod
+    def edit(cls, path, change):
+        path = cls.repo / path
+        before = path.read_text()
+        after = change(before)
+        assert before != after, path
+        path.write_text(after)
+
+    @classmethod
+    def release(cls, version):
+        """Commit the metadata that a release pull request adds."""
+        cls.git("checkout", "--quiet", "--detach", cls.main)
+        cls.edit(".release-please-manifest.json", lambda text: re.sub(r'"\.": "[^"]+"', f'".": "{version}"', text))
+        cls.edit("charts/openbao-operator/Chart.yaml",
+                 lambda text: re.sub(r"^(version|appVersion): .*$", rf"\1: {version}", text, flags=re.M))
+        url = f"https://github.com/{docs.REPOSITORY}/compare/0.7.0...{version}"
+        cls.edit("CHANGELOG.md", lambda text: text.replace("## [", f"## [{version}]({url}) (2027-01-15)\n\n* synthetic\n\n## [", 1))
+        (cls.repo / f"release-notes/{version}.md").write_text(NOTES.format(version=version))
+        return cls.commit(f"fixture: release {version}")
+
+    @classmethod
+    def rewind_patch(cls):
+        """Remove the published 0.7.1 documentation, so the replay can add it again."""
+        cls.git("checkout", "--quiet", "--detach", cls.main)
+        # The 0.7.0 manual was a snapshot on main. Pin a revision of its branch that renders without it.
+        cls.edit(docs.LINES, lambda text: text.replace('sourceRef: "0.7.1"', f'sourceRef: "{RELEASED}"').replace("0.7.1", "0.7.0"))
+        cls.edit("website/content/releases/_index.md", lambda text: re.sub(r"^\| \[0\.7\.1\].*\n", "", text, flags=re.M).replace("0.7.1", "0.7.0"))
+        cls.edit("CHANGELOG.md", lambda text: text.replace(docs.changelog_sections(text)["0.7.1"] + "\n", ""))
+        (cls.repo / "website/content/releases/0.7.1.md").unlink()
+        (cls.repo / "release-notes/0.7.1.md").unlink()
+        return cls.commit("fixture: site before 0.7.1")
+
+    @classmethod
+    def run_tool(cls, command, name, version, source, base, *args):
+        output = cls.tmp / name
+        if command == "preview":
+            args = (*args, "--evidence-ref", "local rehearsal")
+        done = subprocess.run([sys.executable, str(cls.repo / "hack/docs/release-docs.py"), command, "--version", version,
+                               "--source", source, "--base", base, "--output", str(output), *args],
+                              env=ENV, capture_output=True, text=True)
+        result = json.loads((output / "result.json").read_text())
+        assert (done.returncode == 0) == (result["status"] == "passed"), done.stderr
+        return result
+
+    @classmethod
+    def prepare(cls, name, version, source, base, preview, evidence=None, record=None):
+        path = cls.tmp / f"{name}-evidence.json"
+        path.write_text(json.dumps(evidence or publication(version)))
+        tag = cls.tmp / f"{name}-tag.json"
+        commits = {"0.7.1": RELEASED, "0.8.0": cls.minor, "0.8.0-rc.1": cls.rc}
+        tag.write_text(json.dumps(record or tag_record(version, commits[version], TAGS.get(version) or cls.tag_object)))
+        return cls.run_tool("prepare", name, version, source, base,
+                            "--preview", str(cls.tmp / preview / "result.json"), "--evidence", str(path), "--tag-record", str(tag))
+
+    def assert_passed(self, name):
+        result = self.results[name]
+        self.assertEqual("passed", result["status"], result["error"])
+        self.assertTrue(result["routes"])
+        self.assertEqual({"passed"}, {route["status"] for route in result["routes"]})
+        self.assertRegex(result["site_digest"], r"^sha256:[0-9a-f]{64}$")
+        return result
+
+    def open_pull_request(self, name, base):
+        """Apply a prepared patch on a branch, as a maintainer does before opening the pull request."""
+        self.git("checkout", "--quiet", "-B", f"docs-{name}", base)
+        self.git("apply", "--index", str(self.tmp / name / "docs.patch"))
+        self.commit(f"docs: publish {name}")
+
+    def published(self, path, ref="HEAD"):
+        return self.git("show", f"{ref}:{path}")
+
+    def test_patch_replay_matches_the_published_change(self):
+        self.assert_passed("patch-preview")
+        result = self.assert_passed("patch")
+        self.assertEqual(RELEASED, result["source"]["commit"])
+        self.open_pull_request("patch", self.before_patch)
+        # The real 0.7.1 pull request made the same edits by hand.
+        for path in (docs.LINES, docs.HUGO, docs.LEDGER, "CHANGELOG.md"):
+            self.assertEqual(self.published(path, self.main), self.published(path), path)
+        for path in ("release-notes/0.7.1.md", "website/content/releases/0.7.1.md"):
+            self.assertEqual(self.published(path, RELEASED), self.published(path), path)
+        index = self.published("website/content/releases/_index.md")
+        self.assertIn('<a href="0.7.1/"><strong>0.7.1</strong>', index)
+        self.assertLess(index.index("| [0.7.1]"), index.index("| [0.7.0]"))
+        self.assertEqual("", self.git("diff", "--name-only", self.before_patch, "HEAD", "--", *UNTOUCHED))
+
+    def test_minor_promotion(self):
+        self.assert_passed("minor-preview")
+        result = self.assert_passed("minor")
+        public = self.tmp / "minor/public"
+        routes = {route["route"]: route["expected"] for route in result["routes"]}
+        self.assertIn("0.8.x manual with version selector 0.8.x, 0.7.x, Next", routes["/docs/"])
+        for route in ("/0.7.x/docs/", "/next/docs/", "/releases/0.8.0/", "/docs/reference/api/openbaocluster/", "/0.6.x/"):
+            self.assertIn(route, routes)
+        self.assertEqual([{"url": docs.SITE_URL + route["route"], "expected": route["expected"], "status": "pending"}
+                          for route in result["routes"]], result["deployed_checks"])
+        # Nested pages, and links in the signed 0.7.1 manual, reach the final 0.6 release note.
+        for route in ("0.6.x", "0.6.x/docs", "0.6.x/docs/operate/restore/new-cluster", "0.6.x/docs/reference/api/openbaocluster"):
+            self.assertEqual("/releases/0.6.3/", docs.Page(public / route / "index.html").redirect, route)
+        self.assertRegex((public / "0.7.x/docs/index.html").read_text(), r'href="?/0\.6\.x/docs/')
+
+        self.open_pull_request("minor", self.main)
+        self.assertEqual("", self.git("ls-files", "website/snapshots/0.6.x", "website/data/navigation_0_6_x.yaml"))
+        self.assertIn("Retired documentation line", self.published("website/content/releases/0.6.3.md"))
+        self.assertIn("(../../docs/operate/upgrade-operator/)", self.published("website/content/releases/0.8.0.md"))
+        self.assertEqual("", self.git("diff", "--name-only", self.main, "HEAD", "--", *UNTOUCHED))
+
+    def test_reviewed_pull_request_and_manual_merge(self):
+        self.assert_passed("minor")
+        self.open_pull_request("minor", self.main)
+        # A reviewer corrects the page, the index, the changelog and the pin of the manual.
+        self.git("branch", "--force", "release-0.8", self.minor)
+        self.edit("website/content/releases/0.8.0.md", lambda text: text.replace("It changes nothing.", "Reviewed wording."))
+        self.edit("website/content/releases/_index.md", lambda text: re.sub(r"(\| \[0\.8\.0\].*\| ).* \|", r"\1Reviewed summary |", text))
+        self.edit("CHANGELOG.md", lambda text: text.replace("* synthetic", "* reviewed entry"))
+        self.edit(docs.LINES, lambda text: text.replace('sourceRef: "0.8.0"', f'sourceRef: "{self.minor}"'))
+        reviewed = self.commit("docs: apply review corrections")
+        rerun = self.prepare("minor-rerun", "0.8.0", self.minor, reviewed, "minor-preview")
+        self.assertEqual("passed", rerun["status"], rerun["error"])
+        self.assertEqual([], rerun["changed_files"])
+        self.assertEqual("", (self.tmp / "minor-rerun/docs.patch").read_text())
+
+        # The maintainer squash-merges by hand. Only a local fixture branch moves.
+        self.git("checkout", "--quiet", "-B", "merge-target", self.main)
+        self.git("merge", "--quiet", "--squash", reviewed)
+        self.commit("docs: publish 0.8.0")
+        self.assertEqual("", self.git("diff", reviewed, "HEAD"))
+        self.assertEqual("", self.git("diff", "--name-only", self.main, "HEAD", "--", *UNTOUCHED))
+
+    def test_release_candidate_is_preview_only(self):
+        self.assert_passed("rc-preview")
+        self.assertFalse((self.tmp / "rc-preview/docs.patch").exists())
+        self.assert_rejected("rc", "release candidate", "0.8.0-rc.1", self.rc, "rc-preview")
+
+    def assert_rejected(self, name, message, version, source, preview, evidence=None, record=None):
+        result = self.prepare(f"rejected-{name}", version, source, self.main, preview, evidence, record)
+        self.assertEqual("failed", result["status"])
+        self.assertRegex(result["error"], message)
+        self.assertFalse((self.tmp / f"rejected-{name}/docs.patch").exists())
+
+    def test_rejects_failed_and_stale_inputs(self):
+        failed = publication("0.8.0")
+        failed["checks"]["image_signatures_verified"] = False
+        self.assert_rejected("evidence", "image_signatures_verified", "0.8.0", self.minor, "minor-preview", failed)
+        self.assert_rejected("old-evidence", "evidence is for 0.7.1", "0.8.0", self.minor, "minor-preview", publication("0.7.1"))
+        self.assert_rejected("rc-result", "not 0.8.0", "0.8.0", self.minor, "rc-preview")
+        self.assert_rejected("source", "manifest is not 0.8.0", "0.8.0", self.main, "minor-preview")
+        # The release changed after its preview.
+        self.git("checkout", "--quiet", "--detach", self.minor)
+        self.edit("release-notes/0.8.0.md", lambda text: text + "\nLate change.\n")
+        late = self.commit("fixture: late change")
+        self.assert_rejected("late", "preview is stale", "0.8.0", late, "minor-preview")
+        # The same tree on a commit that the signed tag does not name.
+        twin = self.git("commit-tree", "-m", "twin", f"{self.minor}^{{tree}}").strip()
+        self.assert_rejected("tag", "names another commit", "0.8.0", twin, "minor-preview")
+
+        # The late change carries the same version, a matching preview and its own local tag.
+        preview = {**self.results["minor-preview"], "source": {"commit": late, "tree": self.git("rev-parse", f"{late}^{{tree}}").strip()}}
+        (self.tmp / "late-preview").mkdir()
+        (self.tmp / "late-preview/result.json").write_text(json.dumps(preview))
+        self.addCleanup(self.git, "update-ref", "refs/tags/0.8.0", self.tag_object)
+        self.git("tag", "--no-sign", "--force", "-a", "0.8.0", "-m", "local", late)
+        moved = self.git("rev-parse", "refs/tags/0.8.0").strip()
+        self.assert_rejected("moved-tag", "names another commit", "0.8.0", late, "late-preview")
+        unsigned = {**tag_record("0.8.0", late, moved), "verification": {"verified": False, "reason": "unsigned"}}
+        self.assert_rejected("unsigned-tag", "not verified: unsigned", "0.8.0", late, "late-preview", record=unsigned)
+        self.assert_rejected("other-tag", "not the signed tag object", "0.8.0", self.minor, "minor-preview")
+
+    def test_rejects_incomplete_notes(self):
+        for heading, name in (("## Security considerations", "security"), ("## Before upgrading from 0.7.1", "upgrade"),
+                              ("## Compatibility and release artifacts", "compatibility"), ("## Acknowledgements", "acknowledgements")):
+            self.git("checkout", "--quiet", "--detach", self.minor)
+            self.edit("release-notes/0.8.0.md", lambda text: text.replace(heading, "## Other"))
+            source = self.commit(f"fixture: no {name}")
+            result = self.run_tool("preview", f"rejected-{name}", "0.8.0", source, self.main)
+            self.assertRegex(result["error"], f"no {name}")
+
+    def test_existing_output_is_not_reused(self):
+        done = subprocess.run([sys.executable, str(self.repo / "hack/docs/release-docs.py"), "preview", "--version", "0.8.0",
+                               "--source", self.minor, "--evidence-ref", "local rehearsal", "--output", str(self.tmp / "minor")], env=ENV, capture_output=True, text=True)
+        self.assertEqual(2, done.returncode)
+        self.assertIn("already exists", done.stderr)
+        self.assertEqual("passed", json.loads((self.tmp / "minor/result.json").read_text())["status"])
+
+
+if __name__ == "__main__":
+    unittest.main()

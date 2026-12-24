@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""Preview the documentation for a release candidate and prepare the pull request for a published release.
+
+Both commands build in a temporary clone and write only to a new output directory. They never push, tag,
+publish or change the checkout they run from. See website/README.md for the result format.
+"""
+
+import argparse
+import hashlib
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY = "kubebao/openbao-operator"
+SITE_URL = "https://docs.kubebao.org"
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?")
+LINES = "website/data/version_lines.yaml"
+HUGO = "website/hugo.toml"
+LEDGER = "website/redirects/legacy_redirects.tsv"
+RELEASES = "website/content/releases"
+API = "website/content/docs/reference/api"
+API_PAGES = ("openbaocluster", "openbaorestore", "openbaotenant")
+# The manifest, chart, API and code belong to the release pull request.
+PATCH_PATHS = re.compile(
+    r"CHANGELOG\.md|release-notes/[^/]+\.md|website/(hugo\.toml|data/.+|content/releases/.+|snapshots/.+"
+    r"|redirects/legacy_redirects\.tsv)"
+)
+NOTES_SECTIONS = {
+    "upgrade actions": r"(Before upgrading|Upgrad)",
+    "compatibility": r".*\bCompatib",
+    "security considerations": r".*\bSecurity\b",
+    "acknowledgements": r"Acknowledge?ments\b",
+}
+# Every check that hack/ci/verify-post-release.sh records.
+RELEASE_CHECKS = {
+    "remote_tag_present", "github_release_published", "github_release_prerelease_flag_verified",
+    "required_assets_present", "release_asset_checksums_verified", "checksums_signature_verified",
+    "checksums_attestation_verified", "image_tags_match_provenance", "image_signatures_verified",
+    "image_attestations_verified", "helm_chart_published", "published_chart_metadata_matches_tag",
+    "helm_chart_signature_verified", "helm_chart_attestation_verified", "no_open_release_please_prs",
+    "no_stale_release_please_branches", "release_please_pending_label_cleared",
+}
+
+# The inputs come from files, so this command cannot prove these points. A maintainer checks them.
+OPERATOR_CHECKS = [
+    "The evidence file is the artifact of the linked Post-Release Verification run, and that run succeeded.",
+    "GitHub returned the tag record for this repository, and the project release key made the signature.",
+    "The GitHub Release is still published and is not a prerelease.",
+    "The preview evidence reference points to the qualification of this release.",
+]
+
+
+class Rejected(Exception):
+    """The inputs or the rendered site do not support the requested operation."""
+
+
+def require(condition, message):
+    if not condition:
+        raise Rejected(message)
+
+
+def parse_version(value):
+    match = VERSION.fullmatch(value)
+    require(match, f"{value!r} is not an X.Y.Z or X.Y.Z-rc.N version")
+    major, minor, patch, candidate = match.groups()
+    # A stable version sorts after all of its release candidates.
+    return int(major), int(minor), int(patch), int(candidate) if candidate else float("inf")
+
+
+def line_of(version):
+    return "{}.{}.x".format(*parse_version(version))
+
+
+def git(repo, *args):
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    require(done.returncode == 0, f"git {args[0]} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def commit_of(repo, ref):
+    return git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
+
+
+def tracked(repo, commit, path):
+    """Return a file at a commit, or None when that commit does not contain it."""
+    if not git(repo, "ls-tree", commit, "--", path):
+        return None
+    return git(repo, "show", f"{commit}:{path}")
+
+
+def check_source(repo, commit, version):
+    """Require release metadata for this exact version, and return its reviewed notes and changelog section."""
+    manifest = tracked(repo, commit, ".release-please-manifest.json")
+    require(manifest and json.loads(manifest).get(".") == version, f"source manifest is not {version}")
+    chart = tracked(repo, commit, "charts/openbao-operator/Chart.yaml") or ""
+    for field in ("version", "appVersion"):
+        found = re.search(rf"^{field}:\s*[\"']?([^\"'\s]+)", chart, re.M)
+        require(found and found[1] == version, f"source chart {field} is not {version}")
+
+    notes = tracked(repo, commit, f"release-notes/{version}.md")
+    require(notes, f"source has no release-notes/{version}.md")
+    require(notes.startswith(f"# OpenBao Operator {version}\n"), "release notes title does not match the version")
+    highlights = notes.split("\n", 1)[1].split("\n## ", 1)[0].strip()
+    require(highlights, "release notes have no highlights before the first section")
+    headings = re.findall(r"^## (.+)$", notes, re.M)
+    for name, pattern in NOTES_SECTIONS.items():
+        require(any(re.match(pattern, heading, re.I) for heading in headings), f"release notes have no {name} section")
+
+    section = changelog_sections(tracked(repo, commit, "CHANGELOG.md") or "").get(version)
+    require(section, f"source changelog has no {version} section")
+    return notes, section
+
+
+def changelog_sections(text):
+    parts = re.split(r"^(?=## \[?\d)", text, flags=re.M)[1:]
+    return {re.match(r"## \[?([^\]\s]+)", part)[1]: part.rstrip() + "\n" for part in parts}
+
+
+def check_preview(result, version, tree):
+    """Require a complete, passed preview of the tree that is about to be documented."""
+    require(result.get("schema_version") == "1" and result.get("kind") == "preview", "input is not a preview result")
+    require(result.get("status") == "passed", f"preview did not pass: {result.get('error') or 'no status'}")
+    require(result.get("version") == version, f"preview is for {result.get('version')}, not {version}")
+    require((result.get("source") or {}).get("tree") == tree, "preview is stale: its source tree does not match")
+
+    routes = result.get("routes") or []
+    require(all(route.get("status") == "passed" for route in routes), "preview has failed routes")
+    names = {route.get("route") for route in routes}
+    missing = [route for route in ("/", "/docs/", "/next/", "/next/docs/", "/releases/", f"/releases/{version}/") if route not in names]
+    missing += [api for api in API_PAGES if not any(str(name).endswith(f"/docs/reference/api/{api}/") for name in names)]
+    require(not missing and len(routes) == result.get("route_count"), f"preview is incomplete: missing routes {missing}")
+    existing = result.get("existing_routes") or {}
+    require(existing.get("checked") and existing.get("missing") == [], "preview is incomplete: existing routes were not checked")
+    require((result.get("evidence") or {}).get("reference"), "preview is incomplete: no evidence reference")
+    require((result.get("base") or {}).get("commit") and result.get("site_digest"), "preview is incomplete: no base or site digest")
+
+
+def check_tag(record, version, commit, local_object):
+    """Require the tag object that GitHub reports as signed, rather than any local tag with the same name."""
+    require(record.get("tag") == version, f"tag record is for {record.get('tag')}, not {version}")
+    verification = record.get("verification") or {}
+    require(verification.get("verified") is True and verification.get("reason") == "valid",
+            f"tag signature is not verified: {verification.get('reason')}")
+    target = record.get("object") or {}
+    require(target.get("type") == "commit" and target.get("sha") == commit, "--source is stale: the signed tag names another commit")
+    require(record.get("sha") == local_object, f"local tag {version} is not the signed tag object")
+
+
+def check_publication(evidence, version):
+    """Require successful post-release verification of this stable version."""
+    release = evidence.get("release") or {}
+    checks = evidence.get("checks") or {}
+    require(evidence.get("schema_version") == "1", "unsupported release evidence schema")
+    require(evidence.get("repository") == REPOSITORY, "release evidence is for another repository")
+    require(evidence.get("version") == version and release.get("tag") == version,
+            f"release evidence is for {evidence.get('version')}, not {version}")
+    require(release.get("draft") is False and release.get("prerelease") is False, "release is not a published stable release")
+    failed = sorted(name for name in RELEASE_CHECKS | set(checks) if checks.get(name) is not True)
+    require(not failed, f"release verification did not pass: {', '.join(failed)}")
+    require((evidence.get("verification_run") or {}).get("url"), "release evidence has no verification run")
+
+
+class Lines:
+    """Text edits of version_lines.yaml that keep comments and unrelated lines."""
+
+    def __init__(self, text):
+        parts = re.split(r'^(?="[^"\n]+":$)', text, flags=re.M)
+        self.header = parts[0]
+        self.blocks = {re.match(r'"([^"]+)"', part)[1]: part for part in parts[1:]}
+
+    def get(self, line, field):
+        match = re.search(rf'^  {field}: "?([^"\n]*)"?$', self.blocks[line], re.M)
+        return match[1] if match else None
+
+    def set(self, line, field, value):
+        text, count = re.subn(rf"^  {field}: .*$", lambda _: f"  {field}: {value}", self.blocks[line], flags=re.M)
+        require(count == 1, f"documentation line {line} has no {field}")
+        self.blocks[line] = text
+
+    def text(self):
+        return self.header + "".join(self.blocks.values())
+
+
+def replace_once(text, old, new):
+    require(text.count(old) == 1, f"expected exactly one {old!r}")
+    return text.replace(old, new)
+
+
+def promote(site, lines, version, source_ref, base, base_routes):
+    """Make a new minor line the default, keep the previous one and retire the rest."""
+    hugo_path = site / HUGO
+    hugo = hugo_path.read_text()
+    line = line_of(version)
+    previous = re.search(r'^defaultContentVersion = "([^"]+)"$', hugo, re.M)[1]
+    require(parse_version(version) > parse_version(lines.get(previous, "release")),
+            f"{version} is older than the current stable line {previous}")
+    require(lines.get(previous, "sourceRef"), f"{previous} is a snapshot; move it to a git ref first")
+    retired = [name for name in lines.blocks if name not in (previous, "next")]
+
+    lines.set(previous, "state", '"Previous stable"')
+    lines.set(previous, "showNotice", "true")
+    block = (
+        f'"{line}":\n  label: "{line}"\n  release: "{version}"\n  state: "Stable"\n  showNotice: false\n'
+        f'  sourceRef: "{source_ref}"\n  branch: "release-{line[:-2]}"\n  contentRoot: "website/content"\n'
+        f'  notice: "Documentation for the {line[:-2]} minor line through OpenBao Operator {version}."\n'
+    )
+
+    hugo = replace_once(hugo, f'defaultContentVersion = "{previous}"', f'defaultContentVersion = "{line}"')
+    weights = "".join(
+        f'[versions.{name if name == "next" else json.dumps(name)}]\nweight = {weight}\n\n'
+        for weight, name in enumerate((line, previous, "next"), start=1)
+    )
+    hugo, count = re.subn(r'(?:^\[versions\.[^\]]+\]\nweight = \d+\n\n)+', lambda _: weights, hugo, flags=re.M)
+    require(count == 1, "hugo.toml has no single versions list")
+    mounts = re.split(r"^(?=\[\[module\.mounts\]\]$)", hugo, flags=re.M)
+    kept = []
+    for mount in mounts:
+        if any(f'versions = ["{name}"]' in mount for name in retired):
+            continue
+        if f'source = "release-lines/{previous}/content"' in mount:
+            kept.append(mount.replace(previous, line))
+        elif f'versions = ["{previous}"]' in mount:
+            mount = mount.replace(previous, line)
+        kept.append(mount)
+    require(len(kept) == len(mounts) + 1 - len(retired), "hugo.toml mounts do not match the documentation lines")
+    hugo_path.write_text("".join(kept))
+
+    for name in retired:
+        retire(site, lines, name, base, base_routes)
+        del lines.blocks[name]
+    lines.blocks = {line: block, **lines.blocks}
+
+
+def retire(site, lines, line, base, base_routes):
+    """Redirect every route of a retired line to its final release note."""
+    release = lines.get(line, "release")
+    target = f"/releases/{release}/"
+    ledger = site / LEDGER
+    entries = ledger.read_text().splitlines()
+    kept = []
+    for entry in entries:
+        fields = entry.split("\t")
+        if not entry.startswith("#") and len(fields) > 1:
+            if fields[0].startswith(f"/{line}/"):
+                continue
+            if fields[1].startswith(f"/{line}/"):
+                fields[1] = target
+        kept.append("\t".join(fields))
+    routes = sorted(route for route in base_routes if route.startswith(f"/{line}/"))
+    require(routes, f"the current site has no {line} routes")
+    ledger.write_text("\n".join(
+        kept + [f"{route}\t{target}\tretired {line} documentation line" for route in routes]) + "\n")
+
+    root = lines.get(line, "contentRoot")
+    page = site / RELEASES / f"{release}.md"
+    text = page.read_text()
+    if "Retired documentation line" not in text:
+        front, body = re.match(r"(---\n.*?\n---\n)(.*)", text, re.S).groups()
+        source_ref = lines.get(line, "sourceRef") or base
+        page.write_text(
+            f'{front}\n{{{{< callout type="note" title="Retired documentation line" >}}}}\n'
+            f"The {line} manual is no longer published. Its final source remains in the repository at\n"
+            f"[`{root}`](https://github.com/{REPOSITORY}/tree/{source_ref}/{root}/docs).\n"
+            f"Use the current manual and the release notes for upgrade guidance.\n{{{{< /callout >}}}}\n{body}"
+        )
+    if root.startswith("website/snapshots/"):
+        shutil.rmtree(site / root)
+        (site / f"website/data/navigation_{line.replace('.', '_')}.yaml").unlink(missing_ok=True)
+
+
+def release_page(repo, commit, version, notes, docs):
+    """Use the reviewed page from the source, or derive one from its release notes."""
+    page = tracked(repo, commit, f"{RELEASES}/{version}.md")
+    if page:
+        return page
+    title, body = notes.split("\n", 1)
+    body = body.lstrip("\n").replace(f"{SITE_URL}/docs/", docs)
+    summary = " ".join(body.split("\n\n", 1)[0].split())
+    summary = re.sub(r"\[([^\]]+)\]\([^)]*\)|[*`]", lambda match: match[1] or "", summary)
+    summary = re.match(r"(.+?[.!?])(?: |$)|(.+)", summary)[0].strip()
+    return (f"---\ntitle: {title[2:]}\ndescription: {json.dumps(summary, ensure_ascii=False)}\nweight: 0\n"
+            f"verifiedBy:\n  - release-notes/{version}.md\n---\n\n{body}")
+
+
+def update_index(site, version):
+    path = site / RELEASES / "_index.md"
+    text = path.read_text()
+    page = (site / RELEASES / f"{version}.md").read_text()
+    summary = re.search(r"^description: (.+)$", page, re.M)[1]
+    summary = json.loads(summary) if summary.startswith('"') else summary
+    card = re.search(r'  <a href="([^"]+)/"><strong>\1</strong><p>.*</p></a>\n', text)
+    require(card, "release index has no latest release card")
+    if parse_version(version) > parse_version(card[1]):
+        text = text.replace(card[0], f'  <a href="{version}/"><strong>{version}</strong><p>{summary}</p></a>\n')
+    if f"| [{version}](" not in text:
+        rows = re.finditer(r"^\| \[([^\]]+)\]\(.*$", text, re.M)
+        older = next((row for row in rows if parse_version(row[1]) < parse_version(version)), None)
+        require(older, "release index has no older release")
+        url = f"https://github.com/{REPOSITORY}/releases/tag/{version}"
+        cell = summary.replace("|", "\\|")
+        text = text[:older.start()] + f"| [{version}]({version}/) | [GitHub Release]({url}) | {cell} |\n" + text[older.start():]
+    path.write_text(text)
+
+
+def update_changelog(site, version, section):
+    path = site / "CHANGELOG.md"
+    text = path.read_text()
+    sections = changelog_sections(text)
+    if version in sections:
+        return
+    older = next((name for name in sections if parse_version(name) < parse_version(version)), None)
+    require(older, "changelog has no older release")
+    start = re.search(rf"^## \[?{re.escape(older)}[\]\s]", text, re.M).start()
+    path.write_text(text[:start] + section + "\n" + text[start:])
+
+
+def apply_release(site, version, commit, source_ref, base, base_routes, notes, section):
+    """Edit the site for a release. Existing pages, rows and sections keep their editorial corrections."""
+    line = line_of(version)
+    lines = Lines((site / LINES).read_text())
+    if line not in lines.blocks:
+        promote(site, lines, version, source_ref, base, base_routes)
+    else:
+        current = lines.get(line, "release")
+        require(parse_version(version) >= parse_version(current), f"{line} already documents {current}")
+        require(lines.get(line, "sourceRef"), f"{line} is a snapshot; move it to a git ref first")
+        # A published pin can point at a later documentation fix on the release branch. Keep it.
+        if version != current or source_ref != version:
+            lines.set(line, "release", f'"{version}"')
+            lines.set(line, "sourceRef", f'"{source_ref}"')
+            lines.set(line, "notice", json.dumps(lines.get(line, "notice").replace(current, version)))
+    (site / LINES).write_text(lines.text())
+
+    default = re.search(r'^defaultContentVersion = "([^"]+)"$', (site / HUGO).read_text(), re.M)[1]
+    for name, content in (
+        (f"release-notes/{version}.md", notes),
+        (f"{RELEASES}/{version}.md",
+         release_page(site, commit, version, notes, "../../docs/" if line == default else f"../../{line}/docs/")),
+    ):
+        if not (site / name).exists():
+            (site / name).write_text(content)
+    update_index(site, version)
+    update_changelog(site, version, section)
+    return default
+
+
+def logged(site, log, *command):
+    done = subprocess.run(command, cwd=site, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    with log.open("a") as output:
+        output.write(done.stdout)
+    require(done.returncode == 0, f"{command[0]} failed:\n" + "\n".join(done.stdout.splitlines()[-20:]))
+
+
+def current_routes(site, log):
+    """List the routes of the unchanged site. The strict checks run on the proposed site."""
+    logged(site, log, "bash", "website/scripts/fetch-release-lines.sh")
+    logged(site, log, os.environ.get("HUGO", "hugo"), "--source", "website", "--panicOnWarning")
+    ledger = (site / LEDGER).read_text().splitlines()
+    return routes_in(site / "website/public") | {entry.split("\t")[0] for entry in ledger if entry.startswith("/")}
+
+
+def routes_in(public):
+    return {"/" + path.relative_to(public).as_posix().removesuffix("index.html") for path in public.rglob("index.html")}
+
+
+class Page(HTMLParser):
+    def __init__(self, path):
+        super().__init__(convert_charrefs=True)
+        self.redirect = self.current = None
+        self.lines, self.text = [], []
+        self.menu = self.label = False
+        self.feed(path.read_text())
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "meta" and values.get("http-equiv") == "refresh":
+            self.redirect = values["content"].split("url=", 1)[1]
+        if tag == "summary" and (values.get("aria-label") or "").startswith("Documentation version, currently "):
+            self.current = values["aria-label"].rsplit(" ", 1)[1]
+        self.menu = self.menu or (tag == "div" and values.get("class") == "version-menu")
+        self.label = self.menu and tag == "span"
+
+    def handle_endtag(self, tag):
+        self.menu = self.menu and tag != "div"
+        self.label = False
+
+    def handle_data(self, data):
+        self.text.append(data)
+        if self.label:
+            self.lines.append(data.strip())
+
+
+def check_routes(site, public, version, commit, default):
+    """Check the routes that a release changes."""
+    lines = Lines((site / LINES).read_text())
+    labels = [default, *(name for name in lines.blocks if name not in (default, "next")), "Next"]
+    results = []
+
+    def record(route, expected, passed):
+        results.append({"route": route, "expected": expected, "status": "passed" if passed else "failed"})
+
+    def page(route):
+        path = public / route.strip("/") / "index.html"
+        return Page(path) if path.is_file() else None
+
+    for name in lines.blocks:
+        prefix = "/" if name == default else f"/{name}/"
+        home, docs = page(prefix), page(f"{prefix}docs/")
+        label = "Next" if name == "next" else name
+        record(prefix, f"{label} home", home and not home.redirect)
+        record(f"{prefix}docs/", f"{label} manual with version selector {', '.join(labels)}",
+               docs and docs.current == label and docs.lines == labels)
+
+    line = line_of(version)
+    prefix = "/" if line == default else f"/{line}/"
+    for name in API_PAGES:
+        source = tracked(site, commit, f"{API}/{name}.md")
+        require(source, f"source has no {name} API reference")
+        route = f"{prefix}docs/reference/api/{name}/"
+        rendered = page(route)
+        text = "".join(rendered.text) if rendered else ""
+        headings = [heading.replace("`", "") for heading in re.findall(r"^#+ (.+)$", source, re.M)]
+        record(route, f"API reference from {commit[:12]}", headings and all(heading in text for heading in headings))
+
+    release = page(f"/releases/{version}/")
+    record(f"/releases/{version}/", "release notes", release and not release.redirect)
+    index = page("/releases/")
+    record("/releases/", f"release history with {version}", index and version in "".join(index.text))
+
+    retired = {}
+    for entry in (site / LEDGER).read_text().splitlines():
+        match = re.fullmatch(r"(/[^\t]+)\t(/releases/[^\t]+)\tretired (\S+) documentation line", entry)
+        if match:
+            retired.setdefault((match[3], match[2]), []).append(match[1])
+    for (name, target), sources in sorted(retired.items()):
+        redirected = [page(route) for route in sources]
+        record(f"/{name}/", f"{len(sources)} retired routes redirect to {target}",
+               all(item and item.redirect == target for item in redirected))
+
+    return results
+
+
+def deployed_checks(routes):
+    """List what to check on the public site after an authorized deployment."""
+    return [{"url": SITE_URL + route["route"], "expected": route["expected"], "status": "pending"} for route in routes]
+
+
+def site_digest(public):
+    digest = hashlib.sha256()
+    for path in sorted(path for path in public.rglob("*") if path.is_file()):
+        digest.update(f"{path.relative_to(public).as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return "sha256:" + digest.hexdigest()
+
+
+def clone(directory, commit):
+    git(ROOT, "clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(directory))
+    # The build needs the site, its Make target and the release notes. Root files are always included.
+    git(directory, "sparse-checkout", "set", "website", "release-notes", "mk", "hack")
+    git(directory, "checkout", "--quiet", "--detach", commit)
+
+
+def run(args, output, result):
+    version = args.version
+    stable = args.command == "prepare"
+    parsed = parse_version(version)
+    if stable:
+        require(parsed[3] == float("inf"), "a release candidate cannot change the stable documentation")
+    require(re.fullmatch(r"[0-9a-f]{40}", args.source), "--source must be a full commit SHA")
+    commit = commit_of(ROOT, args.source)
+    tree = git(ROOT, "rev-parse", f"{commit}^{{tree}}").strip()
+    base = commit_of(ROOT, args.base)
+    result["source"] = {"commit": commit, "tree": tree}
+    result["base"] = {"commit": base}
+    notes, section = check_source(ROOT, commit, version)
+
+    if stable:
+        check_preview(json.loads(args.preview.read_text()), version, tree)
+        raw = args.evidence.read_bytes()
+        evidence = json.loads(raw)
+        check_publication(evidence, version)
+        local_object = git(ROOT, "rev-parse", "--verify", f"refs/tags/{version}").strip()
+        check_tag(json.loads(args.tag_record.read_text()), version, commit, local_object)
+        result["evidence"] = {"reference": evidence["verification_run"]["url"],
+                              "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                              "tag_object": local_object}
+
+    with tempfile.TemporaryDirectory() as directory:
+        site = Path(directory) / "site"
+        clone(site, base)
+        log = output / "build.log"
+        base_routes = current_routes(site, log)
+        default = apply_release(site, version, commit, version if stable else commit, base, base_routes, notes, section)
+        git(site, "add", "--all")
+        changed = git(site, "diff", "--cached", "--name-only", "--no-renames", base).splitlines()
+        unexpected = [name for name in changed if not PATCH_PATHS.fullmatch(name)]
+        require(not unexpected, f"documentation changes outside its paths: {', '.join(unexpected)}")
+        logged(site, log, "make", "docs-build")
+        public = site / "website/public"
+        result["routes"] = check_routes(site, public, version, commit, default)
+        result["route_count"] = len(result["routes"])
+        missing = sorted(base_routes - routes_in(public))
+        result["existing_routes"] = {"checked": len(base_routes), "missing": missing}
+        result["site_digest"] = site_digest(public)
+        shutil.copytree(public, output / "public")
+        failed = [route["route"] for route in result["routes"] if route["status"] != "passed"]
+        require(not failed, f"route checks failed: {', '.join(failed[:20])}")
+        require(not missing, f"existing routes disappeared; add redirects to the ledger: {', '.join(missing[:20])}")
+        if stable:
+            result["operator_checks"] = OPERATOR_CHECKS
+            result["deployed_checks"] = deployed_checks(result["routes"])
+            result["changed_files"] = changed
+            patch = subprocess.run(["git", "-C", str(site), "diff", "--cached", "--binary", "--no-ext-diff", "--no-color", base],
+                                   check=True, capture_output=True).stdout
+            (output / "docs.patch").write_bytes(patch)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("preview", "build the site as it would look after this release"),
+                       ("prepare", "write the documentation patch for a published stable release")):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--version", required=True)
+        command.add_argument("--source", required=True,
+                             help="full 40-character commit SHA: the candidate, or the commit that the release tag names")
+        command.add_argument("--base", default="HEAD", help="documentation revision to change (default: HEAD)")
+        command.add_argument("--output", required=True, type=Path, help="new directory for the site and result.json")
+        if name == "preview":
+            command.add_argument("--evidence-ref", required=True, help="reference to record, such as the qualification run URL")
+        else:
+            command.add_argument("--preview", required=True, type=Path, help="result.json of the matching preview")
+            command.add_argument("--evidence", required=True, type=Path, help="post-release-verification.json")
+            command.add_argument("--tag-record", required=True, type=Path, help="GitHub API record of the signed tag object")
+    args = parser.parse_args(argv)
+    try:
+        args.output.mkdir(parents=True)
+    except FileExistsError:
+        parser.error(f"output directory already exists: {args.output}")
+    result = {"schema_version": "1", "kind": args.command, "version": args.version, "status": "failed", "error": None,
+              "source": None, "base": None, "routes": [], "route_count": 0, "existing_routes": None, "site_digest": None,
+              "evidence": {"reference": getattr(args, "evidence_ref", None)}}
+    try:
+        run(args, args.output, result)
+        result["status"] = "passed"
+    except (Rejected, OSError, ValueError, subprocess.CalledProcessError) as error:
+        result["error"] = str(error)
+        print(f"error: {error}", file=sys.stderr)
+    (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(f"{args.command} {args.version}: {result['status']} ({args.output / 'result.json'})")
+    return 0 if result["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
