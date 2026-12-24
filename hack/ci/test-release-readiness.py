@@ -162,7 +162,8 @@ class Readiness(unittest.TestCase):
             ("candidate", "source tree is", None, {"tree": other}),
             ("candidate", "PR head is", None, {"head": other}),
             ("candidate", "manifest version is 0.7.1, not 0.7.2", None, {"version": "0.7.2"}),
-            ("candidate", "release-0.7 moved", lambda data, _: data["pull_request"].update(base_tip=other), {}),
+            ("candidate", "release-0.7 moved", lambda data, _: [
+                data[name].update(base_tip=other) for name in ("pull_request", "pull_request_before")], {}),
             ("candidate", "outside release metadata", lambda data, _: data["pull_request"]["files"].append("Makefile"), {}),
             ("merge-tree", "merge tree .* differs", lambda data, _: data["commits"]["merge"].update(tree=predecessor), {}),
             ("merge-tree", "expected base and head", None, {"base": other}),
@@ -727,6 +728,10 @@ else:
         self.assertEqual(report["candidate"]["base_ref"], "release-0.7")
         self.assertIn("\n| Target branch | release-0.7 |\n", readiness.markdown(report))
         self.assertIn("target branch name and tip", report["decision"]["action"])
+        self.assertEqual(report["pull_request"]["changed"], [])
+        self.assertEqual(report["pull_request"]["original"], report["pull_request"]["final"])
+        self.assertNotIn("changed during the collection", readiness.markdown(report))
+        original = report
 
         for name, (change, message) in {
             "target tip": ({"tip": other}, "base_tip is 1111"),
@@ -742,6 +747,29 @@ else:
                 _, _, report = decide(change=change)
                 self.assertEqual((report["decision"]["name"], report["blocking"]), ("qualify", ["candidate"]))
                 self.assertRegex("\n".join(self.check(report, "candidate")["details"]), f"changed during the collection: {message}")
+                # The tree, the checks and the gate belong to the original PR, so its identity must stay next to them.
+                self.assertEqual(report["candidate"], original["candidate"])
+                self.assertEqual(report["current_gate"]["head"], EXPECTED["head"])
+                self.assertEqual(self.check(report, "head-checks"), self.check(original, "head-checks"))
+                self.assertIn(EXPECTED["head"][:12], self.check(report, "head-checks")["summary"])
+                observed = report["pull_request"]
+                self.assertEqual(observed["original"], original["pull_request"]["original"])
+                self.assertEqual(observed["changed"], [
+                    field for field, value in observed["final"].items() if value != observed["original"][field]])
+                self.assertIn(message.split(" is ")[0], observed["changed"])
+                text = readiness.markdown(report)
+                self.assertIn(f"**The PR changed during the collection: {readiness.cell(', '.join(observed['changed']))}.**", text)
+                self.assertIn(f"\n| Target branch | release-0.7 |\n| Base | {base} |\n| Head | {EXPECTED['head']} |\n", text)
+                self.assertIn(f"Last observed result for original head {EXPECTED['head']}: success.", text)
+                self.assertIn("- The PR changed, so this result may not apply to it now.\n", text)
+                for field in observed["changed"]:
+                    self.assertIn("| {} | {} | **{}** |\n".format(*map(readiness.cell, (
+                        field, observed["original"][field], observed["final"][field]))), text)
+
+        # An approval of the new head does not approve the candidate, and the old approval does not cover the new head.
+        moved = {"head": {"sha": other, "repo": {"full_name": "kubebao/openbao-operator"}}}
+        for change in (moved, moved | {"reviews": [approval | {"commit_id": other}]}):
+            self.assertEqual(decide(change=change)[2]["current_gate"]["waiting_for"], ["approval of the current head by dc-tec"])
 
         # These changes keep the candidate, but the merge recommendation depends on them.
         for name, (change, decision) in {
@@ -763,11 +791,19 @@ else:
         # A PR that was merged before the collection stays supported. Its target branch can move on.
         for change in ({}, {"tip": other}):
             _, _, report = decide(before=merged | {"tip": "3" * 40}, change=change)
-            self.assertEqual((report["decision"]["name"], report["blocking"]), ("publish", []))
+            self.assertEqual((report["decision"]["name"], report["blocking"], report["pull_request"]["changed"]), ("publish", [], []))
+            self.assertEqual(report["pull_request"]["final"]["base_tip"], change.get("tip", "3" * 40))
 
         for change in (lambda data, _: data.pop("pull_request_before"), lambda data, _: data["pull_request_before"].clear(),
                        lambda data, _: data["pull_request_before"].pop("base_tip")):
-            self.assert_blocked("candidate", "unverified", "evidence is incomplete", change)
+            readiness.markdown(self.assert_blocked("candidate", "unverified", "evidence is incomplete", change))
+
+        # Older evidence has one observation, made before the downloads. It stays readable, but cannot rule out a change.
+        data, preview = self.complete()
+        data.pop("pull_request_before")
+        report = self.report(data, preview)
+        self.assertEqual((report["candidate"]["head"], report["pull_request"]["final"]), (EXPECTED["head"], None))
+        self.assertIn("The evidence has no observation of the PR after the downloads.", readiness.markdown(report))
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()

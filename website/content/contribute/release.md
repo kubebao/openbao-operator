@@ -323,6 +323,10 @@ Read the details of the passed checks too. They list the upgrade actions, the ca
 runtime budget warnings. In `readiness.json`, `later` lists evidence that exists only after the tag or publication, and
 `decision` names the next decision and its owner.
 
+The report describes the PR as it was before the downloads. The source tree, the required checks and the gate result
+belong to that head. `Pull request observations`, and `pull_request` in `readiness.json`, also show the PR after the
+downloads. If they differ, the report names the changed fields at the top and blocks.
+
 `current_gate` shows the last gate result in the evidence. Its state is `held` when the gate failed and still waits for
 the `release:ready` label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or qualification.
 The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the

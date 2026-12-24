@@ -34,6 +34,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 QUALIFIED = "Qualified Release Candidate"
 GATE = "Gate Release PR Merge"
+PULL_STATE = ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip")
 HEAD_CHECKS = ("CI Required", "CodeQL Required", "DCO")
 IMAGES = {"MANAGER_DIGEST": "openbao-operator", "CONFIG_INIT_DIGEST": "openbao-init",
           "BACKUP_EXECUTOR_DIGEST": "openbao-backup", "UPGRADE_EXECUTOR_DIGEST": "openbao-upgrade"}
@@ -389,11 +390,20 @@ class Report:
         self.data, self.expected, self.now = evidence, expected, now
         self.matrix, self.preview, self.docs_base = matrix, preview, docs_base
         self.run, self.pull = evidence["run"], evidence["pull_request"]
+        # The source, the checks and the gate were read for the head of the first observation. Labels and reviews come
+        # from the last one. Older evidence has a single observation.
+        self.original = evidence.get("pull_request_before", self.pull)
+        self.changed = [field for field in PULL_STATE if self.differs(field)]
         self.url = f"{GITHUB}/actions/runs/{self.run['id']}"
         self.listed = {}
         for job in evidence["jobs"]:
             self.listed.setdefault(job["name"], []).append(job)
         self.jobs = {name: executions(records) for name, records in self.listed.items()}
+
+    def differs(self, field):
+        # The target branch of a merged PR moves on. That does not change what was merged.
+        moved_on = field == "base_tip" and self.original.get("merged") and self.pull.get("merged")
+        return self.original.get(field) != self.pull.get(field) and not moved_on
 
     def job(self, check, name, count=1):
         """Require the last execution of a job to succeed. Two lanes can share one name, so `count` can exceed one."""
@@ -417,27 +427,24 @@ class Report:
         return passed
 
     def candidate(self, check):
-        want, source = self.expected, self.data["source"]
+        want, source, original = self.expected, self.data["source"], self.data["pull_request_before"]
         check.summary = f"{want['version']} at PR head {want['head'][:12]}"
         check.expect(self.data["repository"] == REPOSITORY, f"evidence is for {self.data['repository']}")
         for label, actual, wanted in (
-                ("PR head", self.pull["head"], want["head"]), ("PR base", self.pull["base"], want["base"]),
+                ("PR head", original["head"], want["head"]), ("PR base", original["base"], want["base"]),
                 ("source tree", self.data["commits"]["head"]["tree"], want["tree"]),
                 ("manifest version", source["version"], want["version"]),
                 ("chart version", source["chart"].get("version"), want["version"]),
                 ("chart appVersion", source["chart"].get("appVersion"), want["version"])):
             check.expect(actual == wanted, f"{label} is {actual}, not {wanted}")
         check.expect(self.data["commits"]["head"]["sha"] == want["head"], "source commit is not the PR head")
-        check.expect(self.pull["head_repository"] == REPOSITORY, "PR head is not a branch of this repository")
-        check.expect(self.pull["merged"] or self.pull["state"] == "open", "PR is closed without a merge")
-        check.expect(not self.pull["draft"], "PR is a draft")
-        check.expect(self.pull["merged"] or self.pull["base_tip"] == want["base"],
-                     f"{self.pull['base_ref']} moved to {self.pull['base_tip']}; qualify the updated PR")
-        before = self.data["pull_request_before"]
-        for field in ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip"):
-            # The target branch of a merged PR moves on. That does not change what was merged.
-            check.expect(before[field] == self.pull[field] or field == "base_tip" and before["merged"] and self.pull["merged"],
-                         f"the PR changed during the collection: {field} is {self.pull[field]}, not {before[field]}")
+        check.expect(original["head_repository"] == REPOSITORY, "PR head is not a branch of this repository")
+        check.expect(original["merged"] or original["state"] == "open", "PR is closed without a merge")
+        check.expect(not original["draft"], "PR is a draft")
+        check.expect(original["merged"] or original["base_tip"] == want["base"],
+                     f"{original['base_ref']} moved to {original['base_tip']}; qualify the updated PR")
+        for field in self.changed:
+            check.expect(False, f"the PR changed during the collection: {field} is {self.pull[field]}, not {original[field]}")
         paths = subprocess.run(["bash", str(ROOT / "hack/ci/check-release-pr-files.sh")], text=True, capture_output=True,
                                input="".join(f"{path}\n" for path in self.pull["files"]))
         check.expect(paths.returncode == 0, paths.stderr.strip().split("\n")[0])
@@ -494,7 +501,7 @@ class Report:
             check.expect(not bad, f"{name}: {', '.join(bad)}")
 
     def head_checks(self, check):
-        check.summary = ", ".join(HEAD_CHECKS)
+        check.summary = f"{', '.join(HEAD_CHECKS)} on {str(self.original.get('head'))[:12]}"
         for name in HEAD_CHECKS:
             found = [item for item in self.pull["checks"] if item["name"] == name]
             if check.need(found, f"{name}: no result"):
@@ -772,7 +779,8 @@ class Report:
         last = max(found, key=lambda item: item["started_at"] or "9") if found else {"conclusion": None, "url": None}
         reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
         review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
-        approved = bool(review) and review["state"] == "APPROVED" and review["commit"] == self.pull["head"]
+        approved = bool(review) and review["state"] == "APPROVED" and (
+            review["commit"] == self.pull["head"] == self.original.get("head"))
         finished = [job["completed_at"] for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
         waiting = [name for name, present in (("release:ready label", "release:ready" in self.pull["labels"]),
                                               (f"approval of the current head by {MANAGER}", approved)) if not present]
@@ -810,20 +818,24 @@ class Report:
             "expected": self.expected,
             "candidate": {
                 "version": self.data["source"]["version"], "pull_request": self.pull["number"],
-                "base_ref": self.pull["base_ref"], "base": self.pull["base"],
-                "head": self.pull["head"], "source_tree": commits["head"]["tree"], "merge_commit": commits["merge"]["sha"],
+                "base_ref": self.original.get("base_ref"), "base": self.original.get("base"),
+                "head": self.original.get("head"), "source_tree": commits["head"]["tree"], "merge_commit": commits["merge"]["sha"],
                 "merge_tree": commits["merge"]["tree"], "predecessor": predecessor,
                 "run": {"id": self.run["id"], "attempt": self.run["attempt"], "url": self.url},
                 "bundle": {"artifact_id": bundle.get("id"), "digest": bundle.get("digest"),
                            "expires_at": bundle.get("expires_at")}},
+            "pull_request": {
+                "changed": self.changed, "original": {field: self.original.get(field) for field in PULL_STATE},
+                "final": {field: self.pull.get(field) for field in PULL_STATE} if "pull_request_before" in self.data else None},
             "ready": not blocking, "blocking": blocking,
             "decision": self.decision(blocking, last, waiting, early, published), "checks": checks,
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
             "current_gate": {
-                "conclusion": last["conclusion"], "url": last["url"], "waiting_for": waiting,
+                "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"], "waiting_for": waiting,
                 "state": self.gate_state(blocking, last, waiting),
-                "differences": self.differences(blocking, last, early)}}
+                "differences": ["The PR changed, so this result may not apply to it now"] * bool(self.changed)
+                + self.differences(blocking, last, early)}}
 
     @staticmethod
     def gate_state(blocking, last, waiting):
@@ -845,6 +857,9 @@ class Report:
             return {"name": name, "owner": owner, "action": action}
         if published:
             return step("none", "The release is published. Use the post-release evidence.")
+        if self.changed:
+            return step("qualify", f"Do not cut. The PR changed during the collection. Resolve {', '.join(blocking)}. Collect the "
+                                   "evidence again, and qualify the PR again if its head or base changed.")
         if blocking:
             if set(blocking) <= {"docs-preview", "full-migration"}:
                 return step("complete-evidence", f"Keep the hold. Supply {', '.join(blocking)} for this candidate.")
@@ -873,11 +888,13 @@ def cell(value):
 
 
 def markdown(report):
-    candidate, gate, decision = report["candidate"], report["current_gate"], report["decision"]
+    candidate, gate, decision, pull = (report[name] for name in ("candidate", "current_gate", "decision", "pull_request"))
     lines = [f"# Release readiness for {cell(report['expected']['version'])}", "",
              "This report is advisory. It grants no approval, and the Release PR Gate stays in force.", "",
              f"**{'Ready for a decision' if report['ready'] else 'Not ready'}.** Next decision: {decision['name']}, "
              f"by the {decision['owner']}. {cell(decision['action'])}", "",
+             *([f"**The PR changed during the collection: {cell(', '.join(pull['changed']))}.** The identities, the required "
+                "checks and the gate result below belong to the original PR.", ""] if pull["changed"] else []),
              f"Evidence observed at {report['observed_at']} and evaluated at {report['evaluated_at']}.", "",
              "| Identity | Value |", "| --- | --- |"]
     lines += [f"| {name} | {cell(value)} |" for name, value in (
@@ -888,6 +905,13 @@ def markdown(report):
         ("Run", f"{candidate['run']['id']} attempt {candidate['run']['attempt']}"),
         ("Bundle", f"{candidate['bundle']['artifact_id']} {candidate['bundle']['digest']}"),
         ("Bundle expiry", candidate["bundle"]["expires_at"]), ("Predecessor", candidate["predecessor"]))]
+    lines += ["", "## Pull request observations", ""]
+    if pull["final"]:
+        lines += ["| Field | Before the downloads | After the downloads |", "| --- | --- | --- |"]
+        lines += [f"| {cell(field)} | {cell(value)} | {f'**{cell(final)}**' if field in pull['changed'] else cell(final)} |"
+                  for field, value in pull["original"].items() for final in [pull["final"][field]]]
+    else:
+        lines.append("The evidence has no observation of the PR after the downloads.")
     for status in ("blocked", "unverified", "advisory", "passed"):
         checks = [check for check in report["checks"] if check["status"] == status]
         if checks:
@@ -898,7 +922,8 @@ def markdown(report):
             lines += [f"- {check['title']}: {cell(detail)}" for check in checks for detail in check["details"]]
     lines += ["", "## Available later", "", "| Evidence | After |", "| --- | --- |"]
     lines += [f"| {item['evidence_needed']} | {item['after']} |" for item in report["later"]]
-    lines += ["", "## Current gate", "", f"Last observed result: {gate['conclusion'] or 'none'}. State: {gate['state']}.", ""]
+    lines += ["", "## Current gate", "", f"Last observed result for original head {gate['head']}: "
+              f"{gate['conclusion'] or 'none'}. State: {gate['state']}.", ""]
     lines += [f"- Waiting for the {item}." for item in gate["waiting_for"]]
     lines += [f"- {cell(item)}." for item in gate["differences"]]
     return "\n".join(lines) + "\n"
