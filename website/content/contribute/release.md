@@ -219,8 +219,9 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
    you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
 6. **Approve and mark ready.** [Create the readiness report](#create-the-readiness-report) and resolve every blocking
-   check. Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
-   requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
+   check. The only exception is a full migration matrix that ran outside GitHub Actions, as
+   [described below](#record-a-local-migration-matrix). Review the current head as `dc-tec`, then add
+   `release:ready`. The `Release PR Gate` requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
 7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
    Release.
@@ -290,8 +291,7 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
    Nightly attempt completes. Until then, the report calls its results provisional and keeps the check unverified. Only
    the migration cases count, so another failed Nightly job does not block the cut.
 
-   The report cannot read a matrix that ran outside GitHub Actions. In that case the check stays unverified, and you
-   review the linked results yourself.
+   If the matrix ran outside GitHub Actions, omit the option and [record the results](#record-a-local-migration-matrix).
 4. Create the report. This command does not contact GitHub.
 
    ```sh
@@ -300,6 +300,10 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
      --run <Release Candidate run ID> --attempt <attempt> --matrix <matrix file> \
      --preview <result.json of the preview> --docs-base <reviewed commit on main> --output <new directory>
    ```
+
+After a rerun, the report needs the E2E artifact of the latest execution of each lane. A lane that did not run again
+keeps its earlier artifact. If two lanes share one job name, the report compares the number of jobs and artifacts for
+each attempt. It keeps the check unverified if it cannot tell which lane lacks an artifact.
 
 The output directory contains `readiness.md` for the review and `readiness.json` for tools. The command exits with
 status 0 if no check blocks the cut, 1 if a check blocks it, and 2 if it cannot read the input.
@@ -318,7 +322,25 @@ runtime budget warnings. In `readiness.json`, `later` lists evidence that exists
 `current_gate` shows the last gate result in the evidence. Its state is `held` when the gate failed and still waits for
 the `release:ready` label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or qualification.
 The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the
-report is not ready. Keep the hold until you resolve the difference.
+report is not ready. Keep the hold until you resolve the difference or, for a local migration matrix
+only, record it as described in the next section.
+
+### Record a local migration matrix
+
+The report cannot certify a full migration matrix that ran outside GitHub Actions. Its `full-migration` check stays
+unverified and the report stays not ready. For a 0.7.x release, you can still complete
+[step 5](#run-the-release) with these results if `full-migration` is the only blocking check. Comment on the release
+PR with:
+
+- The full SHA of the qualified merge commit that the matrix ran on, and the version of the 0.7.x tooling.
+- The command, the date, and who ran it.
+- The result of every case in the matrix, including PKCS#11 and KMIP, with links to the logs.
+- A statement by `dc-tec` that they checked the results, and that the report leaves `full-migration` unverified.
+
+If a case is missing or failed, or ran on another commit, withhold approval. This record covers only the migration
+matrix. It does not replace another check, the review, `release:ready` or the publication approval.
+
+### Repeat the report before the merge
 
 The evidence describes one moment. Collect it again and create a new report immediately before the merge.
 

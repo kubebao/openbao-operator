@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -28,6 +29,7 @@ WORKFLOW = ".github/workflows/release-candidate.yml"
 NIGHTLY = ".github/workflows/nightly.yml"  # Runs every API migration case.
 MANAGER = "dc-tec"  # The release manager that the Release PR Gate requires.
 SHA = re.compile(r"[0-9a-f]{40}")
+HEX = re.compile(r"[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 QUALIFIED = "Qualified Release Candidate"
@@ -130,6 +132,26 @@ def read_lane(artifact):
     files = archive(artifact)
     if files is None:
         return lane | {"expired": True}, set()
+    try:
+        result, catalog = read_report(files)
+    except (KeyError, TypeError, ValueError) as error:  # A lane that fails early can upload an incomplete archive.
+        return lane | {"unreadable": str(error)}, set()
+    return lane | result, catalog
+
+
+def read_lanes(artifacts):
+    """Read the last archive of each lane. Keep only the identity of the earlier ones."""
+    found = [(LANE.fullmatch(item["name"]), item) for item in artifacts]
+    last = {}
+    for match, _ in found:
+        last[match["lane"]] = max(last.get(match["lane"], 0), int(match["attempt"]))
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda entry: read_lane(entry[1]) if int(entry[0]["attempt"]) == last[entry[0]["lane"]] else (
+            {"artifact": entry[1]["name"], "id": entry[1]["id"], "digest": entry[1]["digest"], "superseded": True}, set()), found))
+    return [lane for lane, _ in results], set().union(*(cases for _, cases in results))
+
+
+def read_report(files):
     summary, binary = only(files, "summary.json"), only(files, "binary-metadata.json")
     results, retried, catalog = [], {}, set()
     for suite in only(files, "ginkgo.json"):
@@ -145,7 +167,7 @@ def read_lane(artifact):
             results.append([case, spec["State"]])
             if spec.get("NumAttempts", 1) > 1:
                 retried[case] = spec["NumAttempts"]
-    return lane | {
+    return {
         "run_id": int(binary["workflow"]["runId"]), "tested_sha": binary["workflow"]["testedSHA"],
         "executables": binary["sha256"], "kind_node_image": summary["kubernetesVersion"],
         "openbao_image": summary["openbaoVersion"], "label_filter": summary["selector"],
@@ -157,7 +179,8 @@ def read_lane(artifact):
 
 
 def read_bundle(artifact):
-    bundle = {key: artifact[key] for key in ("id", "digest", "expired", "expires_at", "created_at")}
+    bundle = {key: artifact[key] for key in ("id", "digest", "expired", "expires_at", "created_at")} | {
+        "run_id": artifact["workflow_run"]["id"], "head_sha": artifact["workflow_run"]["head_sha"]}
     files = archive(artifact)
     if files is None:
         return bundle
@@ -193,15 +216,26 @@ def read_job(job):
                   if step["name"] in STEPS.get(job["name"], ())}}
 
 
+def selected_run(head):
+    """Ask the finder of the Release PR Gate and the Release workflow which run it uses for this head."""
+    found = subprocess.run(["bash", str(ROOT / "hack/ci/find-release-candidate-run.sh")], text=True, capture_output=True,
+                           env=os.environ | {"REPO": REPOSITORY, "HEAD_SHA": head})
+    if found.returncode:
+        print(f"release-readiness: {found.stderr.strip()}", file=sys.stderr)
+        return None
+    return int(found.stdout)
+
+
 def latest(workflow, query):
     found = get(f"actions/workflows/{workflow}/runs?{query}&status=completed&per_page=1")["workflow_runs"]
     return read_run(found[0]) if found else None
 
 
 def read_migration(run_id):
-    run = read_run(get(f"actions/runs/{run_id}"))
+    before = read_run(get(f"actions/runs/{run_id}"))
     jobs = pages(f"actions/runs/{run_id}/jobs?filter=latest", "jobs")
-    return run | {"tree": commit(run["head_sha"])["tree"], "cases": {
+    run = read_run(get(f"actions/runs/{run_id}"))  # A rerun can start while the jobs are read.
+    return run | {"changed": run != before, "tree": commit(run["head_sha"])["tree"], "cases": {
         match[1]: job["conclusion"] for job in jobs if (match := re.fullmatch(r"API Migration E2E \((.+)\)", job["name"]))}}
 
 
@@ -225,7 +259,7 @@ def collect(args):
             "manifest": (source_file, ".release-please-manifest.json", merge),
             "chart": (source_file, "charts/openbao-operator/Chart.yaml", merge),
             "baseline": (source_file, "test/fixtures/operator-upgrade/versions.env", merge),
-            "nightly_workflow": (source_file, NIGHTLY, merge),
+            "nightly_workflow": (source_file, NIGHTLY, merge), "selected": (selected_run, head),
         }.items()}
         migration = pool.submit(read_migration, args.migration_run) if args.migration_run else None
         found = {name: result.result() for name, result in later.items()}
@@ -233,13 +267,12 @@ def collect(args):
         artifacts = {name: [item for item in found["artifacts"] if item["name"] == name]
                      for name in ("release-candidate", "e2e-plan")}
         bundles = pool.submit(lambda: [read_bundle(item) for item in artifacts["release-candidate"]])
-        lanes = list(pool.map(read_lane, [item for item in found["artifacts"] if LANE.fullmatch(item["name"])]))
+        lanes, catalog = read_lanes([item for item in found["artifacts"] if LANE.fullmatch(item["name"])])
         plans = [archive(item) for item in artifacts["e2e-plan"]]
         notes = source_file(f"release-notes/{version}.md", merge)
 
     rows = only(plans[0], "matrix.json")["include"] if len(plans) == 1 and plans[0] else []
     planned = {case for row in rows for case in row["expected_case_ids"]}
-    catalog = set().union(*(cases for _, cases in lanes)) if lanes else set()
     fields = ("id", "name", "k8s", "coverage", "kind_node_image", "openbao_image", "label_filter", "expected_case_ids")
     upgrade = re.search(r"^## ((?:Before upgrading|Upgrad).*)\n((?:(?!## ).*\n?)*)", notes, re.M | re.I)
     return {
@@ -251,7 +284,7 @@ def collect(args):
             "labels": [label["name"] for label in pull["labels"]],
             "files": sorted({name for item in found["files"]
                              for name in (item["filename"], item.get("previous_filename")) if name}),
-            "reviews": [{"user": (item["user"] or {}).get("login"), "state": item["state"], "commit": item["commit_id"],
+            "reviews": [{"id": item["id"], "user": (item["user"] or {}).get("login"), "state": item["state"], "commit": item["commit_id"],
                          "submitted_at": item["submitted_at"]} for item in found["reviews"] if item.get("submitted_at")],
             "checks": [{"name": item["name"], "conclusion": item["conclusion"], "started_at": item["started_at"],
                         "url": item["html_url"]} for item in found["checks"] if item["name"] in (*HEAD_CHECKS, GATE)]},
@@ -267,9 +300,10 @@ def collect(args):
                                      "comment": item["comment"],
                                      "environments": [environment["name"] for environment in item["environments"]]}
                                     for item in found["approvals"]]},
+        "selected_run": found["selected"],
         "jobs": [read_job(job) for job in found["jobs"]],
         "plan": {"rows": [{key: row[key] for key in fields} for row in rows], "excluded": sorted(catalog - planned)},
-        "lanes": [lane for lane, _ in lanes],
+        "lanes": lanes,
         "bundles": bundles.result(),
         "releases": [{"tag_name": item["tag_name"], "draft": item["draft"], "prerelease": item["prerelease"],
                       "published_at": item["published_at"]} for item in found["releases"]],
@@ -298,6 +332,11 @@ class Check:
             self.absent.append(message)
         return bool(condition)
 
+    def artifact(self, record, label):
+        valid = isinstance(record.get("id"), int) and record["id"] > 0
+        self.need(valid, f"{label}: no valid artifact ID")
+        self.need(DIGEST.fullmatch(record.get("digest") or ""), f"{label}: no valid artifact digest")
+
     @property
     def status(self):
         if self.wrong:
@@ -314,27 +353,47 @@ class Check:
                 "summary": summary, "details": [*problems, *self.notes], "evidence": self.evidence}
 
 
+def executions(records):
+    """Leave out the copies in the records of one job name.
+
+    After a partial rerun, GitHub lists every job under the new attempt. A job that did not run again gets a new ID, but
+    keeps its completion time."""
+    ran = []
+    for attempt in sorted({job["attempt"] for job in records}):
+        earlier = Counter((job["completed_at"], job["conclusion"]) for job in ran)
+        for job in [job for job in records if job["attempt"] == attempt]:
+            key = (job["completed_at"], job["conclusion"])
+            if job["completed_at"] and earlier[key]:
+                earlier[key] -= 1
+            else:
+                ran.append(job)
+    return ran
+
+
 class Report:
     def __init__(self, evidence, expected, now, matrix=None, preview=None, docs_base=None):
         self.data, self.expected, self.now = evidence, expected, now
         self.matrix, self.preview, self.docs_base = matrix, preview, docs_base
         self.run, self.pull = evidence["run"], evidence["pull_request"]
         self.url = f"{GITHUB}/actions/runs/{self.run['id']}"
-        self.jobs = {}
+        self.listed = {}
         for job in evidence["jobs"]:
-            self.jobs.setdefault(job["name"], []).append(job)
+            self.listed.setdefault(job["name"], []).append(job)
+        self.jobs = {name: executions(records) for name, records in self.listed.items()}
 
     def job(self, check, name, count=1):
         """Require the last execution of a job to succeed. Two lanes can share one name, so `count` can exceed one."""
-        found = self.jobs.get(name, [])
+        found, listed = self.jobs.get(name, []), self.listed.get(name, [])
         if not check.need(found, f"{name}: no result"):
             return []
-        last = max(job["attempt"] for job in found)
-        for attempt, results in sorted(Counter(job["attempt"] for job in found).items()):
+        for attempt, results in sorted(Counter(job["attempt"] for job in listed).items()):
             check.expect(results <= count, f"{name}: {results} results for {count} planned jobs in attempt {attempt}")
-        for job in found:
+        # The last list includes the jobs that did not run again, so it also shows a failure that nobody retried.
+        last = max(job["attempt"] for job in listed)
+        for job in listed:
             if job["attempt"] == last:
                 check.expect(job["conclusion"] == "success", f"{name}: {job['conclusion']} in attempt {last}")
+        last = max(job["attempt"] for job in found)
         passed = [job for job in found if job["conclusion"] == "success"]
         check.need(len(passed) >= count, f"{name}: {len(passed)} of {count} planned jobs passed")
         for step in STEPS.get(name, ()):
@@ -382,6 +441,9 @@ class Report:
                 ("workflow", run["path"], WORKFLOW), ("event", run["event"], "pull_request"),
                 ("run status", run["status"], "completed"), ("run conclusion", run["conclusion"], "success")):
             check.expect(actual == wanted, f"{label} is {actual}, not {wanted}")
+        selected = self.data["selected_run"]
+        if check.need(selected, "the release workflow finds no qualified run for this head"):
+            check.expect(selected == want["run"], f"the release workflow selects run {selected}, not {want['run']}")
         newer = sorted({job["attempt"] for job in self.data["jobs"] if job["attempt"] > want["attempt"]})
         check.expect(not newer, f"evidence contains jobs from later attempt {newer}")
         for name in ("Prepare", "API Contract Gate", "Approve Candidate Publication"):
@@ -393,11 +455,18 @@ class Report:
                     and item["type"] == "User" and "release-candidate" in item["environments"]]
         # A partial rerun can lose the review history. The approval job in an earlier attempt then keeps the proof.
         if not approved:
-            retained = any(job["attempt"] < want["attempt"] for job in self.jobs.get("Approve Candidate Publication", []))
+            name, = STEPS["Approve Candidate Publication"]
+            retained = any(job["attempt"] < want["attempt"] and job["conclusion"] == "success" and job["steps"].get(name) == "success"
+                           for job in self.jobs.get("Approve Candidate Publication", []))
             check.need(retained and not run["approvals"], f"no release-candidate approval from {MANAGER}")
         check.notes += [f"Approval comment: {item['comment']}" for item in approved if item["comment"]]
+        ids = Counter(job["id"] for job in self.data["jobs"])
+        for name in sorted({job["name"] for job in self.data["jobs"] if not job["id"]}):
+            check.need(False, f"{name}: no valid job ID")
+        for number, count in ids.items():
+            check.expect(count == 1 or not number, f"job {number} appears {count} times")
         # Every job counts, including one that this script does not know.
-        for name, jobs in sorted(self.jobs.items()):
+        for name, jobs in sorted(self.listed.items()):
             last = max(job["attempt"] for job in jobs)
             bad = sorted({str(job["conclusion"]) for job in jobs if job["attempt"] == last} - {"success"})
             check.expect(not bad, f"{name}: {', '.join(bad)}")
@@ -420,7 +489,11 @@ class Report:
         bundle = bundles[0]
         expires = timestamp(bundle["expires_at"])
         check.summary = f"artifact {bundle['id']} until {bundle['expires_at']}"
-        check.expect(DIGEST.fullmatch(bundle["digest"] or ""), "the bundle has no valid digest")
+        check.artifact(bundle, "bundle")
+        check.expect(bundle["id"] not in {lane["id"] for lane in self.data["lanes"]}, "an E2E report has the same artifact ID")
+        for label, field, wanted in (("run", "run_id", self.expected["run"]), ("head", "head_sha", self.expected["head"])):
+            if check.need(bundle.get(field), f"the bundle names no {label}"):
+                check.expect(bundle[field] == wanted, f"the bundle {label} is {bundle[field]}, not {wanted}")
         check.expect(not bundle["expired"] and expires > self.now, f"the bundle expired at {bundle['expires_at']}")
         check.evidence.append(f"{self.url}/artifacts/{bundle['id']}")
         if expires - self.now < timedelta(days=3):
@@ -430,6 +503,8 @@ class Report:
         chart = f"openbao-operator-{self.expected['version']}.tgz"
         files, checksums = bundle["files"], bundle["checksums"]
         check.need(not (missing := (PAYLOADS | {chart}) - files.keys()), f"the bundle lacks {', '.join(sorted(missing))}")
+        invalid = sorted(name for name, digest in files.items() if not HEX.fullmatch(digest or ""))
+        check.need(not invalid, f"the bundle has no valid digest for {', '.join(invalid)}")
         check.expect(checksums.keys() == PAYLOADS, "checksums.txt does not list the expected payloads")
         wrong = sorted(name for name in checksums if files.get(name) != checksums[name])
         check.expect(not wrong, f"checksums.txt does not match {', '.join(wrong)}")
@@ -480,21 +555,29 @@ class Report:
         if not check.need(rows, "the E2E plan is missing or expired"):
             return
         check.expect(len(rows) == len(plan["rows"]), "the plan repeats a lane")
+        partial = sorted(key for key, row in rows.items() if not all(row.values()))
+        check.need(not partial, f"the plan has incomplete lanes: {', '.join(partial)}")
         if self.matrix is None:
             check.notes.append("The plan comes from the run. Use --matrix to compare it with a plan from the source.")
         else:
             wanted = {lane_key(row): {key: row[key] for key in next(iter(rows.values()))} for row in self.matrix["include"]}
             different = sorted(key for key in rows.keys() | wanted.keys() if rows.get(key) != wanted.get(key))
             check.expect(not different, f"the plan of the run differs from the source: {', '.join(different)}")
-        passed_in = {}
-        for name, count in Counter(f"E2E Gate ({row['name']} / kind {row['k8s']})" for row in rows.values()).items():
-            passed_in[name] = {job["attempt"] for job in self.job(check, name, count)}
-
         lanes = {}
         for lane in self.data["lanes"]:
             match = LANE.fullmatch(lane["artifact"])
             lanes.setdefault(match["lane"], []).append((int(match["attempt"]), lane))
         check.expect(not (extra := sorted(lanes.keys() - rows.keys())), f"unplanned lanes: {', '.join(extra)}")
+        for number, count in Counter(lane["id"] for lane in self.data["lanes"]).items():
+            check.expect(count == 1, f"artifact {number} appears {count} times")
+        names = {}
+        for key, row in rows.items():
+            names.setdefault(f"E2E Gate ({row['name']} / kind {row['k8s']})", []).append(key)
+        for name, keys in names.items():
+            self.job(check, name, len(keys))
+            if len(self.jobs.get(name, [])) >= len(keys):  # Otherwise a job record is missing, which is already reported.
+                self.lane_attempts(check, name, {key: {attempt for attempt, _ in lanes[key]}
+                                                 for key in keys if key in lanes})
         binaries = load("hack/ci/e2e-binaries.py").BINARIES
         executables, cases, warnings, retried = [], 0, [], []
         for key, row in rows.items():
@@ -503,11 +586,12 @@ class Report:
             # An earlier attempt is history. Two reports for one attempt leave no way to choose.
             for attempt, reports in sorted(Counter(attempt for attempt, _ in lanes[key]).items()):
                 check.expect(reports == 1, f"{key}: {reports} reports for attempt {attempt}")
-            attempt, lane = max(lanes[key], key=lambda item: item[0])
+            _, lane = max(lanes[key], key=lambda item: item[0])
+            check.artifact(lane, key)
             if not check.need(not lane.get("expired"), f"{key}: the report expired before it was collected"):
                 continue
-            passed = passed_in[f"E2E Gate ({row['name']} / kind {row['k8s']})"]
-            check.expect(not passed or attempt in passed, f"{key}: the report is from attempt {attempt}, which has no passed job")
+            if not check.need("unreadable" not in lane, f"{key}: the report cannot be read: {lane.get('unreadable')}"):
+                continue
             for field, wanted in (("run_id", want["run"]), ("tested_sha", self.data["commits"]["merge"]["sha"]),
                                   *((name, row[name]) for name in ("kind_node_image", "openbao_image", "label_filter"))):
                 check.expect(lane[field] == wanted, f"{key}: {field} is {lane[field]}, not {wanted}")
@@ -521,7 +605,7 @@ class Report:
             check.need(not (missing := [name for name in binaries if name not in digests]),
                        f"{key}: no digest for {', '.join(missing)}")
             check.expect(not (unknown := sorted(digests.keys() - set(binaries))), f"{key}: unknown test binary {', '.join(unknown)}")
-            invalid = [name for name in binaries if name in digests and not re.fullmatch(r"[0-9a-f]{64}", str(digests[name]))]
+            invalid = [name for name in binaries if name in digests and not HEX.fullmatch(str(digests[name]))]
             check.expect(not invalid, f"{key}: invalid digest for {', '.join(invalid)}")
             executables.append(digests)
             cases += len(lane["passed"])
@@ -532,6 +616,28 @@ class Report:
         check.summary = f"{cases} results for {len(distinct)} cases in {len(rows)} lanes"
         check.notes += [f"Not in the release plan: {', '.join(plan['excluded'])}"] if plan["excluded"] else []
         check.notes += [*warnings, *retried]
+
+    def lane_attempts(self, check, name, reported):
+        """Require a report from the last execution of each lane that uses this job name.
+
+        A job record does not say which of two lanes with one name it ran. Compare the counts for each attempt instead."""
+        def number(count, noun):
+            return f"{count} {noun}{'' if count == 1 else 's'}"
+
+        jobs = self.jobs[name]
+        for attempt in sorted({job["attempt"] for job in jobs}.union(*reported.values())):
+            ran = [job for job in jobs if job["attempt"] == attempt]
+            lanes = [key for key, attempts in reported.items() if attempt in attempts]
+            check.expect(len(lanes) <= len(ran), f"{name}: {number(len(lanes), 'lane')} reported from attempt {attempt}, "
+                                                 f"but {number(len(ran), 'job')} ran")
+            final = [key for key in lanes if max(reported[key]) == attempt]
+            passed = sum(job["conclusion"] == "success" for job in ran)
+            check.expect(len(final) <= passed or not ran, f"{name}: {number(len(final), 'lane')} ended in attempt {attempt}, "
+                                                          f"but {number(passed, 'job')} passed")
+            # A failed job can lack a report. That matters only if it could be newer than the last report of a lane.
+            older = [key for key, attempts in reported.items() if max(attempts) < attempt]
+            check.need(len(lanes) >= len(ran) or not older,
+                       f"{name}: no report from attempt {attempt}, so the last result of {', '.join(older)} is unknown")
 
     def upgrade(self, check):
         source = self.data["source"]
@@ -544,7 +650,9 @@ class Report:
         for name in UPGRADES:
             self.job(check, name)
         if check.need(source["upgrade_notes"], "the release notes have no upgrade section"):
-            check.notes += [f"{source['upgrade_notes']['heading']}: {action}" for action in source["upgrade_notes"]["actions"]]
+            actions = source["upgrade_notes"]["actions"]
+            check.need(actions and all(actions), "the upgrade section lists no actions")
+            check.notes += [f"{source['upgrade_notes']['heading']}: {action}" for action in actions]
         return predecessor
 
     def migration(self, check):
@@ -568,6 +676,8 @@ class Report:
         check.expect(run["tree"] == self.expected["tree"], f"the full matrix ran on tree {run['tree']}")
         # Only the migration cases count. The conclusion of the run also covers unrelated Nightly jobs.
         check.need(run["status"] == "completed", f"the results are provisional: attempt {run['attempt']} is {run['status']}")
+        check.need(not run["changed"], f"the results are provisional: attempt {run['attempt']} started or changed during the "
+                                       "collection. Collect the evidence again")
         finished = {case: conclusion for case, conclusion in run["cases"].items() if conclusion}
         check.need(not (missing := sorted(set(cases) - finished.keys())), f"cases without a result: {', '.join(missing)}")
         for case, conclusion in sorted(finished.items()):
@@ -638,7 +748,7 @@ class Report:
         found = [item for item in self.pull["checks"] if item["name"] == GATE]
         last = max(found, key=lambda item: item["started_at"]) if found else {"conclusion": None, "url": None}
         reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
-        review = max(reviews, key=lambda item: item["submitted_at"]) if reviews else None
+        review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
         approved = bool(review) and review["state"] == "APPROVED" and review["commit"] == self.pull["head"]
         finished = [job["completed_at"] for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
         waiting = [name for name, present in (("release:ready label", "release:ready" in self.pull["labels"]),

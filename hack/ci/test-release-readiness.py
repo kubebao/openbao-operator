@@ -78,6 +78,7 @@ class Readiness(unittest.TestCase):
         data = copy.deepcopy(self.recorded)
         data["migration_run"] = data["run"] | {
             "id": 1, "path": ".github/workflows/nightly.yml", "event": "workflow_dispatch", "merge_commits": [],
+            "changed": False,
             "head_sha": data["commits"]["merge"]["sha"], "tree": EXPECTED["tree"], "cases": dict.fromkeys(data["source"]["migration_cases"], "success")}
         docs = load("hack/docs/release-docs.py")
         source = data["commits"]["merge"]["sha"]
@@ -211,7 +212,7 @@ class Readiness(unittest.TestCase):
             "failed suite": ({"suite_succeeded": False}, "suite did not succeed"),
             "skipped case": ({"passed": [first], "not_passed": [f"{second}: skipped"]}, f"{second}: skipped"),
             "wrong binary": ({"executables": lane(self.recorded)["executables"] | {"e2e.test": "0" * 64}}, "different test binaries"),
-            "wrong attempt": ({"artifact": GATEWAY[:-1] + "2"}, "attempt 2, which has no passed job"),
+            "wrong attempt": ({"artifact": GATEWAY[:-1] + "2"}, "1 lane reported from attempt 2, but 0 jobs ran"),
         }
         for name, (change, message) in wrong.items():
             with self.subTest(name):
@@ -238,6 +239,27 @@ class Readiness(unittest.TestCase):
                 self.assert_blocked("e2e", status, message, lambda data, _: [
                     item.update(executables=dict(executables)) for item in data["lanes"]])
 
+        # Artifact and job IDs identify the evidence. One record cannot stand for two results.
+        other = next(item for item in self.recorded["lanes"] if item["artifact"] != GATEWAY)
+        for name, (change, status, message) in {
+            "no ID": ({"id": 0}, "unverified", "gateway-release-gate: no valid artifact ID"),
+            "no digest": ({"digest": ""}, "unverified", "gateway-release-gate: no valid artifact digest"),
+            "shared ID": ({"id": other["id"]}, "blocked", f"artifact {other['id']} appears 2 times"),
+        }.items():
+            with self.subTest(name):
+                self.assert_blocked("e2e", status, message, lambda data, _: lane(data).update(change))
+        self.assert_blocked("e2e", "unverified", "the plan has incomplete lanes: 1.37.0-upgrade-gateway-release-gate", lambda data, _: (
+            next(row for row in data["plan"]["rows"] if readiness.lane_key(row) == "1.37.0-upgrade-gateway-release-gate").update(
+                expected_case_ids=[]), lane(data).update(passed=[])))
+
+        def twice(data, _):
+            pair = [item for item in data["jobs"] if item["name"] == "E2E Gate (Upgrade Rolling / kind 1.37.0)"]
+            pair[1].update(pair[0])
+
+        self.assert_blocked("qualification", "blocked", "job .* appears 2 times", twice)
+        self.assert_blocked("qualification", "unverified", "Prepare: no valid job ID",
+                            lambda data, _: job(data, "Prepare").update(id=0))
+
         # Two records for one lane and attempt are ambiguous, even if they agree. So are two records for one job.
         self.assert_blocked("e2e", "blocked", "1.35.8-.*: 2 reports for attempt 1", lambda data, _: data["lanes"].append(
             copy.deepcopy(next(item for item in data["lanes"] if "-1.35.8-" in item["artifact"]))))
@@ -253,28 +275,112 @@ class Readiness(unittest.TestCase):
         self.assert_blocked("e2e", "blocked", "differs from the source: 1.37.0-upgrade-gateway-release-gate", drop,
                             matrix={"include": copy.deepcopy(self.recorded["plan"]["rows"])})
 
+    def rerun(self, data, *names, copies=True):
+        """Run one job of each name again as attempt 2. GitHub also lists every other job again: with a new ID and the
+        new attempt, but with the original completion time."""
+        names = [*names, "Qualified Release Candidate"]
+        earlier, again = list(data["jobs"]), []
+        for name in names:
+            again.append(next(item for item in earlier if item["name"] == name and item not in again))
+        for number, item in enumerate(earlier):
+            ran = any(item is other for other in again)
+            if ran or copies:
+                data["jobs"].append(copy.deepcopy(item) | {"id": number + 1, "attempt": 2} | (
+                    {"completed_at": "2026-12-20T13:00:00Z", "conclusion": "success"} if ran else {}))
+        data["run"].update(attempt=2, approvals=[])  # A partial rerun can lose the review history.
+
+    def report_again(self, data, name):
+        """Add the report that a lane uploads in attempt 2."""
+        data["lanes"].append(copy.deepcopy(lane(data, name + "1")) | {"artifact": name + "2", "id": len(data["lanes"]) + 1})
+
     def test_reruns_keep_their_history(self):
-        def rerun(data, before, after):
-            name = "E2E Gate (Upgrade Rolling / kind 1.37.0)"
+        name = "E2E Gate (Upgrade Rolling / kind 1.37.0)"
+        rolling = "e2e-artifacts-release-gate-kind-1.37.0-upgrade-rolling-release-gate-"
+
+        def rerun(data, before="failure", after="success"):
             job(data, name).update(conclusion=before)
-            data["run"]["attempt"] = 2
-            data["jobs"].append(job(data, name) | {"attempt": 2, "conclusion": after})
-            data["jobs"].append(job(data, "Qualified Release Candidate") | {"attempt": 2})
-            again = "e2e-artifacts-release-gate-kind-1.37.0-upgrade-rolling-release-gate-"
-            data["lanes"].append(lane(data, again + "1") | {"artifact": again + "2"})
-            data["run"]["approvals"] = []  # A partial rerun can lose the review history.
+            self.rerun(data, name)
+            next(item for item in data["jobs"] if item["name"] == name and item["completed_at"] == "2026-12-20T13:00:00Z").update(
+                conclusion=after)
+            self.report_again(data, rolling)
 
         data, preview = self.complete()
-        rerun(data, "failure", "success")
+        rerun(data)
         report = self.report(data, preview, attempt=2)
         self.assertEqual(report["blocking"], [])
         retries = self.check(report, "retries")
-        self.assertRegex(retries["summary"], "attempt 2: 2 jobs ran again")
+        self.assertRegex(retries["summary"], "attempt 2: 2 jobs ran again, 77 kept")
         self.assertRegex("\n".join(retries["details"]), "Upgrade Rolling .*attempt 1 failure.*attempt 2 success")
         self.assert_blocked("e2e", "blocked", "failure in attempt 2",
                             lambda data, _: rerun(data, "success", "failure"), attempt=2)
         self.assert_blocked("qualification", "blocked", "did not run in attempt 2",
                             lambda data, _: data["run"].update(attempt=2), attempt=2)
+
+        # Like the gate, accept a lost review history only if one earlier job passed and checked the approval.
+        approve, step = "Approve Candidate Publication", "Require release manager approval"
+        for change in ({"conclusion": "failure"}, {"steps": {step: "skipped"}}):
+            def unproven(data, _):
+                job(data, approve).update(change)
+                self.rerun(data, approve)
+                data["jobs"][-1 - [item["name"] for item in reversed(data["jobs"])].index(approve)].update(steps={step: "success"})
+
+            self.assert_blocked("qualification", "unverified", "no release-candidate approval", unproven, attempt=2)
+
+    def test_requires_the_run_that_the_release_workflow_selects(self):
+        self.assert_blocked("qualification", "blocked", "release workflow selects run 7, not 50618171922",
+                            lambda data, _: data.update(selected_run=7))
+        self.assert_blocked("qualification", "unverified", "release workflow finds no qualified run",
+                            lambda data, _: data.update(selected_run=None))
+
+    def test_requires_the_report_of_the_latest_execution(self):
+        gateway, rolling, bluegreen = (f"E2E Gate ({name} / kind 1.37.0)" for name in (
+            "Upgrade Gateway", "Upgrade Rolling", "Upgrade Blue/Green Core"))
+        prefix = "e2e-artifacts-release-gate-kind-1.37.0-"
+        for copies in (True, False):
+            with self.subTest(copies=copies):
+                # Only the first report exists, although the lane ran again.
+                self.assert_blocked("e2e", "unverified", "Upgrade Gateway .*no report from attempt 2",
+                                    lambda data, _: self.rerun(data, gateway, copies=copies), attempt=2)
+                for names, lanes in {
+                    (gateway,): ("upgrade-gateway-release-gate-",),
+                    (rolling,): ("upgrade-rolling-upgrade-sequence-latest-",),
+                    (bluegreen,): ("upgrade-bluegreen-core-release-gate-",),
+                    (rolling, rolling): ("upgrade-rolling-release-gate-", "upgrade-rolling-upgrade-sequence-latest-"),
+                }.items():
+                    data, preview = self.complete()
+                    self.rerun(data, *names, copies=copies)
+                    for name in lanes[:-1]:
+                        self.report_again(data, prefix + name)
+                    self.assertEqual(self.report(copy.deepcopy(data), preview, attempt=2)["blocking"], ["e2e"], names)
+                    self.report_again(data, prefix + lanes[-1])
+                    self.assertEqual(self.report(data, preview, attempt=2)["blocking"], [], names)
+
+        # A retried job cannot also stand for the other lane with its name, with or without the first failed report.
+        for kept in (True, False):
+            def missing(data, _):
+                first, second = (item for item in data["jobs"] if item["name"] == rolling)
+                first.update(conclusion="failure")
+                self.rerun(data, rolling, copies=False)
+                data["jobs"].remove(second)
+                self.report_again(data, prefix + "upgrade-rolling-release-gate-")
+                if not kept:
+                    data["lanes"].remove(lane(data, prefix + "upgrade-rolling-release-gate-1"))
+
+            self.assert_blocked("e2e", "blocked", "2 lanes reported from attempt 1, but 1 job ran" if kept else
+                                "1 lane ended in attempt 1, but 0 jobs passed", missing, attempt=2)
+
+        def extra(data, _):
+            self.rerun(data, rolling)
+            for name in ("release-gate-", "upgrade-sequence-latest-"):
+                self.report_again(data, prefix + "upgrade-rolling-" + name)
+
+        self.assert_blocked("e2e", "blocked", "2 lanes reported from attempt 2, but 1 job ran", extra, attempt=2)
+        # An attempt that failed before it uploaded a report is history once the lane has a later one.
+        data, preview = self.complete()
+        job(data, gateway).update(conclusion="failure")
+        self.rerun(data, gateway)
+        lane(data).update(artifact=GATEWAY[:-1] + "2")
+        self.assertEqual(self.report(data, preview, attempt=2)["blocking"], [])
 
     def test_requires_the_retained_bundle_and_its_contents(self):
         def bundle(change):
@@ -285,6 +391,18 @@ class Readiness(unittest.TestCase):
                             lambda data, _: data["bundles"].append(data["bundles"][0]))
         self.assert_blocked("bundle", "blocked", "bundle expired", at="2027-01-19T11:17:28Z")
         self.assert_blocked("bundle", "blocked", "bundle expired", bundle(lambda item: item.update(expired=True)))
+        for change, status, message in (
+                ({"id": 0}, "unverified", "no valid artifact ID"), ({"digest": ""}, "unverified", "no valid artifact digest"),
+                ({"id": self.recorded["lanes"][0]["id"]}, "blocked", "an E2E report has the same artifact ID"),
+                ({"run_id": 1}, "blocked", "run is 1, not 50618171922"), ({"run_id": None}, "unverified", "names no run"),
+                ({"head_sha": "1" * 40}, "blocked", "head is 1111")):
+            with self.subTest(change):
+                self.assert_blocked("bundle", status, message, bundle(lambda item: item.update(change)))
+        chart = "openbao-operator-0.7.1.tgz"
+        self.assert_blocked("bundle", "unverified", f"no valid digest for {chart}",
+                            bundle(lambda item: item["files"].update({chart: ""})))
+        self.assert_blocked("bundle", "unverified", "no valid digest for install.yaml", bundle(
+            lambda item: [item[field].update({"install.yaml": ""}) for field in ("files", "checksums")]))
         self.assert_blocked("bundle", "unverified", "contents were not verified", bundle(lambda item: item.pop("files")))
         self.assert_blocked("bundle", "blocked", "does not match install.yaml",
                             bundle(lambda item: item["files"].update({"install.yaml": "0" * 64})))
@@ -302,6 +420,9 @@ class Readiness(unittest.TestCase):
                             lambda data, _: data["source"].update(upgrade_baseline="0.6.3"))
         self.assert_blocked("upgrade", "unverified", "no upgrade section",
                             lambda data, _: data["source"].update(upgrade_notes=None))
+        for actions in ([], [""]):
+            self.assert_blocked("upgrade", "unverified", "lists no actions",
+                                lambda data, _: data["source"]["upgrade_notes"].update(actions=actions))
         self.assert_blocked("full-migration", "blocked", "ran on tree",
                             lambda data, _: data["migration_run"].update(tree="1" * 40))
         # The PR head has the same tree, but the runbook requires a run on the qualified merge commit.
@@ -320,6 +441,8 @@ class Readiness(unittest.TestCase):
         self.assert_blocked("full-migration", "unverified", "cases without a result: kmip", lambda data, _: (
             data["migration_run"].update(status="in_progress", conclusion=None),
             data["migration_run"]["cases"].update(kmip=None)))
+        self.assert_blocked("full-migration", "unverified", "provisional: attempt 2 started or changed during the collection",
+                            lambda data, _: data["migration_run"].update(changed=True, attempt=2))
         # The policy covers the migration cases. Another failed Nightly job does not change their results.
         data, preview = self.complete()
         data["migration_run"].update(conclusion="failure")
@@ -354,6 +477,7 @@ class Readiness(unittest.TestCase):
             "scans": lambda data, _: job(data, "Security Gate (Trivy image manager)").pop("steps"),
             "candidate": lambda data, _: data["source"].pop("chart"),
             "e2e": lambda data, _: lane(data).pop("passed"),
+            "full-migration": lambda data, _: data["migration_run"].pop("changed"),
         }.items():
             with self.subTest(name):
                 self.assert_blocked(name, "unverified", "evidence is incomplete", change)
@@ -364,7 +488,7 @@ class Readiness(unittest.TestCase):
             self.assertEqual((self.check(report, name)["status"], report["ready"]), ("unverified", True))
 
     def test_names_each_later_decision(self):
-        approval = {"user": "dc-tec", "state": "APPROVED", "commit": EXPECTED["head"], "submitted_at": "2026-12-20T14:00:16Z"}
+        approval = {"id": 1, "user": "dc-tec", "state": "APPROVED", "commit": EXPECTED["head"], "submitted_at": "2026-12-20T14:00:16Z"}
         gate = {"name": "Gate Release PR Merge", "started_at": "2026-12-20T14:03:30Z", "url": "https://example.com/gate"}
 
         def decide(conclusion="success", submitted="2026-12-20T14:00:16Z", commit=EXPECTED["head"], **pull):
@@ -376,6 +500,10 @@ class Readiness(unittest.TestCase):
             return self.report(data, preview, at=LATER)
 
         self.assertEqual(decide()["decision"]["name"], "merge")
+        # The gate orders reviews by time and then by ID.
+        reviews = [approval, approval | {"id": 2, "state": "CHANGES_REQUESTED"}]
+        for order in (reviews, reviews[::-1]):
+            self.assertEqual(decide(reviews=order)["current_gate"]["waiting_for"], ["approval of the current head by dc-tec"])
         self.assertEqual(decide(merged=True, state="closed")["decision"]["name"], "publish")
         self.assertEqual(decide(commit="1" * 40)["decision"]["name"], "cut")
         failed = decide("failure")
@@ -457,6 +585,44 @@ else:
         self.assertEqual((result["passed"], result["not_passed"], result["retried"]),
                          (["passes", "retries"], ["skips: skipped", "unplanned: failed"], {"retries": 2}))
         self.assertEqual(catalog, {"passes", "retries", "skips", "excluded", "unplanned"})
+
+        # A lane that failed early can upload an incomplete archive. Report it instead of stopping.
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as output:
+            output.writestr("report/kind.log", "failed")
+        artifact["digest"] = "sha256:" + hashlib.sha256(buffer.getvalue()).hexdigest()
+        with mock.patch.object(readiness.subprocess, "run") as run:
+            run.return_value.stdout = buffer.getvalue()
+            result, _ = readiness.read_lane(artifact)
+        self.assertEqual(result["unreadable"], "expected one summary.json, found 0")
+        self.assert_blocked("e2e", "unverified", "cannot be read: expected one summary.json",
+                            lambda data, _: lane(data).update(unreadable=result["unreadable"]))
+
+        # Only the last archive of a lane is read. The earlier ones stay in the history.
+        names = [GATEWAY, GATEWAY[:-1] + "2", GATEWAY[:-1] + "10", GATEWAY.replace("gateway", "rolling")]
+        artifacts = [{"name": name, "id": number, "digest": "d"} for number, name in enumerate(names, 1)]
+        with mock.patch.object(readiness, "read_lane", side_effect=lambda item: (item["id"], {item["name"]})) as read:
+            lanes, catalog = readiness.read_lanes(artifacts)
+        self.assertEqual({call.args[0]["id"] for call in read.call_args_list}, {3, 4})
+        self.assertEqual(lanes, [{"artifact": names[0], "id": 1, "digest": "d", "superseded": True},
+                                 {"artifact": names[1], "id": 2, "digest": "d", "superseded": True}, 3, 4])
+        self.assertEqual(catalog, {names[2], names[3]})
+
+    def test_collection_notices_a_migration_rerun(self):
+        def record(attempt, status):
+            return self.recorded["run"] | {"run_attempt": attempt, "status": status, "head_repository": None}
+
+        jobs = [{"name": "API Migration E2E (ha)", "conclusion": "success"}, {"name": "Fuzz Nightly", "conclusion": None}]
+        for reads, attempt, status, changed in (
+                ([record(1, "completed")] * 2, 1, "completed", False),
+                ([record(1, "completed"), record(2, "in_progress")], 2, "in_progress", True),
+                ([record(1, "completed"), record(2, "completed")], 2, "completed", True),
+                ([record(1, "in_progress"), record(1, "completed")], 1, "completed", True)):
+            with mock.patch.object(readiness, "get", side_effect=reads), mock.patch.object(
+                    readiness, "pages", return_value=jobs), mock.patch.object(readiness, "commit", return_value={"tree": "t"}):
+                found = readiness.read_migration(1)
+            self.assertEqual((found["attempt"], found["status"], found["changed"], found["cases"]),
+                             (attempt, status, changed, {"ha": "success"}))
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()
