@@ -163,6 +163,7 @@ func runBackupFirstUpgradeCase(
 	// Register after controller restoration so failure evidence is captured
 	// before cleanup restarts reconciliation or removes the backup workload.
 	DeferCleanup(func() {
+		recordBackupProgress(ctx, cfg, admin, clusterKey)
 		if !CurrentSpecReport().Failed() {
 			return
 		}
@@ -576,6 +577,7 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 	), func() {
 		clusterKey := types.NamespacedName{Name: lockCluster.Name, Namespace: tenantNamespace}
 		preTriggerJobUIDs := map[types.UID]struct{}{}
+		DeferCleanup(func() { recordBackupProgress(ctx, cfg, admin, clusterKey) })
 
 		By("starting a rolling upgrade")
 		Eventually(func(g Gomega) {

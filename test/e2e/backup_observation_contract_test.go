@@ -3,11 +3,14 @@
 package e2e
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -175,4 +178,32 @@ func TestE2EFixtureScheduledBackupRequiresBeforeAndAfterDeadlineWitnesses(t *tes
 	cluster.Status.Backup.LastHandledManualTrigger = ""
 	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "manual"}
 	require.Error(t, validateScheduledBackupAttempt(cluster, deadline))
+}
+
+func TestE2EFixtureBackupProgressEvidenceIsBoundedAndSafe(t *testing.T) {
+	phase := "backup progress: phase=upload status=running elapsed=30s bytes=0 waiting_for=storage last_completed=snapshot"
+	logs := "findLeader: Checking pod source-0 at https://source-0.tenant.svc:8200\n" +
+		strings.Repeat(phase+"\n", 2*maxBackupProgressLines) +
+		"Backup completed successfully: snapshot-key (size: 17 bytes)\n"
+	lines := backupProgressLines(logs)
+	require.Len(t, lines, maxBackupProgressLines)
+	for _, line := range lines {
+		require.Equal(t, phase, line)
+	}
+	require.Empty(t, backupProgressLines(""))
+
+	pods := []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "secret-pod"},
+		Status: corev1.PodStatus{PodIP: "192.0.2.1", ContainerStatuses: []corev1.ContainerStatus{
+			{Name: "rustfs", RestartCount: 2, State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "secret message"}},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", Message: "secret message"}}},
+			{Name: "other", Ready: true, RestartCount: 9},
+		}},
+	}}
+	require.Equal(t, "backend=storage pods=1 ready=0 restarts=2 reasons=[CrashLoopBackOff OOMKilled]",
+		backendState("storage", "rustfs", pods, nil))
+	require.Equal(t, "backend=storage state=unavailable",
+		backendState("storage", "rustfs", nil, errors.New("secret address")))
 }

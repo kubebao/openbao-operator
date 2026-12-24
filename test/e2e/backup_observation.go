@@ -6,12 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/onsi/ginkgo/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -178,4 +183,84 @@ func validateScheduledBackupAttempt(cluster *api.OpenBaoCluster, deadline time.T
 		return fmt.Errorf("scheduled fixture received a manual backup trigger")
 	}
 	return nil
+}
+
+const (
+	backupProgressPrefix   = "backup progress: "
+	maxBackupLogBytes      = 64 * 1024
+	maxBackupProgressLines = 60
+)
+
+// recordBackupProgress reports the state of OpenBao and object storage with the executor's phases.
+// Call it before cleanup removes the backup Pod. It never fails the spec.
+func recordBackupProgress(ctx context.Context, cfg *rest.Config, c client.Client, cluster client.ObjectKey) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	var clusterPods, storagePods corev1.PodList
+	clusterErr := c.List(ctx, &clusterPods, client.InNamespace(cluster.Namespace),
+		client.MatchingLabels{constants.LabelOpenBaoCluster: cluster.Name})
+	storageErr := c.List(ctx, &storagePods, client.InNamespace(rustfsName), client.MatchingLabels{"app": rustfsName})
+	backends := backendState("openbao", constants.ContainerBao, clusterPods.Items, clusterErr) + "\n" +
+		backendState("storage", rustfsName, storagePods.Items, storageErr)
+
+	var progress []string
+	clientset, err := kubernetes.NewForConfig(cfg)
+	for i := range clusterPods.Items {
+		pod := &clusterPods.Items[i]
+		if err != nil || pod.Labels[constants.LabelOpenBaoComponent] != "backup" {
+			continue
+		}
+		logs, logErr := clientset.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name,
+			&corev1.PodLogOptions{LimitBytes: ptr.To(int64(maxBackupLogBytes))}).DoRaw(ctx)
+		if logErr != nil {
+			progress = append(progress, "backup progress unavailable")
+			continue
+		}
+		progress = append(progress, backupProgressLines(string(logs))...)
+	}
+	if len(progress) == 0 {
+		progress = []string{"backup progress not found"}
+	}
+	ginkgo.AddReportEntry("backup-progress", backends+"\n"+strings.Join(progress, "\n"))
+}
+
+// backupProgressLines keeps only the executor's phase lines. Other lines can name objects and addresses.
+func backupProgressLines(logs string) []string {
+	var lines []string
+	for line := range strings.Lines(logs) {
+		if strings.HasPrefix(line, backupProgressPrefix) {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines[max(0, len(lines)-maxBackupProgressLines):]
+}
+
+// backendState summarizes the Pods that run the container without their names, addresses or messages.
+func backendState(backend, container string, pods []corev1.Pod, err error) string {
+	if err != nil {
+		return "backend=" + backend + " state=unavailable"
+	}
+	var found, ready int
+	var restarts int32
+	var reasons []string
+	for i := range pods {
+		for _, status := range pods[i].Status.ContainerStatuses {
+			if status.Name != container {
+				continue
+			}
+			found++
+			restarts += status.RestartCount
+			if status.Ready {
+				ready++
+			}
+			if waiting := status.State.Waiting; waiting != nil {
+				reasons = append(reasons, waiting.Reason)
+			}
+			if last := status.LastTerminationState.Terminated; last != nil {
+				reasons = append(reasons, last.Reason)
+			}
+		}
+	}
+	return fmt.Sprintf("backend=%s pods=%d ready=%d restarts=%d reasons=%v", backend, found, ready, restarts, reasons)
 }
