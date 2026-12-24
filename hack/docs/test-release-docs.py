@@ -139,14 +139,14 @@ def tag_record(version, commit, tag_object):
 
 
 def fixture_git(directory, *args):
-    return subprocess.run(["git", *args], cwd=directory, env=ENV, check=True, capture_output=True, text=True).stdout
+    # Detached maintenance could still write to a repository while a test removes its directory.
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=directory, env=ENV, check=True, capture_output=True, text=True).stdout
 
 
 def fixture_clone(source, target):
     """Clone with the historical 0.7.1 tag only. The fixture creates its own tags for later releases."""
     fixture_git(target.parent, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags", str(source), str(target))
-    # Detached maintenance could still write here while a test removes the directory.
-    fixture_git(target, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", "origin", "refs/tags/0.7.1:refs/tags/0.7.1")
+    fixture_git(target, "fetch", "--quiet", "--no-tags", "origin", "refs/tags/0.7.1:refs/tags/0.7.1")
     fixture_git(target, "remote", "remove", "origin")
 
 
@@ -165,15 +165,17 @@ class FixtureTest(unittest.TestCase):
             self.assertEqual(RELEASED, fixture_git(target, "rev-parse", "0.8.0^{commit}").strip())
             self.assertEqual(before, fixture_git(source, "show-ref", "--tags"))
 
-    def test_clone_starts_no_background_maintenance(self):
-        """Detached maintenance can still write to the clone while the test removes its directory."""
+    def test_fixture_starts_no_background_maintenance(self):
         with tempfile.TemporaryDirectory() as directory:
-            trace = Path(directory) / "trace.json"
-            with mock.patch.dict(ENV, GIT_TRACE2_EVENT=str(trace)):
-                fixture_clone(ROOT, Path(directory) / "target")
+            trace, target = Path(directory) / "trace.json", Path(directory) / "target"
+            with mock.patch.dict(ENV, GIT_TRACE2_EVENT=str(trace)), mock.patch.object(RehearsalTest, "repo", target, create=True):
+                fixture_clone(ROOT, target)
+                (target / "page.md").write_text("synthetic\n")
+                RehearsalTest.commit("fixture: trace")
             events = [json.loads(line) for line in trace.read_text().splitlines()]
             commands = [event["argv"] for event in events if event["event"] in ("start", "child_start")]
-            self.assertTrue(any("fetch" in command for command in commands), commands)
+            for name in ("fetch", "commit"):
+                self.assertTrue(any(name in command for command in commands), commands)
             # Git starts `maintenance run --auto`, or `gc --auto` in older versions, before it decides if there is work.
             self.assertEqual([], [command for command in commands if {"maintenance", "gc"} & set(command)])
 
