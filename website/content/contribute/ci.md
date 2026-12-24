@@ -61,13 +61,20 @@ a tracked file outside `vendor/`.
 Set `CI_PLAN_MATCHER=go` to build the plan with the Go matcher. In this plan, `unrouted` lists the changed paths
 that match no rule.
 
+Save both plans outside the checkout. The preview includes untracked files, so a plan saved in the checkout
+changes the next result. This example requires `jq`:
+
 ```sh
-make ci-plan > shell-plan.json
-make ci-plan CI_PLAN_MATCHER=go > go-plan.json
-diff shell-plan.json go-plan.json
+plans="$(mktemp -d)"
+make ci-plan > "$plans/shell.json"
+make ci-plan CI_PLAN_MATCHER=go > "$plans/go.json"
+for matcher in shell go; do
+  jq -S 'del(.matcher, .unrouted)' "$plans/$matcher.json" > "$plans/$matcher-compare.json"
+done
+diff "$plans/shell-compare.json" "$plans/go-compare.json"
 ```
 
-If the matchers agree, the output differs only in `matcher` and `unrouted`. On macOS, the shell matcher can miss
+If the matchers agree, `diff` prints nothing and exits with status 0. On macOS, the shell matcher can miss
 a path that contains a newline because BSD grep handles it differently from GNU grep in CI.
 
 After validation, **CI Measurement (advisory)** compares the shell and Go plans with the recorded routing
@@ -78,7 +85,7 @@ cannot verify the current attempt. Comparison failures do not affect the CI gate
 ### Preview a merge group
 
 The preview can plan several pull requests as one group. CI does not run on `merge_group` events. Check out the
-group head, set `CI_PLAN_BASE` to the target branch, and describe the group in a JSON file outside the checkout:
+group head, set `CI_PLAN_BASE` to the target branch, and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
 
 ```json
 {
