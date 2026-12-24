@@ -195,7 +195,7 @@ func TestResultExamples(t *testing.T) {
 		}
 		cmd := exec.Command("bash", "-ec", script)
 		cmd.Dir = filepath.Join(dir, "source")
-		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GITHUB_SHA="+commit, "GITHUB_RUN_ID=1001",
+		cmd.Env = append(os.Environ(), "GOFLAGS="+trimmedBuild, "GITHUB_SHA="+commit, "GITHUB_RUN_ID=1001",
 			"GITHUB_RUN_ATTEMPT=1", "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
 			"GITHUB_EVENT_PATH="+filepath.Join(artifacts, "event.json"),
 			"GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary.md"))

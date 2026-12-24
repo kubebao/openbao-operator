@@ -240,7 +240,9 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	paths := map[string]string{}
-	for name, value := range map[string]any{"event": eventPayload{}, "routing": emptyRouting(), "output": ""} {
+	for name, value := range map[string]any{
+		"event": eventPayload{}, "routing": emptyRouting(), "output": "", "changed": "",
+	} {
 		path := filepath.Join(dir, name+".json")
 		paths[name] = path
 		data, err := json.Marshal(value)
@@ -251,17 +253,37 @@ func TestCLIPlanAndCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(paths["output"], nil, 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"output", "changed"} {
+		if err := os.WriteFile(paths[name], nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	planPath := filepath.Join(dir, "plan.json")
-	if err := run([]string{"plan", "--event", paths["event"], "--routing", paths["routing"],
-		"--event-name", eventWorkflowDispatch, "--repository", "owner/repo", "--sha", "sha",
-		"--plan", planPath, "--github-output", paths["output"]}); err != nil {
+	plan := func(changed string) error {
+		return run([]string{"plan", "--event", paths["event"], "--routing", paths["routing"],
+			"--event-name", eventWorkflowDispatch, "--repository", "owner/repo", "--sha", "sha",
+			"--plan", planPath, "--github-output", paths["output"], "--changed-paths", changed})
+	}
+	if err := plan(""); err == nil {
+		t.Fatal("a missing path list is accepted")
+	}
+	// Git separates paths with NUL and does not require UTF-8.
+	for list, valid := range map[string]bool{
+		"docs/a.md\x00internal/\xff.go\x00": true, "docs/a.md": false, "\x00": false, "docs/a.md\x00\x00": false,
+		"\x00docs/a.md\x00": false, "docs/a.md\x00\x00docs/b.md\x00": false,
+	} {
+		writeFile(t, paths["changed"], list)
+		if err := plan(paths["changed"]); (err == nil) != valid {
+			t.Fatalf("plan with changed paths %q: %v", list, err)
+		}
+	}
+	writeFile(t, paths["changed"], "")
+	writeFile(t, paths["output"], "")
+	if err := plan(paths["changed"]); err != nil {
 		t.Fatal(err)
 	}
-	var plan checkPlan
-	if err := readJSON(planPath, &plan); err != nil {
+	var recorded checkPlan
+	if err := readJSON(planPath, &recorded); err != nil {
 		t.Fatal(err)
 	}
 	output, err := os.ReadFile(paths["output"])
@@ -279,7 +301,7 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if !checks["api-contract"] || checks["e2e"] {
 		t.Fatal("incorrect workflow output expectations")
 	}
-	results := successfulResults(plan)
+	results := successfulResults(recorded)
 	needsPath := filepath.Join(dir, "needs.json")
 	if err := writeJSON(needsPath, results); err != nil {
 		t.Fatal(err)

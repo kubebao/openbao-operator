@@ -13,6 +13,7 @@ const (
 	accessPaths    = "hack/ci/e2e-access-paths.txt"
 	backupPaths    = "hack/ci/e2e-backup-paths.txt"
 	executionPaths = "hack/ci/e2e-execution-paths.txt"
+	fixturePaths   = "hack/ci/e2e-fixture-paths.txt"
 	hardenedPaths  = "hack/ci/e2e-hardened-paths.txt"
 	lifecyclePaths = "hack/ci/e2e-lifecycle-paths.txt"
 	sealPaths      = "hack/ci/e2e-seal-paths.txt"
@@ -89,7 +90,7 @@ var routeRules = map[string]routeRule{
 	"fuzz": {patterns: []string{
 		`^(internal/|cmd/|go\.(mod|sum)$|hack/ci/fuzz\.sh|mk/|Makefile|\.github/workflows/(ci|nightly)\.yml)`,
 	}},
-	"e2e": {files: []string{accessPaths, executionPaths, selectionPaths}, patterns: []string{
+	"e2e": {files: []string{accessPaths, executionPaths, fixturePaths, selectionPaths}, patterns: []string{
 		`^config/(prometheus|victoriametrics)/.*\.ya?ml$`,
 		`^(internal/|cmd/|api/|test/e2e/|Dockerfile(\..*)?$|hack/ci/|hack/dev/tool-versions\.env$)`,
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/)`,
@@ -159,6 +160,37 @@ func (m routeMatchers) route(paths []string) (map[string]string, []string) {
 		}
 	}
 	return routes, unrouted
+}
+
+// selectsE2E reports whether any routing output selects E2E lanes.
+func selectsE2E(routes map[string]string) bool {
+	for key, value := range routes {
+		if (key == "e2e" || strings.HasPrefix(key, "e2e_")) && value == routingTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// matchRoutes returns the path routing outputs of the given matcher.
+func matchRoutes(root string, paths []string, matcher string) (map[string]string, error) {
+	if matcher == shellMatcher {
+		return selectorRouting(root, paths)
+	}
+	routes, _, err := routePaths(root, paths)
+	return routes, err
+}
+
+// matchFixtures returns the paths that match a rule in fixturePaths.
+func matchFixtures(root string, paths []string, matcher string) ([]string, error) {
+	if matcher == shellMatcher {
+		return selectorFixtures(root, paths)
+	}
+	rule, err := routeRule{files: []string{fixturePaths}}.compile(root)
+	if err != nil {
+		return nil, fmt.Errorf("compile fixture paths: %w", err)
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return !rule.MatchString(path) }), nil
 }
 
 func routePaths(root string, paths []string) (map[string]string, []string, error) {

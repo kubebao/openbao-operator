@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -38,6 +39,7 @@ type ciSelection struct {
 	Full           bool            `json:"full"`
 	Scopes         map[string]bool `json:"scopes"`
 	IncludePentest bool            `json:"includePentest"`
+	Cases          []string        `json:"cases"`
 }
 
 func planScenarios(matrix *githubMatrix, m manifest, opts options) error {
@@ -79,6 +81,7 @@ func loadCISelection(path, sha string) (*ciSelection, error) {
 			Full           *bool           `json:"full"`
 			Scopes         map[string]bool `json:"scopes"`
 			IncludePentest *bool           `json:"includePentest"`
+			Cases          []string        `json:"cases"`
 		} `json:"e2eSelection"`
 	}
 	if err := json.Unmarshal(data, &plan); err != nil {
@@ -86,12 +89,13 @@ func loadCISelection(path, sha string) (*ciSelection, error) {
 	}
 	e2eSelected := plan.Checks["e2e"] != plan.Checks["fork-e2e"]
 	if sha == "" || plan.Version != 1 || plan.SHA != sha || plan.Selection == nil ||
-		plan.Selection.Full == nil || plan.Selection.IncludePentest == nil ||
+		plan.Selection.Full == nil || plan.Selection.IncludePentest == nil || plan.Selection.Cases == nil ||
 		!e2eSelected || !plan.Checks["e2e-matrix"] {
 		return nil, fmt.Errorf("missing, incompatible, source-mismatched, or unselected E2E expectations")
 	}
 	selection := &ciSelection{
 		Full: *plan.Selection.Full, Scopes: plan.Selection.Scopes, IncludePentest: *plan.Selection.IncludePentest,
+		Cases: plan.Selection.Cases,
 	}
 	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal"} {
 		selected, exists := selection.Scopes[scope]
@@ -215,6 +219,7 @@ func selectScenarios(
 				continue
 			}
 			if !selection.Full {
+				full := row.LabelFilter
 				if row.PRLabelFilter != "" {
 					row.LabelFilter = row.PRLabelFilter
 				}
@@ -222,6 +227,11 @@ func selectScenarios(
 				if row.ExcludePentestOnDefault == "true" && !selection.IncludePentest {
 					row.LabelFilter = "(" + row.LabelFilter + ") && !pentest"
 				}
+				selector, err := includeCases(row.LabelFilter, full, cases, selection.Cases)
+				if err != nil {
+					return githubMatrix{}, fmt.Errorf("lane %s: %w", row.ID, err)
+				}
+				row.LabelFilter = selector
 			}
 		}
 		filter, err := types.ParseLabelFilter(row.LabelFilter)
@@ -274,5 +284,41 @@ func selectScenarios(
 	if len(planned.Include) == 0 {
 		return githubMatrix{}, fmt.Errorf("E2E selection produced no lanes")
 	}
+	if selection != nil {
+		for _, id := range selection.Cases {
+			if !slices.ContainsFunc(planned.Include, func(row matrixRow) bool {
+				return slices.Contains(row.ExpectedCaseIDs, id)
+			}) {
+				return githubMatrix{}, fmt.Errorf("changed scenario %s has no selected lane", id)
+			}
+		}
+	}
 	return planned, nil
+}
+
+// includeCases adds the changed scenarios of a lane to its pull request selector. It returns the full
+// selector when that selects the same scenarios.
+func includeCases(selector, full string, cases []catalogCase, changed []string) (string, error) {
+	selected, selectorErr := types.ParseLabelFilter(selector)
+	owned, fullErr := types.ParseLabelFilter(full)
+	if err := errors.Join(selectorErr, fullErr); err != nil {
+		return "", err
+	}
+	added, complete := "", true
+	for _, tc := range cases {
+		switch {
+		case !owned(tc.Labels) || selected(tc.Labels):
+		case slices.Contains(changed, tc.ID):
+			added += " || case:" + tc.ID
+		default:
+			complete = false
+		}
+	}
+	if added == "" {
+		return selector, nil
+	}
+	if complete {
+		return full, nil
+	}
+	return "(" + selector + ")" + added, nil
 }

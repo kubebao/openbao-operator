@@ -35,6 +35,8 @@ type e2eSelection struct {
 	Full           bool            `json:"full"`
 	Scopes         map[string]bool `json:"scopes"`
 	IncludePentest bool            `json:"includePentest"`
+	// Cases lists the scenarios that run changed E2E files. Lanes add them to their usual selection.
+	Cases []string `json:"cases"`
 }
 
 type requestLabel struct {
@@ -89,6 +91,7 @@ func run(args []string) error {
 	ref := flags.String("ref", "", "GitHub ref")
 	repository := flags.String("repository", "", "GitHub repository name")
 	routingPath := flags.String("routing", "", "change-detection outputs JSON path")
+	changedPath := flags.String("changed-paths", "", "NUL-delimited changed path list; empty without a diff")
 	needsPath := flags.String("needs", "", "completed GitHub needs JSON path")
 	outputPath := flags.String("github-output", "", "GitHub step output path")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -107,8 +110,20 @@ func run(args []string) error {
 		if err := readJSON(*routingPath, &routing); err != nil {
 			return err
 		}
+		// A missing list must not look like a change without E2E files.
+		data, err := os.ReadFile(*changedPath)
+		if err != nil {
+			return fmt.Errorf("read changed paths: %w", err)
+		}
+		paths, err := splitPaths(string(data))
+		if err != nil {
+			return err
+		}
 		plan, err := buildPlan(*eventName, *ref, *repository, *sha, event, routing)
 		if err != nil {
+			return err
+		}
+		if err := plan.selectChangedCases(".", paths, shellMatcher); err != nil {
 			return err
 		}
 		if err := writeJSON(*planPath, plan); err != nil {
@@ -220,6 +235,7 @@ func buildE2ESelection(eventName string, mainPush bool, event eventPayload, rout
 			"seal":     full || routes["manual_seal_e2e"] || labels["ci:seal"] || routes["e2e_seal"],
 		},
 		IncludePentest: full || hardened,
+		Cases:          []string{},
 	}
 }
 

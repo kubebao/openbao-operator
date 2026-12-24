@@ -102,6 +102,7 @@ fi
 
 if [[ "${access_changed}" == true ]] ||
   changed_matches '^config/(prometheus|victoriametrics)/.*\.ya?ml$' ||
+  changed_matches_file 'hack/ci/e2e-fixture-paths.txt' ||
   changed_matches_file 'hack/ci/e2e-execution-paths.txt' || changed_matches '^(internal/|cmd/|api/|test/e2e/|Dockerfile(\..*)?$|hack/ci/|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|Makefile|mk/)' || changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
   echo "e2e=true"
 else

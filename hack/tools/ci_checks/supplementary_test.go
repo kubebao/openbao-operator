@@ -260,8 +260,9 @@ func TestManualDiffRequiresMatchingHead(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "outputs")
 			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir = t.TempDir()
 			cmd.Env = []string{
-				"EVENT_NAME=workflow_dispatch", "GITHUB_SHA=a", "EXPECTED_HEAD_SHA=" + test.expected,
+				"PATH=" + os.Getenv("PATH"), "EVENT_NAME=workflow_dispatch", "GITHUB_SHA=a", "EXPECTED_HEAD_SHA=" + test.expected,
 				"GITHUB_OUTPUT=" + output, "MANUAL_E2E_REQUESTED=true", "MANUAL_FULL_E2E=false",
 				"MANUAL_BACKUP_E2E=true", "MANUAL_UPGRADE_E2E=false", "MANUAL_HARDENED_E2E=false",
 				"MANUAL_SEAL_E2E=true",

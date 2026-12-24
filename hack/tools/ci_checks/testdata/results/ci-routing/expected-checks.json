@@ -14,6 +14,7 @@
     "scopes": {
       "upgrade": true
     },
-    "includePentest": false
+    "includePentest": false,
+    "cases": []
   }
 }

@@ -1,0 +1,3 @@
+^test/manifests/csi-hostpath/.*\.ya?ml$
+^test/manifests/gateway-api/.*/crds/.*\.(ya?ml|json)$
+^test/utils(/.*)?([^t]|[^s]t|[^e]st|[^t]est|[^_]test)\.go$

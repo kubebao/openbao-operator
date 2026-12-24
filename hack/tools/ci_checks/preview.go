@@ -115,7 +115,7 @@ func (p *changePlan) plan(event, sha, labels, manual string) error {
 	if p.Matcher == goMatcher {
 		p.Routing, p.Unrouted, err = routePaths(".", p.Paths)
 	} else {
-		p.Routing, err = selectorRouting(dir, p.Paths)
+		p.Routing, err = selectorRouting(".", p.Paths)
 	}
 	if err != nil {
 		return err
@@ -267,28 +267,65 @@ func (p *changePlan) addDiff(base, head string) error {
 
 func (p *changePlan) addPaths(args ...string) error {
 	raw, err := gitOutput(args...)
-	if err != nil || raw == "" {
+	if err != nil {
 		return err
 	}
-	if !strings.HasSuffix(raw, "\x00") || !utf8.ValidString(raw) {
-		return errors.New("expected NUL-delimited UTF-8 paths")
+	// The preview is JSON, which cannot hold other bytes.
+	if !utf8.ValidString(raw) {
+		return errors.New("expected UTF-8 paths")
 	}
-	p.Paths = append(p.Paths, strings.Split(raw[:len(raw)-1], "\x00")...)
-	return nil
+	paths, err := splitPaths(raw)
+	p.Paths = append(p.Paths, paths...)
+	return err
+}
+
+// splitPaths reads Git's NUL-delimited path list and keeps the bytes of each path.
+func splitPaths(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	list, terminated := strings.CutSuffix(raw, "\x00")
+	paths := strings.Split(list, "\x00")
+	if !terminated || slices.Contains(paths, "") {
+		return nil, errors.New("expected NUL-delimited paths")
+	}
+	return paths, nil
+}
+
+// joinPaths is the reverse of splitPaths.
+func joinPaths(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return strings.Join(paths, "\x00") + "\x00"
+}
+
+// selectorFixtures matches fixturePaths as the shell matcher does.
+func selectorFixtures(root string, paths []string) ([]string, error) {
+	cmd := exec.Command("grep", "-zE", "-f", fixturePaths)
+	cmd.Dir, cmd.Env = root, append(os.Environ(), "LC_ALL=C")
+	cmd.Stdin, cmd.Stderr = strings.NewReader(joinPaths(paths)), os.Stderr
+	data, err := cmd.Output()
+	// grep reports no match with exit status 1.
+	if failed := (*exec.ExitError)(nil); err != nil && (!errors.As(err, &failed) || failed.ExitCode() != 1) {
+		return nil, fmt.Errorf("match fixture paths: %w", err)
+	}
+	return splitPaths(string(data))
 }
 
 // selectorRouting runs the shell matcher that currently drives CI.
-func selectorRouting(dir string, paths []string) (map[string]string, error) {
-	path := filepath.Join(dir, "paths")
-	raw := strings.Join(paths, "\x00")
-	if len(paths) != 0 {
-		raw += "\x00"
+func selectorRouting(root string, paths []string) (map[string]string, error) {
+	list, err := os.CreateTemp("", "ci-paths-*")
+	if err != nil {
+		return nil, fmt.Errorf("create path list: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+	defer func() { _ = os.Remove(list.Name()) }()
+	_, writeErr := list.WriteString(joinPaths(paths))
+	if err := errors.Join(writeErr, list.Close()); err != nil {
 		return nil, fmt.Errorf("write path list: %w", err)
 	}
-	cmd := exec.Command("bash", "hack/ci/route-paths.sh", path)
-	cmd.Stderr = os.Stderr
+	cmd := exec.Command("bash", "hack/ci/route-paths.sh", list.Name())
+	cmd.Dir, cmd.Stderr = root, os.Stderr
 	data, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("route paths: %w", err)
@@ -390,6 +427,9 @@ func (p *changePlan) explain(event, sha, labels string) error {
 		}
 	}
 	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
+	if err != nil {
+		return err
+	}
 	p.Expected.Event = source
-	return err
+	return p.Expected.selectChangedCases(".", p.Paths, p.Matcher)
 }

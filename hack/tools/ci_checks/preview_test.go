@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -21,7 +22,7 @@ func previewRepo(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	gitCommand(t, dir, "init", "--quiet")
-	for _, path := range []string{"go.mod", "go.sum", "vendor", "hack/ci", "hack/tools", "test/e2e", "mk"} {
+	for _, path := range []string{"go.mod", "go.sum", "vendor", "hack/ci", "hack/tools", "test/e2e", "test/utils", "mk"} {
 		dest := filepath.Join(dir, path)
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			t.Fatal(err)
@@ -43,20 +44,34 @@ func laneCases(lane previewLane) []string {
 	return cases
 }
 
+// trimmedBuild lets the Go cache reuse executables between copied checkouts.
+const trimmedBuild = "-mod=vendor -trimpath"
+
 func makePlan(t *testing.T, dir, base string, options ...string) changePlan {
 	t.Helper()
-	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
-	cmd.Dir = dir
-	cmd.Stderr = os.Stderr
-	data, err := cmd.Output()
+	plan, err := tryPlan(dir, base, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var plan changePlan
-	if err := json.Unmarshal(data, &plan); err != nil {
-		t.Fatalf("invalid change plan: %v\n%s", err, data)
-	}
 	return plan
+}
+
+// tryPlan returns the output of a failed preview in its error.
+func tryPlan(dir, base string, options ...string) (changePlan, error) {
+	var plan changePlan
+	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	var log strings.Builder
+	cmd.Stderr = &log
+	data, err := cmd.Output()
+	if err != nil {
+		return plan, fmt.Errorf("make ci-plan: %w\n%s", err, &log)
+	}
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return plan, fmt.Errorf("invalid change plan: %w\n%s", err, data)
+	}
+	return plan, nil
 }
 
 func TestDirtyPreviewPreservesCheckout(t *testing.T) {
@@ -345,5 +360,20 @@ func TestAdvisoryComparison(t *testing.T) {
 	}
 	if recovered.Base != before || !slices.Equal(recovered.Paths, []string{"website/new.md", "website/old.md"}) {
 		t.Fatalf("wrong push diff: base %s, paths %v", recovered.Base, recovered.Paths)
+	}
+}
+
+// JSON would replace the bytes of this path, so the preview cannot show it.
+func TestPreviewRejectsPathsThatJSONChanges(t *testing.T) {
+	t.Parallel()
+	dir := previewRepo(t)
+	base := commitFixture(t, dir)
+	// Not every file system can hold this name.
+	blob := gitCommand(t, dir, "rev-parse", "HEAD:Makefile")
+	gitCommand(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+blob+",\xff.go")
+	cmd := exec.Command("make", "--no-print-directory", "ci-plan", "CI_PLAN_BASE="+base)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), "UTF-8") {
+		t.Errorf("the preview does not reject the path: %v\n%s", err, output)
 	}
 }

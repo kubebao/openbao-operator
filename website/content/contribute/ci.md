@@ -179,6 +179,31 @@ changes against the latest released CRDs. `make report-crd-compatibility` prints
 E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version values in workflow logic. Run
 `make e2e-ci-matrix` to see the full matrix, and `make test-ci-tools` after changing routing or reporting code.
 
+### Changed E2E files
+
+When you change a file under `test/e2e/`, CI adds the scenarios that run it to the lanes selected by the path
+rules. A scenario file adds its own scenarios. A shared helper adds the scenarios in every file that uses it,
+directly or through another helper. This includes helpers in other test packages, such as `test/utils/`. CI adds
+every automatic scenario if it cannot determine the users, for example after a deletion or a change to suite
+setup. Changes confined to the suite manifest, the generated catalog, Markdown files, or the Go tests of a helper
+package add no scenarios.
+
+CI also follows paths under `test/` that E2E code names, such as the Gateway API CRDs. The CSI hostpath manifests
+add the scenarios of every lane with `installCSIHostPath`. If E2E code starts to use a fixture in another
+directory, add its path to `hack/ci/e2e-fixture-paths.txt`. If automatic scenarios use a changed fixture that no
+path rule covers, planning fails, even if another change or a label selects E2E. This also applies to a file under
+`testdata/` or next to a helper's Go code that E2E code reads or embeds. Other files in these directories add no
+scenarios, unless a rule lists them.
+
+Write a fixture path in one expression that starts at `test`: a string, a `Join` call such as `filepath.Join`, or
+strings added with `+`. A later part can be a variable. CI then selects the scenarios for every possible value. CI
+cannot follow a path if `test` itself comes from a variable or if the parts come from a list. For a fixture in
+`hack/ci/e2e-fixture-paths.txt` that no code visibly names, it adds every automatic scenario. If other code does
+name the fixture, CI selects only the scenarios of that code.
+
+`expected.e2eSelection.cases` in the `make ci-plan` output lists the added scenario IDs. Scenarios that need a
+manual environment stay opt-in.
+
 ## Request more E2E coverage
 
 CI selects backup, upgrade, security, provisioner, admission, controller, and seal coverage directly from paths.
