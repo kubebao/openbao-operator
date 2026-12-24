@@ -18,27 +18,30 @@ const (
 	localPreview = "preview"
 	committed    = "committed"
 	mainRef      = "refs/heads/main"
+	shellMatcher = "shell"
+	goMatcher    = "go"
 )
+
+var requestLabels = []string{"ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal"}
 
 type changePlan struct {
 	Version  int                 `json:"version"`
 	Mode     string              `json:"mode"`
+	Matcher  string              `json:"matcher"`
 	Base     string              `json:"base"`
 	Head     string              `json:"head"`
 	Fork     bool                `json:"fork"`
+	Group    *mergeGroup         `json:"group,omitempty"`
 	Paths    []string            `json:"paths"`
+	Unrouted []string            `json:"unrouted,omitempty"`
 	Routing  map[string]string   `json:"routing"`
 	Expected checkPlan           `json:"expected"`
 	Reasons  map[string][]string `json:"reasons"`
 	Lanes    []previewLane       `json:"lanes"`
 }
 
-type previewLane struct {
-	ID     string   `json:"id"`
-	Scope  string   `json:"pr_scope"`
-	Filter string   `json:"label_filter"`
-	Cases  []string `json:"expected_case_ids"`
-}
+// previewLane is a complete matrix row, including its versions, images, and preload settings.
+type previewLane map[string]any
 
 func preview(args []string) error {
 	flags := flag.NewFlagSet("preview", flag.ContinueOnError)
@@ -50,6 +53,8 @@ func preview(args []string) error {
 	fork := flags.String("fork", routingFalse, "fork pull request")
 	labels := flags.String("labels", "", "comma-separated CI request labels")
 	manual := flags.String("manual", "", "comma-separated manual suite requests")
+	flags.StringVar(&plan.Matcher, "matcher", shellMatcher, "path matcher: shell drives CI, go is compared with it")
+	group := flags.String("group", "", "merge group JSON path; --base pins the original target SHA")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -58,7 +63,7 @@ func preview(args []string) error {
 	}
 	plan.Version = 1
 	plan.Fork = *fork == routingTrue
-	if err := plan.build(*event, *labels, *manual); err != nil {
+	if err := plan.build(*event, *labels, *manual, *group); err != nil {
 		return err
 	}
 	encoder := json.NewEncoder(os.Stdout)
@@ -66,7 +71,13 @@ func preview(args []string) error {
 	return encoder.Encode(plan)
 }
 
-func (p *changePlan) build(event, labels, manual string) error {
+func (p *changePlan) build(event, labels, manual, group string) error {
+	if p.Matcher != shellMatcher && p.Matcher != goMatcher {
+		return fmt.Errorf("unknown path matcher %q", p.Matcher)
+	}
+	if (event == eventMergeGroup) != (group != "") {
+		return errors.New("merge_group and --group must be used together")
+	}
 	if event != eventPullRequest && (p.Fork || labels != "" || p.Head != "" || p.Mode != committed) {
 		return errors.New("fork, labels, merge head and local changes apply only to pull requests")
 	}
@@ -77,17 +88,39 @@ func (p *changePlan) build(event, labels, manual string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.collect(event, sha); err != nil {
+	if event == eventMergeGroup {
+		labels, err = p.collectGroup(group, sha)
+	} else {
+		err = p.collect(event, sha)
+	}
+	if err != nil {
 		return err
 	}
+	return p.plan(event, sha, labels, manual)
+}
+
+// plan expands the collected paths and requests into jobs and scenarios.
+func (p *changePlan) plan(event, sha, labels, manual string) error {
 	dir, err := os.MkdirTemp("", "ci-plan-*")
 	if err != nil {
 		return fmt.Errorf("create plan directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	p.Routing, err = previewRouting(dir, p.Paths, manual)
+	if p.Matcher == goMatcher {
+		p.Routing, p.Unrouted, err = routePaths(".", p.Paths)
+	} else {
+		p.Routing, err = selectorRouting(dir, p.Paths)
+	}
 	if err != nil {
 		return err
+	}
+	if err := addManual(p.Routing, manual); err != nil {
+		return err
+	}
+	if event == eventMergeGroup {
+		if labels, err = p.broaden(labels); err != nil {
+			return err
+		}
 	}
 	if err := p.explain(event, sha, labels); err != nil {
 		return err
@@ -107,9 +140,17 @@ func (p *changePlan) build(event, labels, manual string) error {
 		return fmt.Errorf("expand scenarios: %w", err)
 	}
 	var matrix struct {
+		Include []struct {
+			ID     string   `json:"id"`
+			Scope  string   `json:"pr_scope"`
+			Filter string   `json:"label_filter"`
+			Cases  []string `json:"expected_case_ids"`
+		} `json:"include"`
+	}
+	var rows struct {
 		Include []previewLane `json:"include"`
 	}
-	if err := json.Unmarshal(data, &matrix); err != nil {
+	if err := errors.Join(json.Unmarshal(data, &matrix), json.Unmarshal(data, &rows)); err != nil {
 		return fmt.Errorf("decode E2E matrix: %w", err)
 	}
 	if len(matrix.Include) == 0 {
@@ -120,7 +161,7 @@ func (p *changePlan) build(event, labels, manual string) error {
 			return fmt.Errorf("incomplete or inconsistent lane %q", lane.ID)
 		}
 	}
-	p.Lanes = matrix.Include
+	p.Lanes = rows.Include
 	return nil
 }
 
@@ -143,8 +184,8 @@ func commitSHA(ref string) (string, error) {
 	return strings.TrimSpace(result), err
 }
 
-func (p *changePlan) collect(event, sha string) error {
-	p.Paths = []string{}
+// checkMode rejects a committed plan when local edits could change its rules or catalog.
+func (p *changePlan) checkMode() error {
 	if p.Mode != localPreview && p.Mode != committed {
 		return fmt.Errorf("unknown plan mode %q", p.Mode)
 	}
@@ -156,6 +197,14 @@ func (p *changePlan) collect(event, sha string) error {
 		if status != "" {
 			return errors.New("committed mode needs a clean checkout to use the tested routing rules and catalog")
 		}
+	}
+	return nil
+}
+
+func (p *changePlan) collect(event, sha string) error {
+	p.Paths = []string{}
+	if err := p.checkMode(); err != nil {
+		return err
 	}
 	if p.Head == "" {
 		p.Head = sha
@@ -182,7 +231,7 @@ func (p *changePlan) collect(event, sha string) error {
 		return fmt.Errorf("resolve base %q: %w", p.Base, err)
 	}
 	p.Base = base
-	if err := p.addPaths("diff", "--no-renames", "--name-only", "-z", base, p.Head, "--"); err != nil {
+	if err := p.addDiff(base, p.Head); err != nil {
 		return err
 	}
 	if p.Mode == localPreview {
@@ -196,9 +245,18 @@ func (p *changePlan) collect(event, sha string) error {
 			}
 		}
 	}
+	p.sortPaths()
+	return nil
+}
+
+func (p *changePlan) sortPaths() {
 	slices.Sort(p.Paths)
 	p.Paths = slices.Compact(p.Paths)
-	return nil
+}
+
+// addDiff includes both paths of a rename.
+func (p *changePlan) addDiff(base, head string) error {
+	return p.addPaths("diff", "--no-renames", "--name-only", "-z", base, head, "--")
 }
 
 func (p *changePlan) addPaths(args ...string) error {
@@ -213,7 +271,8 @@ func (p *changePlan) addPaths(args ...string) error {
 	return nil
 }
 
-func previewRouting(dir string, paths []string, manual string) (map[string]string, error) {
+// selectorRouting runs the shell matcher that currently drives CI.
+func selectorRouting(dir string, paths []string) (map[string]string, error) {
 	path := filepath.Join(dir, "paths")
 	raw := strings.Join(paths, "\x00")
 	if len(paths) != 0 {
@@ -229,34 +288,44 @@ func previewRouting(dir string, paths []string, manual string) (map[string]strin
 		return nil, fmt.Errorf("route paths: %w", err)
 	}
 	routes := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+		known := slices.Contains(routingKeys, key) && !strings.HasPrefix(key, "manual_")
+		if !ok || !known || routes[key] != "" || value == "" {
+			return nil, fmt.Errorf("unexpected routing output %q", line)
+		}
+		routes[key] = value
+	}
+	return routes, nil
+}
+
+func addManual(routes map[string]string, manual string) error {
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
 			routes[key] = routingFalse
 		}
 	}
-	for line := range strings.Lines(string(data)) {
-		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
-		if !ok || !slices.Contains(routingKeys, key) || routes[key] != "" || value == "" {
-			return nil, fmt.Errorf("unexpected routing output %q", line)
-		}
-		routes[key] = value
-	}
 	if manual != "" {
 		for suite := range strings.SplitSeq(manual, ",") {
 			key := "manual_" + suite + "_e2e"
 			if routes[key] != routingFalse {
-				return nil, fmt.Errorf("unknown or repeated manual suite %q", suite)
+				return fmt.Errorf("unknown or repeated manual suite %q", suite)
 			}
 			routes[key], routes["manual_e2e_requested"] = routingTrue, routingTrue
 		}
 	}
-	return routes, nil
+	return nil
 }
 
 // Replay each active input through the existing planner so the explanation
 // follows its job policy, including the mutually exclusive image transports.
 func (p *changePlan) explain(event, sha, labels string) error {
 	const repo = "base/repo"
+	source := event
+	if event == eventMergeGroup {
+		// A group has the combined pull request policy of its members.
+		event = eventPullRequest
+	}
 	var payload eventPayload
 	payload.PullRequest.Head.Repo.FullName = repo
 	if p.Fork {
@@ -273,7 +342,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	p.Reasons = map[string][]string{}
 	for job, selected := range baseline.Checks {
 		if selected {
-			p.Reasons[job] = []string{event}
+			p.Reasons[job] = []string{source}
 		}
 	}
 	add := func(reason string, input eventPayload, routes map[string]string) error {
@@ -303,9 +372,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	}
 	if labels != "" {
 		for label := range strings.SplitSeq(strings.ToLower(labels), ",") {
-			switch label {
-			case "ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal":
-			default:
+			if !slices.Contains(requestLabels, label) {
 				return fmt.Errorf("unknown CI request label %q", label)
 			}
 			one := payload
@@ -317,5 +384,6 @@ func (p *changePlan) explain(event, sha, labels string) error {
 		}
 	}
 	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
+	p.Expected.Event = source
 	return err
 }

@@ -11,6 +11,8 @@ verifiedBy:
   - mk/ci.mk
   - hack/tools/ci_checks/main.go
   - hack/tools/ci_checks/preview.go
+  - hack/tools/ci_checks/routes.go
+  - hack/tools/ci_checks/group.go
   - hack/ci/route-paths.sh
   - hack/ci/compare-plan.sh
   - test/e2e/suites.yaml
@@ -31,8 +33,8 @@ paths changed between the base and HEAD with staged, unstaged, deleted, and noni
 It includes both sides of renames and keeps a staged path even if a later edit cancels the change.
 
 Read `expected.checks` for the jobs that feed the CI gate. A value of `false` means the job is excluded.
-`reasons` lists the event, routing outputs, or requests that select each job. `lanes` lists the effective
-filters and scenario IDs from the checked-in E2E catalog. An empty matrix has an `expected.e2eExclusionReason`.
+`reasons` lists the event, routing outputs, or requests that select each job. `lanes` lists the complete
+matrix rows, including the effective filters, versions, images, and scenario IDs from the checked-in E2E catalog. An empty matrix has an `expected.e2eExclusionReason`.
 The preview does not run tests or regenerate the catalog.
 
 To compare committed changes, start with a clean checkout and set `CI_PLAN_BASE` to the base SHA from
@@ -49,10 +51,65 @@ The default event is a same-repository pull request without labels. Use `CI_PLAN
 mode with the previous main SHA for a push. Manual runs have no base. They accept `full`, `backup`,
 `upgrade`, `hardened`, and `seal` as comma-separated requests.
 
-After validation, **CI Measurement (advisory)** compares the committed plan with the recorded routing
-outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for the plan
+### Compare the path matchers
+
+`hack/ci/route-paths.sh` selects the CI routes. The Go matcher in `hack/tools/ci_checks/routes.go` applies the
+same rules for comparison and does not select CI jobs. When you change a pattern in one matcher, change it in
+the other. Both read the `hack/ci/e2e-*-paths.txt` files. `make test-ci-tools` fails if the matchers disagree on
+a tracked file outside `vendor/`.
+
+Set `CI_PLAN_MATCHER=go` to build the plan with the Go matcher. In this plan, `unrouted` lists the changed paths
+that match no rule.
+
+Save both plans outside the checkout. The preview includes untracked files, so a plan saved in the checkout
+changes the next result. This example requires `jq`:
+
+```sh
+plans="$(mktemp -d)"
+make ci-plan > "$plans/shell.json"
+make ci-plan CI_PLAN_MATCHER=go > "$plans/go.json"
+for matcher in shell go; do
+  jq -S 'del(.matcher, .unrouted)' "$plans/$matcher.json" > "$plans/$matcher-compare.json"
+done
+diff "$plans/shell-compare.json" "$plans/go-compare.json"
+```
+
+If the matchers agree, `diff` prints nothing and exits with status 0. On macOS, the shell matcher can miss
+a path that contains a newline because BSD grep handles it differently from GNU grep in CI.
+
+After validation, **CI Measurement (advisory)** compares the shell and Go plans with the recorded routing
+outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for both plans
 and any differences. If a rerun reuses an earlier routing or matrix job, the comparison reports that it
 cannot verify the current attempt. Comparison failures do not affect the CI gate.
+
+### Preview a merge group
+
+The preview can plan several pull requests as one group. CI does not run on `merge_group` events. Check out the
+group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
+
+```json
+{
+  "target": "<target branch commit before the first member>",
+  "base": "<base commit from the event>",
+  "head": "<group head commit>",
+  "members": [
+    {"number": 101, "head": "<PR head>", "commit": "<commit in the group>", "fork": false, "requests": []},
+    {"number": 102, "head": "<PR head>", "commit": "<commit in the group>", "fork": true, "requests": ["ci:seal"]}
+  ]
+}
+```
+
+```sh
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE="$target_sha" CI_PLAN_GROUP=/tmp/group.json
+```
+
+Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
+The target branch can advance to an earlier member, and a later replay from that commit would leave the member out.
+
+List every member in order, including members already contained in the event base. The plan
+combines the paths and requests of all members, even if a later member reverts a change. The preview rejects
+missing or reordered members. If a path matches no rule, the plan selects every route and the full E2E matrix.
+If the group needs E2E images and any member comes from a fork, the plan selects the fork image jobs.
 
 ## Pull-request jobs
 
