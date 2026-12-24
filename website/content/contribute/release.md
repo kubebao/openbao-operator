@@ -280,27 +280,36 @@ release PR or run its scripts. The E2E plan and reports expire after seven days.
 
    ```sh
    git fetch origin main "${base_ref}" "refs/pull/${pr}/head"
-   test "$(git ls-remote origin "refs/heads/${base_ref}" | cut -f1)" = "${base}" && echo "base matches"
    test "$(git ls-remote origin "refs/pull/${pr}/head" | cut -f1)" = "${head}" && echo "head matches"
    git merge-base --is-ancestor "${base}" "${head}" && echo "head contains base"
    git diff --name-only --no-renames "${base}" "${head}" | bash hack/ci/check-release-pr-files.sh && echo "paths allowed"
    tree="$(git rev-parse "${head}^{tree}")"
    ```
 
-   Stop if one of the four messages is missing. After the merge, the tip of the target branch no longer matches. For a
-   later report, keep the base that you recorded before the merge.
+   Stop if one of the three messages is missing. If the PR is not merged yet, also check that its target branch did not
+   move:
+
+   ```sh
+   test "$(git ls-remote origin "refs/heads/${base_ref}" | cut -f1)" = "${base}" && echo "base matches"
+   ```
+
+   If this message is missing, stop and qualify the updated PR. Skip this check for a report after the merge, because
+   the merge moves the branch. Use the base that you recorded before the merge.
 
 3. Generate the test plan from a snapshot of the reviewed base. The release PR cannot change the planner, so the plan
    must match the one that the qualification run used. The report compares them.
 
    ```sh
-   snapshot="$(mktemp -d)"
-   git archive "${base}" | tar -x -C "${snapshot}"
-   make --silent -C "${snapshot}" e2e-release-matrix > <matrix file>
+   snapshot="$(mktemp -d)" &&
+     git archive --output "${snapshot}/base.tar" "${base}" &&
+     tar -xf "${snapshot}/base.tar" -C "${snapshot}" &&
+     make --silent -C "${snapshot}" E2E_SOURCE_SHA="${base}" e2e-release-matrix > <matrix file> &&
+     echo "matrix generated"
+   rm -rf "${snapshot:?}"
    ```
 
-   Make can print `fatal: not a git repository`, because the snapshot has no Git metadata. The matrix is still complete
-   if the command exits with status 0. Keep the matrix file and the recorded identities with the report.
+   Each command runs only if the previous one succeeded. If `matrix generated` is missing, discard the matrix file and
+   stop. The last command removes the snapshot. Keep the matrix file and the recorded identities with the report.
 
 4. Collect the evidence. This command only reads from GitHub.
 

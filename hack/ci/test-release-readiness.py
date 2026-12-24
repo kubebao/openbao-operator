@@ -882,19 +882,38 @@ else:
             self.assertIn(f"--{option} ", report)
         script = next(block for block in blocks if "e2e-release-matrix" in block)
         with tempfile.TemporaryDirectory() as directory:
-            repo, output = Path(directory) / "repo", Path(directory) / "matrix.json"
-            repo.mkdir()
-            git(repo, "init", "--quiet", "-b", "main")
+            root = Path(directory)
+            repo, tools, snapshot, output = root / "repo", root / "tools", root / "snapshot", root / "matrix.json"
             commits = []
+            tools.mkdir()
+            git(root, "init", "--quiet", "-b", "main", str(repo))
             for plan in ("reviewed", "candidate"):
-                (repo / "Makefile").write_text(f"e2e-release-matrix:\n\t@echo {plan}\n")
+                (repo / "Makefile").write_text(f"e2e-release-matrix:\n\t@echo {plan} $(E2E_SOURCE_SHA)\n")
                 git(repo, "add", ".")
                 git(repo, "commit", "--quiet", "-m", plan)
                 commits.append(git(repo, "rev-parse", "HEAD"))
             script = script.replace("<matrix file>", str(output))
-            subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=repo, check=True, capture_output=True,
-                           env=os.environ | {"base": commits[0], "head": commits[1], "TMPDIR": directory})
-            self.assertEqual(output.read_text(), "reviewed\n")
+            create = f'mkdir "{snapshot}" && echo "{snapshot}"'
+            for name, base, stubs in (
+                    ("complete", commits[0], {}), ("no directory", commits[0], {"mktemp": "exit 1"}),
+                    ("no archive", "0" * 40, {}), ("no extraction", commits[0], {"tar": "exit 1"})):
+                with self.subTest(name):
+                    output.unlink(missing_ok=True)
+                    for tool in tools.iterdir():
+                        tool.unlink()
+                    for tool, body in ({"mktemp": create} | stubs).items():
+                        (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
+                        (tools / tool).chmod(0o755)
+                    # Without `set -e`, like commands that a release manager pastes into a shell.
+                    done = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, env=os.environ | {
+                        "base": base, "head": commits[1], "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
+                    self.assertEqual("matrix generated" in done.stdout, name == "complete", done.stderr)
+                    self.assertEqual(output.read_text() if output.exists() else None,
+                                     f"reviewed {base}\n" if name == "complete" else None)
+                    self.assertFalse(snapshot.exists())
+                    self.assertTrue((repo / "Makefile").exists())
+                    if name == "complete":
+                        self.assertEqual(done.stderr, "")
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()
