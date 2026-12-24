@@ -59,6 +59,15 @@ func (e *resultEvidence) setImages(key, image string) {
 	}
 }
 
+// addSpec appends a copy of the last passing spec to the newer lane.
+func (e *resultEvidence) addSpec(state types.SpecState, labels ...string) *types.SpecReport {
+	specs := &e.Reports[1].Reports[0].SpecReports
+	spec := (*specs)[len(*specs)-1]
+	spec.State, spec.RunTime, spec.LeafNodeLabels = state, 0, labels
+	*specs = append(*specs, spec)
+	return &(*specs)[len(*specs)-1]
+}
+
 func (e *resultEvidence) renameArtifact(report int, name string) {
 	lane := e.Reports[report].Lane
 	for i := range e.Artifacts {
@@ -406,6 +415,17 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"no case label", `"gateway-tls-health" has 0 case labels`, func(e *resultEvidence) {
 			cases(e)[1].LeafNodeLabels = nil
 		}},
+		{"skipped copy with two case labels", `"gateway-tls-health" has 2 case labels`, func(e *resultEvidence) {
+			e.addSpec(types.SpecStateSkipped, "upgrade", "gateway", "case:gateway-tls-health", "case:other")
+		}},
+		{"excluded copy that started", `"gateway-tls-health" has 2 case labels`, func(e *resultEvidence) {
+			e.addSpec(types.SpecStateSkipped, "case:gateway-tls-health", "case:other").Failure.Message = "setup"
+		}},
+		{"no planned selector", "no valid selector", func(e *resultEvidence) {
+			for _, lane := range []previewLane{e.Plan.Lanes[1], e.Matrix[1], e.Reports[1].Lane.Lane} {
+				lane["label_filter"] = ""
+			}
+		}},
 		{"case label on a suite node", `"gateway-tls-health": missing`, func(e *resultEvidence) {
 			cases(e)[1].LeafNodeType = types.NodeTypeBeforeSuite
 		}},
@@ -417,7 +437,11 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 			requireResult(t, compareResults(evidence), statusFailed, test.want)
 		})
 	}
+	// Ginkgo lists the specs that the selector excluded as skipped.
 	evidence := exampleEvidence(t)
+	evidence.addSpec(types.SpecStateSkipped, "case:gateway-tls-health", "case:other")
+	requireResult(t, compareResults(evidence), statusPassed)
+	evidence = exampleEvidence(t)
 	evidence.job("E2E").Conclusion = "cancelled"
 	record := compareResults(evidence)
 	if record.Lanes[0].Result != statusFailed || record.Lanes[1].Result != statusPassed {
@@ -529,6 +553,13 @@ func TestResultsSeparateMissingTimes(t *testing.T) {
 	}
 	evidence.Reports[0].Lane.Images["E2E_OPERATOR_IMAGE"] = "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-3"
 	requireResult(t, compareResults(evidence), statusFailed, "does not name the attempt that built it")
+	// One job builds the executables, so all lanes must name the same attempt.
+	evidence = exampleEvidence(t)
+	evidence.rerun("E2E (Upgrade Gateway / 1.36.0", "E2E (Upgrade Gateway / 1.37.0")
+	evidence.job("Plan E2E").StartedAt = nil
+	requireResult(t, compareResults(evidence), statusIncomplete)
+	evidence.Reports[1].Binaries.Workflow.Attempt = 2
+	requireResult(t, compareResults(evidence), statusFailed, "test executables differ from the other lanes")
 }
 
 func TestResultsAcceptPlannedOverrides(t *testing.T) {

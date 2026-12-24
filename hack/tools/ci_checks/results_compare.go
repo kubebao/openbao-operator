@@ -20,7 +20,7 @@ type comparison struct {
 	resultEvidence
 	record   resultRecord
 	outcomes map[string]string // planned job name to result
-	binaries map[string]string
+	binaries *binaryIdentity   // executables of the first lane
 	// imageAttempt is the attempt that built the E2E images.
 	imageAttempt int
 }
@@ -472,8 +472,8 @@ func (c *comparison) checkEvidence(name, job string, row previewLane, evidence l
 		c.problem("%s: test executables lack valid SHA-256 checksums", name)
 	}
 	if c.binaries == nil {
-		c.binaries = binaries.SHA256
-	} else if !reflect.DeepEqual(c.binaries, binaries.SHA256) {
+		c.binaries = &binaries
+	} else if c.binaries.Workflow.Attempt != attempt || !reflect.DeepEqual(c.binaries.SHA256, binaries.SHA256) {
 		c.problem("%s: test executables differ from the other lanes", name)
 	}
 }
@@ -587,6 +587,11 @@ func (c *comparison) checkCases(name string, row previewLane, reports []types.Re
 	if len(ids) == 0 || len(planned) != len(ids) {
 		c.problem("%s: the plan has no cases or repeats one", name)
 	}
+	selected, err := types.ParseLabelFilter(row.text("label_filter"))
+	if err != nil || strings.TrimSpace(row.text("label_filter")) == "" {
+		c.problem("%s: the plan has no valid selector", name)
+		selected = func([]string) bool { return true }
+	}
 	if len(reports) > 1 {
 		c.problem("%s: found %d suite reports, want 1", name, len(reports))
 	}
@@ -601,19 +606,19 @@ func (c *comparison) checkCases(name string, row previewLane, reports []types.Re
 			c.problem("%s: the suite started before this attempt", name)
 		}
 		for _, spec := range report.SpecReports {
-			if spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) {
+			if spec.LeafNodeType.Is(types.NodeTypesForSuiteLevelNodes) || strings.TrimSpace(spec.LeafNodeText) == "" {
 				continue
 			}
-			// Ginkgo also reports the specs that the selector excluded.
-			ran := !spec.State.Is(types.SpecStateSkipped | types.SpecStatePending)
+			// Ginkgo also reports the specs that the selector excluded. Use the same rule as e2e_report.
+			if !selected(spec.Labels()) && !ran(spec) {
+				continue
+			}
 			ids := caseIDs(spec)
 			if len(ids) != 1 {
-				if ran {
-					c.problem("%s: spec %q has %d case labels, want 1", name, spec.LeafNodeText, len(ids))
-				}
+				c.problem("%s: spec %q has %d case labels, want 1", name, spec.LeafNodeText, len(ids))
 			} else if _, ok := planned[ids[0]]; ok {
 				planned[ids[0]] = append(planned[ids[0]], spec)
-			} else if ran {
+			} else {
 				c.problem("%s: unplanned case %q: %s", name, ids[0], spec.State)
 			}
 		}
@@ -642,6 +647,11 @@ func (c *comparison) checkCases(name string, row previewLane, reports []types.Re
 		cases = append(cases, item)
 	}
 	return cases
+}
+
+func ran(spec types.SpecReport) bool {
+	return spec.State.Is(types.SpecStatePassed|types.SpecStateFailureStates) || spec.RunTime > 0 ||
+		spec.State.Is(types.SpecStateSkipped) && strings.TrimSpace(spec.Failure.Message) != ""
 }
 
 func caseIDs(spec types.SpecReport) []string {
