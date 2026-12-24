@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. The fixtures must not write to that repository.
+while read -r name; do
+  unset "${name}"
+done < <(git rev-parse --local-env-vars)
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILES_CHECK="${ROOT_DIR}/hack/ci/check-release-pr-files.sh"
 RUN_FINDER="${ROOT_DIR}/hack/ci/find-release-candidate-run.sh"
@@ -186,6 +191,9 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME
 repo_dir="${tmp_dir}/repo"
 git init -q -b main "${repo_dir}"
 git init -q --bare "${tmp_dir}/origin.git"
+# Detached maintenance could still write to a repository while the cleanup removes its directory.
+git -C "${repo_dir}" config --local maintenance.auto false
+git -C "${tmp_dir}/origin.git" config --local receive.autogc false
 (
   cd "${repo_dir}"
   git remote add origin "${tmp_dir}/origin.git"
@@ -236,6 +244,10 @@ unset HEAD_SHA
   done
 )
 
-python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
+# test-release-cut.py runs this script again without the Python tests.
+if [[ "${1:-}" != --shell-only ]]; then
+  python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
+  python3 "${ROOT_DIR}/hack/ci/test-release-cut.py"
+fi
 
 echo "release candidate checks passed"

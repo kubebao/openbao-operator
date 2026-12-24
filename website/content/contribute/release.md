@@ -20,6 +20,7 @@ verifiedBy:
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
   - hack/ci/release-readiness.py
+  - hack/ci/release-group.py
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
@@ -389,6 +390,47 @@ PR with:
 
 If a case is missing or failed, or ran on another commit, withhold approval. This record covers only the migration
 matrix. It does not replace another check, the review, `release:ready` or the publication approval.
+
+### Compare the cut rules
+
+`cut_rules` in the report simulates two rules for the merge. Both results are advisory. They change no gate and replace no
+step of the release. Always complete the review, the `release:ready` label and the live `Release PR Gate`.
+
+`procedure` is separate. `clear_to_merge` is true only if the next decision of the report is the merge. An `active` result
+can be eligible while the procedure still holds the PR, for example when a rerun made the approval older than the
+qualification. Then follow the procedure and approve the head again.
+
+`clear_to_merge` also stays false for a [local migration matrix](#record-a-local-migration-matrix). The report names that
+exception only if `full-migration` is the only blocking check and you supplied no run with `--migration-run`. It does not
+know whether a run on GitHub Actions exists, so check that first and supply the run if there is one. The report cannot
+check your local record. A supplied run that is failed, incomplete or malformed, or another missing result, has no
+exception.
+
+| Rule | Requires, in addition to complete evidence for an open PR and an unpublished version |
+| --- | --- |
+| `active` | `release:ready`, a last `dc-tec` review that approves the current head, and a passed `Release PR Gate` |
+| `proposed` | The same review, submitted after the qualification passed and no later than `observed_at`, and an accepted gate result. No label. |
+
+Both rules need complete evidence, so a [local migration matrix](#record-a-local-migration-matrix) leaves them
+ineligible. If `full-migration` is the only blocking check, that section still permits the release. Its record, the
+review, the label and the live gate stay mandatory.
+
+The proposed rule accepts a gate that passed. If the label is missing, it also accepts a gate that failed, because the
+active gate must fail then. The report does not know why the gate failed, so read the gate log. A gate that is running or
+has no result is not accepted. This is a limit of the rehearsal: its `proposed` result still depends on the active gate.
+
+The proposed rule rejects an approval in the same second as the qualification, because the recorded times do not show the
+order. If you approve while the evidence is collected, collect it again. A rerun of the qualification on the same head
+makes an earlier approval too old. The active gate does not notice that: it does not compare times, and a qualification
+run does not start it. The proposed rule therefore needs a gate that also runs after each qualification.
+
+`hack/ci/release-group.py` rehearses the same rules for a merge group. It requires a record of every PR and commit, and a
+release PR must be alone in its group. It checks only that the record is consistent. A real gate must first verify the
+Git trees and the PRs. The command exits with status 0 only if the `active` simulation allows the group and the procedure
+does not hold its release PR. No merge queue or workflow uses the script.
+
+Keep `release:ready` until a separate decision replaces it. To return to the current rule after such a change, restore
+the label check in the gate, add the label again and rerun the gate. Do not merge a release PR in between.
 
 ### Repeat the report before the merge
 

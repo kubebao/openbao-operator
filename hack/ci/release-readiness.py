@@ -35,6 +35,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 QUALIFIED = "Qualified Release Candidate"
 GATE = "Gate Release PR Merge"
+READY = "release:ready label"
 PULL_STATE = ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip")
 HEAD_CHECKS = ("CI Required", "CodeQL Required", "DCO")
 IMAGES = {"MANAGER_DIGEST": "openbao-operator", "CONFIG_INIT_DIGEST": "openbao-init",
@@ -700,7 +701,7 @@ class Report:
 
     def full_migration(self, check):
         run, cases = self.data["migration_run"], self.data["source"]["migration_cases"]
-        if not check.need(run, "no run of the full migration matrix on this candidate"):
+        if not check.need(run, "no usable run of the full migration matrix was supplied"):
             return
         merge = self.data["commits"]["merge"]["sha"]
         check.summary = f"{len(cases)} cases on merge commit {merge[:12]}"
@@ -783,17 +784,43 @@ class Report:
         found = [item for item in self.pull["checks"] if item["name"] == GATE]
         # A queued check has no start time yet. It is newer than every check that started.
         last = max(found, key=lambda item: item["started_at"] or "9") if found else {"conclusion": None, "url": None}
-        reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
-        review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
-        approved = review["commit"] if review and review["state"] == "APPROVED" else None
-        finished = [job["completed_at"] for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
+        review, finished = self.approval()
+        approved = review and review["commit"]
         waiting = [name for name, present in (
-            ("release:ready label", "release:ready" in self.pull["labels"]),
+            (READY, "release:ready" in self.pull["labels"]),
             (f"approval of the current head by {MANAGER}", approved and approved == self.pull["head"])) if not present]
         # The qualification ran for the original head, so only an approval of that head can be too early.
         early = bool(approved and finished) and approved == self.original.get("head") and (
-            timestamp(review["submitted_at"]) < timestamp(max(finished)))
+            timestamp(review["submitted_at"]) < finished)
         return last, waiting, early
+
+    def approval(self):
+        """Return the last review of the release manager if it approves, and the time when the qualification last passed."""
+        reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
+        review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
+        finished = [timestamp(job["completed_at"]) for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
+        return review if review and review["state"] == "APPROVED" else None, max(finished) if finished else None
+
+    def cut_rules(self, blocking, last, waiting, published):
+        """Simulate the active merge rule, and a proposed rule that does not use the release:ready label.
+
+        The proposal needs an approval that is newer than the qualification. An eligible result does not permit a merge: see
+        `procedure` for the hold that the release manager follows. This comparison changes no gate."""
+        review, finished = self.approval()
+        common = [f"evidence for {name}" for name in blocking] + ["an open PR"] * bool(self.pull["merged"])
+        common += ["an unpublished version"] * published
+        passed = last["conclusion"] == "success"
+        active = [*common, *waiting, *["a passed Release PR Gate"] * (not passed)]
+        proposed = [*common, *(item for item in waiting if item != READY)]
+        if review and not (finished and timestamp(review["submitted_at"]) > finished):
+            proposed.append("an approval after the qualification")
+        if review and timestamp(review["submitted_at"]) > timestamp(self.data["observed_at"]):
+            proposed.append("evidence collected after the approval")
+        # Without the label, the active gate must fail. That failure says nothing about the proposal.
+        if not passed and not (READY in waiting and last["conclusion"] == "failure"):
+            proposed.append("a completed Release PR Gate without another failure")
+        return {name: {"simulation": True, "eligible": not missing, "missing": missing}
+                for name, missing in (("active", active), ("proposed", proposed))}
 
     def build(self):
         specs = [("candidate", "Candidate identity"), ("merge_tree", "Qualified merge tree"),
@@ -820,6 +847,10 @@ class Report:
                         and timestamp(item["published_at"]) <= self.now for item in self.data["releases"])
         bundle = self.data["bundles"][0] if len(self.data["bundles"]) == 1 else {}
         commits = self.data["commits"]
+        decision = self.decision(blocking, last, waiting, early, published)
+        # `collect` records null only if no run was supplied. An empty, malformed or failed run is not a reason for the exception.
+        local_matrix = blocking == ["full-migration"] and decision["name"] == "complete-evidence" and (
+            self.data.get("migration_run", False) is None and not self.pull["merged"])
         return {
             "schema_version": "1", "kind": "release-readiness", "advisory": True,
             "observed_at": self.data["observed_at"], "evaluated_at": self.now.isoformat().replace("+00:00", "Z"),
@@ -836,9 +867,12 @@ class Report:
                 "changed": self.changed, "original": {field: self.original.get(field) for field in PULL_STATE},
                 "final": {field: self.pull.get(field) for field in PULL_STATE} if "pull_request_before" in self.data else None},
             "ready": not blocking, "blocking": blocking,
-            "decision": self.decision(blocking, last, waiting, early, published), "checks": checks,
+            "decision": decision, "checks": checks,
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
+            "procedure": {"clear_to_merge": decision["name"] == "merge", "next": decision["name"]},
+            "local_migration_matrix": local_matrix,
+            "cut_rules": self.cut_rules(blocking, last, waiting, published),
             "current_gate": {
                 "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"],
                 "waiting_for": waiting, "waiting_head": self.pull["head"],
@@ -939,6 +973,20 @@ def markdown(report):
         lines += [f"{when}, the PR at head {gate['waiting_head']} still waited for:", ""]
         lines += [*(f"- The {item}." for item in gate["waiting_for"]), ""]
     lines += [f"- {cell(item)}." for item in gate["differences"]]
+    procedure = report["procedure"]
+    lines += ["", "## Cut rules", "", "Both rules are simulations. They do not permit a merge, and the live gate stays in force.", "",
+              f"**Release procedure: {'clear to merge after the live checks' if procedure['clear_to_merge'] else 'do not merge'}.** "
+              f"Next decision: {procedure['next']}.", ""]
+    if report["cut_rules"]["active"]["eligible"] and not procedure["clear_to_merge"]:
+        lines += ["The active rule does not see the reason for this hold. Follow the procedure.", ""]
+    if report["local_migration_matrix"]:
+        lines += ["No run of the full migration matrix was supplied. This does not show whether a run on GitHub Actions exists. If "
+                  "one exists, collect the evidence again with `--migration-run`. If the matrix passed outside GitHub Actions, the "
+                  "release guide has an exception under \"Record a local migration matrix\". This report cannot check that record "
+                  "and keeps the hold. The record, the review, `release:ready` and the live gate stay mandatory.", ""]
+    lines += ["| Simulated rule | Eligible | Missing |", "| --- | --- | --- |"]
+    lines += [f"| {name} | {'yes' if rule['eligible'] else 'no'} | {cell('; '.join(rule['missing'])) or '-'} |"
+              for name, rule in report["cut_rules"].items()]
     return "\n".join(lines).rstrip() + "\n"
 
 

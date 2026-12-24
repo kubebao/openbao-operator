@@ -4,6 +4,7 @@
 from collections import Counter
 import contextlib
 import copy
+from datetime import timedelta
 import hashlib
 import importlib.util
 import io
@@ -14,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 import zipfile
@@ -21,6 +23,7 @@ import zipfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 HOLD = ROOT / "hack/ci/testdata/release-readiness/0.7.1-hold.json"
+GROUPS = ROOT / "hack/ci/testdata/release-group/cases.json"
 AT = "2026-12-20T13:41:00Z"
 LATER = "2026-12-20T14:30:00Z"
 EXPECTED = {
@@ -33,6 +36,12 @@ SITE = {
     "website/redirects/legacy_redirects.tsv": "# legacy\n",
 }
 
+# A caller such as a Git hook can set GIT_DIR or GIT_INDEX_FILE. Remove them for this process and every command that it starts,
+# also in the scripts under test. The fixtures must not write to that repository, and the user configuration must not apply.
+for name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():
+    os.environ.pop(name, None)
+os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
 spec = importlib.util.spec_from_file_location("release_readiness", ROOT / "hack/ci/release-readiness.py")
 readiness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(readiness)
@@ -40,8 +49,9 @@ load = readiness.load
 
 
 def git(repo, *args):
-    identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
-    return subprocess.run(["git", "-C", str(repo), *identity, *args], check=True, capture_output=True, text=True).stdout.strip()
+    # Detached maintenance could still write to a repository while a test removes its directory.
+    config = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false")
+    return subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def lane(data, name=GATEWAY):
@@ -520,6 +530,202 @@ class Readiness(unittest.TestCase):
         self.assertEqual(early["decision"]["name"], "cut")
         self.assertEqual(early["current_gate"]["differences"][0], "Approval of the original head is older than the qualification")
 
+    def approved(self, seconds=60, conclusion="success", labels=("release:ready",), reviews=({},), again=False, copies=True):
+        """Complete evidence with a review some seconds after the qualification, and with a gate result."""
+        data, preview = self.complete()
+        if again:
+            self.rerun(data, copies=copies)
+            for item in data["jobs"]:
+                if item["name"] == readiness.QUALIFIED and item["attempt"] == 2:
+                    item["completed_at"] = "2026-12-20T14:00:00Z"
+        finished = max(readiness.timestamp(item["completed_at"]) for item in data["jobs"] if item["name"] == readiness.QUALIFIED)
+        submitted = (finished + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+        pull = data["pull_request"]
+        pull["labels"] += labels
+        pull["reviews"] = [{"id": number, "user": "dc-tec", "state": "APPROVED", "commit": EXPECTED["head"], "submitted_at": submitted}
+                           | review for number, review in enumerate(reviews, 1)]
+        pull["checks"].append({"name": readiness.GATE, "conclusion": conclusion, "started_at": "2026-12-20T14:29:00Z",
+                               "url": "https://example.com/gate"})
+        data["observed_at"] = LATER
+        return data, preview
+
+    def test_compares_the_active_and_the_proposed_cut_rule(self):
+        def rules(change=None, **options):
+            data, preview = self.approved(**options)
+            if change:
+                change(data)
+            report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
+            text = readiness.markdown(report)
+            for name, rule in report["cut_rules"].items():
+                self.assertEqual((rule["simulation"], rule["eligible"]), (True, not rule["missing"]))
+                self.assertIn(f"\n| {name} | {'yes' if rule['eligible'] else 'no'} | ", text)
+            return tuple(report["cut_rules"][name]["eligible"] for name in ("active", "proposed"))
+
+        other = {"commit": "1" * 40}
+        changes, withdrawn = {"state": "CHANGES_REQUESTED"}, {"state": "DISMISSED"}
+        early = {"submitted_at": "2026-12-20T13:00:00Z"}
+        for name, (expected, options) in {
+            "after the qualification": ((True, True), {}),
+            "first second after": ((True, True), {"seconds": 1}),
+            # The recorded times have no fractions, so an equal time does not prove the order.
+            "same second": ((True, False), {"seconds": 0}),
+            "before the qualification": ((True, False), {"seconds": -1}),
+            "same second as the observation": ((True, True), {"seconds": 3041}),
+            "after the observation": ((True, False), {"seconds": 3042}),
+            "no label, gate failed for it": ((False, True), {"labels": (), "conclusion": "failure"}),
+            "label without review": ((False, False), {"reviews": (), "conclusion": "failure"}),
+            "gate failed although the label is present": ((False, False), {"conclusion": "failure"}),
+            "gate running": ((False, False), {"conclusion": None}),
+            "gate running without the label": ((False, False), {"labels": (), "conclusion": None}),
+            "other head": ((False, False), {"reviews": (other,)}),
+            "later review of another head": ((False, False), {"reviews": ({}, other)}),
+            "other reviewer": ((False, False), {"reviews": ({"user": "someone"},)}),
+            "dismissed": ((False, False), {"reviews": (withdrawn,)}),
+            "changes requested in the same second": ((False, False), {"reviews": ({}, changes)}),
+            "older request listed last": ((True, True), {"reviews": ({}, changes | early)}),
+            "replacement after a dismissal": ((True, True), {"reviews": (withdrawn | early, {})}),
+            "early replacement": ((True, False), {"seconds": -1, "reviews": (withdrawn | early, {})}),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(rules(**options), expected)
+
+        # The release procedure holds an approval that is too old, although the active rule and the live gate accept it.
+        for name, clear, options in (("current", True, {}), ("same second", True, {"seconds": 0}), ("early", False, {"seconds": -1}),
+                                     ("rerun", False, {"again": True, "seconds": -5})):
+            with self.subTest("procedure", approval=name):
+                data, preview = self.approved(**options)
+                report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
+                self.assertTrue(report["cut_rules"]["active"]["eligible"])
+                self.assertEqual(report["procedure"], {"clear_to_merge": clear, "next": "merge" if clear else "cut"})
+                self.assertEqual(report["decision"]["name"], report["procedure"]["next"])
+                text = readiness.markdown(report)
+                self.assertIn(f"**Release procedure: {'clear to merge after the live checks' if clear else 'do not merge'}.**", text)
+                self.assertEqual("The active rule does not see the reason for this hold." in text, not clear)
+
+        # A rerun of the same run on the same head keeps the gate green, but it makes the approval too old for the proposal.
+        for copies in (True, False):
+            for seconds, proposed in ((-5, False), (0, False), (1, True)):
+                with self.subTest(copies=copies, seconds=seconds):
+                    self.assertEqual(rules(again=True, copies=copies, seconds=seconds), (True, proposed))
+
+        def both(**fields):
+            return lambda data: (data["pull_request"].update(fields), data["pull_request_before"].update(fields))
+        for name, change in {
+            "new head": both(head="1" * 40), "base moved": both(base_tip="1" * 40), "other base": both(base="1" * 40),
+            "other target branch": both(base_ref="main"), "draft": both(draft=True), "merged": both(merged=True, state="closed"),
+            "other tree": lambda data: data["commits"]["merge"].update(tree="1" * 40),
+            "newer run": lambda data: data.update(selected_run=7),
+            "attempt started": lambda data: data["run_after"].update(attempt=2, status="in_progress", conclusion=None),
+            "bundle expired": lambda data: data["bundles"][0].update(expired=True),
+            "missing check": lambda data: data["pull_request"].update(
+                checks=[item for item in data["pull_request"]["checks"] if item["name"] != "DCO"]),
+            "missing migration": lambda data: data.update(migration_run=None),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(rules(change), (False, False))
+
+    def test_a_published_version_is_not_eligible(self):
+        """Another PR can release the version while this PR is still open. The active gate does not check that."""
+        released = {"tag_name": EXPECTED["version"], "draft": False, "prerelease": False, "published_at": "2026-12-20T13:40:00Z"}
+        for name, change, published in (
+                ("published", {}, True), ("other version", {"tag_name": "0.6.9"}, False),
+                ("draft", {"draft": True, "published_at": None}, False),
+                ("published after the evaluation", {"published_at": "2026-12-20T14:30:01Z"}, False)):
+            for options, eligible in (({}, [True, True]), ({"labels": (), "conclusion": "failure"}, [False, True])):
+                with self.subTest(name, **options):
+                    data, preview = self.approved(**options)
+                    data["releases"].append(released | change)
+                    report = self.report(data, preview, at=LATER)
+                    rules = report["cut_rules"].values()
+                    self.assertEqual(report["blocking"], [])
+                    self.assertEqual(report["decision"]["name"] == "none", published)
+                    self.assertEqual([rule["eligible"] for rule in rules], [False, False] if published else eligible)
+                    self.assertEqual(["an unpublished version" in rule["missing"] for rule in rules], [published] * 2)
+
+    def test_names_the_exception_for_a_local_migration_matrix_only_when_it_can_apply(self):
+        def run(**fields):
+            return lambda data, _: data["migration_run"].update(fields)
+
+        def absent(data, _):
+            data.update(migration_run=None)
+
+        def failed(data, _):
+            data["migration_run"]["cases"]["pkcs11"] = "failure"
+
+        def and_bundle(data, preview):
+            absent(data, preview)
+            data["bundles"][0].update(expired=True)
+
+        def and_preview(data, preview):
+            absent(data, preview)
+            preview["source"].update(tree="1" * 40)
+
+        def merged(data, preview):
+            absent(data, preview)
+            for name in ("pull_request", "pull_request_before"):
+                data[name].update(merged=True, state="closed")
+
+        for name, applies, change in (
+                ("no run supplied", True, absent), ("empty record", False, lambda data, _: data.update(migration_run={})),
+                ("no record", False, lambda data, _: data.pop("migration_run")),
+                ("malformed run", False, lambda data, _: data.update(migration_run={"id": 7})),
+                ("run without cases", False, run(cases={})), ("complete", False, lambda data, _: None), ("failed case", False, failed),
+                ("other commit", False, run(head_sha="1" * 40)), ("still running", False, run(status="in_progress")),
+                ("missing case", False, lambda data, _: data["migration_run"]["cases"].pop("kmip")),
+                ("bundle expired too", False, and_bundle), ("preview is stale too", False, and_preview), ("merged", False, merged)):
+            with self.subTest(name):
+                data, preview = self.approved()
+                change(data, preview)
+                report = self.report(data, preview, at=LATER)
+                self.assertIs(report["local_migration_matrix"], applies)
+                text = readiness.markdown(report)
+                self.assertEqual("Record a local migration matrix" in text, applies)
+                self.assertEqual("does not show whether a run on GitHub Actions exists" in text, applies)
+                self.assertEqual(report["procedure"]["clear_to_merge"], name == "complete")
+                self.assertEqual("full-migration" in report["blocking"], name != "complete")
+        guide = (ROOT / "website/content/contribute/release.md").read_text()
+        self.assertIn("\n### Record a local migration matrix\n", guide)
+
+    def test_cut_rules_apply_to_each_release_branch(self):
+        """Only the version and the target branch differ. The documentation preview has its own tests."""
+        for version, branch in (("0.7.2", "release-0.7"), ("0.8.0-rc.1", "main"), ("0.8.0", "main")):
+            for seconds, proposed in ((1, True), (0, False)):
+                with self.subTest(version, seconds=seconds), mock.patch.object(readiness.Report, "docs_preview", lambda *_: None):
+                    data, _ = self.approved(seconds)
+                    data = json.loads(json.dumps(data).replace(EXPECTED["version"], version))
+                    for name in ("pull_request", "pull_request_before"):
+                        data[name]["base_ref"] = branch
+                    report = self.report(data, at=LATER, version=version, base_ref=branch)
+                    self.assertEqual((report["blocking"], report["candidate"]["base_ref"]), ([], branch))
+                    self.assertEqual([rule["eligible"] for rule in report["cut_rules"].values()], [True, proposed])
+                    self.assertFalse(self.report(data, at=LATER, version=version, base_ref="release-0.6")["cut_rules"]["active"]["eligible"])
+
+    def test_group_examples_match_real_reports(self):
+        """Merge group tests use these short reports, so they must equal the output of this script."""
+        examples = json.loads(GROUPS.read_text())["reports"]
+        waiting = {"labels": (), "reviews": (), "conclusion": "failure"}
+        options = {
+            "qualified": {}, "held": waiting, "approved without label": {"labels": (), "conclusion": "failure"},
+            "approved before qualification": {"seconds": -1},
+            "dismissed approval": {"reviews": ({"state": "DISMISSED"},), "conclusion": "failure"},
+            "expired bundle": {}, "rerun after approval": {"again": True, "seconds": -5}, "rerun in progress": {},
+            "gate pending": {"conclusion": None},
+            "already published": {}, "already published without label": {"labels": (), "conclusion": "failure"}}
+        released = {"tag_name": EXPECTED["version"], "draft": False, "prerelease": False, "published_at": "2026-12-20T13:40:00Z"}
+        changes = {"expired bundle": lambda data: data["bundles"][0].update(expired=True),
+                   "rerun in progress": lambda data: data["run_after"].update(attempt=2, status="in_progress", conclusion=None),
+                   "already published": lambda data: data["releases"].append(released),
+                   "already published without label": lambda data: data["releases"].append(released)}
+        self.assertEqual(examples.keys(), options.keys())
+        for name, example in examples.items():
+            with self.subTest(name):
+                data, preview = self.approved(**options[name])
+                changes.get(name, lambda data: None)(data)
+                report = self.report(data, preview, at=LATER, attempt=data["run"]["attempt"])
+                self.assertEqual(example, {key: report[key] for key in ("observed_at", "ready", "blocking", "procedure", "cut_rules")} | {
+                                           "decision": {"name": report["decision"]["name"]},
+                                           "candidate": {key: report["candidate"][key] for key in example["candidate"]}})
+
     def test_compares_with_the_current_gate(self):
         """Run the unchanged gate lookup on the same records. The report must never accept what the gate rejects."""
         server = f"""#!{sys.executable}
@@ -534,6 +740,13 @@ elif path.endswith("/approvals"):
                        "environments": [{{"name": name}} for name in item["environments"]]}} for item in run["approvals"]]))
 elif "/jobs?filter=latest" in path:
     print(json.dumps({{"jobs": data["jobs"]}}))
+elif path.endswith("/labels"):
+    print("\\n".join(data["pull_request"]["labels"]))
+elif path.endswith("/reviews"):
+    for item in data["pull_request"]["reviews"]:
+        print(json.dumps({{**item, "user": {{"login": item["user"]}}, "commit_id": item["commit"]}}))
+elif "/pulls/" in path:
+    print(json.dumps({{"head": {{"sha": data["pull_request"]["head"]}}}}))
 else:
     print(json.dumps(record))
 """
@@ -562,6 +775,23 @@ else:
                                           env=environment, capture_output=True, text=True)
                     self.assertEqual(gate.returncode == 0, accepted, gate.stderr)
                     self.assertEqual(self.report(data, preview)["ready"], ready)
+
+            # The active cut rule must agree with the gate step itself. That step does not compare times.
+            workflow = (ROOT / ".github/workflows/release-pr-gate.yml").read_text()
+            script = textwrap.dedent(workflow.split("- name: Evaluate release PR gate\n")[1].split("run: |\n")[1])
+            (Path(directory) / "release-pr-files.txt").write_text(".release-please-manifest.json\n")
+            for name, (accepted, options) in {
+                "approved": (True, {}), "approved early": (True, {"seconds": -1}), "no label": (False, {"labels": ()}),
+                "no review": (False, {"reviews": ()}), "dismissed": (False, {"reviews": ({"state": "DISMISSED"},)}),
+                "other head": (False, {"reviews": ({"commit": "1" * 40},)}),
+            }.items():
+                with self.subTest(name):
+                    data, preview = self.approved(**options)
+                    evidence.write_text(json.dumps(data))
+                    gate = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env=environment | {
+                        "PR_NUMBER": "1002", "REQUIRED_LABEL": "release:ready", "REQUIRED_APPROVER": "dc-tec", "RUNNER_TEMP": directory})
+                    self.assertEqual(gate.returncode == 0, accepted, gate.stdout + gate.stderr)
+                    self.assertEqual(self.report(data, preview, at=LATER)["cut_rules"]["active"]["eligible"], accepted)
 
     def test_collection_verifies_archives_and_keeps_planned_skips(self):
         def scenario(case, state, attempts=1):
