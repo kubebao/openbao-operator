@@ -162,6 +162,16 @@ func (m routeMatchers) route(paths []string) (map[string]string, []string) {
 	return routes, unrouted
 }
 
+// selectE2E reports whether a change to only this path selects E2E.
+func (m routeMatchers) selectE2E(path string) bool {
+	for key, matcher := range m {
+		if (key == "e2e" || strings.HasPrefix(key, "e2e_")) && matcher.MatchString(path) {
+			return true
+		}
+	}
+	return false
+}
+
 func routePaths(root string, paths []string) (map[string]string, []string, error) {
 	matchers, err := loadRoutes(root)
 	if err != nil {

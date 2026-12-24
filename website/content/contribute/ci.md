@@ -190,8 +190,9 @@ package add no scenarios.
 
 CI also follows paths under `test/` that E2E code names, such as the Gateway API CRDs. The CSI hostpath manifests
 add the scenarios of every lane with `installCSIHostPath`. If E2E code starts to use a fixture in another
-directory, add its path to `hack/ci/e2e-fixture-paths.txt`. Without that rule, planning fails when the fixture
-changes.
+directory, add its path to `hack/ci/e2e-fixture-paths.txt`. If automatic scenarios use a changed fixture that no
+path rule covers, planning fails, even if another change or a label selects E2E. This also applies to a file under
+`testdata/` that E2E code reads or embeds. Other `testdata/` files add no scenarios, unless a rule lists them.
 
 Write a fixture path in one expression that starts at `test`: a string, a `Join` call such as `filepath.Join`, or
 strings added with `+`. A later part can be a variable. CI then selects the scenarios for every possible value. CI

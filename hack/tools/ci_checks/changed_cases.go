@@ -29,10 +29,14 @@ var (
 	// routedE2EPaths contain no scenario code. The path rules already select their consumers.
 	routedE2EPaths = regexp.MustCompile(
 		`^test/e2e/(catalog/|suites\.yaml$|images/(openbao-softhsm|pykmip-server)/)|\.md$`)
-	// goTestPaths belong to the Go tests of other packages, which E2E code cannot import.
-	goTestPaths = regexp.MustCompile(`_test\.go$|/testdata/`)
+	// goTestPaths are the Go tests of other packages, which E2E code cannot import.
+	goTestPaths = regexp.MustCompile(`_test\.go$`)
+	// goTestdata is not built with the packages around it, although a path rule for their sources matches it.
+	goTestdata = regexp.MustCompile(`/testdata/.*\.go$`)
 	// testPath finds a repository path in a string, up to the first formatting verb.
 	testPath = regexp.MustCompile(`test/[^\s"'%]*`)
+	// embedArgument finds each argument of a go:embed directive.
+	embedArgument = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`|\\S+")
 )
 
 type automaticCase struct {
@@ -42,6 +46,7 @@ type automaticCase struct {
 
 // selectChangedCases adds the scenarios that use changed E2E files or shared fixtures, and the scopes of
 // their lanes. It never removes a selection. Every automatic scenario is added when the consumers are uncertain.
+// It fails if a fixture with automatic scenarios would not select E2E on its own, whatever else changed.
 func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	var changed []string
 	for _, path := range paths {
@@ -51,8 +56,7 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 		}
 		changed = append(changed, path)
 	}
-	// A full run already includes every automatic scenario.
-	if p.E2E.Full || len(changed) == 0 {
+	if len(changed) == 0 {
 		return nil
 	}
 	cases, cataloged, err := automaticCases(root)
@@ -63,31 +67,43 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	specs, uncertain, err := specConsumers(root, changed, fixtures.MatchString)
+	consumers, err := specConsumers(root, changed, fixtures.MatchString)
 	if err != nil {
 		return err
 	}
-	all, csi := false, false
-	for file := range specs {
-		all = all || !cataloged[file]
+	matchers, err := loadRoutes(root)
+	if err != nil {
+		return err
 	}
-	for _, path := range uncertain {
-		fixture := strings.HasPrefix(path, csiFixtures)
-		all, csi = all || !fixture, csi || fixture
-	}
+	var unrouted []string
 	for _, path := range changed {
-		specs[path] = specs[path] || cataloged[path]
-	}
-	for _, scenario := range cases {
-		if all || specs[scenario.file] || (csi && scenario.csi) {
-			p.E2E.Cases = append(p.E2E.Cases, scenario.id)
-			p.E2E.Scopes[scenario.scope] = true
+		found := consumers[path]
+		csi := found.uncertain && strings.HasPrefix(path, csiFixtures)
+		all := found.uncertain && !csi
+		for file := range found.specs {
+			all = all || !cataloged[file]
+		}
+		used := false
+		for _, scenario := range cases {
+			if !all && !found.specs[scenario.file] && scenario.file != path && (!csi || !scenario.csi) {
+				continue
+			}
+			used = true
+			// A full run already includes every automatic scenario.
+			if !p.E2E.Full {
+				p.E2E.Cases = append(p.E2E.Cases, scenario.id)
+				p.E2E.Scopes[scenario.scope] = true
+			}
+		}
+		if used && (!p.Checks["e2e-matrix"] || !matchers.selectE2E(path)) {
+			unrouted = append(unrouted, strconv.Quote(path))
 		}
 	}
 	slices.Sort(p.E2E.Cases)
-	if len(p.E2E.Cases) != 0 && !p.Checks["e2e-matrix"] {
-		return fmt.Errorf("E2E code uses a changed file, but the path routes select no E2E; add its path to %s (changed: %s)",
-			fixturePaths, strings.Join(changed, ", "))
+	p.E2E.Cases = slices.Compact(p.E2E.Cases)
+	if len(unrouted) != 0 {
+		return fmt.Errorf("E2E code uses these files, but no path rule selects E2E for them; add their paths to %s: %s",
+			fixturePaths, strings.Join(unrouted, ", "))
 	}
 	return nil
 }
@@ -146,12 +162,13 @@ var (
 	ginkgoSuite     = regexp.MustCompile(`^(RunSpecs|(Synchronized|Report)?(Before|After)Suite)$`)
 )
 
-// declaration is one top-level Go declaration, every identifier it contains and the test paths it names.
+// declaration is one top-level Go declaration, every identifier it contains, the test paths it names and
+// the patterns of the files it embeds.
 type declaration struct {
-	file        string
-	names, uses map[string]bool
-	paths       []string
-	suite       bool
+	file          string
+	names, uses   map[string]bool
+	paths, embeds []string
+	suite         bool
 }
 
 // e2eCode holds the declarations of test/e2e and of the other test packages it imports.
@@ -200,7 +217,8 @@ func loadE2ECode(root string) (*e2eCode, error) {
 // catalog, it finds specs by their container calls in test files that import Ginkgo, however they are
 // registered.
 func (c *e2eCode) add(root, file string) []string {
-	source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, file), nil, parser.SkipObjectResolution)
+	source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, file), nil,
+		parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		c.broken = true
 		return nil
@@ -220,15 +238,25 @@ func (c *e2eCode) add(root, file string) []string {
 	for _, node := range source.Decls {
 		c.files[file] = append(c.files[file], newDeclaration(file, node))
 	}
+	// Go lets other comments separate a directive from its variable.
+	for _, group := range source.Comments {
+		for _, comment := range group.List {
+			next := slices.IndexFunc(source.Decls, func(node ast.Decl) bool { return node.End() > comment.Pos() })
+			if next != -1 {
+				d := c.files[file][next]
+				d.embeds = append(d.embeds, embedPatterns(comment.Text)...)
+			}
+		}
+	}
 	return packages
 }
 
-// readers returns the declarations that name path or one of its parent directories.
+// readers returns the declarations that name or embed path or one of its parent directories.
 func (c *e2eCode) readers(path string) []*declaration {
 	var found []*declaration
 	for _, declarations := range c.files {
 		for _, d := range declarations {
-			if slices.ContainsFunc(d.paths, func(named string) bool { return strings.HasPrefix(path, named) }) {
+			if d.reads(path) {
 				found = append(found, d)
 			}
 		}
@@ -236,29 +264,34 @@ func (c *e2eCode) readers(path string) []*declaration {
 	return found
 }
 
+// consumers are the spec files that use a changed file. If uncertain, other specs can use it too.
+type consumers struct {
+	specs     map[string]bool
+	uncertain bool
+}
+
 // specConsumers follows references by name from each changed file to the spec files. Names can match
-// unrelated declarations, which only adds consumers. It also returns the changed files whose consumers are
-// uncertain: deleted or unreadable sources, suite-wide code, unknown file types and helpers without a
-// consumer. Files outside the E2E packages matter only when E2E code names their path or routed reports that
-// E2E uses them. The consumers of a routed file that no code names are uncertain.
-func specConsumers(root string, changed []string, routed func(string) bool) (map[string]bool, []string, error) {
+// unrelated declarations, which only adds consumers. The consumers are uncertain for deleted or unreadable
+// sources, suite-wide code, unknown file types and helpers without a consumer. Files outside the E2E packages
+// matter only when E2E code names their path or routed reports that E2E uses them. The consumers of a routed
+// file that no code names are uncertain.
+func specConsumers(root string, changed []string, routed func(string) bool) (map[string]consumers, error) {
 	code, err := loadE2ECode(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	specs := map[string]bool{}
-	var uncertain []string
+	result := map[string]consumers{}
 	for _, path := range changed {
 		pending, exists := code.files[path]
 		pending = slices.Clone(pending)
 		if !strings.HasPrefix(path, e2eSources) && !code.packages[filepath.Dir(path)] {
 			pending = code.readers(path)
-			if exists = len(pending) != 0; !exists && !routed(path) {
+			if exists = len(pending) != 0; !exists && (!routed(path) || goTestdata.MatchString(path)) {
 				continue
 			}
 		}
 		seen := map[*declaration]bool{}
-		found, suite := false, false
+		specs, suite := map[string]bool{}, false
 		for len(pending) != 0 {
 			next := pending[0]
 			pending = pending[1:]
@@ -267,7 +300,7 @@ func specConsumers(root string, changed []string, routed func(string) bool) (map
 			}
 			seen[next] = true
 			if code.specs[next.file] {
-				specs[next.file], found = true, true
+				specs[next.file] = true
 			}
 			suite = suite || next.suite
 			for _, others := range code.files {
@@ -279,20 +312,22 @@ func specConsumers(root string, changed []string, routed func(string) bool) (map
 			}
 		}
 		// Go tests of the fixtures have no consumer. An unused helper is unexpected.
-		if code.broken || suite || !exists || (!found && !strings.HasSuffix(path, "_test.go")) {
-			uncertain = append(uncertain, path)
-		}
+		result[path] = consumers{specs, code.broken || suite || !exists ||
+			(len(specs) == 0 && !strings.HasSuffix(path, "_test.go"))}
 	}
-	return specs, uncertain, nil
+	return result, nil
 }
 
 func newDeclaration(file string, node ast.Decl) *declaration {
 	d := &declaration{file: file, names: map[string]bool{}, uses: map[string]bool{}}
 	composed := map[ast.Expr]bool{}
 	ast.Inspect(node, func(child ast.Node) bool {
-		if name, ok := child.(*ast.Ident); ok {
-			d.uses[name.Name] = true
-			d.suite = d.suite || ginkgoSuite.MatchString(name.Name)
+		switch child := child.(type) {
+		case *ast.ImportSpec: // An import uses the Go code of a directory, not the files below it.
+			return false
+		case *ast.Ident:
+			d.uses[child.Name] = true
+			d.suite = d.suite || ginkgoSuite.MatchString(child.Name)
 		}
 		// A part of a composed path alone can name a parent directory that other fixtures share.
 		if expr, ok := child.(ast.Expr); ok && !composed[expr] {
@@ -322,6 +357,39 @@ func newDeclaration(file string, node ast.Decl) *declaration {
 		}
 	}
 	return d
+}
+
+// embedPatterns returns the patterns of a go:embed directive.
+func embedPatterns(comment string) []string {
+	arguments, ok := strings.CutPrefix(comment, "//go:embed")
+	if !ok || strings.TrimLeft(arguments, " \t") == arguments {
+		return nil
+	}
+	patterns := embedArgument.FindAllString(arguments, -1)
+	for i, pattern := range patterns {
+		if text, err := strconv.Unquote(pattern); err == nil {
+			pattern = text
+		}
+		patterns[i] = strings.TrimPrefix(pattern, "all:")
+	}
+	return patterns
+}
+
+// reads reports whether d names or embeds path or one of its parent directories.
+func (d *declaration) reads(path string) bool {
+	if slices.ContainsFunc(d.paths, func(named string) bool { return strings.HasPrefix(path, named) }) {
+		return true
+	}
+	embedded, ok := strings.CutPrefix(path, filepath.Dir(d.file)+"/")
+	for ; ok && embedded != "."; embedded = filepath.Dir(embedded) {
+		for _, pattern := range d.embeds {
+			// An invalid pattern could mean any file.
+			if matched, err := filepath.Match(pattern, embedded); matched || err != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // composedText returns the string that expr builds from literals with + or a Join function, and records the

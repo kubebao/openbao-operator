@@ -270,19 +270,26 @@ func (p *changePlan) addPaths(args ...string) error {
 	if err != nil {
 		return err
 	}
+	// The preview is JSON, which cannot hold other bytes.
+	if !utf8.ValidString(raw) {
+		return errors.New("expected UTF-8 paths")
+	}
 	paths, err := splitPaths(raw)
 	p.Paths = append(p.Paths, paths...)
 	return err
 }
 
+// splitPaths reads Git's NUL-delimited path list and keeps the bytes of each path.
 func splitPaths(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	if !strings.HasSuffix(raw, "\x00") || !utf8.ValidString(raw) {
-		return nil, errors.New("expected NUL-delimited UTF-8 paths")
+	list, terminated := strings.CutSuffix(raw, "\x00")
+	paths := strings.Split(list, "\x00")
+	if !terminated || slices.Contains(paths, "") {
+		return nil, errors.New("expected NUL-delimited paths")
 	}
-	return strings.Split(raw[:len(raw)-1], "\x00"), nil
+	return paths, nil
 }
 
 // selectorRouting runs the shell matcher that currently drives CI.

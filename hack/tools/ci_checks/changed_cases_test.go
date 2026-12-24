@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -161,12 +162,16 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		change(all, utils),
 		change(all, "test/utils/deleted.go"),
 		change(gateway, gatewayDir+"crds/deleted.yaml"),
+		change(all, "test/manifests/gateway-api/testdata/crds/unread.yaml"),
+		change(storage, "test/manifests/csi-hostpath/testdata/unread.yaml"),
 		change(all, "README.md", csi, gatewayCRD, utils),
 		change(slices.Concat(gateway, manager), managerSpecs, gatewayCRD),
 		change(slices.Concat(gateway, storage), csi, gatewayCRD),
 		change(slices.Concat(gateway, storage, manager), managerSpecs, csi, gatewayCRD, "website/content/_index.md"),
 		// Its only consumer needs an OpenShift cluster.
 		change(nil, "test/utils/openshift.go"),
+		// The path rule for the helper sources matches, but nothing builds or names this file.
+		change(nil, "test/utils/testdata/source.go"),
 	}
 	for pattern, want := range map[string][]string{
 		"test/manifests/csi-hostpath/*.yaml": storage, "test/manifests/csi-hostpath/*/*.yaml": storage,
@@ -184,6 +189,8 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		gatewayDir + "README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
 		"test/fixtures/cilium/ciliumnetworkpolicies.yaml", "test/fixtures/hardenedcontract/fixtures.go",
 		"test/integration/suite_test.go", "test/manifests/argocd/health_test.go",
+		"test/integration/testdata/input.yaml", "test/manifests/argocd/testdata/input.yaml",
+		"test/utils/testdata/input.yaml", "test/utils/testdata/source_test.go",
 	} {
 		unrelated := change(nil, path)
 		unrelated.noJobs = true
@@ -273,7 +280,14 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		"nested_test.go": header + `var _ = Describe("nested", func() {
 			apply("-f " + path.Join("test", path.Join("e2e", "..", "manifests"), "crds") + "/v1/" + name())
 		})`,
-		"added_test.go": header + `var _ = Describe("added", func() { apply(("test" + "/manifests/") + "crds/v1") })`,
+		"generated_test.go": header + "import \"" + modulePath + "test/lib/testdata/generated\"\n\n" +
+			`var _ = Describe("generated", func() { generated.Use() })`,
+		"embed_test.go": header + `var _ = Describe("embed", func() { apply(lib.Embedded) })`,
+		"../lib/embed.go": "package lib\n\nimport \"embed\"\n\n" +
+			"//go:embed testdata/one.yaml \"all:data/v*.json\"\nvar Embedded embed.FS",
+		"../lib/testdata/generated/use.go": "package generated\n\nfunc Use() {}",
+		"added_test.go": header +
+			`var _ = Describe("added", func() { apply(("test" + "/manifests/") + "crds/v1") })`,
 	}
 	for _, test := range []struct {
 		name, extra, content string
@@ -308,6 +322,13 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 			want: []string{"added_test.go", "join_test.go", "nested_test.go", "plain_test.go"}},
 		{name: "sibling of a composed path", changed: []string{"../manifests/crds.yaml"}},
 		{name: "routed fixture without a reader", changed: []string{"../manifests/routed/a.yaml"}, uncertain: true},
+		{name: "routed testdata without a reader", changed: []string{"../manifests/routed/testdata/a.yaml"}, uncertain: true},
+		{name: "routed Go testdata without a reader", changed: []string{"../manifests/routed/testdata/a.go"}},
+		{name: "embedded testdata", changed: []string{"../lib/testdata/one.yaml"}, want: []string{"embed_test.go"}},
+		{name: "embedded directory", changed: []string{"../lib/data/v2.json"}, want: []string{"embed_test.go"}},
+		{name: "unread testdata of a test package", changed: []string{"../lib/testdata/two.yaml", "../lib/data/two.json"}},
+		{name: "imported testdata package", changed: []string{"../lib/testdata/generated/use.go"},
+			want: []string{"generated_test.go"}},
 		{name: "unused test package", changed: []string{"../other/other.go", "../manifests/other.yaml"}},
 		{name: "invalid source", extra: "broken.go", content: "package", changed: []string{"one_test.go"},
 			want: []string{"one_test.go"}, uncertain: true},
@@ -325,21 +346,74 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 			for _, name := range test.changed {
 				changed = append(changed, filepath.Join(e2eSources, name))
 			}
-			specs, uncertain, err := specConsumers(root, changed, func(path string) bool {
+			consumers, err := specConsumers(root, changed, func(path string) bool {
 				return strings.HasPrefix(path, "test/manifests/routed/")
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := make([]string, 0, len(specs))
-			for file := range specs {
-				got = append(got, strings.TrimPrefix(file, e2eSources))
+			var got []string
+			uncertain := false
+			for _, found := range consumers {
+				uncertain = uncertain || found.uncertain
+				for file := range found.specs {
+					got = append(got, strings.TrimPrefix(file, e2eSources))
+				}
 			}
 			slices.Sort(got)
-			if (len(uncertain) != 0) != test.uncertain || !slices.Equal(got, test.want) {
-				t.Errorf("consumers = %q, uncertain = %q; want %q, %t", got, uncertain, test.want, test.uncertain)
+			got = slices.Compact(got)
+			if uncertain != test.uncertain || !slices.Equal(got, test.want) {
+				t.Errorf("consumers = %q, uncertain = %t; want %q, %t", got, uncertain, test.want, test.uncertain)
 			}
 		})
+	}
+}
+
+// An embedded file selects the users of the variable that holds it.
+func TestSpecConsumersFollowEmbeddedFiles(t *testing.T) {
+	t.Parallel()
+	const spec = "package e2e\n\nimport (\n\t. \"github.com/onsi/ginkgo/v2\"\n\t\"" + modulePath +
+		"test/readers\"\n)\n\nvar _ = Describe(\"data\", func() { apply(readers.%s) })\n"
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, e2eSources, "data_test.go"), fmt.Sprintf(spec, "Data"))
+	writeFile(t, filepath.Join(root, e2eSources, "other_test.go"), fmt.Sprintf(spec, "Other"))
+	reader := filepath.Join(root, "test/readers/readers.go")
+	for _, test := range []struct {
+		directive     string
+		item, sibling bool
+	}{
+		{`//go:embed testdata/item.yaml`, true, false},
+		{`//go:embed testdata/*.yaml`, true, true},
+		{`//go:embed testdata`, true, true},
+		{`//go:embed */item.yaml`, true, false},
+		{`//go:embed all:*/item.yaml`, true, false},
+		{`//go:embed "*/item.yaml"`, true, false},
+		{"//go:embed `all:*/item.yaml`", true, false},
+		{`//go:embed ?estdata/*.yaml`, true, true},
+		{`//go:embed [st]estdata/item.yaml`, true, false},
+		{`//go:embed *`, true, true},
+		{"//go:embed\ttestdata/none.yaml  \"testdata/item.yaml\"", true, false},
+		{"//go:embed testdata/item.yaml\n\n// Other comments can follow.\n", true, false},
+		// Another variable holds the file.
+		{"var (\n\tUnused int\n\t//go:embed testdata/item.yaml\n\tGrouped embed.FS\n)\n", false, false},
+		{`//go:embed *.yaml`, false, false},
+		{`//go:embed testdata/[`, true, true}, // Go rejects this pattern.
+		{`// go:embed testdata/item.yaml`, false, false},
+		{`//go:embedded testdata/item.yaml`, false, false},
+	} {
+		writeFile(t, reader, "package readers\n\nimport \"embed\"\n\nvar Before, Other int\n\n"+test.directive+
+			"\nvar Data embed.FS\n")
+		for name, want := range map[string]bool{"item.yaml": test.item, "two.yaml": test.sibling} {
+			changed := "test/readers/testdata/" + name
+			found, err := specConsumers(root, []string{changed}, func(string) bool { return false })
+			if err != nil {
+				t.Fatal(err)
+			}
+			specs := found[changed].specs
+			if len(specs) != map[bool]int{true: 1}[want] || specs[e2eSources+"data_test.go"] != want {
+				t.Errorf("%s: %s selects %v, want %t", test.directive, name, specs, want)
+			}
+		}
 	}
 }
 
@@ -361,9 +435,9 @@ func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 	all := slices.Sorted(slices.Values(slices.DeleteFunc(catalogIDs(t), func(id string) bool {
 		return slices.Contains(manual, id)
 	})))
-	selected := func(expression, fixture string, routed bool) ([]string, error) {
+	selected := func(expression, fixture string) ([]string, error) {
 		writeFile(t, helper, strings.ReplaceAll(string(source), literal, expression))
-		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": routed}}
+		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
 		plan.E2E.Scopes = map[string]bool{}
 		err := plan.selectChangedCases(dir, []string{fixture})
 		return plan.E2E.Cases, err
@@ -379,28 +453,113 @@ func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 		// No expression shows that this code reads a fixture.
 		`filepath.Join(testDir, "manifests", "gateway-api", version, "crds")`: all,
 	} {
-		if got, err := selected(expression, crd, true); err != nil || !slices.Equal(got, want) {
+		if got, err := selected(expression, crd); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s selects %d scenarios, want %d: %v", expression, len(got), len(want), err)
 		}
 	}
 	// A fixture without a path rule must fail, or its scenarios would not run.
 	const unrouted = "test/manifests/new-api/v1/crds/a.yaml"
-	_, err = selected(`filepath.Join("test", "manifests", "new-api", version, "crds")`, unrouted, false)
+	_, err = selected(`filepath.Join("test", "manifests", "new-api", version, "crds")`, unrouted)
 	if err == nil || !strings.Contains(err.Error(), fixturePaths) || !strings.Contains(err.Error(), unrouted) {
 		t.Errorf("the missing path rule is not explained: %v", err)
 	}
 }
 
-// editableSpecs replaces the shared test/e2e link so a fixture can change its own specs.
+// Go tests own most testdata directories, but a scenario can read a file there like any other fixture. A
+// fixture without a path rule must fail whatever else selects E2E, or a later change to it alone would.
+func TestExternalFixturesNeedPathRules(t *testing.T) {
+	t.Parallel()
+	const (
+		admission = "test/manifests/admission/input.yaml"
+		crd       = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
+		manual    = "test/manifests/manual/input.yaml"
+	)
+	read := []string{"test/manifests/example/input.yaml", "test/manifests/example/testdata/input.yaml",
+		"test/utils/testdata/input.yaml"}
+	dir := editableSpecs(t)
+	copySelector(t, dir)
+	for file, paths := range map[string][]string{
+		managerSpecs: append([]string{admission}, read...), "test/e2e/Platform_OpenShift_test.go": {manual},
+	} {
+		source, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			source = append(source, "\nvar _ = Describe(\"data\", func() { readFile(\"../../"+path+"\") })\n"...)
+		}
+		writeFile(t, filepath.Join(dir, file), string(source))
+	}
+	selected := func(full bool, paths ...string) ([]string, error) {
+		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
+		plan.E2E = e2eSelection{Full: full, Scopes: map[string]bool{}, Cases: []string{}}
+		err := plan.selectChangedCases(dir, paths)
+		return plan.E2E.Cases, err
+	}
+	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
+	for _, path := range read {
+		for _, paths := range [][]string{{path}, {path, managerSpecs}, {managerSpecs, path}, {crd, path}} {
+			for _, full := range []bool{false, true} {
+				_, err := selected(full, paths...)
+				if err == nil || !strings.Contains(err.Error(), fixturePaths) || !strings.Contains(err.Error(), path) ||
+					strings.Contains(err.Error(), crd) || strings.Contains(err.Error(), managerSpecs) {
+					t.Errorf("full = %t: %q does not report only the missing rule: %v", full, paths, err)
+				}
+			}
+		}
+	}
+	unread := []string{"test/manifests/example/testdata/unread.yaml", "test/utils/testdata/unread.yaml",
+		"test/manifests/\xff.yaml", "internal/\xff.go"}
+	for _, test := range []struct{ paths, want []string }{
+		{unread, []string{}},
+		{[]string{manual}, []string{}}, // Its scenarios stay opt-in.
+		{[]string{admission}, want},    // Another rule selects E2E for this directory.
+		{append(unread, managerSpecs), want},
+	} {
+		if got, err := selected(false, test.paths...); err != nil || !slices.Equal(got, test.want) {
+			t.Errorf("%q select %q, want %q: %v", test.paths, got, test.want, err)
+		}
+		if got, err := selected(true, test.paths...); err != nil || len(got) != 0 {
+			t.Errorf("%q add %q to the full selection: %v", test.paths, got, err)
+		}
+	}
+
+	rules := filepath.Join(dir, fixturePaths)
+	patterns, err := os.ReadFile(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, rules, string(patterns)+"^test/(manifests/example|utils)/(testdata/)?input\\.yaml$\n")
+	base := commitFixture(t, dir)
+	for _, path := range read {
+		writeFile(t, filepath.Join(dir, path), "changed: true\n")
+	}
+	for _, matcher := range []string{shellMatcher, goMatcher} {
+		for _, fork := range []string{routingFalse, routingTrue} {
+			plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher, "CI_PLAN_FORK="+fork)
+			if !slices.Equal(plan.Expected.E2E.Cases, want) ||
+				!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+				t.Errorf("%s matcher, fork = %s: selected %q, want %q", matcher, fork, plan.Expected.E2E.Cases, want)
+			}
+		}
+	}
+	if _, err := selected(true, read...); err != nil {
+		t.Errorf("a full selection rejects fixtures with a rule: %v", err)
+	}
+}
+
+// editableSpecs replaces the shared test links so a fixture can change its own specs and helpers.
 func editableSpecs(t *testing.T) string {
 	t.Helper()
 	dir := previewRepo(t)
-	path := filepath.Join(dir, "test/e2e")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.CopyFS(path, os.DirFS(filepath.Join(repoRoot, "test/e2e"))); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"test/e2e", "test/utils"} {
+		path := filepath.Join(dir, name)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(path, os.DirFS(filepath.Join(repoRoot, name))); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }

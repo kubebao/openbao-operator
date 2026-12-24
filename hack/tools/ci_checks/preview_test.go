@@ -351,3 +351,18 @@ func TestAdvisoryComparison(t *testing.T) {
 		t.Fatalf("wrong push diff: base %s, paths %v", recovered.Base, recovered.Paths)
 	}
 }
+
+// JSON would replace the bytes of this path, so the preview cannot show it.
+func TestPreviewRejectsPathsThatJSONChanges(t *testing.T) {
+	t.Parallel()
+	dir := previewRepo(t)
+	base := commitFixture(t, dir)
+	// Not every file system can hold this name.
+	blob := gitCommand(t, dir, "rev-parse", "HEAD:Makefile")
+	gitCommand(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+blob+",\xff.go")
+	cmd := exec.Command("make", "--no-print-directory", "ci-plan", "CI_PLAN_BASE="+base)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), "UTF-8") {
+		t.Errorf("the preview does not reject the path: %v\n%s", err, output)
+	}
+}
