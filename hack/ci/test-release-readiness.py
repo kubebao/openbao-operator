@@ -503,6 +503,7 @@ class Readiness(unittest.TestCase):
             data["pull_request"]["reviews"] = [approval | {"submitted_at": submitted, "commit": commit}]
             data["pull_request"]["checks"].append(gate | {"conclusion": conclusion})
             data["pull_request"].update(pull)
+            data["pull_request_before"].update({key: pull[key] for key in ("merged", "state") if key in pull})
             return self.report(data, preview, at=LATER)
 
         self.assertEqual(decide()["decision"]["name"], "merge")
@@ -630,7 +631,8 @@ else:
             self.assertEqual((found["attempt"], found["status"], found["changed"], found["cases"]),
                              (attempt, status, changed, {"ha": "success"}))
 
-    def test_collection_checks_the_selected_run_after_the_downloads(self):
+    def collected(self, after=None, selected=EXPECTED["run"], before=None, change=None):
+        """Collect from a stub of GitHub. The run, the selection and the PR change when the last archive is downloaded."""
         def packed(files):
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as output:
@@ -644,50 +646,57 @@ else:
         artifacts = [{"name": name, "id": number, "expired": False, "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
                       "expires_at": AT, "created_at": AT, "workflow_run": {"id": run, "head_sha": head}}
                      for number, (name, data) in archives.items()]
-        pull = {"number": 1002, "state": "open", "merged": False, "draft": False, "labels": [],
-                "head": {"sha": head, "repo": None}, "base": {"sha": EXPECTED["base"], "ref": "release-0.7"}}
+        live = {"number": 1002, "state": "open", "merged": False, "draft": False, "labels": [{"name": "release:ready"}],
+                "head": {"sha": head, "repo": {"full_name": "kubebao/openbao-operator"}},
+                "base": {"sha": EXPECTED["base"], "ref": "release-0.7"}, "tip": EXPECTED["base"], "other tip": "2" * 40,
+                "reviews": [{"id": 1, "user": {"login": "dc-tec"}, "state": "APPROVED", "commit_id": head,
+                             "submitted_at": "2026-12-20T14:00:16Z"}],
+                "check_runs": [item | {"html_url": item["url"]} for item in self.recorded["pull_request"]["checks"]] + [
+                    {"name": "Gate Release PR Merge", "conclusion": "success", "started_at": "2026-12-20T14:03:30Z",
+                     "html_url": "https://example.com/gate"}],
+                "files": [{"filename": name} for name in self.recorded["pull_request"]["files"]]} | (before or {})
         sources = {".release-please-manifest.json": '{".": "0.7.1"}', "release-notes/0.7.1.md": "",
                    ".github/workflows/nightly.yml": "        case: [ha]\n"}
 
-        def collected(after, selected):
-            """Answer each request like GitHub. The run and the selection change when the last archive is downloaded."""
-            waiting = set(archives)
+        waiting = set(archives)
 
-            def gh(path, *options):
-                path = path.removeprefix("repos/kubebao/openbao-operator/").split("?")[0]
-                if path.endswith("/zip"):
-                    number = int(path.split("/")[2])
-                    waiting.discard(number)
-                    return archives[number][1]
-                if path.startswith("contents/"):
-                    return sources.get(path.removeprefix("contents/"), "").encode()
-                if "--slurp" in options:
-                    key = path.rsplit("/", 1)[-1].replace("check-runs", "check_runs")
-                    items = artifacts if key == "artifacts" else []
-                    return json.dumps([{key: items} if key in ("artifacts", "jobs", "check_runs") else items]).encode()
-                if path == f"actions/runs/{run}":
-                    return json.dumps({
-                        "id": run, "path": "p", "event": "e", "status": "completed", "conclusion": "success", "head_sha": head,
-                        "created_at": AT, "run_attempt": 1, "head_repository": None, "referenced_workflows": [{"sha": merge}]}
-                        | ({} if waiting else after)).encode()
+        def gh(path, *options):
+            path = path.removeprefix("repos/kubebao/openbao-operator/").split("?")[0]
+            pull = live if waiting else live | (change or {})
+            if path.endswith("/zip"):
+                number = int(path.split("/")[2])
+                waiting.discard(number)
+                return archives[number][1]
+            if path.startswith("contents/"):
+                return sources.get(path.removeprefix("contents/"), "").encode()
+            if "--slurp" in options:
+                key = path.rsplit("/", 1)[-1].replace("check-runs", "check_runs")
+                items = artifacts if key == "artifacts" else pull.get(key, [])
+                return json.dumps([{key: items} if key in ("artifacts", "jobs", "check_runs") else items]).encode()
+            if path == f"actions/runs/{run}":
                 return json.dumps({
-                    "pulls/1002": pull, "branches/release-0.7": {"commit": {"sha": EXPECTED["base"]}},
-                    f"actions/runs/{run}/approvals": []}.get(path, {
-                        "sha": path.rsplit("/", 1)[-1], "tree": {"sha": "t"}, "parents": [], "workflow_runs": []})).encode()
+                    "id": run, "path": "p", "event": "e", "status": "completed", "conclusion": "success", "head_sha": head,
+                    "created_at": AT, "run_attempt": 1, "head_repository": None, "referenced_workflows": [{"sha": merge}]}
+                    | ({} if waiting else after or {})).encode()
+            return json.dumps({
+                "pulls/1002": pull, "branches/release-0.7": {"commit": {"sha": pull["tip"]}},
+                "branches/main": {"commit": {"sha": pull["other tip"]}}, f"actions/runs/{run}/approvals": []}.get(path, {
+                    "sha": path.rsplit("/", 1)[-1], "tree": {"sha": "t"}, "parents": [], "workflow_runs": []})).encode()
 
-            args = mock.Mock(pull_request=1002, run=run, migration_run=None, at=AT)
-            with mock.patch.object(readiness, "gh", gh), mock.patch.object(
-                    readiness, "selected_run", lambda sha: run if waiting else selected):
-                return readiness.collect(args)
+        args = mock.Mock(pull_request=1002, run=run, migration_run=None, at=AT)
+        with mock.patch.object(readiness, "gh", gh), mock.patch.object(
+                readiness, "selected_run", lambda sha: run if waiting else selected):
+            return readiness.collect(args)
 
+    def test_collection_checks_the_selected_run_after_the_downloads(self):
         # A rerun of the same run keeps the selected run ID, so only the attempt shows it.
-        rerun = {"run_attempt": 2}
+        run, rerun = EXPECTED["run"], {"run_attempt": 2}
         for after, selected, status, message in (
                 ({}, run, "passed", ""), ({}, 7, "blocked", "selects run 7, not"), ({}, None, "unverified", "finds no qualified run"),
                 (rerun, run, "blocked", "attempt is 2, not 1"),
                 (rerun | {"status": "in_progress", "conclusion": None}, None, "blocked", "status is in_progress, not completed")):
             with self.subTest(after=after, selected=selected):
-                found = collected(after, selected)
+                found = self.collected(after, selected)
                 self.assertEqual(found["run"]["attempt"], 1)
                 data, preview = self.complete()
                 data["selected_run"] = found["selected_run"]
@@ -696,6 +705,65 @@ else:
                 check = self.check(report, "qualification")
                 self.assertEqual((check["status"], report["ready"]), (status, status == "passed"), check["details"])
                 self.assertIn(message, "\n".join(check["details"]))
+
+    def test_collection_checks_the_pull_request_after_the_downloads(self):
+        def decide(**options):
+            """Pass the collected PR records through the report, with complete evidence for everything else."""
+            found = self.collected(**options)
+            data, preview = self.complete()
+            for name in ("pull_request", "pull_request_before"):
+                data.pop(name, None)
+                data.update({name: found[name]} if name in found else {})
+            return data, preview, self.report(data, preview, at=LATER)
+
+        other, base = "1" * 40, EXPECTED["base"]
+        approval = {"id": 1, "user": {"login": "dc-tec"}, "state": "APPROVED", "commit_id": EXPECTED["head"],
+                    "submitted_at": "2026-12-20T14:00:16Z"}
+        gate = {"name": "Gate Release PR Merge", "started_at": "2026-12-20T14:10:00Z", "html_url": "https://example.com/gate"}
+        merged = {"merged": True, "state": "closed"}
+        data, preview, report = decide()
+        self.assertEqual((report["decision"]["name"], report["blocking"]), ("merge", []))
+
+        for name, (change, message) in {
+            "target tip": ({"tip": other}, "base_tip is 1111"),
+            "base": ({"tip": other, "base": {"sha": other, "ref": "release-0.7"}}, "base is 1111"),
+            "head": ({"head": {"sha": other, "repo": {"full_name": "kubebao/openbao-operator"}}}, "head is 1111"),
+            "retargeted": ({"base": {"sha": base, "ref": "main"}}, "base_ref is main, not release-0.7"),
+            "head repository": ({"head": {"sha": EXPECTED["head"], "repo": None}}, "head_repository is None"),
+            "draft": ({"draft": True}, "draft is True"),
+            "closed": ({"state": "closed"}, "state is closed"),
+            "merged": (merged, "merged is True"),
+        }.items():
+            with self.subTest(name):
+                _, _, report = decide(change=change)
+                self.assertEqual((report["decision"]["name"], report["blocking"]), ("qualify", ["candidate"]))
+                self.assertRegex("\n".join(self.check(report, "candidate")["details"]), f"changed during the collection: {message}")
+
+        # These changes keep the candidate, but the merge recommendation depends on them.
+        for name, (change, decision) in {
+            "label": ({"labels": []}, "cut"),
+            "dismissed": ({"reviews": [approval | {"state": "DISMISSED"}]}, "cut"),
+            "changes requested": ({"reviews": [approval, approval | {"id": 2, "state": "CHANGES_REQUESTED"}]}, "cut"),
+            "gate failed": ({"check_runs": [*data["pull_request"]["checks"], gate | {"conclusion": "failure"}]}, "check-gate"),
+            "gate running": ({"check_runs": [*data["pull_request"]["checks"], gate | {"conclusion": None}]}, "check-gate"),
+            "gate queued": ({"check_runs": [*data["pull_request"]["checks"], gate | {"conclusion": None, "started_at": None}]},
+                            "check-gate"),
+        }.items():
+            with self.subTest(name):
+                if "check_runs" in change:
+                    change = {"check_runs": [{"html_url": item.get("url")} | item for item in change["check_runs"]]}
+                self.assertEqual(decide(change=change)[2]["decision"]["name"], decision)
+        _, _, report = decide(change={"check_runs": []})
+        self.assertEqual((report["decision"]["name"], report["blocking"]), ("qualify", ["head-checks"]))
+
+        # A PR that was merged before the collection stays supported. Its target branch can move on.
+        for change in ({}, {"tip": other}):
+            _, _, report = decide(before=merged | {"tip": "3" * 40}, change=change)
+            self.assertEqual((report["decision"]["name"], report["blocking"]), ("publish", []))
+
+        for change in (lambda data, _: data.pop("pull_request_before"), lambda data, _: data["pull_request_before"].clear(),
+                       lambda data, _: data["pull_request_before"].pop("base_tip")):
+            self.assert_blocked("candidate", "unverified", "evidence is incomplete", change)
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()

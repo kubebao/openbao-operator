@@ -239,20 +239,27 @@ def read_migration(run_id):
         match[1]: job["conclusion"] for job in jobs if (match := re.fullmatch(r"API Migration E2E \((.+)\)", job["name"]))}}
 
 
+def read_pull(number):
+    """Read the identity and state of a PR, and the tip of its target branch."""
+    pull = get(f"pulls/{number}")
+    return {"state": pull["state"], "merged": pull["merged"], "draft": pull["draft"], "head": pull["head"]["sha"],
+            "head_repository": (pull["head"]["repo"] or {}).get("full_name"), "base": pull["base"]["sha"],
+            "base_ref": pull["base"]["ref"], "base_tip": get(f"branches/{pull['base']['ref']}")["commit"]["sha"],
+            }, [label["name"] for label in pull["labels"]]
+
+
 def collect(args):
-    pull, run = get(f"pulls/{args.pull_request}"), read_run(get(f"actions/runs/{args.run}"))
-    head = pull["head"]["sha"]
+    (before, _), run = read_pull(args.pull_request), read_run(get(f"actions/runs/{args.run}"))
+    head = before["head"]
     if len(run["merge_commits"]) != 1:
         raise ValueError(f"run {args.run} does not name one qualified merge commit")
     merge = run["merge_commits"][0]
     prefix = f"actions/runs/{args.run}"
     with ThreadPoolExecutor(8) as pool:
         later = {name: pool.submit(*call) for name, call in {
-            "tip": (get, f"branches/{pull['base']['ref']}"), "head": (commit, head), "merge": (commit, merge),
-            "files": (pages, f"pulls/{args.pull_request}/files"), "reviews": (pages, f"pulls/{args.pull_request}/reviews"),
+            "head": (commit, head), "merge": (commit, merge),
             "jobs": (pages, f"{prefix}/jobs?filter=all", "jobs"), "artifacts": (pages, f"{prefix}/artifacts", "artifacts"),
             "approvals": (get, f"{prefix}/approvals"), "releases": (pages, "releases"),
-            "checks": (pages, f"commits/{head}/check-runs", "check_runs"),
             "nightly": (latest, "nightly.yml", "branch=main&event=schedule"),
             "weekly": (latest, "perf-weekly.yml", "branch=main&event=schedule"),
             "comparison": (latest, "perf-baseline-capture.yml", f"head_sha={head}"),
@@ -275,6 +282,10 @@ def collect(args):
     migration = read_migration(args.migration_run) if args.migration_run else None
     selected = selected_run(head)
     after = read_run(get(f"actions/runs/{args.run}"))
+    # The PR can change too. Read what the gate uses now, and the PR itself last.
+    files, reviews = pages(f"pulls/{args.pull_request}/files"), pages(f"pulls/{args.pull_request}/reviews")
+    checks = pages(f"commits/{head}/check-runs", "check_runs")
+    pull, labels = read_pull(args.pull_request)
 
     rows = only(plans[0], "matrix.json")["include"] if len(plans) == 1 and plans[0] else []
     planned = {case for row in rows for case in row["expected_case_ids"]}
@@ -282,17 +293,15 @@ def collect(args):
     upgrade = re.search(r"^## ((?:Before upgrading|Upgrad).*)\n((?:(?!## ).*\n?)*)", notes, re.M | re.I)
     return {
         "schema_version": "1", "kind": "release-evidence", "repository": REPOSITORY, "observed_at": args.at,
-        "pull_request": {
-            "number": pull["number"], "state": pull["state"], "merged": pull["merged"], "draft": pull["draft"],
-            "head": head, "head_repository": (pull["head"]["repo"] or {}).get("full_name"),
-            "base": pull["base"]["sha"], "base_ref": pull["base"]["ref"], "base_tip": found["tip"]["commit"]["sha"],
-            "labels": [label["name"] for label in pull["labels"]],
-            "files": sorted({name for item in found["files"]
+        "pull_request": {"number": args.pull_request} | pull | {
+            "labels": labels,
+            "files": sorted({name for item in files
                              for name in (item["filename"], item.get("previous_filename")) if name}),
             "reviews": [{"id": item["id"], "user": (item["user"] or {}).get("login"), "state": item["state"], "commit": item["commit_id"],
-                         "submitted_at": item["submitted_at"]} for item in found["reviews"] if item.get("submitted_at")],
+                         "submitted_at": item["submitted_at"]} for item in reviews if item.get("submitted_at")],
             "checks": [{"name": item["name"], "conclusion": item["conclusion"], "started_at": item["started_at"],
-                        "url": item["html_url"]} for item in found["checks"] if item["name"] in (*HEAD_CHECKS, GATE)]},
+                        "url": item["html_url"]} for item in checks if item["name"] in (*HEAD_CHECKS, GATE)]},
+        "pull_request_before": before,
         "commits": {"head": found["head"], "merge": found["merge"]},
         "source": {
             "version": version,
@@ -424,6 +433,11 @@ class Report:
         check.expect(not self.pull["draft"], "PR is a draft")
         check.expect(self.pull["merged"] or self.pull["base_tip"] == want["base"],
                      f"{self.pull['base_ref']} moved to {self.pull['base_tip']}; qualify the updated PR")
+        before = self.data["pull_request_before"]
+        for field in ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip"):
+            # The target branch of a merged PR moves on. That does not change what was merged.
+            check.expect(before[field] == self.pull[field] or field == "base_tip" and before["merged"] and self.pull["merged"],
+                         f"the PR changed during the collection: {field} is {self.pull[field]}, not {before[field]}")
         paths = subprocess.run(["bash", str(ROOT / "hack/ci/check-release-pr-files.sh")], text=True, capture_output=True,
                                input="".join(f"{path}\n" for path in self.pull["files"]))
         check.expect(paths.returncode == 0, paths.stderr.strip().split("\n")[0])
@@ -754,7 +768,8 @@ class Report:
     def gate(self):
         """Compare the last observed gate result with what the gate was still waiting for at that time."""
         found = [item for item in self.pull["checks"] if item["name"] == GATE]
-        last = max(found, key=lambda item: item["started_at"]) if found else {"conclusion": None, "url": None}
+        # A queued check has no start time yet. It is newer than every check that started.
+        last = max(found, key=lambda item: item["started_at"] or "9") if found else {"conclusion": None, "url": None}
         reviews = [item for item in self.pull["reviews"] if item["user"] == MANAGER]
         review = max(reviews, key=lambda item: (item["submitted_at"], item["id"])) if reviews else None
         approved = bool(review) and review["state"] == "APPROVED" and review["commit"] == self.pull["head"]
@@ -839,7 +854,7 @@ class Report:
             return step("cut", "Review the advisory results. Approve this head and add release:ready, or keep the hold.")
         if last["conclusion"] != "success":
             return step("check-gate", "The label and the approval are present, but the gate did not pass. Read its log.")
-        return step("merge", "Collect the evidence again and confirm the same identities, then decide on the merge.")
+        return step("merge", "Confirm the live PR head, target branch tip, label, approval and gate now, then decide on the merge.")
 
 
 def load(path):

@@ -286,8 +286,9 @@ checkout of the reviewed `main`. The E2E plan and reports expire after seven day
      --pull-request "${pr}" --run <Release Candidate run ID> --output <evidence file>
    ```
 
-   After the downloads, the command reads the run again and records which run the gate selects. If either changed, the
-   report blocks. Collect the evidence again for the selected run.
+   After the downloads, the command reads the run and the PR again and records which run the gate selects. If the run,
+   the PR head, its base, its state or the tip of its target branch changed, the report blocks. Collect the evidence
+   again. The report uses the label, reviews and checks as they are after the downloads.
 
    For a 0.7.x release, add `--migration-run <run ID>` with the Nightly run of the full migration matrix on the
    qualified merge commit. A run on the PR head does not count, even if both commits have the same tree. Wait until the
@@ -345,7 +346,15 @@ matrix. It does not replace another check, the review, `release:ready` or the pu
 
 ### Repeat the report before the merge
 
-The evidence describes one moment. Collect it again and create a new report immediately before the merge.
+Collect the evidence again and create a new report immediately before the merge. The command reads GitHub in several
+requests, so the evidence is not an atomic snapshot. The PR can also change after the last request. When you merge, check
+these on GitHub yourself, whatever the report recommends:
+
+- The PR is open and not a draft. Its head and target branch are the ones in the report.
+- The tip of the target branch is still the base in the report.
+- `release:ready`, the `dc-tec` approval of the current head, and a passed `Release PR Gate` are all present.
+
+If one of them differs, do not merge. Collect the evidence again, and qualify the PR again if its head or base changed.
 
 ## Review the manager image CBOM
 
