@@ -393,13 +393,21 @@ matrix. It does not replace another check, the review, `release:ready` or the pu
 
 ### Compare the cut rules
 
-`cut_rules` in the report compares two rules for the merge. Follow only the `active` rule. The comparison is a rehearsal
-and changes no gate.
+`cut_rules` in the report compares two rules for the merge. Both results are advisory. They change no gate and replace no
+step of the release. Always complete the review, the `release:ready` label and the live `Release PR Gate`.
 
 | Rule | Requires, in addition to complete evidence for an open PR and an unpublished version |
 | --- | --- |
 | `active` | `release:ready`, a last `dc-tec` review that approves the current head, and a passed `Release PR Gate` |
-| `proposed` | The same review, submitted after the qualification passed and before the evidence was observed. No label. |
+| `proposed` | The same review, submitted after the qualification passed and no later than `observed_at`, and an accepted gate result. No label. |
+
+Both rules need complete evidence, so a [local migration matrix](#record-a-local-migration-matrix) leaves them
+ineligible. If `full-migration` is the only blocking check, that section still permits the release. Its record, the
+review, the label and the live gate stay mandatory.
+
+The proposed rule accepts a gate that passed. If the label is missing, it also accepts a gate that failed, because the
+active gate must fail then. The report does not know why the gate failed, so read the gate log. A gate that is running or
+has no result is not accepted.
 
 The proposed rule rejects an approval in the same second as the qualification, because the recorded times do not show the
 order. If you approve while the evidence is collected, collect it again. A rerun of the qualification on the same head
@@ -407,7 +415,8 @@ makes an earlier approval too old. The active gate does not notice that: it does
 run does not start it. The proposed rule therefore needs a gate that also runs after each qualification.
 
 `hack/ci/release-group.py` rehearses the same rules for a merge group. It requires a record of every PR and commit, and a
-release PR must be alone in its group. No merge queue or workflow uses it.
+release PR must be alone in its group. It checks only that the record is consistent. A real gate must first verify the
+Git trees and the PRs. No merge queue or workflow uses the script.
 
 Keep `release:ready` until a separate decision replaces it. To return to the current rule after such a change, restore
 the label check in the gate, add the label again and rerun the gate. Do not merge a release PR in between.

@@ -178,6 +178,36 @@
    "kind": "release-group",
    "formed_at": "2026-12-20T14:15:00Z",
    "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "6666666666666666666666666666666666666666"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "6666666666666666666666666666666666666666", "pull_request": 2, "paths": []}
+   ]
+  },
+  "partly overlapping ordinary PRs": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
+   "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
+   "members": [
+    {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
+    {"number": 2, "head": "2222222222222222222222222222222222222222", "head_repository": "fork/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md", "docs/two.md"]}
+   ],
+   "commits": [
+    {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "tree": "6666666666666666666666666666666666666666", "pull_request": 1, "paths": ["docs/one.md"]},
+    {"sha": "cccccccccccccccccccccccccccccccccccccccc", "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tree": "7777777777777777777777777777777777777777", "pull_request": 2, "paths": ["docs/two.md"]}
+   ]
+  },
+  "empty commit with unexplained path": {
+   "schema_version": "1",
+   "kind": "release-group",
+   "formed_at": "2026-12-20T14:15:00Z",
+   "target": {"ref": "release-0.7", "sha": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb"},
    "candidate": {"sha": "cccccccccccccccccccccccccccccccccccccccc", "tree": "7777777777777777777777777777777777777777"},
    "members": [
     {"number": 1, "head": "1111111111111111111111111111111111111111", "head_repository": "kubebao/openbao-operator", "base_ref": "release-0.7", "files": ["docs/one.md"]},
@@ -379,6 +409,8 @@
   {"name": "unlisted path", "group": "unlisted path", "report": null, "releases": [], "active": false, "proposed": false, "problem": "changes paths that its PR does not list"},
   {"name": "other target branch", "group": "other target branch", "report": null, "releases": [], "active": false, "proposed": false, "problem": "targets main, not release-0.7"},
   {"name": "overlapping ordinary PRs", "group": "overlapping ordinary PRs", "report": null, "releases": [], "active": true, "proposed": true, "problem": null},
+  {"name": "partly overlapping ordinary PRs", "group": "partly overlapping ordinary PRs", "report": null, "releases": [], "active": true, "proposed": true, "problem": null},
+  {"name": "empty commit with unexplained path", "group": "empty commit with unexplained path", "report": null, "releases": [], "active": false, "proposed": false, "problem": "omits paths of its PR that no earlier commit changed: docs/two.md"},
   {"name": "qualified release", "group": "release", "report": "qualified", "releases": [1002], "active": true, "proposed": true, "problem": null},
   {"name": "held", "group": "release", "report": "held", "releases": [1002], "active": false, "proposed": false, "problem": null},
   {"name": "approved without label", "group": "release", "report": "approved without label", "releases": [1002], "active": false, "proposed": true, "problem": null},
@@ -396,8 +428,8 @@
   {"name": "other tree", "group": "other tree", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has tree"},
   {"name": "later group", "group": "later group", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "older than the group"},
   {"name": "release from a fork", "group": "release from a fork", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "comes from fork/openbao-operator"},
-  {"name": "empty release commit", "group": "empty release commit", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "exactly the paths of its PR"},
-  {"name": "release commit without manifest", "group": "release commit without manifest", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "exactly the paths of its PR"},
+  {"name": "empty release commit", "group": "empty release commit", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "omits paths of its PR"},
+  {"name": "release commit without manifest", "group": "release commit without manifest", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "omits paths of its PR"},
   {"name": "tested commit is the target", "group": "tested commit is the target", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "repeats a commit"},
   {"name": "release with ordinary PR", "group": "release with ordinary PR", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "must be alone"},
   {"name": "reverted release", "group": "reverted release", "report": "qualified", "releases": [1002, 3], "active": false, "proposed": false, "problem": "must be alone"}

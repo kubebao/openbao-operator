@@ -3,6 +3,9 @@
 
 The group record lists every PR and every commit of the group, from the target branch to the tested commit. The report is
 the `readiness.json` of the release PR. See hack/ci/testdata/release-group/cases.json for complete examples.
+
+The script only checks that the record is consistent. It does not compare the trees, paths and PRs with Git or GitHub. A
+real gate must verify them first.
 """
 
 import argparse
@@ -34,6 +37,7 @@ def group_problems(group):
         if not condition:
             found.append(message)
 
+    expect(re.fullmatch(r"\S+", target["ref"]), "the group has no target branch")
     history = [target["sha"], *(commit["sha"] for commit in commits)]
     expect(all(SHA.fullmatch(sha) for sha in (*history, candidate["tree"], *(member["head"] for member in members),
                                               *(commit["tree"] for commit in commits))), "the group has an invalid commit or tree")
@@ -41,7 +45,8 @@ def group_problems(group):
     numbers = [member["number"] for member in members]
     expect(numbers and all(type(number) is int and number > 0 for number in numbers) and len(set(numbers)) == len(numbers),
            "the group must list each PR once")
-    expect([commit["pull_request"] for commit in commits] == numbers, "the commits and the PRs of the group differ")
+    owners = [commit["pull_request"] for commit in commits]
+    expect(all(type(owner) is int for owner in owners) and owners == numbers, "the commits and the PRs of the group differ")
     for parent, commit in zip(history, commits):
         expect(commit["parent"] == parent, f"commit {commit['sha'][:12]} does not follow {parent[:12]}")
     expect(commits and (commits[-1]["sha"], commits[-1]["tree"]) == (candidate["sha"], candidate["tree"]),
@@ -50,11 +55,16 @@ def group_problems(group):
         expect(member["base_ref"] == target["ref"], f"PR {member['number']} targets {member['base_ref']}, not {target['ref']}")
         expect(isinstance(member["head_repository"], str) and member["head_repository"], f"PR {member['number']} has no head repository")
         expect(strings(member["files"]), f"PR {member['number']} lists no files")
-    # An ordinary commit can change fewer paths than its PR, or none, if an earlier PR already made the same change.
+    # A commit can change fewer paths than its PR, or none, but only if an earlier commit of the group changed the others.
     files = {member["number"]: set(member["files"]) for member in members}
+    changed, tree = set(), None  # The record does not contain the tree of the target.
     for commit in commits:
-        extra = sorted(set(strings(commit["paths"])) - files.get(commit["pull_request"], set()))
-        expect(not extra, f"commit {commit['sha'][:12]} changes paths that its PR does not list: {', '.join(extra)}")
+        name, paths, listed = commit["sha"][:12], set(strings(commit["paths"])), files.get(commit["pull_request"], set())
+        extra, omitted = sorted(paths - listed), sorted(listed - paths - changed)
+        expect(not extra, f"commit {name} changes paths that its PR does not list: {', '.join(extra)}")
+        expect(not omitted, f"commit {name} omits paths of its PR that no earlier commit changed: {', '.join(omitted)}")
+        expect(tree is None or bool(paths) == (commit["tree"] != tree), f"the paths and the tree of commit {name} disagree")
+        changed, tree = changed | paths, commit["tree"]
     return found
 
 
@@ -64,15 +74,13 @@ def release_problems(group, report):
     found = []
     if member["head_repository"] != REPOSITORY:
         found.append(f"release PR {member['number']} comes from {member['head_repository']}")
-    if set(commit["paths"]) != set(member["files"]):
-        found.append("the release commit does not change exactly the paths of its PR")
     if report is None:
         return [*found, f"release PR {member['number']} has no readiness report"]
     candidate = report["candidate"]
     found += [f"the readiness report has {name} {actual}, not {wanted}" for name, actual, wanted in (
         ("PR", candidate["pull_request"], member["number"]), ("head", candidate["head"], member["head"]),
         ("target branch", candidate["base_ref"], group["target"]["ref"]), ("base", candidate["base"], group["target"]["sha"]),
-        ("tree", candidate["merge_tree"], commit["tree"])) if actual != wanted]
+        ("tree", candidate["merge_tree"], commit["tree"])) if (type(actual), actual) != (type(wanted), wanted)]
     if datetime.fromisoformat(report["observed_at"]) < datetime.fromisoformat(group["formed_at"]):
         found.append("the readiness report is older than the group")
     ready = not strings(report["blocking"])

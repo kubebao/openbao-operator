@@ -98,7 +98,9 @@ class Groups(unittest.TestCase):
                 ("no repository", "members", {"head_repository": None}), ("empty repository", "members", {"head_repository": ""}),
                 ("no number", "members", {"number": None}), ("repeated file", "members", {"files": [release_group.MANIFEST] * 2}),
                 ("repeated path", "commits", {"paths": [*DATA["groups"]["release"]["commits"][0]["paths"], release_group.MANIFEST]}),
+                ("number of another type", "commits", {"pull_request": 1002.0}),
                 ("paths are null", "commits", {"paths": None}), ("empty commit", "commits", {"sha": ""}),
+                ("report number of another type", "report", {"candidate": {**DATA["reports"]["qualified"]["candidate"], "pull_request": 1002.0}}),
                 ("not ready", "report", {"ready": False, "blocking": ["qualification"]}), ("ready is null", "report", {"ready": None}),
                 ("ready with a blocker", "report", {"blocking": ["qualification"]}), ("blocking is null", "report", {"blocking": None}),
                 ("missing is null", "report", {"cut_rules": {**rules, "active": {"eligible": True, "missing": None}}}),
@@ -115,6 +117,32 @@ class Groups(unittest.TestCase):
         group = copy.deepcopy(DATA["groups"]["ordinary"])
         group["members"][1]["head_repository"] = None
         self.assertFalse(release_group.decide(group)["active"]["allowed"])
+
+    def test_target_branch_needs_a_name(self):
+        for ref in ("", " ", None):
+            with self.subTest(ref):
+                group = copy.deepcopy(DATA["groups"]["ordinary"])
+                for record in (group["target"], *group["members"]):
+                    record["ref" if record is group["target"] else "base_ref"] = ref
+                self.assertFalse(release_group.decide(group)["active"]["allowed"])
+
+    def test_paths_and_trees_must_agree(self):
+        """The first PR changes docs/one.md. A later commit may omit only a path that the group already changed."""
+        one, two, same, new = "docs/one.md", "docs/two.md", "6" * 40, "7" * 40
+        for name, first, files, paths, tree, allowed in (
+                ("separate changes", [one], [two], [two], new, True), ("same change", [one], [one], [], same, True),
+                ("same path, other change", [one], [one], [one], new, True), ("partial overlap", [one], [one, two], [two], new, True),
+                ("empty with new path and tree", [one], [one, two], [], new, False), ("empty with new tree", [one], [one], [], new, False),
+                ("empty with new path", [one], [one, two], [], same, False), ("new path omitted", [one], [one, two], [one], new, False),
+                ("paths without new tree", [one], [two], [two], same, False), ("first commit is empty", [], [two], [two], new, False)):
+            with self.subTest(name):
+                group = copy.deepcopy(DATA["groups"]["ordinary"])
+                group["commits"][0]["paths"] = first
+                group["members"][1]["files"] = files
+                group["commits"][1].update(paths=paths, tree=tree)
+                group["candidate"]["tree"] = tree
+                decision = release_group.decide(group)
+                self.assertEqual((decision["active"]["allowed"], decision["proposed"]["allowed"]), (allowed, allowed), decision)
 
     def test_command(self):
         with tempfile.TemporaryDirectory() as directory:
