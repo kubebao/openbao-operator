@@ -266,6 +266,14 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		"../deep/apply.go":    "package deep\n\n" + `func Apply() { run("kubectl apply -f ./test/manifests/deep.yaml") }`,
 		"../deep/template.go": "package deep\n\n" + `func Apply2() { Apply(); run(Sprintf("test/manifests/v%s/a.yaml", v)) }`,
 		"../other/other.go":   "package other\n\n" + `func Other() { run("test/manifests/other.yaml") }`,
+		// Every spec uses the same fixture. Only one of them names it in a single string.
+		"plain_test.go": header + `var _ = Describe("plain", func() { apply("test/manifests/crds/v1/a.yaml") })`,
+		"join_test.go": header +
+			`var _ = Describe("join", func() { apply(localpath.Join(root, "test", "manifests", "crds", version)) })`,
+		"nested_test.go": header + `var _ = Describe("nested", func() {
+			apply("-f " + path.Join("test", path.Join("e2e", "..", "manifests"), "crds") + "/v1/" + name())
+		})`,
+		"added_test.go": header + `var _ = Describe("added", func() { apply(("test" + "/manifests/") + "crds/v1") })`,
 	}
 	for _, test := range []struct {
 		name, extra, content string
@@ -296,6 +304,10 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 		{name: "fixture in a directory", changed: []string{"../manifests/shared/one.yaml"}, want: []string{"four_test.go"}},
 		{name: "fixture without a consumer", changed: []string{"../manifests/v2/a.yaml"}, uncertain: true},
 		{name: "fixture of a Go test", changed: []string{"../manifests/unit.yaml"}},
+		{name: "composed fixture path", changed: []string{"../manifests/crds/v1/a.yaml"},
+			want: []string{"added_test.go", "join_test.go", "nested_test.go", "plain_test.go"}},
+		{name: "sibling of a composed path", changed: []string{"../manifests/crds.yaml"}},
+		{name: "routed fixture without a reader", changed: []string{"../manifests/routed/a.yaml"}, uncertain: true},
 		{name: "unused test package", changed: []string{"../other/other.go", "../manifests/other.yaml"}},
 		{name: "invalid source", extra: "broken.go", content: "package", changed: []string{"one_test.go"},
 			want: []string{"one_test.go"}, uncertain: true},
@@ -313,7 +325,9 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 			for _, name := range test.changed {
 				changed = append(changed, filepath.Join(e2eSources, name))
 			}
-			specs, uncertain, err := specConsumers(root, changed)
+			specs, uncertain, err := specConsumers(root, changed, func(path string) bool {
+				return strings.HasPrefix(path, "test/manifests/routed/")
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,6 +340,54 @@ func TestSpecConsumersFollowSharedCode(t *testing.T) {
 				t.Errorf("consumers = %q, uncertain = %q; want %q, %t", got, uncertain, test.want, test.uncertain)
 			}
 		})
+	}
+}
+
+// However E2E code writes the path of a fixture, a change to the fixture keeps its scenarios.
+func TestFixturePathFormsKeepTheirCases(t *testing.T) {
+	t.Parallel()
+	const literal = `"test/manifests/gateway-api/v1.5.1/crds"`
+	dir := editableSpecs(t)
+	helper := filepath.Join(dir, "test/e2e/framework/framework.go")
+	source, err := os.ReadFile(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(source), literal) != 2 {
+		t.Fatalf("%s no longer names the Gateway API CRDs twice", helper)
+	}
+	gateway := slices.Sorted(slices.Values(catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")))
+	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	all := slices.Sorted(slices.Values(slices.DeleteFunc(catalogIDs(t), func(id string) bool {
+		return slices.Contains(manual, id)
+	})))
+	selected := func(expression, fixture string, routed bool) ([]string, error) {
+		writeFile(t, helper, strings.ReplaceAll(string(source), literal, expression))
+		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": routed}}
+		plan.E2E.Scopes = map[string]bool{}
+		err := plan.selectChangedCases(dir, []string{fixture})
+		return plan.E2E.Cases, err
+	}
+	const crd = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
+	for expression, want := range map[string][]string{
+		literal: gateway,
+		`path.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:     gateway,
+		`filepath.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`: gateway,
+		`localfp.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:  gateway,
+		`filepath.Join("test", "manifests", "gateway-api", version, "crds")`:  gateway,
+		`"test" + "/manifests/gateway-api/v1.5.1/crds"`:                       gateway,
+		// No expression shows that this code reads a fixture.
+		`filepath.Join(testDir, "manifests", "gateway-api", version, "crds")`: all,
+	} {
+		if got, err := selected(expression, crd, true); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s selects %d scenarios, want %d: %v", expression, len(got), len(want), err)
+		}
+	}
+	// A fixture without a path rule must fail, or its scenarios would not run.
+	const unrouted = "test/manifests/new-api/v1/crds/a.yaml"
+	_, err = selected(`filepath.Join("test", "manifests", "new-api", version, "crds")`, unrouted, false)
+	if err == nil || !strings.Contains(err.Error(), fixturePaths) || !strings.Contains(err.Error(), unrouted) {
+		t.Errorf("the missing path rule is not explained: %v", err)
 	}
 }
 

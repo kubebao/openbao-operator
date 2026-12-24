@@ -193,6 +193,12 @@ add the scenarios of every lane with `installCSIHostPath`. If E2E code starts to
 directory, add its path to `hack/ci/e2e-fixture-paths.txt`. Without that rule, planning fails when the fixture
 changes.
 
+Write a fixture path in one expression that starts at `test`: a string, a `Join` call such as `filepath.Join`, or
+strings added with `+`. A later part can be a variable. CI then selects the scenarios for every possible value. CI
+cannot follow a path if `test` itself comes from a variable or if the parts come from a list. For a fixture in
+`hack/ci/e2e-fixture-paths.txt` that no code visibly names, it adds every automatic scenario. If other code does
+name the fixture, CI selects only the scenarios of that code.
+
 `expected.e2eSelection.cases` in the `make ci-plan` output lists the added scenario IDs. Scenarios that need a
 manual environment stay opt-in.
 

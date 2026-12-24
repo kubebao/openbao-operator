@@ -59,7 +59,11 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	specs, uncertain, err := specConsumers(root, changed)
+	fixtures, err := routeRule{files: []string{fixturePaths}}.compile(root)
+	if err != nil {
+		return err
+	}
+	specs, uncertain, err := specConsumers(root, changed, fixtures.MatchString)
 	if err != nil {
 		return err
 	}
@@ -82,7 +86,8 @@ func (p *checkPlan) selectChangedCases(root string, paths []string) error {
 	}
 	slices.Sort(p.E2E.Cases)
 	if len(p.E2E.Cases) != 0 && !p.Checks["e2e-matrix"] {
-		return fmt.Errorf("the path routes do not select E2E for these changes; add their fixtures to %s", fixturePaths)
+		return fmt.Errorf("E2E code uses a changed file, but the path routes select no E2E; add its path to %s (changed: %s)",
+			fixturePaths, strings.Join(changed, ", "))
 	}
 	return nil
 }
@@ -141,7 +146,7 @@ var (
 	ginkgoSuite     = regexp.MustCompile(`^(RunSpecs|(Synchronized|Report)?(Before|After)Suite)$`)
 )
 
-// declaration is one top-level Go declaration, every identifier it contains and the test paths in its strings.
+// declaration is one top-level Go declaration, every identifier it contains and the test paths it names.
 type declaration struct {
 	file        string
 	names, uses map[string]bool
@@ -218,7 +223,7 @@ func (c *e2eCode) add(root, file string) []string {
 	return packages
 }
 
-// readers returns the declarations with a string that names path or one of its parent directories.
+// readers returns the declarations that name path or one of its parent directories.
 func (c *e2eCode) readers(path string) []*declaration {
 	var found []*declaration
 	for _, declarations := range c.files {
@@ -234,8 +239,9 @@ func (c *e2eCode) readers(path string) []*declaration {
 // specConsumers follows references by name from each changed file to the spec files. Names can match
 // unrelated declarations, which only adds consumers. It also returns the changed files whose consumers are
 // uncertain: deleted or unreadable sources, suite-wide code, unknown file types and helpers without a
-// consumer. Files outside the E2E packages matter only when E2E code names their path.
-func specConsumers(root string, changed []string) (map[string]bool, []string, error) {
+// consumer. Files outside the E2E packages matter only when E2E code names their path or routed reports that
+// E2E uses them. The consumers of a routed file that no code names are uncertain.
+func specConsumers(root string, changed []string, routed func(string) bool) (map[string]bool, []string, error) {
 	code, err := loadE2ECode(root)
 	if err != nil {
 		return nil, nil, err
@@ -246,10 +252,10 @@ func specConsumers(root string, changed []string) (map[string]bool, []string, er
 		pending, exists := code.files[path]
 		pending = slices.Clone(pending)
 		if !strings.HasPrefix(path, e2eSources) && !code.packages[filepath.Dir(path)] {
-			if pending = code.readers(path); len(pending) == 0 {
+			pending = code.readers(path)
+			if exists = len(pending) != 0; !exists && !routed(path) {
 				continue
 			}
-			exists = true
 		}
 		seen := map[*declaration]bool{}
 		found, suite := false, false
@@ -282,15 +288,15 @@ func specConsumers(root string, changed []string) (map[string]bool, []string, er
 
 func newDeclaration(file string, node ast.Decl) *declaration {
 	d := &declaration{file: file, names: map[string]bool{}, uses: map[string]bool{}}
+	composed := map[ast.Expr]bool{}
 	ast.Inspect(node, func(child ast.Node) bool {
-		switch child := child.(type) {
-		case *ast.Ident:
-			d.uses[child.Name] = true
-			d.suite = d.suite || ginkgoSuite.MatchString(child.Name)
-		case *ast.BasicLit:
-			if text, err := strconv.Unquote(child.Value); err == nil && child.Kind == token.STRING {
-				d.paths = append(d.paths, testPath.FindAllString(text, -1)...)
-			}
+		if name, ok := child.(*ast.Ident); ok {
+			d.uses[name.Name] = true
+			d.suite = d.suite || ginkgoSuite.MatchString(name.Name)
+		}
+		// A part of a composed path alone can name a parent directory that other fixtures share.
+		if expr, ok := child.(ast.Expr); ok && !composed[expr] {
+			d.paths = append(d.paths, testPath.FindAllString(composedText(expr, composed), -1)...)
 		}
 		return true
 	})
@@ -316,6 +322,33 @@ func newDeclaration(file string, node ast.Decl) *declaration {
 		}
 	}
 	return d
+}
+
+// composedText returns the string that expr builds from literals with + or a Join function, and records the
+// expressions it combines. Other values become a formatting verb, where testPath stops.
+func composedText(expr ast.Expr, composed map[ast.Expr]bool) string {
+	composed[expr] = true
+	switch expr := expr.(type) {
+	case *ast.BasicLit:
+		if text, err := strconv.Unquote(expr.Value); err == nil && expr.Kind == token.STRING {
+			return text
+		}
+	case *ast.ParenExpr:
+		return composedText(expr.X, composed)
+	case *ast.BinaryExpr:
+		if expr.Op == token.ADD {
+			return composedText(expr.X, composed) + composedText(expr.Y, composed)
+		}
+	case *ast.CallExpr:
+		if called, ok := expr.Fun.(*ast.SelectorExpr); ok && called.Sel.Name == "Join" {
+			parts := make([]string, len(expr.Args))
+			for i, arg := range expr.Args {
+				parts[i] = composedText(arg, composed)
+			}
+			return filepath.Join(parts...)
+		}
+	}
+	return "%"
 }
 
 // ginkgoCalls reports whether node calls any function, and whether it calls a Ginkgo container.
