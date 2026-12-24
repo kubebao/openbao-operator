@@ -287,6 +287,33 @@ If the snapshot stream fails during upload, the executor aborts the write, so th
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they
 differ. That deletion can fail on object-lock or write-only buckets, so check for leftover objects after a failed run.
 
+### Find where a running backup is waiting
+
+The backup executor logs a `backup progress` line when each phase starts and ends. While a phase is still running, it
+repeats the elapsed time every 30 seconds, for up to one hour:
+
+{{< command label="inspect" title="Show backup phases" >}}
+kubectl -n <namespace> logs job/<job-name-from-operation-lock> | grep '^backup progress:'
+{{< /command >}}
+
+The snapshot is uploaded while it is downloaded, so `snapshot` and `upload` run at the same time. A local pipe inside
+the executor connects them. `bytes` and `waiting_for` describe each phase's end of that pipe when the line was logged:
+
+| Running phase | Meaning |
+| --- | --- |
+| `snapshot` with `waiting_for=openbao` | The OpenBao client is not writing to the pipe. |
+| `snapshot` with `waiting_for=upload` | The OpenBao client has data, but the upload has not read it yet. |
+| `upload` with `waiting_for=storage` | The storage client is not reading from the pipe. |
+| `upload` with `waiting_for=snapshot` | The storage client is ready for data, but the pipe has none yet. |
+| `object_metadata` | The upload finished. The executor is requesting the object's size to verify it. |
+
+`waiting_for=openbao` and `waiting_for=storage` show where to look first, but do not prove that the service is at fault.
+The client can be waiting for a network response or working on data it has buffered. In the same way, `bytes` counts
+data that passed through the pipe, not data that OpenBao sent or object storage saved. Compare several lines, then
+check the network and the service's own logs.
+
+These lines contain no object names, addresses or error details. Other lines in the same log can.
+
 ## Set retention and pre-upgrade snapshots
 
 `maxCount: 0` and an empty `maxAge` mean unlimited retention. The operator applies retention after a successful

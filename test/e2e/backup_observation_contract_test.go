@@ -3,11 +3,17 @@
 package e2e
 
 import (
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -175,4 +181,82 @@ func TestE2EFixtureScheduledBackupRequiresBeforeAndAfterDeadlineWitnesses(t *tes
 	cluster.Status.Backup.LastHandledManualTrigger = ""
 	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "manual"}
 	require.Error(t, validateScheduledBackupAttempt(cluster, deadline))
+}
+
+func TestE2EFixtureBackupProgressEvidenceIsBoundedAndSafe(t *testing.T) {
+	phase := "backup progress: phase=upload status=running elapsed=30s bytes=0 waiting_for=storage last_completed=snapshot"
+	logs := "findLeader: Checking pod source-0 at https://source-0.tenant.svc:8200\n" +
+		strings.Repeat(phase+"\n", 2*maxBackupProgressLines) +
+		"Backup completed successfully: snapshot-key (size: 17 bytes)\n"
+	lines := backupProgressLines(logs)
+	require.Len(t, lines, maxBackupProgressLines)
+	for _, line := range lines {
+		require.Equal(t, phase, line)
+	}
+	require.Empty(t, backupProgressLines(""))
+
+	for _, line := range []string{
+		"phase=leader_discovery status=started",
+		"phase=authentication status=completed elapsed=0s",
+		"phase=snapshot status=completed elapsed=1m2.345s bytes=17",
+		"phase=upload status=failed elapsed=12ms bytes=0",
+		"phase=object_metadata status=running elapsed=1h0m30s last_completed=upload",
+	} {
+		require.Equal(t, []string{"backup progress: " + line}, backupProgressLines("backup progress: "+line+"\n"))
+	}
+	for _, line := range []string{
+		"phase=secret-key status=started",
+		"phase=upload status=started secret-key",
+		"phase=upload status=failed elapsed=30s error=secret-key",
+		"phase=upload status=running elapsed=30s bytes=0 waiting_for=192.0.2.1 last_completed=snapshot",
+		"phase=object_metadata status=running elapsed=30s last_completed=secret-key",
+		"phase=upload status=completed elapsed=30s bytes=" + strings.Repeat("9", 20),
+		"secret-key",
+	} {
+		require.Empty(t, backupProgressLines("backup progress: "+line+"\n"), line)
+	}
+	require.Empty(t, backupProgressLines("backup progress: phase=upload status=completed elapsed=30s bytes=1"),
+		"the log limit can cut the last line")
+
+	pods := []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "secret-pod"},
+		Status: corev1.PodStatus{PodIP: "192.0.2.1", ContainerStatuses: []corev1.ContainerStatus{
+			{Name: "rustfs", RestartCount: 2, State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "secret message"}},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", Message: "secret message"}}},
+			{Name: "other", Ready: true, RestartCount: 9},
+			{Name: "rustfs", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "secret address"}},
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}},
+		}},
+	}}
+	require.Equal(t, "backend=storage pods=2 ready=0 restarts=2 reasons=[CrashLoopBackOff OOMKilled other]",
+		backendState("storage", "rustfs", pods, nil))
+	require.Equal(t, "backend=storage state=unavailable",
+		backendState("storage", "rustfs", nil, errors.New("secret address")))
+}
+
+func TestE2EFixtureOperationLockCollectsEvidenceBeforeTeardown(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "Upgrade_Operation_Lock_test.go", nil, 0)
+	require.NoError(t, err)
+	callTo := func(node ast.Node, name string) *ast.CallExpr {
+		var found *ast.CallExpr
+		ast.Inspect(node, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok && found == nil {
+				if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == name {
+					found = call
+				}
+			}
+			return found == nil
+		})
+		return found
+	}
+	require.Nil(t, callTo(file, "AfterAll"), "AfterAll runs before the last spec collects its evidence")
+	setup := callTo(file, "BeforeAll")
+	require.NotNil(t, setup)
+	first := setup.Args[0].(*ast.FuncLit).Body.List[0]
+	cleanup := callTo(first, "DeferCleanup")
+	require.NotNil(t, cleanup, "register the fixture cleanup before any setup can fail")
+	require.NotNil(t, callTo(cleanup, "cleanupUpgradeFixture"))
 }
