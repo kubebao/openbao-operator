@@ -236,4 +236,6 @@ unset HEAD_SHA
   done
 )
 
+python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
+
 echo "release candidate checks passed"

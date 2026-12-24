@@ -19,6 +19,7 @@ verifiedBy:
   - hack/ci/check-release-artifact.sh
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
+  - hack/ci/release-readiness.py
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
@@ -217,8 +218,10 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    with the qualified merge commit as the source and `main` as the documentation base. Fetch that commit and compare
    it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
    you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
-6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
-   requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
+6. **Approve and mark ready.** [Create the readiness report](#create-the-readiness-report) and resolve every blocking
+   check. The only exception is a full migration matrix that ran outside GitHub Actions, as
+   [described below](#record-a-local-migration-matrix). Review the current head as `dc-tec`, then add
+   `release:ready`. The `Release PR Gate` requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
 7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
    Release.
@@ -251,6 +254,154 @@ upload history is inconclusive, investigate and start a new qualification run be
 
 The gate runs its scripts from the default branch, not from the release PR or its base branch. A patch PR against
 `release-X.Y` is therefore checked by `main`'s gate scripts.
+
+## Create the readiness report
+
+`hack/ci/release-readiness.py` compares the evidence for one candidate with the revision that you intend to release.
+The report is advisory. It adds no label, approval, or tag, and it does not change the Release PR Gate.
+
+Create the report after qualification and the documentation preview. You need `gh`, Go, Hugo, the release tags, and a
+clean checkout of the reviewed `main`. Run every command in this section from that checkout. Do not check out the
+release PR or run its scripts. The E2E plan and reports expire after seven days. Collect them before then.
+
+1. Record the target branch and the commits that you reviewed. Take the branch from
+   [Choose the source branch](#choose-the-source-branch), not from the PR or the evidence. Use `main` or `release-X.Y`,
+   without `origin/`. Two branches can have the same tip, and the qualification run records the base commit but not the
+   name of the branch.
+
+   ```sh
+   pr=<PR number>
+   base_ref=<target branch of this release>
+   base=<tip of that branch that you reviewed>
+   head=<PR head commit that you reviewed>
+   ```
+
+2. Compare the recorded commits with GitHub, and check the paths that the PR changes:
+
+   ```sh
+   git fetch origin main "${base_ref}" "refs/pull/${pr}/head"
+   test "$(git ls-remote origin "refs/pull/${pr}/head" | cut -f1)" = "${head}" && echo "head matches"
+   git merge-base --is-ancestor "${base}" "${head}" && echo "head contains base"
+   git diff --name-only --no-renames "${base}" "${head}" | bash hack/ci/check-release-pr-files.sh && echo "paths allowed"
+   tree="$(git rev-parse "${head}^{tree}")"
+   ```
+
+   Stop if one of the three messages is missing. If the PR is not merged yet, also check that its target branch did not
+   move:
+
+   ```sh
+   test "$(git ls-remote origin "refs/heads/${base_ref}" | cut -f1)" = "${base}" && echo "base matches"
+   ```
+
+   If this message is missing, stop and qualify the updated PR. Skip this check for a report after the merge, because
+   the merge moves the branch. Use the base that you recorded before the merge.
+
+3. Generate the test plan from a snapshot of the reviewed base. The release PR cannot change the planner, so the plan
+   must match the one that the qualification run used. The report compares them.
+
+   ```sh
+   snapshot="$(mktemp -d)" &&
+     git archive --output "${snapshot}/base.tar" "${base}" &&
+     tar -xf "${snapshot}/base.tar" -C "${snapshot}" &&
+     make --silent -C "${snapshot}" E2E_SOURCE_SHA="${base}" e2e-release-matrix > <matrix file> &&
+     echo "matrix generated"
+   rm -rf "${snapshot:?}"
+   ```
+
+   Each command runs only if the previous one succeeded. If `matrix generated` is missing, discard the matrix file and
+   stop. The last command removes the snapshot. Keep the matrix file and the recorded identities with the report.
+
+4. Collect the evidence. This command only reads from GitHub.
+
+   ```sh
+   python3 hack/ci/release-readiness.py collect \
+     --pull-request "${pr}" --run <Release Candidate run ID> --output <evidence file>
+   ```
+
+   After the downloads, the command reads the run and the PR again and records which run the gate selects. If the run,
+   the PR head, its base, its state or the tip of its target branch changed, the report blocks. Collect the evidence
+   again. One change is allowed: if the PR was already merged both times, the tip of its target branch can move. The
+   report uses the label, reviews and checks as they are after the downloads.
+
+   For a 0.7.x release, add `--migration-run <run ID>` with the Nightly run of the full migration matrix on the
+   qualified merge commit. A run on the PR head does not count, even if both commits have the same tree. Wait until the
+   Nightly attempt completes. Until then, the report calls its results provisional and keeps the check unverified. Only
+   the migration cases count, so another failed Nightly job does not block the cut.
+
+   If the matrix ran outside GitHub Actions, omit the option and [record the results](#record-a-local-migration-matrix).
+5. Create the report. This command does not contact GitHub.
+
+   ```sh
+   python3 hack/ci/release-readiness.py report --evidence <evidence file> \
+     --version X.Y.Z --base-ref "${base_ref}" --base "${base}" --head "${head}" --tree "${tree}" \
+     --run <Release Candidate run ID> --attempt <attempt> --matrix <matrix file> \
+     --preview <result.json of the preview> --docs-base <reviewed commit on main> --output <new directory>
+   ```
+
+The report blocks if the target branch differs from `--base-ref` before or after the downloads, also for a merged PR.
+It shows the expected and the observed branch. The command stops if `--base-ref` is missing or invalid.
+
+After a rerun, the report needs the E2E artifact of the latest execution of each lane. A lane that did not run again
+keeps its earlier artifact. If two lanes share one job name, the report compares the number of jobs and artifacts for
+each attempt. It keeps the check unverified if it cannot tell which lane lacks an artifact.
+
+The output directory contains `readiness.md` for the review and `readiness.json` for tools. The command exits with
+status 0 if no check blocks the cut, 1 if a check blocks it, and 2 if it cannot read the input.
+
+| Status | Meaning | Blocks the cut |
+| --- | --- | --- |
+| `passed` | The evidence matches the candidate. | No |
+| `blocked` | A required result failed or belongs to another candidate. | Yes |
+| `unverified` | The evidence is missing, incomplete, or expired. | Only for a required check |
+| `advisory` | The result needs a review, such as Nightly, performance, or a rerun. | No |
+
+Read the details of the passed checks too. They list the upgrade actions, the cases outside the release plan, and
+runtime budget warnings. In `readiness.json`, `later` lists evidence that exists only after the tag or publication, and
+`decision` names the next decision and its owner.
+
+The report describes the PR as it was before the downloads. The source tree, the required checks and the gate result
+belong to that head. `Pull request observations`, and `pull_request` in `readiness.json`, also show the PR after the
+downloads. If they differ, the report names the changed fields at the top and blocks. The exception is a PR that was
+already merged both times. If only the tip of its target branch moved, the report shows both tips, does not name the
+field as changed, and does not block for it. Evidence without an observation after the downloads stays readable, but
+its candidate check is `unverified`.
+
+`current_gate` shows the last gate result for the original head. `waiting_for` lists the label or approval that the PR
+still lacked when it was last observed, at `waiting_head`. If the head changed, an approval of the new head counts there,
+but the candidate stays blocked. The gate state is `held` when the gate failed and still waits for the `release:ready`
+label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or
+qualification.
+The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the
+report is not ready. Keep the hold until you resolve the difference or, for a local migration matrix
+only, record it as described in the next section.
+
+### Record a local migration matrix
+
+The report cannot certify a full migration matrix that ran outside GitHub Actions. Its `full-migration` check stays
+unverified and the report stays not ready. For a 0.7.x release, you can still complete
+[step 5](#run-the-release) with these results if `full-migration` is the only blocking check. Comment on the release
+PR with:
+
+- The full SHA of the qualified merge commit that the matrix ran on, and the version of the 0.7.x tooling.
+- The command, the date, and who ran it.
+- The result of every case in the matrix, including PKCS#11 and KMIP, with links to the logs.
+- A statement by `dc-tec` that they checked the results, and that the report leaves `full-migration` unverified.
+
+If a case is missing or failed, or ran on another commit, withhold approval. This record covers only the migration
+matrix. It does not replace another check, the review, `release:ready` or the publication approval.
+
+### Repeat the report before the merge
+
+Collect the evidence again and create a new report immediately before the merge. The command reads GitHub in several
+requests, so the evidence is not an atomic snapshot. The PR can also change after the last request. When you merge, check
+these on GitHub yourself, whatever the report recommends:
+
+- The PR is open and not a draft. Its head SHA and the name of its target branch match the `head` and `base_ref` that
+  you recorded.
+- The tip of that branch still matches the `base` that you recorded.
+- `release:ready`, the `dc-tec` approval of the current head, and a passed `Release PR Gate` are all present.
+
+If one of them differs, do not merge. Collect the evidence again, and qualify the PR again if its head or base changed.
 
 ## Review the manager image CBOM
 
