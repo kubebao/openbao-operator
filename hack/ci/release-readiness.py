@@ -801,12 +801,13 @@ class Report:
         finished = [timestamp(job["completed_at"]) for job in self.jobs.get(QUALIFIED, []) if job["conclusion"] == "success"]
         return review if review and review["state"] == "APPROVED" else None, max(finished) if finished else None
 
-    def cut_rules(self, blocking, last, waiting):
+    def cut_rules(self, blocking, last, waiting, published):
         """Compare the active merge rule with a proposed rule that does not use the release:ready label.
 
         The proposal needs an approval that is newer than the qualification. This comparison changes no gate."""
         review, finished = self.approval()
         common = [f"evidence for {name}" for name in blocking] + ["an open PR"] * bool(self.pull["merged"])
+        common += ["an unpublished version"] * published
         passed = last["conclusion"] == "success"
         active = [*common, *waiting, *["a passed Release PR Gate"] * (not passed)]
         proposed = [*common, *(item for item in waiting if item != READY)]
@@ -863,7 +864,7 @@ class Report:
             "decision": self.decision(blocking, last, waiting, early, published), "checks": checks,
             "later": [{"id": name, "status": "unverified", "after": after, "evidence_needed": needed}
                       for name, after, needed in LATER],
-            "cut_rules": self.cut_rules(blocking, last, waiting),
+            "cut_rules": self.cut_rules(blocking, last, waiting, published),
             "current_gate": {
                 "head": self.original.get("head"), "conclusion": last["conclusion"], "url": last["url"],
                 "waiting_for": waiting, "waiting_head": self.pull["head"],

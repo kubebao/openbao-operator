@@ -396,7 +396,7 @@ matrix. It does not replace another check, the review, `release:ready` or the pu
 `cut_rules` in the report compares two rules for the merge. Follow only the `active` rule. The comparison is a rehearsal
 and changes no gate.
 
-| Rule | Requires, in addition to complete evidence for an open PR |
+| Rule | Requires, in addition to complete evidence for an open PR and an unpublished version |
 | --- | --- |
 | `active` | `release:ready`, a last `dc-tec` review that approves the current head, and a passed `Release PR Gate` |
 | `proposed` | The same review, submitted after the qualification passed and before the evidence was observed. No label. |

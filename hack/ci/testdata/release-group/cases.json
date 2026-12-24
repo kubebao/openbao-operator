@@ -355,6 +355,20 @@
    "blocking": [],
    "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
    "cut_rules": {"active": {"eligible": false, "missing": ["a passed Release PR Gate"]}, "proposed": {"eligible": false, "missing": ["a completed Release PR Gate without another failure"]}}
+  },
+  "already published": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["an unpublished version"]}, "proposed": {"eligible": false, "missing": ["an unpublished version"]}}
+  },
+  "already published without label": {
+   "observed_at": "2026-12-20T14:30:00Z",
+   "ready": true,
+   "blocking": [],
+   "candidate": {"pull_request": 1002, "base_ref": "release-0.7", "base": "206e0eabd487e0cc9e92f6755d9dd6a7546940bb", "head": "53ab191ed7455f93f96c66b88963d95631de050c", "merge_tree": "48b0caed80fcfebc492d7f09b4d318d9ce70fce2"},
+   "cut_rules": {"active": {"eligible": false, "missing": ["an unpublished version", "release:ready label", "a passed Release PR Gate"]}, "proposed": {"eligible": false, "missing": ["an unpublished version"]}}
   }
  },
  "cases": [
@@ -374,6 +388,8 @@
   {"name": "rerun after approval", "group": "release", "report": "rerun after approval", "releases": [1002], "active": true, "proposed": false, "problem": null},
   {"name": "rerun in progress", "group": "release", "report": "rerun in progress", "releases": [1002], "active": false, "proposed": false, "problem": null},
   {"name": "gate pending", "group": "release", "report": "gate pending", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "already published", "group": "release", "report": "already published", "releases": [1002], "active": false, "proposed": false, "problem": null},
+  {"name": "already published without label", "group": "release", "report": "already published without label", "releases": [1002], "active": false, "proposed": false, "problem": null},
   {"name": "release without report", "group": "release", "report": null, "releases": [1002], "active": false, "proposed": false, "problem": "has no readiness report"},
   {"name": "other base", "group": "other base", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has base"},
   {"name": "other head", "group": "other head", "report": "qualified", "releases": [1002], "active": false, "proposed": false, "problem": "has head"},

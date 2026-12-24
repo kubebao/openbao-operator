@@ -605,6 +605,24 @@ class Readiness(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(rules(change), (False, False))
 
+    def test_a_published_version_is_not_eligible(self):
+        """Another PR can release the version while this PR is still open. The active gate does not check that."""
+        released = {"tag_name": EXPECTED["version"], "draft": False, "prerelease": False, "published_at": "2026-12-20T13:40:00Z"}
+        for name, change, published in (
+                ("published", {}, True), ("other version", {"tag_name": "0.6.9"}, False),
+                ("draft", {"draft": True, "published_at": None}, False),
+                ("published after the evaluation", {"published_at": "2026-12-20T14:30:01Z"}, False)):
+            for options, eligible in (({}, [True, True]), ({"labels": (), "conclusion": "failure"}, [False, True])):
+                with self.subTest(name, **options):
+                    data, preview = self.approved(**options)
+                    data["releases"].append(released | change)
+                    report = self.report(data, preview, at=LATER)
+                    rules = report["cut_rules"].values()
+                    self.assertEqual(report["blocking"], [])
+                    self.assertEqual(report["decision"]["name"] == "none", published)
+                    self.assertEqual([rule["eligible"] for rule in rules], [False, False] if published else eligible)
+                    self.assertEqual(["an unpublished version" in rule["missing"] for rule in rules], [published] * 2)
+
     def test_cut_rules_apply_to_each_release_branch(self):
         """Only the version and the target branch differ. The documentation preview has its own tests."""
         for version, branch in (("0.7.2", "release-0.7"), ("0.8.0-rc.1", "main"), ("0.8.0", "main")):
@@ -628,9 +646,13 @@ class Readiness(unittest.TestCase):
             "approved before qualification": {"seconds": -1},
             "dismissed approval": {"reviews": ({"state": "DISMISSED"},), "conclusion": "failure"},
             "expired bundle": {}, "rerun after approval": {"again": True, "seconds": -5}, "rerun in progress": {},
-            "gate pending": {"conclusion": None}}
+            "gate pending": {"conclusion": None},
+            "already published": {}, "already published without label": {"labels": (), "conclusion": "failure"}}
+        released = {"tag_name": EXPECTED["version"], "draft": False, "prerelease": False, "published_at": "2026-12-20T13:40:00Z"}
         changes = {"expired bundle": lambda data: data["bundles"][0].update(expired=True),
-                   "rerun in progress": lambda data: data["run_after"].update(attempt=2, status="in_progress", conclusion=None)}
+                   "rerun in progress": lambda data: data["run_after"].update(attempt=2, status="in_progress", conclusion=None),
+                   "already published": lambda data: data["releases"].append(released),
+                   "already published without label": lambda data: data["releases"].append(released)}
         self.assertEqual(examples.keys(), options.keys())
         for name, example in examples.items():
             with self.subTest(name):
