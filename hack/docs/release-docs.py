@@ -379,14 +379,23 @@ def edit_release_pages(site, change):
 
 
 def replace_links(text, prefix, replace):
-    """Replace Markdown links to a manual below `prefix`. Code stays unchanged.
+    """Replace the URLs of Markdown links to a manual below `prefix`. Code and the layout of each link stay unchanged.
 
-    The match has the text before the URL, the site part of the URL, the page path and the fragment.
+    `replace` receives the site part of the URL, the page path and the fragment.
     """
-    link = re.compile(r"^```.*?^```|`[^`\n]+`|"
-                      rf"(\]\(|^\[[^\]\n]+\]: )({re.escape(SITE_URL)}|\.\./\.\.|){re.escape(prefix)}/"
-                      r"(docs(?:/[^)#\s]+?)?/?)(#[^)\s]*)?(?=[)\s])", re.M | re.S)
-    return link.sub(lambda match: match[0] if match[3] is None else replace(match), text)
+    # The URL can follow spaces, one line break and an angle bracket. A line in a quote starts with ">".
+    link = re.compile(r"^[ \t>]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t>]*(?P=fence)|\Z)"
+                      r"|(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)"
+                      r"|(?P<start>(?:(?<!\\)\]\(|^[ >]{0,3}\[(?:[^\]\\\n]|\\.)+\]:)[ \t]*(?:\n[ \t>]*)?<?)"
+                      rf"(?P<site>{re.escape(SITE_URL)}|\.\./\.\.|){re.escape(prefix)}/"
+                      r"(?P<path>docs(?:/[^)#\s<>]+?)?/?)(?P<fragment>#[^)\s<>]*)?(?=[)\s>]|\Z)", re.M | re.S)
+
+    def replaced(match):
+        if match["path"] is None:
+            return match[0]
+        return match["start"] + replace(match["site"], match["path"], match["fragment"] or "")
+
+    return link.sub(replaced, text)
 
 
 def bind_links(site, lines, default):
@@ -395,7 +404,7 @@ def bind_links(site, lines, default):
         line = line_of(version)
         if line not in lines.blocks or line == default:
             return text
-        return replace_links(text, "", lambda match: f"{match[1]}{match[2]}/{line}/{match[3]}{match[4] or ''}")
+        return replace_links(text, "", lambda url, path, fragment: f"{url}/{line}/{path}{fragment}")
 
     edit_release_pages(site, bind)
 
@@ -427,16 +436,16 @@ def heading_ids(text):
 def archive_links(site):
     """Point release pages at the archived source of retired guides. Their routes only lead to a release note."""
     def archive(line, release, text):
-        def archived(match):
+        def archived(_, path, fragment):
             source_ref, root = archive_of(site, line, release)
-            name = match[3].rstrip("/")
+            name = path.rstrip("/")
             for path in (f"{root}/{name}.md", f"{root}/{name}/_index.md"):
                 guide = tracked(site, source_ref, path)
                 if guide:
-                    anchor = heading_ids(guide).get(match[4][1:]) if match[4] else ""
+                    anchor = heading_ids(guide).get(fragment[1:]) if fragment else ""
                     require(anchor is not None,
-                            f"release notes link to a section that {line} does not contain: {name}{match[4]}")
-                    return f"{match[1]}https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{anchor and '#' + anchor}"
+                            f"release notes link to a section that {line} does not contain: {name}{fragment}")
+                    return f"https://github.com/{REPOSITORY}/blob/{source_ref}/{path}{anchor and '#' + anchor}"
             raise Rejected(f"release notes link to a page that {line} does not contain: {name}")
 
         return replace_links(text, f"/{line}", archived)

@@ -264,6 +264,52 @@ class InputTest(unittest.TestCase):
                 docs.parse_version(version)
 
 
+    def test_link_forms(self):
+        """Rewrite every Markdown form of a link, and keep its layout, title and delimiters."""
+        cases = []
+        archive = f"https://github.com/{docs.REPOSITORY}/blob/{SITE}/website/snapshots/0.6.x/docs/operate/restore/_index.md"
+        guide, section = "docs/operate/upgrade-operator/", "docs/operate/restore/#restore-larger-snapshots"
+        for form in (
+            "[Guide]({0})", "[Guide](\n  {0})", "[Guide](   {0} \"Manual\")", "[Guide](<{0}>)", "[Guide]( <{0}>\n  'Manual' )",
+            "[Guide]({0}\n)", "> [Guide](\n> {0})", "[`code`](\n{0})", "[a](https://example.com) and [Guide]({0} (Manual))",
+            "[Guide][doc]\n\n[doc]:\n  {0}", "[doc]:{0}", "   [doc]: <{0}> \"Manual\"", "> [doc]:\n> {0}", "[a\\]b]: {0}\n  'Manual'",
+            "```code``` [Guide](\n{0})",
+        ):
+            for old, new in (
+                (f"../../{guide}", f"../../0.7.x/{guide}"),
+                (f"https://docs.kubebao.org/{guide}#a", f"https://docs.kubebao.org/0.7.x/{guide}#a"),
+                ("/docs", "/0.7.x/docs"),
+                (f"../../0.6.x/{section}", f"{archive}#restore-larger-snapshots"),
+                ("/0.6.x/docs/operate/restore", archive),
+            ):
+                for end in ("", "\n\nProse.\n"):
+                    cases.append((form.format(old) + end, form.format(new) + end))
+        for text in (
+            "`[a](\n  ../../docs/)`", "``[a](<../../docs/>) ` ``", "```md\n[a](\n  ../../docs/)\n```", "~~~\n[a]: ../../docs/\n~~~",
+            "- Item\n\n  ```md\n  [a](../../docs/)\n  ```", "````\n```\n[a](/0.6.x/docs/)\n```\n````", "```\n[a](../../docs/)",
+            "\\[a\\](../../docs/)", "See ../../docs/ and </docs/>.", "[a](\n\n../../docs/)", "[a](https://example.com/docs/)",
+            "[a](\n  ../../next/docs/)", "[a](<../../docs-other/>)", "[a](../../releases/0.7.0/ \"/docs/\")",
+        ):
+            cases.append((text, text))
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory) / "site"
+            fixture_clone(ROOT, site)
+            (site / docs.RELEASES).mkdir(parents=True)
+            (site / docs.LEDGER).parent.mkdir(parents=True)
+            (site / docs.LEDGER).write_text("/0.6.x/\t/releases/0.6.3/\tretired 0.6.x documentation line\n")
+            (site / docs.RELEASES / "0.6.3.md").write_text(
+                f"Retired documentation line [source](https://github.com/{docs.REPOSITORY}/tree/{SITE}/website/snapshots/0.6.x/docs)\n")
+            lines = docs.Lines('"0.8.x":\n"0.7.x":\n"next":\n')
+            pages = [site / docs.RELEASES / f"0.7.{number}.md" for number in range(len(cases))]
+            for page, (text, _) in zip(pages, cases):
+                page.write_text(text)
+            for run in ("first run", "rerun"):
+                docs.bind_links(site, lines, "0.8.x")
+                docs.archive_links(site)
+                for page, (text, expected) in zip(pages, cases):
+                    with self.subTest(run, text=text):
+                        self.assertEqual(expected, page.read_text())
+
     def test_archive_anchors(self):
         guide = "# Guide\n\n## Use `x` and [y](z)\n\n### Helm {#helm-list}\n\n## Next\n\n## Next\n\n```sh\n# Comment\n```\n"
         self.assertEqual({"guide": "guide", "use-x-and-y": "use-x-and-y", "helm-list": "helm-helm-list",
