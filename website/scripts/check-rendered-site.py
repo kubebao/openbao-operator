@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import sys
+import tomllib
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 BASE_PATH = ""
 PUBLIC_HOST = "docs.kubebao.org"
+SITE_DIR = Path(__file__).resolve().parents[1]
 MOJIBAKE_MARKERS = ("Ã", "â€", "â€™", "â€œ", "â€˜", "ï¿½", "�")
 
 
@@ -204,6 +206,24 @@ def validate_navigation(routes: dict[str, Path], documents: dict[Path, Document]
     return errors
 
 
+def version_routes() -> dict[str, str]:
+    """Map every documentation line in hugo.toml to its home route."""
+    config = tomllib.loads((SITE_DIR / "hugo.toml").read_text(encoding="utf-8"))
+    default = config["defaultContentVersion"]
+    return {line: "/" if line == default else f"/{line}/" for line in config["versions"]}
+
+
+def retired_routes() -> dict[str, str]:
+    """Map every route of a retired documentation line to its release note."""
+    ledger = (SITE_DIR / "redirects/legacy_redirects.tsv").read_text(encoding="utf-8")
+    return dict(re.findall(r"^(/\S+)\t(/releases/\S+/)\tretired \S+ documentation line$", ledger, re.M))
+
+
+def in_published_manual(route: str, homes: dict[str, str]) -> bool:
+    """Return whether a page belongs to a released manual, which cannot change."""
+    return any(route == home or route.startswith(f"{home}docs/") for line, home in homes.items() if line != "next")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {Path(sys.argv[0]).name} PUBLIC_DIR", file=sys.stderr)
@@ -219,8 +239,9 @@ def main() -> int:
     documents: dict[Path, Document] = {}
     errors: list[str] = []
 
-    required_routes = ("/", "/docs/", "/0.6.x/", "/next/")
-    for route in required_routes:
+    homes = version_routes()
+    retired = retired_routes()
+    for route in ("/docs/", *homes.values()):
         if route not in routes:
             errors.append(f"missing required route: {route}")
 
@@ -259,6 +280,15 @@ def main() -> int:
 
             if fragment:
                 target_document = load_document(target_file, documents)
+                # Published manuals keep links to sections of lines that have since retired. Those routes
+                # redirect to a release note, which has no matching section. Other pages can be corrected.
+                if (
+                    in_published_manual(route, homes)
+                    and target_route in retired
+                    and target_document.is_redirect
+                    and normalize_internal_path(target_route, target_document.canonical or "") == (retired[target_route], "")
+                ):
+                    continue
                 if fragment not in target_document.ids:
                     errors.append(f"missing fragment: {route}: {href}")
 

@@ -20,6 +20,10 @@ runs:
         bash hack/docs/install-hugo.sh "${install_dir}"
         echo "${install_dir}" >> "${GITHUB_PATH}"
 
+    - name: Rehearse release documentation with local fixtures
+      shell: bash
+      run: python3 hack/docs/test-release-docs.py
+
     - name: Build and validate documentation
       shell: bash
       run: make docs-build

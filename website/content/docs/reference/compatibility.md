@@ -90,7 +90,7 @@ authentication and data checks belong to the CI fixture. A successful restore te
 These results retain their original scope. Cilium native routing remains unqualified; VXLAN coverage does not
 qualify native routing. Cloud identity, storage-driver, and network-topology changes require separate staging
 evidence. Qualification for earlier OpenBao patches is recorded in the
-[0.6.x compatibility reference](/0.6.x/docs/reference/compatibility/#earlier-focused-qualification).
+[0.6.x compatibility reference](https://github.com/kubebao/openbao-operator/blob/483de2b6a3038bd282009dfec3728b60fd977713/website/snapshots/0.6.x/docs/reference/compatibility.md#earlier-focused-qualification).
 
 ### OpenBao 2.6.6 and 2.7.3
 

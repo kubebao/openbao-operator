@@ -1,5 +1,5 @@
 # Complete route ledger captured from the final Docusaurus build before the Hugo migration.
-# Retired 0.4.x and 0.5.x documentation lines resolve to their final release notes.
+# Retired documentation lines resolve to their final release notes.
 # Columns: legacy route, canonical Hugo route, mapping evidence or disposition.
 /	/	preserved canonical Hugo route
 /0.4.x/	/releases/0.4.2/	retired 0.4.x documentation line

@@ -1,0 +1,24 @@
+{
+  "schema_version": "1",
+  "kind": "preview",
+  "version": "0.8.0",
+  "status": "failed",
+  "error": "make failed:\nmissing target: /docs/: /docs/removed/ -> /docs/removed/",
+  "source": {
+    "commit": "1111111111111111111111111111111111111111",
+    "tree": "2222222222222222222222222222222222222222"
+  },
+  "base": {
+    "commit": "6186cc8ed081f108b3151e301d9ae23fa4517509"
+  },
+  "manual": null,
+  "documentation_lines": null,
+  "retired_lines": null,
+  "routes": [],
+  "route_count": 0,
+  "existing_routes": null,
+  "site_digest": null,
+  "evidence": {
+    "reference": "https://example.com/synthetic-qualification-run"
+  }
+}

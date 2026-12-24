@@ -1,0 +1,120 @@
+{
+  "schema_version": "1",
+  "kind": "preview",
+  "version": "0.8.0",
+  "status": "passed",
+  "error": null,
+  "source": {
+    "commit": "1111111111111111111111111111111111111111",
+    "tree": "2222222222222222222222222222222222222222"
+  },
+  "base": {
+    "commit": "6186cc8ed081f108b3151e301d9ae23fa4517509"
+  },
+  "manual": {
+    "commit": "1111111111111111111111111111111111111111"
+  },
+  "documentation_lines": [
+    "0.8.x",
+    "0.7.x",
+    "next"
+  ],
+  "retired_lines": [
+    {
+      "line": "0.4.x",
+      "release": "0.4.2",
+      "routes": 57
+    },
+    {
+      "line": "0.5.x",
+      "release": "0.5.3",
+      "routes": 69
+    },
+    {
+      "line": "0.6.x",
+      "release": "0.6.3",
+      "routes": 69
+    }
+  ],
+  "routes": [
+    {
+      "route": "/",
+      "expected": "0.8.x home",
+      "status": "passed"
+    },
+    {
+      "route": "/docs/",
+      "expected": "0.8.x manual with version selector 0.8.x, 0.7.x, Next",
+      "status": "passed"
+    },
+    {
+      "route": "/0.7.x/",
+      "expected": "0.7.x home",
+      "status": "passed"
+    },
+    {
+      "route": "/0.7.x/docs/",
+      "expected": "0.7.x manual with version selector 0.8.x, 0.7.x, Next",
+      "status": "passed"
+    },
+    {
+      "route": "/next/",
+      "expected": "Next home",
+      "status": "passed"
+    },
+    {
+      "route": "/next/docs/",
+      "expected": "Next manual with version selector 0.8.x, 0.7.x, Next",
+      "status": "passed"
+    },
+    {
+      "route": "/docs/reference/api/openbaocluster/",
+      "expected": "API reference from 111111111111",
+      "status": "passed"
+    },
+    {
+      "route": "/docs/reference/api/openbaorestore/",
+      "expected": "API reference from 111111111111",
+      "status": "passed"
+    },
+    {
+      "route": "/docs/reference/api/openbaotenant/",
+      "expected": "API reference from 111111111111",
+      "status": "passed"
+    },
+    {
+      "route": "/releases/0.8.0/",
+      "expected": "release notes",
+      "status": "passed"
+    },
+    {
+      "route": "/releases/",
+      "expected": "release history with 0.8.0",
+      "status": "passed"
+    },
+    {
+      "route": "/0.4.x/",
+      "expected": "57 retired routes redirect to /releases/0.4.2/",
+      "status": "passed"
+    },
+    {
+      "route": "/0.5.x/",
+      "expected": "69 retired routes redirect to /releases/0.5.3/",
+      "status": "passed"
+    },
+    {
+      "route": "/0.6.x/",
+      "expected": "69 retired routes redirect to /releases/0.6.3/",
+      "status": "passed"
+    }
+  ],
+  "route_count": 14,
+  "existing_routes": {
+    "checked": 1038,
+    "missing": []
+  },
+  "site_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "evidence": {
+    "reference": "https://example.com/synthetic-qualification-run"
+  }
+}

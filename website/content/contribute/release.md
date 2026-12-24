@@ -23,6 +23,7 @@ verifiedBy:
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
   - test/fixtures/operator-upgrade/versions.env
+  - hack/docs/release-docs.py
 ---
 
 A release is qualified before it merges. The release-please PR runs the full release profile against its merge
@@ -134,7 +135,9 @@ Do these in normal PRs before the release PR:
   qualification supplies the candidate version instead.
 - Add or update API migration fixtures only when a manifest migration needs coverage, and wire each fixture into a test.
 - Make sure the documentation on the source branch describes the release. A minor release's documentation is the
-  `website/content/docs/` tree on `main` at the release commit.
+  `website/content/docs/` tree on `main` at the release commit. Update the documentation lines in
+  `docs/reference/release-lifecycle.md` for the routes that the new minor release adds and retires. Replace links to
+  the retiring line.
 
 Review current `main`, Nightly, and performance results before you start.
 
@@ -210,6 +213,10 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    with the 0.7.x tooling on the same merge commit as the qualified candidate. Include the PKCS#11 and KMIP cases.
    Record the commit and link the results in the release PR. This is a manual check. If any result is missing,
    failed or from a different commit, withhold approval and leave `release:ready` unset.
+   For every release, [preview the website](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#preview-a-release)
+   with the qualified merge commit as the source and `main` as the documentation base. Fetch that commit and compare
+   it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
+   you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
 6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
@@ -219,12 +226,12 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
 9. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
-10. **Publish the documentation.** Release workflows do not deploy the site. In a PR to `main`, add
-    `website/content/releases/X.Y.Z.md`, update `website/content/releases/_index.md`, and pin the documentation line to
-    the new tag. For a stable patch, copy its generated section from the signed tag into `CHANGELOG.md` on `main`
-    without changing the release manifest or chart versions. A new minor release also becomes the default line. Follow the
-    [website README](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#version-policy).
-    Merging the PR deploys the site.
+10. **Publish the documentation.** Release workflows do not deploy the site. After verification passes,
+    [prepare the documentation change](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#after-a-stable-release)
+    from the signed tag, the verification evidence and the matching preview. Review the patch, correct the wording and
+    open a separate PR to `main`. The patch adds the release page and the changelog section, and pins the documentation
+    line to the new tag. It leaves the release manifest and chart unchanged. Merge the PR manually to deploy the site,
+    then check the deployed routes listed in the result. A release candidate has a preview but no documentation PR.
 
 {{< callout type="warning" title="Every push restarts qualification" >}}
 Each new head of the release PR needs its own qualification run and its own `release-candidate` approval. That
@@ -288,9 +295,14 @@ To fix an unpublished release:
    [step 5 of the release procedure](#run-the-release), even if the fix does not affect migration. Run the matrix
    on the replacement candidate's qualified merge commit. Record the commit and link the passing results in the
    fix PR. Do not reuse results from the superseded candidate.
-4. Merge the fix only after all required checks pass. Before retagging, verify that the release branch head has
+4. For every release, [preview the website](https://github.com/kubebao/openbao-operator/blob/main/website/README.md#preview-a-release)
+   again with the replacement candidate's qualified merge commit as the source and `main` as the documentation base.
+   Fetch that commit from the fix PR and compare it with the replacement qualification run. If they differ, stop and
+   qualify the fix PR again. Review the rendered notes and manual before you merge the fix. Keep the new `result.json`
+   for the documentation change. The preview of the superseded candidate is stale.
+5. Merge the fix only after all required checks pass. Before retagging, verify that the release branch head has
    the same tree as the qualified replacement candidate. If the tree differs, stop and qualify the new revision.
-5. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
+6. Dispatch `Release Tag` with `operation=create` and `tag_target=branch-head`. The branch head must descend from the
    release PR merge and carry the same version.
 
 A published release cannot be corrected. Release a new version instead.
