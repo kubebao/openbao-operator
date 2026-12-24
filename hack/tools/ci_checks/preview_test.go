@@ -43,10 +43,14 @@ func laneCases(lane previewLane) []string {
 	return cases
 }
 
+// trimmedBuild lets the Go cache reuse executables between copied checkouts.
+const trimmedBuild = "-mod=vendor -trimpath"
+
 func makePlan(t *testing.T, dir, base string, options ...string) changePlan {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
 	if err != nil {

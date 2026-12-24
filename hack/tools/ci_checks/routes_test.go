@@ -337,7 +337,7 @@ func recordComparison(t *testing.T, plan changePlan, event any) string {
 func comparePlans(dir, artifacts, event, sha string) (string, error) {
 	cmd := exec.Command("bash", "hack/ci/compare-plan.sh", artifacts)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME="+event, "GITHUB_RUN_ATTEMPT=1",
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild, "GITHUB_EVENT_NAME="+event, "GITHUB_RUN_ATTEMPT=1",
 		"GITHUB_EVENT_PATH="+filepath.Join(artifacts, "event.json"), "GITHUB_SHA="+sha,
 		"GITHUB_REPOSITORY=owner/repo", "GITHUB_STEP_SUMMARY="+filepath.Join(artifacts, "summary.md"))
 	log, err := cmd.CombinedOutput()

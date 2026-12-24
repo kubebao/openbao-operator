@@ -367,7 +367,7 @@ func TestWorkflowPlansChangedCases(t *testing.T) {
 		env := append(os.Environ(), "EVENT_NAME="+eventPullRequest, "GITHUB_EVENT_NAME="+eventPullRequest,
 			"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
 			"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
-			"GOFLAGS=-mod=vendor", "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
+			"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
 		for _, step := range []struct{ job, id string }{{"changes", "diff"}, {"changes", "plan"}, {"e2e-matrix", "plan"}} {
 			script := ""
 			for _, candidate := range jobs[step.job].Steps {
