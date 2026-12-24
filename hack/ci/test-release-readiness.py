@@ -518,7 +518,7 @@ class Readiness(unittest.TestCase):
         self.assertEqual((failed["decision"]["name"], failed["current_gate"]["state"]), ("check-gate", "failed"))
         early = decide(submitted="2026-12-20T12:00:00Z")
         self.assertEqual(early["decision"]["name"], "cut")
-        self.assertRegex(early["current_gate"]["differences"][0], "older than the qualification")
+        self.assertEqual(early["current_gate"]["differences"][0], "Approval of the original head is older than the qualification")
 
     def test_compares_with_the_current_gate(self):
         """Run the unchanged gate lookup on the same records. The report must never accept what the gate rejects."""
@@ -768,7 +768,7 @@ else:
 
         # What the PR waits for comes from the last observation. The gate result and the timing belong to the original head.
         moved = {"head": {"sha": other, "repo": {"full_name": "kubebao/openbao-operator"}}}
-        missing, early = "approval of the current head by dc-tec", "older than the qualification"
+        missing, early = "approval of the current head by dc-tec", "Approval of the original head is older than the qualification"
         before = "2026-12-20T11:30:00Z"
         for name, (change, waiting, old) in {
             "approval of the original head": (moved, [missing], False),
@@ -785,8 +785,10 @@ else:
                 self.assertEqual((report["decision"]["name"], report["blocking"]), ("qualify", ["candidate"]))
                 self.assertEqual((gate_result["head"], gate_result["conclusion"]), (EXPECTED["head"], "success"))
                 self.assertEqual((gate_result["waiting_for"], gate_result["waiting_head"]), (waiting, other))
-                self.assertEqual(early in " ".join(gate_result["differences"]), old)
-                self.assertEqual(early in text, old)
+                self.assertEqual(early in gate_result["differences"], old)
+                self.assertEqual(f"\n- {early}.\n" in text, old)
+                for output in (json.dumps(report), text):
+                    self.assertNotIn("accepts the approval", output)
                 self.assertEqual(f"After the downloads, the PR at head {other} still waited for:\n\n" in text, bool(waiting))
                 for item in (missing, "release:ready label"):
                     self.assertEqual(f"\n- The {item}.\n" in text, item in waiting)

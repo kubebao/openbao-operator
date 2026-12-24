@@ -852,7 +852,7 @@ class Report:
         found = [f"The gate passed, but this report has unresolved required evidence: {', '.join(blocking)}"] \
             if last["conclusion"] == "success" and blocking else []
         if early:
-            found.append("The gate accepts the approval, although it is older than the qualification")
+            found.append("Approval of the original head is older than the qualification")
         return found
 
     def decision(self, blocking, last, waiting, early, published):
