@@ -19,6 +19,7 @@ verifiedBy:
   - hack/ci/check-release-artifact.sh
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
+  - hack/ci/release-readiness.py
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/remove-unpublished-release.sh
   - hack/ci/verify-post-release.sh
@@ -217,7 +218,8 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    with the qualified merge commit as the source and `main` as the documentation base. Fetch that commit and compare
    it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
    you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
-6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
+6. **Approve and mark ready.** [Create the readiness report](#create-the-readiness-report) and resolve every blocking
+   check. Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
    requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
    `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
 7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
@@ -251,6 +253,74 @@ upload history is inconclusive, investigate and start a new qualification run be
 
 The gate runs its scripts from the default branch, not from the release PR or its base branch. A patch PR against
 `release-X.Y` is therefore checked by `main`'s gate scripts.
+
+## Create the readiness report
+
+`hack/ci/release-readiness.py` compares the evidence for one candidate with the revision that you intend to release.
+The report is advisory. It adds no label, approval, or tag, and it does not change the Release PR Gate.
+
+Create the report after qualification and the documentation preview. You need `gh`, Hugo, the release tags, and a
+checkout of the reviewed `main`. The E2E plan and reports expire after seven days. Collect them before then.
+
+1. Fetch the release PR and its base, and record the identities that you reviewed. Do not copy them from the evidence.
+
+   ```sh
+   pr=<PR number>
+   git fetch origin main <base branch> "refs/pull/${pr}/head"
+   base="$(git rev-parse "origin/<base branch>")"
+   head=<PR head commit that you reviewed>
+   tree="$(git rev-parse "${head}^{tree}")"
+   ```
+
+2. Generate the test plan from a separate checkout of the candidate head:
+
+   ```sh
+   make --silent e2e-release-matrix > <matrix file>
+   ```
+
+3. Collect the evidence. This command only reads from GitHub.
+
+   ```sh
+   python3 hack/ci/release-readiness.py collect \
+     --pull-request "${pr}" --run <Release Candidate run ID> --output <evidence file>
+   ```
+
+   For a 0.7.x release, add `--migration-run <run ID>` with the Nightly run of the full migration matrix on the
+   qualified merge commit. A run on the PR head does not count, even if both commits have the same tree. Wait until the
+   Nightly attempt completes. Until then, the report calls its results provisional and keeps the check unverified. Only
+   the migration cases count, so another failed Nightly job does not block the cut.
+
+   The report cannot read a matrix that ran outside GitHub Actions. In that case the check stays unverified, and you
+   review the linked results yourself.
+4. Create the report. This command does not contact GitHub.
+
+   ```sh
+   python3 hack/ci/release-readiness.py report --evidence <evidence file> \
+     --version X.Y.Z --base "${base}" --head "${head}" --tree "${tree}" \
+     --run <Release Candidate run ID> --attempt <attempt> --matrix <matrix file> \
+     --preview <result.json of the preview> --docs-base <reviewed commit on main> --output <new directory>
+   ```
+
+The output directory contains `readiness.md` for the review and `readiness.json` for tools. The command exits with
+status 0 if no check blocks the cut, 1 if a check blocks it, and 2 if it cannot read the input.
+
+| Status | Meaning | Blocks the cut |
+| --- | --- | --- |
+| `passed` | The evidence matches the candidate. | No |
+| `blocked` | A required result failed or belongs to another candidate. | Yes |
+| `unverified` | The evidence is missing, incomplete, or expired. | Only for a required check |
+| `advisory` | The result needs a review, such as Nightly, performance, or a rerun. | No |
+
+Read the details of the passed checks too. They list the upgrade actions, the cases outside the release plan, and
+runtime budget warnings. In `readiness.json`, `later` lists evidence that exists only after the tag or publication, and
+`decision` names the next decision and its owner.
+
+`current_gate` shows the last gate result in the evidence. Its state is `held` when the gate failed and still waits for
+the `release:ready` label or the approval. The state is `failed` when nothing is left to wait for, or when the report blocks the identity or qualification.
+The gate does not check the E2E cases, the bundle, the full migration matrix, or the preview. It can pass while the
+report is not ready. Keep the hold until you resolve the difference.
+
+The evidence describes one moment. Collect it again and create a new report immediately before the merge.
 
 ## Review the manager image CBOM
 
