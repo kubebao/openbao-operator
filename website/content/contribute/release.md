@@ -350,8 +350,9 @@ Collect the evidence again and create a new report immediately before the merge.
 requests, so the evidence is not an atomic snapshot. The PR can also change after the last request. When you merge, check
 these on GitHub yourself, whatever the report recommends:
 
-- The PR is open and not a draft. Its head and target branch are the ones in the report.
-- The tip of the target branch is still the base in the report.
+- The PR is open and not a draft. Its head SHA and the name of its target branch match `Head` and `Target branch` in
+  the report.
+- The tip of that branch still matches `Base` in the report.
 - `release:ready`, the `dc-tec` approval of the current head, and a passed `Release PR Gate` are all present.
 
 If one of them differs, do not merge. Collect the evidence again, and qualify the PR again if its head or base changed.

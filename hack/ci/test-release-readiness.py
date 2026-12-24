@@ -723,6 +723,10 @@ else:
         merged = {"merged": True, "state": "closed"}
         data, preview, report = decide()
         self.assertEqual((report["decision"]["name"], report["blocking"]), ("merge", []))
+        # Two branches can share one tip, so the final check of the release manager needs the name of the target branch.
+        self.assertEqual(report["candidate"]["base_ref"], "release-0.7")
+        self.assertIn("\n| Target branch | release-0.7 |\n", readiness.markdown(report))
+        self.assertIn("target branch name and tip", report["decision"]["action"])
 
         for name, (change, message) in {
             "target tip": ({"tip": other}, "base_tip is 1111"),

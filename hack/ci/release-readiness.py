@@ -809,7 +809,8 @@ class Report:
             "observed_at": self.data["observed_at"], "evaluated_at": self.now.isoformat().replace("+00:00", "Z"),
             "expected": self.expected,
             "candidate": {
-                "version": self.data["source"]["version"], "pull_request": self.pull["number"], "base": self.pull["base"],
+                "version": self.data["source"]["version"], "pull_request": self.pull["number"],
+                "base_ref": self.pull["base_ref"], "base": self.pull["base"],
                 "head": self.pull["head"], "source_tree": commits["head"]["tree"], "merge_commit": commits["merge"]["sha"],
                 "merge_tree": commits["merge"]["tree"], "predecessor": predecessor,
                 "run": {"id": self.run["id"], "attempt": self.run["attempt"], "url": self.url},
@@ -854,7 +855,8 @@ class Report:
             return step("cut", "Review the advisory results. Approve this head and add release:ready, or keep the hold.")
         if last["conclusion"] != "success":
             return step("check-gate", "The label and the approval are present, but the gate did not pass. Read its log.")
-        return step("merge", "Confirm the live PR head, target branch tip, label, approval and gate now, then decide on the merge.")
+        return step("merge", "Confirm the live PR head, target branch name and tip, label, approval and gate now, "
+                             "then decide on the merge.")
 
 
 def load(path):
@@ -879,7 +881,8 @@ def markdown(report):
              f"Evidence observed at {report['observed_at']} and evaluated at {report['evaluated_at']}.", "",
              "| Identity | Value |", "| --- | --- |"]
     lines += [f"| {name} | {cell(value)} |" for name, value in (
-        ("Pull request", f"#{candidate['pull_request']}"), ("Base", candidate["base"]), ("Head", candidate["head"]),
+        ("Pull request", f"#{candidate['pull_request']}"), ("Target branch", candidate["base_ref"]),
+        ("Base", candidate["base"]), ("Head", candidate["head"]),
         ("Source tree", candidate["source_tree"]), ("Merge commit", candidate["merge_commit"]),
         ("Merge tree", candidate["merge_tree"]),
         ("Run", f"{candidate['run']['id']} attempt {candidate['run']['attempt']}"),
