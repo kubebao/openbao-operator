@@ -62,7 +62,7 @@ var routingKeys = []string{
 	"manual_e2e_requested", "manual_full_e2e", "manual_backup_e2e", "manual_upgrade_e2e",
 	"manual_hardened_e2e", "manual_seal_e2e", "chart", "workflow", "toolchain", "docs",
 	"go_quality", "ast_grep", "api_contract", "go_toolchain", "go_tests", "config_compat", "security_scan",
-	"security_image", "fuzz", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_upgrade",
+	"dependency_licenses", "security_image", "fuzz", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_upgrade",
 	"e2e_hardened", "e2e_hardened_extended", "e2e_seal",
 }
 
@@ -200,7 +200,7 @@ func buildPlan(
 		"e2e-matrix": e2e, "e2e": e2e && !fork, "fork-e2e": e2e && fork,
 	}
 	for job, route := range map[string]string{
-		"security": "security_scan", "dependency-licenses": "security_scan", "security-image": "security_image",
+		"security": "security_scan", "dependency-licenses": "dependency_licenses", "security-image": "security_image",
 		"workflow-lint": "workflow", "verify-fmt": "go_quality", "tidy-check": "go_quality",
 		"go-toolchain-sync": "go_toolchain", "verify-vendor": "go_quality", "verify-generated": "go_quality",
 		"test-unit": "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",

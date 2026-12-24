@@ -979,7 +979,9 @@ BENCH_FILTER ?= .
 BENCH_COUNT ?= 10
 GO_LICENSES_ALLOWED ?= Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MIT MPL-2.0 Unicode-DFS-2016
 GO_LICENSES_IGNORE ?= github.com/kubebao/openbao-operator
-GO_LICENSES_PACKAGE_TARGETS ?= ./cmd/controller ./cmd/bao-backup ./cmd/bao-upgrade ./cmd/provisioner
+# The programs in the release images, and api-migration, which also ships for macOS.
+GO_LICENSES_LINUX_PACKAGES ?= ./cmd ./cmd/bao-config-init ./cmd/bao-wrapper ./cmd/bao-probe ./cmd/bao-backup ./cmd/bao-upgrade ./cmd/api-migration
+GO_LICENSES_DARWIN_PACKAGES ?= ./cmd/api-migration
 LICENSE_REPORT_DIR ?= dist/licenses
 go_licenses_empty :=
 go_licenses_space := $(go_licenses_empty) $(go_licenses_empty)
@@ -1022,21 +1024,28 @@ semgrep-ci: semgrep semgrep-rules-test ## Run the blocking CI-equivalent Semgrep
 	@mkdir -p "$(SEMGREP_ARTIFACT_DIR)"
 	"$(SEMGREP)" scan --metrics=off --error --json --output "$(SEMGREP_OUTPUT_JSON)" $(SEMGREP_CONFIG_FLAGS) $(SEMGREP_TARGETS)
 
+# Run go-licenses command $(3) on packages $(4) as the release builds them for GOOS $(1) and GOARCH $(2).
+# go-licenses finds the standard library through GOROOT, which must belong to the Go toolchain that go.mod selects.
+define go-licenses-for
+GOOS=$(1) GOARCH=$(2) CGO_ENABLED=0 GOROOT="$$(go env GOROOT)" GOFLAGS="$(GOFLAGS_VENDOR)" \
+		"$(GO_LICENSES)" $(3) --ignore "$(GO_LICENSES_IGNORE)" $(4)
+endef
+
 .PHONY: license-check
 license-check: verify-vendor go-licenses ## Verify shipped Go dependencies use approved licenses.
-	@GOFLAGS="$(GOFLAGS_VENDOR)" "$(GO_LICENSES)" check \
-		--allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)" \
-		--ignore "$(GO_LICENSES_IGNORE)" \
-		$(GO_LICENSES_PACKAGE_TARGETS)
+	@$(call go-licenses-for,linux,amd64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_LINUX_PACKAGES))
+	@$(call go-licenses-for,linux,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_LINUX_PACKAGES))
+	@$(call go-licenses-for,darwin,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_DARWIN_PACKAGES))
 
 .PHONY: license-report
 license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped Go dependency licenses to dist/licenses/.
 	@mkdir -p "$(LICENSE_REPORT_DIR)"
-	@GOFLAGS="$(GOFLAGS_VENDOR)" "$(GO_LICENSES)" report \
-		--ignore "$(GO_LICENSES_IGNORE)" \
-		$(GO_LICENSES_PACKAGE_TARGETS) \
+	@{ $(call go-licenses-for,linux,amd64,report,$(GO_LICENSES_LINUX_PACKAGES)) && \
+		$(call go-licenses-for,linux,arm64,report,$(GO_LICENSES_LINUX_PACKAGES)) && \
+		$(call go-licenses-for,darwin,arm64,report,$(GO_LICENSES_DARWIN_PACKAGES)); } \
 		> "$(LICENSE_REPORT_DIR)/go-licenses-report.csv" \
 		2> "$(LICENSE_REPORT_DIR)/go-licenses-report.stderr.log"
+	@sort -u -o "$(LICENSE_REPORT_DIR)/go-licenses-report.csv" "$(LICENSE_REPORT_DIR)/go-licenses-report.csv"
 	@echo "License report written to $(LICENSE_REPORT_DIR)/go-licenses-report.csv"
 
 .PHONY: security-ci

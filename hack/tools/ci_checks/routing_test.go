@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -427,6 +428,179 @@ func TestSecurityPolicyChangesRequireSecurityChecks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Every input of the image scans and license checks must select them, and a required job must not be skipped.
+func TestScannerInputRouting(t *testing.T) {
+	t.Parallel()
+	const (
+		security = "security"
+		licenses = "dependency-licenses"
+		images   = "security-image"
+		fixture  = ".semgrep/tests/go/example.go"
+		docs     = "website/content/example.md"
+	)
+	scanners := []string{security, licenses, images}
+	policy := scanners[:2]
+	for _, test := range []struct {
+		paths, jobs []string
+	}{
+		{[]string{"api/v1alpha1/example_types.go"}, scanners},
+		{[]string{"api/v1alpha1/zz_generated.deepcopy.go"}, scanners},
+		{[]string{"internal/example.go"}, scanners},
+		{[]string{"cmd/bao-probe/main.go"}, scanners},
+		{[]string{"cmd/api-migration/main.go"}, scanners},
+		{[]string{"vendor/modules.txt"}, scanners},
+		{[]string{"Dockerfile.init"}, scanners},
+		{[]string{"mk/development.mk"}, scanners},
+		{[]string{"hack/dev/tool-versions.env"}, scanners},
+		{[]string{".trivyignore"}, scanners},
+		{[]string{".github/actions/setup-trivy/action.yml"}, scanners},
+		{[]string{".github/actions/setup-docker-mirror/action.yml"}, scanners},
+		{[]string{".dockerignore"}, []string{images}},
+		// The image scans do not read these files.
+		{[]string{"api/stability/v1alpha1.yaml"}, policy},
+		{[]string{".trivy.yaml"}, policy},
+		{[]string{".github/actions/setup-docker-mirror/buildkitd.toml"}, policy},
+		// Rule fixtures need the job that tests the rules. They are not part of a shipped program.
+		{[]string{fixture}, []string{security}},
+		{[]string{fixture, docs}, []string{security}},
+		{[]string{docs}, nil},
+		{[]string{".semgrep/rules/go/example.yml"}, policy},
+		{[]string{".semgrep/README.md"}, policy},
+		{[]string{".semgrep/shared/config.yml"}, policy},
+		{[]string{".semgrep/tests2/go/example.go"}, policy},
+		{[]string{".semgrep/test/go/example.go"}, policy},
+		{[]string{".semgrep/tes"}, policy},
+		{[]string{".semgrep/tests"}, policy},
+		{[]string{fixture, ".semgrep/shared/config.yml"}, policy},
+		{[]string{fixture, ".semgrep/rules/go/example.yml"}, policy},
+		{[]string{fixture, ".semgrepignore"}, policy},
+		{[]string{fixture, ".dockerignore"}, []string{security, images}},
+		{[]string{fixture, "api/v1alpha1/example_types.go"}, scanners},
+	} {
+		t.Run(strings.Join(test.paths, " "), func(t *testing.T) {
+			t.Parallel()
+			routing, err := runRouting(t, "normal", test.paths[0], "", eventPullRequest, test.paths[1:]...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, head := range []string{"owner/repo", "fork/repo"} {
+				plan, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), routing)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, job := range scanners {
+					want := slices.Contains(test.jobs, job)
+					if plan.Checks[job] != want {
+						t.Errorf("%s: %s required = %t, want %t", head, job, plan.Checks[job], want)
+					}
+					results := successfulResults(plan)
+					results[job] = jobResult{"skipped"}
+					if err := validateResults(plan, "sha", results); (err != nil) != want {
+						t.Errorf("%s: gate with skipped %s: %v", head, job, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The license targets must check each shipped program as its release build compiles it, and report every failure.
+func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
+	t.Parallel()
+	matches := func(file, pattern string) []string {
+		data, err := os.ReadFile(filepath.Join(repoRoot, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups := regexp.MustCompile(pattern).FindAllStringSubmatch(string(data), -1)
+		if len(groups) == 0 {
+			t.Fatalf("%s no longer matches %s", file, pattern)
+		}
+		found := make([]string, len(groups))
+		for i, group := range groups {
+			found[i] = group[1]
+		}
+		return found
+	}
+	const cli = "./cmd/api-migration"
+	want := map[string][]string{}
+	for _, platform := range strings.Split(matches(".github/workflows/reusable-build.yml", `platforms: (\S+)`)[0], ",") {
+		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup", "Dockerfile.upgrade"} {
+			for _, program := range matches(dockerfile, `go build .* (?:\./)?(cmd/\S+)`) {
+				want[platform] = append(want[platform], "./"+strings.TrimSuffix(program, "/main.go"))
+			}
+		}
+	}
+	for _, platform := range strings.Fields(matches("hack/ci/build-api-migration.sh", `for platform in (.+); do`)[0]) {
+		want[platform] = append(want[platform], cli)
+	}
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	tool, log, report := filepath.Join(dir, "go-licenses"), filepath.Join(dir, "log"), filepath.Join(dir, "report")
+	writeFile(t, tool, `#!/bin/sh
+echo "$GOOS/$GOARCH $CGO_ENABLED $GOFLAGS $GOROOT $*" >> "$LICENSE_LOG"
+if [ "$1" = report ]; then printf 'shared,url,MIT\n%s,url,MIT\n' "$GOOS-$GOARCH"; fi
+[ "$GOOS/$GOARCH" != "$LICENSE_FAILURE" ]
+`)
+	if err := os.Chmod(tool, 0755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(target, failure string) (string, error) {
+		// The old-file options keep Make from installing the real tool or refreshing vendor/.
+		cmd := exec.Command("make", "-o", "go-licenses", "-o", "verify-vendor", target,
+			"GO_LICENSES="+tool, "LICENSE_REPORT_DIR="+report)
+		cmd.Dir = repoRoot
+		// Go sets GOROOT for its tests, which would hide a target that does not set it.
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOROOT=", "CGO_ENABLED=1",
+			"LICENSE_LOG="+log, "LICENSE_FAILURE="+failure)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+	for _, target := range []string{"license-check", "license-report"} {
+		writeFile(t, log, "")
+		if output, err := run(target, ""); err != nil {
+			t.Fatalf("%s: %v\n%s", target, err, output)
+		}
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for line := range strings.Lines(string(data)) {
+			platform, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+			settings := "0 -mod=vendor " + strings.TrimSpace(string(goroot)) + " " + strings.TrimPrefix(target, "license-") + " "
+			if !strings.HasPrefix(rest, settings) {
+				t.Errorf("%s on %s runs with %q, want %q", target, platform, rest, settings)
+			}
+			for _, argument := range strings.Fields(rest) {
+				if strings.HasPrefix(argument, "./") {
+					got[platform] = append(got[platform], argument)
+				}
+			}
+		}
+		if !maps.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("%s covers %v, want %v", target, got, want)
+		}
+		for platform := range want {
+			if output, err := run(target, platform); err == nil {
+				t.Errorf("%s accepts a failure on %s:\n%s", target, platform, output)
+			}
+		}
+	}
+	if _, err := run("license-report", ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(report, "go-licenses-report.csv"))
+	const rows = "darwin-arm64,url,MIT\nlinux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
+	if err != nil || string(data) != rows {
+		t.Errorf("report = %q, want %q: %v", data, rows, err)
 	}
 }
 

@@ -22,10 +22,12 @@ func TestRoutePathsMatchesUnusualNames(t *testing.T) {
 	gnu := strings.Contains(string(version), "GNU grep)")
 	t.Chdir(repoRoot)
 	for path, want := range map[string]string{
-		"config/rbac/a\nb.yaml":             "chart e2e e2e_hardened go_quality go_tests security_scan",
-		"config/rbac/\xff.yaml":             "chart e2e e2e_hardened go_quality go_tests security_scan",
+		"config/rbac/a\nb.yaml":             "chart dependency_licenses e2e e2e_hardened go_quality go_tests security_scan",
+		"config/rbac/\xff.yaml":             "chart dependency_licenses e2e e2e_hardened go_quality go_tests security_scan",
 		"test/e2e/Upgrade_a\nb_test.go":     "e2e e2e_upgrade go_quality",
 		"test/e2e/Upgrade_nested/b_test.go": "e2e go_quality",
+		".semgrep/tests/a\nb.go":            "security_scan",
+		".semgrep/tests\n/b.go":             "dependency_licenses security_scan",
 		"notes\nREADME.md":                  "",
 		"devenv.nix\nnotes":                 "",
 	} {
@@ -56,7 +58,7 @@ func selectedRoutes(routes map[string]string) string {
 	return strings.Join(selected, " ")
 }
 
-// shellRoutesByFile runs the selector once per path without starting grep for every pattern.
+// shellRoutesByFile runs the selector once per path without starting grep for every pattern. $0 names the path list.
 // Bash applies the same extended regular expressions. The Git fixtures cover the selector with grep.
 const shellRoutesByFile = `set -euo pipefail
 export LC_ALL=C
@@ -70,7 +72,8 @@ grep() {
   [[ "$path" =~ $2 ]]
 }
 while IFS= read -r -d '' path; do
-  routes="$(source hack/ci/route-paths.sh unused)"
+  printf '%s\0' "$path" > "$0"
+  routes="$(source hack/ci/route-paths.sh "$0")"
   printf '%s\0' "$routes"
 done`
 
@@ -85,8 +88,9 @@ func mismatchedFiles(t *testing.T, root string, paths []string) []string {
 	var wg sync.WaitGroup
 	var mismatches []string
 	for chunk := range slices.Chunk(paths, len(paths)/4+1) {
+		list := filepath.Join(t.TempDir(), "paths")
 		wg.Go(func() {
-			cmd := exec.Command("bash", "-c", shellRoutesByFile)
+			cmd := exec.Command("bash", "-c", shellRoutesByFile, list)
 			cmd.Dir = root
 			cmd.Stdin = strings.NewReader(strings.Join(chunk, "\x00") + "\x00")
 			output, err := cmd.Output()

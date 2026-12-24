@@ -75,6 +75,7 @@ jobs:
       go_tests: ${{ steps.diff.outputs.go_tests }}
       config_compat: ${{ steps.diff.outputs.config_compat }}
       security_scan: ${{ steps.diff.outputs.security_scan }}
+      dependency_licenses: ${{ steps.diff.outputs.dependency_licenses }}
       security_image: ${{ steps.diff.outputs.security_image }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       e2e: ${{ steps.diff.outputs.e2e }}
@@ -127,7 +128,7 @@ jobs:
               echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
               echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
               echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
+              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
                 echo "${key}=false"
               done
             } >> "${GITHUB_OUTPUT}"
