@@ -681,12 +681,10 @@ func groupEvidence(t *testing.T, plan changePlan, group mergeGroup) resultEviden
 }
 
 func TestResultsBindGroupParticipants(t *testing.T) {
-	// Runners have no Git identity, and git merge --squash also needs one.
-	for _, role := range []string{"AUTHOR", "COMMITTER"} {
-		t.Setenv("GIT_"+role+"_NAME", "CI test")
-		t.Setenv("GIT_"+role+"_EMAIL", "ci@example.invalid")
-	}
 	dir := previewRepo(t)
+	// Runners have no Git identity, and git merge --squash also needs one.
+	gitCommand(t, dir, "config", "user.name", "CI test")
+	gitCommand(t, dir, "config", "user.email", "ci@example.invalid")
 	target := commitFixture(t, dir)
 	t.Chdir(dir)
 	branch := func(path, data string) string {
