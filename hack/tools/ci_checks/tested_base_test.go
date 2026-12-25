@@ -212,15 +212,23 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubs, "make"), []byte("#!/bin/sh\nexit 3\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct{ name, path, log, want string }{
-		{"syntax error", realPath, "Makefile:2:", "exit status 2. See `preview.log` in the `ci-change-plan-1` artifact."},
-		{"empty log", stubs + ":" + realPath, "", "exit status 3 and no error output. Check out `" + sha + "`"},
+	push := `{"before":"` + base + `"}`
+	pullRequest := `{"pull_request":{"base":{"sha":"` + base + `"},"labels":[{"name":"ci:seal"}],` +
+		`"head":{"sha":"` + base + `","repo":{"full_name":"fork/injected"}}}}`
+	for _, test := range []struct{ name, path, event, payload, log, want string }{
+		{"syntax error", realPath, eventPush, push, "Makefile:2:",
+			"exit status 2. See `preview.log` in the `ci-change-plan-1` artifact."},
+		// The default inputs preview another change, so the hint must name every input of a pull request.
+		{"empty log", stubs + ":" + realPath, eventPullRequest, pullRequest, "",
+			"exit status 3 and no error output. Check out `" + sha + "` and repeat the preview with all inputs of the " +
+				"original event. Use `CI_PLAN_MODE=committed` and the original `CI_PLAN_EVENT`. For a pull request, also " +
+				"reuse `CI_PLAN_BASE`, `CI_PLAN_HEAD`, `CI_PLAN_FORK` and `CI_PLAN_LABELS`.\n"},
 	} {
 		t.Setenv("PATH", test.path)
 		artifacts := t.TempDir()
-		writeFile(t, filepath.Join(artifacts, "event.json"), `{"before":"`+base+`"}`)
+		writeFile(t, filepath.Join(artifacts, "event.json"), test.payload)
 		writeFile(t, filepath.Join(artifacts, "change-plan/plan.json"), "{}")
-		if log, err := comparePlans(dir, artifacts, eventPush, sha); err == nil {
+		if log, err := comparePlans(dir, artifacts, test.event, sha); err == nil {
 			t.Errorf("%s: comparison accepts a failed preview:\n%s", test.name, log)
 		}
 		if _, err := os.Stat(filepath.Join(artifacts, "change-plan/plan.json")); !errors.Is(err, os.ErrNotExist) {
@@ -234,9 +242,13 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(summary), test.want) || strings.Contains(string(summary), "Makefile:2") ||
-			strings.Contains(string(summary), "injected") {
-			t.Errorf("%s: summary lacks %q or copies the log:\n%s", test.name, test.want, summary)
+		if !strings.Contains(string(summary), test.want) {
+			t.Errorf("%s: summary lacks %q:\n%s", test.name, test.want, summary)
+		}
+		for _, value := range []string{"Makefile:2", "injected", "ci:seal", base} {
+			if strings.Contains(string(summary), value) {
+				t.Errorf("%s: summary copies %q from the log or the event:\n%s", test.name, value, summary)
+			}
 		}
 	}
 }

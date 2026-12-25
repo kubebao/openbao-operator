@@ -68,7 +68,9 @@ if ((status != 0)); then
         "\`ci-change-plan-$GITHUB_RUN_ATTEMPT\` artifact."
     else
       echo "\`make ci-plan\` stopped with exit status $status and no error output. Check out \`$GITHUB_SHA\`" \
-        "and run it again with \`CI_PLAN_MODE=committed\`."
+        "and repeat the preview with all inputs of the original event. Use \`CI_PLAN_MODE=committed\` and the" \
+        "original \`CI_PLAN_EVENT\`. For a pull request, also reuse \`CI_PLAN_BASE\`, \`CI_PLAN_HEAD\`," \
+        "\`CI_PLAN_FORK\` and \`CI_PLAN_LABELS\`."
     fi
   } | tee -a "$GITHUB_STEP_SUMMARY" >&2
   exit 1
