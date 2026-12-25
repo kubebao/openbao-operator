@@ -96,8 +96,11 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 		branches := []string{"main", "release-[0-9]*.[0-9]*"}
+		if event == eventPullRequest {
+			branches = append([]string{trialBranch}, branches...)
+		}
 		if event == eventMergeGroup {
-			branches = branches[:1]
+			branches = []string{trialBranch}
 			if !reflect.DeepEqual(config.Types, []string{"checks_requested"}) {
 				t.Fatal("CodeQL must scan a merge group only when its checks are requested")
 			}

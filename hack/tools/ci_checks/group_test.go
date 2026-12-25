@@ -440,7 +440,7 @@ func TestWorkflowPlansAMergeGroup(t *testing.T) {
 	}
 	cmd := exec.Command("bash", "-c", steps[planner].Run)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GITHUB_EVENT_NAME="+eventMergeGroup, "GITHUB_EVENT_PATH="+event,
-		"GITHUB_OUTPUT="+output, "GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-13-"+group.Base,
+		"GITHUB_OUTPUT="+output, "GITHUB_REF=refs/heads/gh-readonly-queue/"+trialBranch+"/pr-13-"+group.Base,
 		"GITHUB_REPOSITORY=owner/repo",
 		"GITHUB_SHA="+group.Head, "GITHUB_STEP_SUMMARY="+filepath.Join(t.TempDir(), "summary"), "GOFLAGS="+trimmedBuild,
 		"GROUP_TARGET="+group.Target, "ROUTING_JSON={}")
@@ -457,6 +457,9 @@ func TestWorkflowPlansAMergeGroup(t *testing.T) {
 		t.Errorf("incorrect group outputs: %v", outputs)
 	}
 }
+
+// trialBranch is the disposable queue target of this rehearsal.
+const trialBranch = "ci/queue-trial-0ce3f1e"
 
 // The release check of a group must stay as limited as the gate for pull requests.
 func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
@@ -478,19 +481,19 @@ func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	trigger := map[string]any{eventMergeGroup: map[string]any{
-		"types": []any{"checks_requested"}, "branches": []any{"main"}}}
+		"types": []any{"checks_requested"}, "branches": []any{trialBranch}}}
 	read := map[string]string{"actions": "read", "contents": "read", "pull-requests": "read"}
 	gate := workflow.Jobs["gate"]
 	if !reflect.DeepEqual(workflow.On, trigger) || !maps.Equal(workflow.Permissions, read) || len(workflow.Jobs) != 1 ||
 		gate.Name != "Gate Release PR Merge" || gate.If != "" || gate.Permissions != nil {
-		t.Error("the workflow must only read, and always report the required check for groups on main")
+		t.Error("the workflow must only read, and always report the required check for groups on the trial branch")
 	}
 	if strings.Contains(string(data), "secrets.") {
 		t.Error("the release check of a group must not receive repository secrets")
 	}
 	for i, step := range gate.Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") && (step.With["persist-credentials"] != routingFalse ||
-			step.With["ref"] != "refs/heads/${{ github.event.repository.default_branch }}") {
+			step.With["ref"] != "refs/heads/"+trialBranch) {
 			t.Error("the release check must not check out the group or keep credentials")
 		}
 		if i > 1 && step.If != "steps.inspect.outputs.release != 'false'" {

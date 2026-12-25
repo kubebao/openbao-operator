@@ -25,7 +25,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 CHECKOUT = ROOT  # The tests use another repository.
 REPOSITORY = "kubebao/openbao-operator"
-TARGET = "main"
+TARGET = "ci/queue-trial-0ce3f1e"
 QUEUE = re.compile(rf"refs/heads/gh-readonly-queue/{TARGET}/pr-(?P<number>[1-9]\d*)-(?P<parent>[0-9a-f]{{40}})")
 REQUEST = re.compile(r"ci:(full-e2e|backup|upgrade|hardened|seal)")
 GATE = "Gate Release PR Merge"

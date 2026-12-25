@@ -4,7 +4,7 @@ name: Release Group Gate
 on:
   merge_group:
     types: [checks_requested]
-    branches: [main]
+    branches: [ci/queue-trial-0ce3f1e]
 
 permissions:
   actions: read
@@ -25,7 +25,7 @@ jobs:
       - name: Checkout trusted gate scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/${{ github.event.repository.default_branch }}
+          ref: refs/heads/ci/queue-trial-0ce3f1e
           persist-credentials: false
           fetch-depth: 0
 
