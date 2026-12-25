@@ -44,6 +44,11 @@ To compare committed changes, start with a clean checkout and set `CI_PLAN_BASE`
 the event. CI compares the base directly to the PR head. When you check out GitHub's tested merge commit,
 also set `CI_PLAN_HEAD` to its second parent. The plan records the tested commit in `expected.sha`.
 
+The target branch can advance between the event and the merge. The first parent of the merge is then newer than
+the base SHA from the event. The plan records it as `testedBase` and still compares from `base`, so changes from
+the target do not select jobs. The preview fails if the merge has another PR head, does not have exactly two
+parents, or has a first parent that is neither the event base nor a descendant of it.
+
 ```sh
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_BASE="$base_sha"
 make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
@@ -83,7 +88,8 @@ a path that contains a newline because BSD grep handles it differently from GNU 
 After validation, **CI Measurement (advisory)** compares the shell and Go plans with the recorded routing
 outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for both plans
 and any differences. If a rerun reuses an earlier routing or matrix job, the comparison reports that it
-cannot verify the current attempt. Comparison failures do not affect the CI gate.
+cannot verify the current attempt. Comparison failures do not affect the CI gate. If the shell preview fails, the
+step summary gives the reason. There is then no plan, so CI skips the results comparison below.
 
 ### Compare results with the plan
 
@@ -114,16 +120,20 @@ examples=hack/tools/ci_checks/testdata/results
 replay() {
   go run ./hack/tools/ci_checks results --artifacts "$examples" --event "$examples/event.json" \
     --workflow "$examples/ci.yml" --sha "$(printf 'c%.0s' {1..40})" --tree "$(printf 'd%.0s' {1..40})" \
+    --parents "$(printf 'b%.0s' {1..40}) $(printf 'a%.0s' {1..40})" --merge-base "$(printf 'b%.0s' {1..40})" \
     --run-id 1001 --attempt 1 --out /tmp/results.json "$@"
 }
 replay
 replay --reports "$examples/failed-reports"
 ```
 
-Take `--sha`, `--tree`, `--run-id`, and `--attempt` from the checkout and the run that you want to verify, not from
-the downloaded records. For a merge group, set `--group` to the participants recorded when the group formed and
-generate `plan.json` from the checkout. The comparison uses the commits in that plan to check the member order and
-that each group commit contains the listed pull request head.
+Take `--sha`, `--tree`, `--parents`, `--run-id`, and `--attempt` from the checkout and the run that you want to
+verify, not from the downloaded records. For a pull request, set `--merge-base` to the output of `git merge-base` for
+the event base and the first parent. It must be the event base.
+
+For a merge group, set `--group` to the participants recorded when the group formed and generate `plan.json` from the
+checkout. The comparison uses the commits in that plan to check the member order and that each group commit contains
+the listed pull request head.
 
 ### Merge groups
 

@@ -95,6 +95,9 @@ func (c *comparison) checkSource() {
 	tested := p.Source[len(p.Source)-1]
 	c.same("planned commit", tested.Commit, c.SHA)
 	c.same("planned tree", tested.Tree, c.Tree)
+	if !slices.Equal(tested.Parents, c.Parents) {
+		c.problem("planned parents are %q, but Git records %q", tested.Parents, c.Parents)
+	}
 	runHead := c.SHA
 	switch c.Run.Event {
 	case eventPullRequest:
@@ -103,9 +106,7 @@ func (c *comparison) checkSource() {
 		source.Target, source.PullRequest = "refs/heads/"+pr.Base.Ref, pr.Number
 		c.same("planned base", p.Base, pr.Base.SHA)
 		c.same("planned head", p.Head, pr.Head.SHA)
-		if !slices.Equal(tested.Parents, []string{pr.Base.SHA, pr.Head.SHA}) {
-			c.problem("tested commit does not merge the pull request head into its base")
-		}
+		c.checkMerge()
 		if p.Fork != (pr.Head.Repo.FullName != c.Run.Repository.FullName) {
 			c.problem("planned fork status differs from the event")
 		}
@@ -127,6 +128,22 @@ func (c *comparison) checkSource() {
 	}
 	if (p.Group != nil || c.Group != nil) && c.Run.Event != eventMergeGroup {
 		c.problem("only a merge group has participants")
+	}
+}
+
+// checkMerge requires the merge that Git records to join the pull request head and a target commit that is, or
+// descends from, the event base. The target can advance between the event and the merge.
+func (c *comparison) checkMerge() {
+	pr := c.Event.PullRequest
+	if len(c.Parents) != 2 || c.Parents[1] != pr.Head.SHA {
+		c.problem("tested commit with parents %q does not merge the pull request head into its target", c.Parents)
+		return
+	}
+	base := c.Parents[0]
+	c.record.Source.TestedBase = base
+	c.same("planned tested base", c.Plan.TestedBase, base)
+	if pr.Base.SHA == "" || c.MergeBase != pr.Base.SHA {
+		c.problem("tested base %q does not descend from the event base %q", base, pr.Base.SHA)
 	}
 }
 

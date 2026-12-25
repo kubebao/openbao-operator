@@ -1573,19 +1573,28 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
             | jq '{artifacts: [.[] | .artifacts[]]}' > artifacts/change-plan/artifacts.json
 
-      # Report failed, cancelled and inherited work even if the plan comparison stops early.
+      # Report failed, cancelled and inherited work even if the plan comparison stops early. Without a plan
+      # there is nothing to compare, and the comparison step has already failed with the reason.
       - name: Compare planned results with this attempt
-        if: ${{ always() && steps.inventory.outcome == 'success' }}
+        if: ${{ always() && steps.inventory.outcome == 'success' && hashFiles('artifacts/change-plan/plan.json') != '' }}
         working-directory: source
         env:
           GOFLAGS: -mod=vendor
         run: |
           set -euo pipefail
           tree="$(git rev-parse --verify "${GITHUB_SHA}^{tree}")"
+          parents="$(git show -s --format=%P "${GITHUB_SHA}")"
+          merge_base=""
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+            # The comparison reports an unrelated base together with the job results.
+            event_base="$(jq -er .pull_request.base.sha "${GITHUB_EVENT_PATH}")"
+            merge_base="$(git merge-base "${event_base}" "${GITHUB_SHA}^1" || true)"
+          fi
           group=()
           if [[ -f ../artifacts/ci-routing/group.json ]]; then group=(--group ../artifacts/ci-routing/group.json); fi
           go run ./hack/tools/ci_checks results --artifacts ../artifacts "${group[@]}" \
             --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
+            --parents "${parents}" --merge-base "${merge_base}" \
             --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
             --out ../artifacts/change-plan/results.json | tee -a "${GITHUB_STEP_SUMMARY}"
 
