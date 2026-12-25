@@ -26,6 +26,18 @@ type routeRule struct {
 	files    []string
 }
 
+// semgrepFixtures need the security job, which tests the rules. They cannot change a shipped dependency.
+const semgrepFixtures = ".semgrep/tests/"
+
+// securityPatterns select the security scan and, except for semgrepFixtures, the license check.
+var securityPatterns = []string{
+	`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/assets/js/)`,
+	`^hack/(ci/|tools/|security/osv/|dev/tool-versions\.env$)`,
+	`^(go\.(mod|sum)$|vendor/|osv-scanner\.toml$|Makefile|mk/)`,
+	`^\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)`,
+	`^(\.semgrep/|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml)`,
+}
+
 // routeRules must select the same outputs as hack/ci/route-paths.sh, which drives CI.
 // Both matchers read the shared pattern files. Update both when an inline pattern changes.
 var routeRules = map[string]routeRule{
@@ -76,16 +88,12 @@ var routeRules = map[string]routeRule{
 		`^test/manifests/apicontract/config_compat_workflows_test\.go$`,
 		`^\.github/(workflows/(ci|nightly)\.yml$|actions/(run-openbao-config-compat|setup-repo-tools)/)`,
 	}},
-	"security_scan": {patterns: []string{
-		`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/assets/js/)`,
-		`^hack/(ci/|tools/|security/osv/|dev/tool-versions\.env$)`,
-		`^(go\.(mod|sum)$|vendor/|osv-scanner\.toml$|Makefile|mk/)`,
-		`^\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)`,
-		`^(\.semgrep/|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml)`,
-	}},
+	"security_scan":       {patterns: securityPatterns},
+	"dependency_licenses": {patterns: securityPatterns},
 	"security_image": {patterns: []string{
-		`^(internal/|cmd/|go\.(mod|sum)$|vendor/|Dockerfile(\..*)?$|\.dockerignore)`,
-		`^(hack/dev/tool-versions\.env$|Makefile|mk/|\.github/workflows/ci\.yml)`,
+		`^(internal/|cmd/|api/.*\.go$|go\.(mod|sum)$|vendor/|Dockerfile(\..*)?$|\.dockerignore)`,
+		`^(hack/dev/tool-versions\.env$|Makefile|mk/|\.github/workflows/ci\.yml|\.trivyignore)`,
+		`^\.github/actions/(setup-trivy/|setup-docker-mirror/action\.yml$)`,
 	}},
 	"fuzz": {patterns: []string{
 		`^(internal/|cmd/|go\.(mod|sum)$|hack/ci/fuzz\.sh|mk/|Makefile|\.github/workflows/(ci|nightly)\.yml)`,
@@ -151,6 +159,9 @@ func (m routeMatchers) route(paths []string) (map[string]string, []string) {
 	for _, path := range paths {
 		routed := false
 		for key, matcher := range m {
+			if key == "dependency_licenses" && strings.HasPrefix(path, semgrepFixtures) {
+				continue
+			}
 			if matcher.MatchString(path) {
 				routes[key], routed = routingTrue, true
 			}
