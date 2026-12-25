@@ -33,6 +33,23 @@ func writeFile(t *testing.T, path, data string) {
 	}
 }
 
+func readFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[entry.Name()] = string(data)
+	}
+	return files
+}
+
 func commitFixture(t *testing.T, dir string) string {
 	t.Helper()
 	gitCommand(t, dir, "add", ".")
@@ -543,14 +560,25 @@ func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	tool, log, report := filepath.Join(dir, "go-licenses"), filepath.Join(dir, "log"), filepath.Join(dir, "report")
+	tool, log, report := filepath.Join(dir, "go-licenses"), filepath.Join(dir, "log"), filepath.Join(dir, "license report")
 	writeFile(t, tool, `#!/bin/sh
 echo "$GOOS/$GOARCH $CGO_ENABLED $GOFLAGS $GOROOT $*" >> "$LICENSE_LOG"
 if [ "$1" = report ]; then printf 'shared,url,MIT\n%s,url,MIT\n' "$GOOS-$GOARCH"; fi
-[ "$GOOS/$GOARCH" != "$LICENSE_FAILURE" ]
+[ "$GOOS/$GOARCH" != "$LICENSE_FAILURE" ] || { echo "failed on $GOOS/$GOARCH" >&2; exit 1; }
 `)
-	if err := os.Chmod(tool, 0755); err != nil {
+	sort, err := exec.LookPath("sort")
+	if err != nil {
 		t.Fatal(err)
+	}
+	// A failing sort -u -o file file can leave part of the output in the file.
+	writeFile(t, filepath.Join(dir, "sort"), `#!/bin/sh
+if [ "$LICENSE_FAILURE" = sort ]; then echo partial > "$3"; exit 2; fi
+exec "`+sort+`" "$@"
+`)
+	for _, name := range []string{tool, filepath.Join(dir, "sort")} {
+		if err := os.Chmod(name, 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	run := func(target, failure string) (string, error) {
 		// The old-file options keep Make from installing the real tool or refreshing vendor/.
@@ -559,7 +587,7 @@ if [ "$1" = report ]; then printf 'shared,url,MIT\n%s,url,MIT\n' "$GOOS-$GOARCH"
 		cmd.Dir = repoRoot
 		// Go sets GOROOT for its tests, which would hide a target that does not set it.
 		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOROOT=", "CGO_ENABLED=1",
-			"LICENSE_LOG="+log, "LICENSE_FAILURE="+failure)
+			"LICENSE_LOG="+log, "LICENSE_FAILURE="+failure, "PATH="+dir+":"+os.Getenv("PATH"))
 		output, err := cmd.CombinedOutput()
 		return string(output), err
 	}
@@ -594,13 +622,38 @@ if [ "$1" = report ]; then printf 'shared,url,MIT\n%s,url,MIT\n' "$GOOS-$GOARCH"
 			}
 		}
 	}
-	if _, err := run("license-report", ""); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(report, "go-licenses-report.csv"))
-	const rows = "darwin-arm64,url,MIT\nlinux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
-	if err != nil || string(data) != rows {
-		t.Errorf("report = %q, want %q: %v", data, rows, err)
+
+	// A failure must leave the previous report, or none, and only remove the temporary file of its own run.
+	const (
+		rows   = "darwin-arm64,url,MIT\nlinux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
+		csv    = "go-licenses-report.csv"
+		stderr = "go-licenses-report.stderr.log"
+		other  = csv + ".other"
+	)
+	for _, previous := range []string{"", "previous\n"} {
+		for _, failure := range append(slices.Sorted(maps.Keys(want)), "sort", "") {
+			report = filepath.Join(t.TempDir(), "license report")
+			files := map[string]string{other: "other\n"}
+			if previous != "" {
+				files[csv] = previous
+			}
+			for name, content := range files {
+				writeFile(t, filepath.Join(report, name), content)
+			}
+			output, err := run("license-report", failure)
+			if (err != nil) != (failure != "") {
+				t.Errorf("failure %q: %v\n%s", failure, err, output)
+			}
+			files[stderr] = ""
+			if failure == "" {
+				files[csv] = rows
+			} else if want[failure] != nil {
+				files[stderr] = "failed on " + failure + "\n"
+			}
+			if got := readFiles(t, report); !maps.Equal(got, files) {
+				t.Errorf("failure %q after report %q leaves %q, want %q", failure, previous, got, files)
+			}
+		}
 	}
 }
 

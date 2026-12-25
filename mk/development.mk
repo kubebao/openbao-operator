@@ -1037,15 +1037,26 @@ license-check: verify-vendor go-licenses ## Verify shipped Go dependencies use a
 	@$(call go-licenses-for,linux,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_LINUX_PACKAGES))
 	@$(call go-licenses-for,darwin,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_DARWIN_PACKAGES))
 
+# Replace the report only after every platform and the sort succeed. mktemp creates a private file, so chmod gives it
+# the default permissions.
 .PHONY: license-report
 license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped Go dependency licenses to dist/licenses/.
 	@mkdir -p "$(LICENSE_REPORT_DIR)"
-	@{ $(call go-licenses-for,linux,amd64,report,$(GO_LICENSES_LINUX_PACKAGES)) && \
-		$(call go-licenses-for,linux,arm64,report,$(GO_LICENSES_LINUX_PACKAGES)) && \
-		$(call go-licenses-for,darwin,arm64,report,$(GO_LICENSES_DARWIN_PACKAGES)); } \
-		> "$(LICENSE_REPORT_DIR)/go-licenses-report.csv" \
-		2> "$(LICENSE_REPORT_DIR)/go-licenses-report.stderr.log"
-	@sort -u -o "$(LICENSE_REPORT_DIR)/go-licenses-report.csv" "$(LICENSE_REPORT_DIR)/go-licenses-report.csv"
+	@set -e; \
+	report="$(LICENSE_REPORT_DIR)/go-licenses-report.csv"; \
+	trap '' INT TERM; \
+	tmp="$$(mktemp "$${report}.XXXXXX")"; \
+	trap 'rm -f -- "$${tmp:?}"' EXIT; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	{ \
+		$(call go-licenses-for,linux,amd64,report,$(GO_LICENSES_LINUX_PACKAGES)); \
+		$(call go-licenses-for,linux,arm64,report,$(GO_LICENSES_LINUX_PACKAGES)); \
+		$(call go-licenses-for,darwin,arm64,report,$(GO_LICENSES_DARWIN_PACKAGES)); \
+	} > "$${tmp}" 2> "$(LICENSE_REPORT_DIR)/go-licenses-report.stderr.log"; \
+	sort -u -o "$${tmp}" "$${tmp}"; \
+	chmod =rw "$${tmp}"; \
+	mv -f -- "$${tmp}" "$${report}"
 	@echo "License report written to $(LICENSE_REPORT_DIR)/go-licenses-report.csv"
 
 .PHONY: security-ci
