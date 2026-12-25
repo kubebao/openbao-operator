@@ -16,7 +16,7 @@
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 <a href=/contribute/architecture/>Architecture</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-<span aria-current=page>Workload lifecycle</span></nav><nav class=section-nav aria-label="Architecture sections"><a href=/contribute/architecture/>Overview</a><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/ aria-current=page>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></nav><article class=doc-article><header class=article-header><h1>Workload lifecycle</h1><p class=article-lede>How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.</p><p class=page-meta>Updated 20 December 2026 · 27 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#reconcile-in-dependency-order>Reconcile in dependency order</a></li><li><a href=#identify-the-source-and-serving-voters>Identify the source and serving voters</a></li><li><a href=#keep-service-write-surfaces-narrow>Keep service write surfaces narrow</a></li><li><a href=#apply-the-tls-ownership-model>Apply the TLS ownership model</a></li><li><a href=#initialize-one-pod-then-scale>Initialize one pod, then scale</a><ul><li><a href=#self-initialization>Self-initialization</a></li><li><a href=#legacy-operator-initialization>Legacy operator initialization</a></li><li><a href=#autopilot-and-scale-out>Autopilot and scale-out</a></li><li><a href=#preserve-promoted-voters-during-a-strategy-change>Preserve promoted voters during a strategy change</a></li><li><a href=#change-the-version-prefix-during-a-rolling-update>Change the version prefix during a rolling update</a></li><li><a href=#scale-down-during-a-voter-rollout>Scale down during a voter rollout</a></li><li><a href=#coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</a></li></ul></li><li><a href=#reconcile-approved-policies>Reconcile approved policies</a></li><li><a href=#preserve-the-handoff>Preserve the handoff</a></li></ul></nav></details><div class=article-content><p>The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
+<span aria-current=page>Workload lifecycle</span></nav><nav class=section-nav aria-label="Architecture sections"><a href=/contribute/architecture/>Overview</a><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/ aria-current=page>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></nav><article class=doc-article><header class=article-header><h1>Workload lifecycle</h1><p class=article-lede>How the workload path prepares TLS and infrastructure, initializes one node, and scales safely.</p><p class=page-meta>Updated 25 December 2026 · 29 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#reconcile-in-dependency-order>Reconcile in dependency order</a></li><li><a href=#identify-the-source-and-serving-voters>Identify the source and serving voters</a></li><li><a href=#keep-service-write-surfaces-narrow>Keep service write surfaces narrow</a></li><li><a href=#apply-the-tls-ownership-model>Apply the TLS ownership model</a></li><li><a href=#initialize-one-pod-then-scale>Initialize one pod, then scale</a><ul><li><a href=#self-initialization>Self-initialization</a></li><li><a href=#legacy-operator-initialization>Legacy operator initialization</a></li><li><a href=#autopilot-and-scale-out>Autopilot and scale-out</a></li><li><a href=#preserve-promoted-voters-during-a-strategy-change>Preserve promoted voters during a strategy change</a></li><li><a href=#change-the-version-prefix-during-a-rolling-update>Change the version prefix during a rolling update</a></li><li><a href=#scale-down-during-a-voter-rollout>Scale down during a voter rollout</a></li><li><a href=#coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</a></li></ul></li><li><a href=#reconcile-approved-policies>Reconcile approved policies</a></li><li><a href=#preserve-the-handoff>Preserve the handoff</a></li></ul></nav></details><div class=article-content><p>The workload controller converges the resources needed to run OpenBao. First boot is deliberately different from steady
 state: the operator starts one pod, confirms initialization, and only then applies the requested replica count.</p><h2 id=reconcile-in-dependency-order>Reconcile in dependency order</h2><p>The application layer runs the workload reconcilers in this order:</p><ol><li>Delete terminal pods so their StatefulSet can replace them.</li><li>Reconcile certificate material or verify its readiness.</li><li>Reconcile infrastructure. This step validates the version and image, computes safe StatefulSet intent, renders
 bootstrap configuration, and then reconciles networking, identity, and voter and read-replica workloads.</li><li>Request volume expansion.</li><li>Reconcile initialization while the cluster is uninitialized.</li><li>Reconcile Day 2 Autopilot settings after initialization, when no upgrade blocks the change.</li><li>Check whether a Pod must restart to finish filesystem expansion. A restart can depend on updated Autopilot
 thresholds. If Autopilot requests a retry without returning an error, independent resize checks still run.</li><li>Advance the ordinary voter rollout under the <code>openbao-voter-rollout</code> field owner once neither Autopilot nor
@@ -42,9 +42,9 @@ It first verifies the accepted template and conditions cleanup on the ConfigMap 
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the
 published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.</p><p>When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
 Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
-Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
-For a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to
-files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
+Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys. For
+a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to files in
+the credentials mount. It checks only metadata for static unseal and TLS Secrets. It can restore a completed
 self-init marker and verify it on the next pass.</p><p>Workload clears <code>VoterStartupInputsMissing</code> when the check succeeds, all repaired voters use the corrected
 template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
 hold on the replica change does not cancel the reduction. If the rollout finishes before Workload saves
@@ -52,10 +52,18 @@ the status update, Workload clears the error when the StatefulSet reports matchi
 current generation with no repair or retry hold. Scale-down still waits for voter readiness and Raft health.</p><p>Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
 published template, Workload holds replacements and retries. Restoring the previous unseal reference lets
 the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
-does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.</p><p>When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
-existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
-size limit. If a StatefulSet status update causes a conflict, infrastructure checks the workload identity,
-metadata and spec again before retrying only the replica write.</p><p>The services share three contracts:</p><ul><li><code>internal/service/configuration</code> keeps <code>config.hcl</code> semantics consistent between normal bootstrap and blue-green startup;</li><li><code>internal/platform/resourceidentity</code> keeps names, labels, and selectors consistent;</li><li><code>internal/platform/resourceapply</code> provides owner-aware server-side apply behavior while service-specific exceptions stay
+does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.</p><p>When a voter HCL edit accompanies a scale-down, or a voter startup input is unavailable after Raft removes a
+peer, infrastructure applies the prepared replica decrement to the existing template before it reconciles
+other changes. A missing input or an oversized ConfigMap therefore cannot block the decrement after Raft
+removes the peer. If a StatefulSet status update causes a conflict, infrastructure checks the workload
+identity, metadata and spec again before retrying only the replica write.</p><p>When the pool is settled and the cluster is initialized, <code>planScaleDown</code> sets <code>replicaOnly</code> for a two-to-one
+voter reduction or a change to the voter HCL. In either case, <code>writeCountFirst</code> returns immediately. It skips
+the second startup check and any associated input repair. The replica patch still checks authority before it
+writes the lower count.</p><p>Otherwise, if the cluster is initialized and the voter StatefulSet exists, <code>writeCountFirst</code> checks startup
+inputs after the Raft adapter returns. This check selects the replica-only patch if an input is unavailable.
+A successful check allows the full apply to publish other changes with the count. Both the pre-removal check
+and the optional second check verify scale-down authority before they can restore a missing configuration or
+completed self-initialization marker. Neither repairs inputs while a restore holds the operation lock.</p><p>The services share three contracts:</p><ul><li><code>internal/service/configuration</code> keeps <code>config.hcl</code> semantics consistent between normal bootstrap and blue-green startup;</li><li><code>internal/platform/resourceidentity</code> keeps names, labels, and selectors consistent;</li><li><code>internal/platform/resourceapply</code> provides owner-aware server-side apply behavior while service-specific exceptions stay
 with the owning service.</li></ul><p>Resource writes retain the UID and resource version observed during the ownership check. If the object is absent,
 the operator uses a create request that rejects a concurrent creation. A conditional metadata patch then transfers
 the operator&rsquo;s create field ownership to SSA so later reconciles can remove obsolete fields. This adds one request
@@ -221,8 +229,9 @@ StatefulSet, is Ready, runs the corrected revision and mounts its configuration.
 without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
 replica count and StatefulSet identity before it restores <code>RollingUpdate</code>. This step cannot delete a Pod.</p><p>During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
 controls Pod resets and releases the retry hold after the Raft checks pass.</p><p>If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
-Workload verifies the published startup inputs before a new reduction. Matching revisions need no repair.
-An interrupted decrement can still finish when the departing peer is already absent.</p><p>Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
+Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
+Raft membership, so an interrupted decrement can finish when the departing peer is already absent. With two
+voters, Workload verifies the inputs first because an absent peer does not confirm the removal.</p><p>Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
 controls when the version rollout starts.</p><h3 id=coordinate-voter-and-read-replica-changes>Coordinate voter and read-replica changes</h3><p>Before preparing a new Raft peer removal, <code>planReadPool</code> compares the live StatefulSets with the replica
 counts selected for this reconciliation.</p><p>For a deferred voter template, <code>VoterPublicationReplicas</code> compares the recorded template version with
@@ -259,15 +268,26 @@ the voter template at the live replica count.</li><li><strong>Allow recovery onl
 can finish an interrupted read-replica decrement, but it defers new read peer removals.</li><li><strong>Reconcile the read pool.</strong> In all other cases, the operator can prepare a new read peer removal after
 the scale-down checks pass. It applies the voter workload before the read workload.</li></ul><p>Infrastructure reads the current <code>OpenBaoCluster</code> before it asks the Raft adapter to prepare a reduction.
 The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
-or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. Draining disabled
-readers and deferring a voter configuration change use the same replica-only patch. Each retry checks the
-cluster, StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource
-version and preserves unrelated annotations. A conflict retries the checks and the patch without repeating
-the Raft action.</p><p>New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
+or removing a peer. For both pools, this check also reads the live StatefulSet again. The spec, ownership,
+readiness, and revisions must still match the observation that started the removal. For voters, it also
+verifies the inputs that a remaining voter needs to restart. If a full partition holds the pool on its
+current revision, those inputs come from the first voter Pod, not from the published template.</p><p>If this check refuses a voter Autopilot change, the adapter makes no change and reads the Raft membership. If the
+departing peer is already absent and the retained voters are confirmed, the replica decrement can finish and a
+later reconciliation applies the Autopilot settings. Otherwise the adapter returns the refusal. A two-to-one
+reduction always returns it.</p><p>An absent peer alone does not allow a decrement to two or more voters, even when Autopilot needs no change. The
+adapter matches members to Pods by their Raft address, because a node ID can have any name. The voters must be
+exactly the Pods that the lower count keeps. Any other member must be a nonvoter with the address of a read
+pool Pod. The count holds if a retained voter is missing, duplicated or not a voter, or if a member matches
+neither pool. This check does not confirm that each read replica exists, compare the read pool with its requested
+count, or check leader health.</p><p>The workload writer checks again after it verifies StatefulSet ownership. Draining disabled readers and
+deferring a voter configuration change use the same replica-only patch. Each retry checks the cluster,
+StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource version and
+preserves unrelated annotations. A conflict retries the checks and the patch without repeating the Raft
+action.</p><p>New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
 operation identity.
 A restore lock blocks new Raft actions and interrupted recovery before the restore hold appears.
 These reads and the subsequent writes are separate requests. A check cannot cancel an action that Raft
-has already accepted.</p><p>Before reducing two voters to one, the operator records a missing owner UID on a legacy StatefulSet with
+has already accepted.</p><p>Before reducing either pool, the operator records a missing owner UID on a legacy StatefulSet with
 the exact controller reference and matching management labels. This check ends the pass without enabling
 maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.</p><p>Only the pass that receives confirmation of the second voter&rsquo;s removal can finish the replica-only patch
 across a lock change. In that pass, transient errors reading the StatefulSet or cluster use the same
