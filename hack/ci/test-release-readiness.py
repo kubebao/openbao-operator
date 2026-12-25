@@ -534,17 +534,19 @@ class Readiness(unittest.TestCase):
         """Another PR can have the same head. Only the group gate replaces its results with the one that it verified."""
         script = load("hack/ci/merge-group.py")
         # The evidence can omit an earlier result, but not the last one.
-        for started, only in (("2026-12-20T14:28:00Z", False), ("2026-12-20T14:29:30Z", False), ("2026-12-20T14:29:30Z", True)):
+        for started, conclusion, only in (
+                ("2026-12-20T14:28:00Z", "failure", False), ("2026-12-20T14:29:30Z", "failure", False),
+                ("2026-12-20T14:29:30Z", "failure", True), (None, None, False), (None, None, True)):
             with self.subTest(started=started, only=only):
                 data, preview = self.approved()
                 checks = data["pull_request"]["checks"]
                 own = checks.pop()
-                other = own | {"conclusion": "failure", "started_at": started, "url": "https://example.com/other"}
-                known = [*(check for check in checks if check["name"] == readiness.GATE), own, other]
+                other = own | {"conclusion": conclusion, "started_at": started, "url": "https://example.com/other"}
+                known = {check["url"]: check for check in (*checks, own, other) if check["name"] == readiness.GATE}
                 checks += [other] if only else [own, other]
                 ordinary = self.report(data, preview, at=LATER)["decision"]["name"]
-                self.assertEqual(ordinary, "check-gate" if started > own["started_at"] else "merge")
-                with mock.patch.object(script, "pr_gate", lambda number, head: (own, known)):
+                self.assertEqual(ordinary, "check-gate" if not started or started > own["started_at"] else "merge")
+                with mock.patch.object(script, "pr_gate", lambda number, head: (own, known, {other["url"]})):
                     changed = script.gate_evidence(data, data["pull_request"]["number"], EXPECTED["head"])
                 report = self.report(changed, preview, at=LATER)
                 self.assertEqual((report["decision"]["name"], report["procedure"]["clear_to_merge"]), ("merge", True))

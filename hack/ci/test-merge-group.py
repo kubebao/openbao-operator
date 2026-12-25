@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,8 +50,9 @@ class Queue:
         self.push("refs/heads/main", self.target)
         git(root, "clone", "--quiet", str(self.origin), str(self.checkout))
         self.pulls, self.members, self.tip = {}, [], self.target
-        self.gates, self.gate_runs, self.jobs, self.unlisted = [], {}, {}, 0
+        self.gates, self.gate_runs, self.jobs = [], {}, {}
         self.listing = lambda runs: runs  # Changes only the list of the PR gate runs.
+        self.paged = lambda key, number, reply: reply  # Changes one page of the PR gate history.
         self.collected = lambda checks: checks  # Changes only the PR gate checks in the readiness evidence.
         self.candidates, self.selected = {}, 101  # The runs that qualify PR 7.
         self.nightly, self.attempt = [], 1
@@ -95,7 +97,7 @@ class Queue:
         result = {"status": status, "conclusion": conclusion, "head_sha": head}
         self.gate_runs[run] = result | {
             "id": run, "path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target", "run_attempt": attempt,
-            "run_started_at": started,
+            "run_started_at": started or START,
             "pull_requests": [{"number": pull, "url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/{pull}",
                                "base": {"ref": "main"}, "head": {"sha": head}}]}
         if job:
@@ -110,6 +112,10 @@ class Queue:
             "base_ref": "refs/heads/main", "base_sha": last["parent"], "head_ref": last["branch"], "head_sha": last["commit"],
             "head_commit": {"id": last["commit"], "tree_id": git(self.work, "rev-parse", f"{last['commit']}^{{tree}}")}}}
 
+    def page(self, path, key, entries):
+        size, number = (int(re.search(rf"[?&]{name}=(\d+)", path)[1]) for name in ("per_page", "page"))
+        return self.paged(key, number, {"total_count": len(entries), key: copy.deepcopy(entries[(number - 1) * size:number * size])})
+
     def get(self, path):
         self.on_read(path)
         run = {"head_sha": self.members[-1]["commit"], "event": "merge_group", "path": merge_group.GROUP_WORKFLOW,
@@ -121,10 +127,9 @@ class Queue:
         if path == f"actions/runs/1/attempts/{self.attempt}/jobs?per_page=100":
             return {"jobs": [{"name": merge_group.GATE, "run_attempt": self.attempt, "started_at": START}]}
         if path.startswith("commits/"):
-            return {"total_count": len(self.gates) + self.unlisted, "check_runs": copy.deepcopy(self.gates)}
+            return self.page(path, "check_runs", self.gates)
         if path.startswith("actions/workflows/release-pr-gate.yml/"):
-            runs = self.listing(copy.deepcopy(list(self.gate_runs.values())))
-            return {"total_count": len(runs), "workflow_runs": runs}
+            return self.page(path, "workflow_runs", self.listing(list(self.gate_runs.values())))
         if path.startswith("actions/jobs/"):
             return copy.deepcopy(self.jobs[int(path[13:])])
         if path.startswith("actions/runs/") and path[13:].isdigit():
@@ -354,7 +359,7 @@ class MergeGroup(unittest.TestCase):
                 self.assertFalse(output.exists(), "an earlier report must not count")
                 gates = [{"name": merge_group.GATE, "url": check["html_url"]} | {
                     key: check[key] for key in ("conclusion", "started_at")} for check in queue.gates]
-                output.write_text(json.dumps({"pull_request": {"number": 7, "checks": [
+                output.write_text(json.dumps({"observed_at": "2026-12-20T14:18:00Z", "pull_request": {"number": 7, "checks": [
                     {"name": "DCO", "conclusion": "success"}, *queue.collected(gates)]}}))
                 return 0
             pull = json.loads(Path(arguments[arguments.index("--evidence") + 1]).read_text())["pull_request"]
@@ -540,7 +545,6 @@ class MergeGroup(unittest.TestCase):
                 failed_first(queue), foreign(started=later)(queue))),
             ("another PR passes and this one has no check", "no result for PR 7", lambda queue: (
                 queue.gate_runs[2].update(conclusion="cancelled"), queue.gates.clear(), foreign(started=later)(queue))),
-            ("another PR is not complete", "is not complete", foreign(None, status="in_progress", started=later)),
             ("another PR lacks its check", "disagree", foreign(job=False)),
             ("failed", "check is failure and its run is failure", lambda queue: queue.add_gate(
                 6, 3, conclusion="failure", started=later)),
@@ -552,7 +556,6 @@ class MergeGroup(unittest.TestCase):
             ("running check", "is not complete", lambda queue: queue.gates[0].update(status="in_progress", conclusion=None)),
             ("job of an earlier attempt", "current attempt", run(run_attempt=2)),
             ("job of another run", "current attempt", lambda queue: queue.jobs[5].update(run_id=9)),
-            ("unlisted check", "incomplete", lambda queue: setattr(queue, "unlisted", 1)),
             ("no check", "empty", lambda queue: queue.gates.clear()),
         ):
             with self.subTest(name):
@@ -565,6 +568,9 @@ class MergeGroup(unittest.TestCase):
             ("earlier failure of another PR", foreign("failure", started="2026-12-20T14:10:00Z")),
             ("later failure of another PR", foreign("failure", started=later)),
             ("later success of another PR", foreign(started=later)),
+            ("another PR completes between the requests", lambda queue: (
+                foreign(started=later)(queue), listed(lambda runs: [runs[0], runs[1] | {
+                    "status": "in_progress", "conclusion": None}])(queue))),
             ("cancelled run of another PR", foreign("cancelled", started=later, job=False)),
             ("new run", lambda queue: (failed_first(queue), queue.add_gate(6, 3, started=later))),
             ("new attempt", lambda queue: (failed_first(queue), queue.add_gate(6, 2, 2, started=later))),
@@ -587,7 +593,7 @@ class MergeGroup(unittest.TestCase):
                 queue.collected = collected
             return change
 
-        other, unknown = {"pull": 8}, "the evidence and the PR gate history disagree"
+        other, unknown, newer = {"pull": 8}, "the evidence and the PR gate history disagree", "lacks a newer PR gate result"
         for name, reason, change in (
             ("earlier failure of another PR", None, add(("failure", earlier, other))),
             ("later failure of another PR", None, add(("failure", later, other))),
@@ -606,8 +612,8 @@ class MergeGroup(unittest.TestCase):
                 *checks, checks[0] | {"conclusion": "failure", "url": "https://github.com/o/r/actions/runs/9/job/9"}])),
             ("other result of the same check", unknown, add(collected=lambda checks: [checks[0] | {"conclusion": "failure"}])),
             ("check that was still running", unknown, add(collected=lambda checks: [checks[0] | {"conclusion": None}])),
-            ("later success that the evidence lacks", unknown, add(("success", later, {}), collected=lambda checks: checks[:1])),
-            ("later result of another PR that the evidence lacks", unknown, add(
+            ("later success that the evidence lacks", newer, add(("success", later, {}), collected=lambda checks: checks[:1])),
+            ("later result of another PR that the evidence lacks", newer, add(
                 ("failure", later, other), collected=lambda checks: checks[:1])),
             ("no result in the evidence", unknown, add(collected=lambda checks: [])),
         ):
@@ -618,6 +624,116 @@ class MergeGroup(unittest.TestCase):
                 self.assertIn(reason or "", errors)
                 # Without a verified gate result, no report exists.
                 self.assertEqual([call[0] for call in script.calls], ["collect"] if reason else ["collect", "report"])
+
+    def test_an_incomplete_gate_of_another_pr_does_not_count(self):
+        later, only = "2026-12-20T14:20:00Z", {"collected": lambda checks: checks[1:]}
+        unknown, newer = "the evidence and the PR gate history disagree", "lacks a newer PR gate result"
+
+        def add(status, started=later, collected=lambda checks: checks, then=lambda queue: None, **options):
+            def change(queue):
+                queue.add_gate(6, 3, conclusion=None, status=status, started=started, pull=8, **options)
+                queue.collected = collected
+                then(queue)
+            return change
+
+        def finished(queue):
+            queue.gates[1].update(status="completed", conclusion="failure", started_at=later)
+            queue.gate_runs[3].update(status="completed", conclusion="failure")
+
+        def finish(checks):
+            """The evidence still shows the check of PR 8 as it was at the collection."""
+            finished(self.queue)
+            return checks[1:]
+
+        def unnamed(queue):
+            queue.gate_runs[3].update(pull_requests=[])
+
+        for name, change in (
+            ("queued", add("queued", None)), ("queued with a start time", add("queued")), ("running", add("in_progress")),
+            ("waiting without a check", add("pending", job=False)),
+        ):
+            for when, options in (("before", {"change": change}), ("after", {"late": change})):
+                with self.subTest(name, when=when):
+                    self.reset()
+                    (status, errors, _), _ = self.decide(**options)
+                    self.assertEqual(status, 0, errors)
+        for name, reason, change in (
+            ("only the queued check is in the evidence", None, add("queued", None, **only)),
+            ("only the running check is in the evidence", None, add("in_progress", **only)),
+            ("finished since the collection", None, add("in_progress", collected=finish)),
+            ("queued at the collection and finished since", None, add("queued", None, collected=finish)),
+            ("unseen success of this PR", newer, add("queued", None, collected=lambda checks: checks[1:2],
+                then=lambda queue: queue.add_gate(7, 4, started=later))),
+            ("finished only in the evidence", unknown, add("in_progress", collected=lambda checks: [
+                checks[0], checks[1] | {"conclusion": "success"}])),
+            ("failure of this PR", "check is failure", add("queued", None, then=lambda queue: queue.add_gate(
+                7, 4, conclusion="failure", started=later))),
+            ("no result of this PR", "no result for PR 7", add("in_progress", then=lambda queue: (
+                queue.gates.pop(0), queue.gate_runs.pop(2)))),
+            ("no PR", "does not name one PR", add("queued", None, then=unnamed)),
+        ):
+            with self.subTest(name):
+                self.reset()
+                (status, errors, _), _ = self.decide(change)
+                self.assertEqual(status, 1 if reason else 0, errors)
+                self.assertIn(reason or "", errors)
+
+    def long_history(self, total, **own):
+        """Give the head of PR 7 a history whose last page ends with the only run of this PR, as the oldest entry."""
+        self.reset()
+        self.add_release()
+        for number in range(1000, 999 + total):
+            self.queue.add_gate(number, number, pull=8, started="2026-12-20T14:20:00Z")
+        self.queue.add_gate(5, 2, **own)
+
+    def pr_gate(self):
+        with mock.patch.object(merge_group, "get", self.queue.get):
+            return merge_group.pr_gate(7, self.queue.pulls[7]["head"]["sha"])
+
+    def test_reads_every_page_of_the_pr_gate_history(self):
+        for total in (99, 100, 101, 200, 201):
+            with self.subTest(total):
+                self.long_history(total)
+                current, known, foreign = self.pr_gate()
+                self.assertEqual((current["url"], len(known), len(foreign)), (self.queue.gates[-1]["html_url"], total, total - 1))
+        self.long_history(101, conclusion="failure")
+        with self.assertRaisesRegex(merge_group.Held, "check is failure"):
+            self.pr_gate()
+
+    def test_a_release_with_a_long_history_can_merge(self):
+        def fill(queue):
+            for number in range(1000, 1100):
+                queue.add_gate(number, number, pull=8, started="2026-12-20T14:16:00Z")
+
+        for when, options in (("before", {"change": fill}), ("after", {"late": fill})):
+            with self.subTest(when):
+                self.reset()
+                (status, errors, _), _ = self.decide(**options)
+                self.assertEqual(status, 0, errors)
+
+    def test_a_corrupt_page_holds_the_release(self):
+        self.long_history(101)
+        incomplete, length = "incomplete or changed", "empty or reaches"
+        for key in ("check_runs", "workflow_runs"):
+            entries = self.queue.gates if key == "check_runs" else list(self.queue.gate_runs.values())
+            for name, reason, page, change in (
+                ("larger total on the second page", incomplete, 2, {"total_count": 102}),
+                ("smaller total on the second page", incomplete, 2, {"total_count": 100}),
+                ("empty second page", incomplete, 2, {key: []}),
+                ("too many entries", incomplete, 2, {key: entries[99:]}),
+                ("short first page", incomplete, 1, {key: entries[:99]}),
+                ("repeated entry", "repeats an entry", 2, {key: entries[:1]}),
+                ("total without its entry", incomplete, 1, {"total_count": 102}),
+                ("total that hides the second page", "disagree", 1, {"total_count": 100}),
+                ("no entries", length, 1, {"total_count": 0, key: []}),
+                ("full list", length, 1, {"total_count": 1000}),
+                ("longer list", length, 1, {"total_count": 1001}),
+                ("total that is no number", length, 1, {"total_count": "101"}),
+            ):
+                with self.subTest(name, key=key):
+                    self.queue.paged = lambda found, number, reply: reply | (change if (found, number) == (key, page) else {})
+                    with self.assertRaisesRegex(merge_group.Held, reason):
+                        self.pr_gate()
 
     def test_a_second_entry_for_the_release_is_held(self):
         (status, errors, _), _ = self.decide(late=lambda queue: queue.push(

@@ -154,7 +154,9 @@ Before you enable a queue, prove these assumptions with a rehearsal:
 - GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
 - The branches of all entries still exist when the jobs start.
 - GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
-  own group, so their review stays essential.
+  own group, so these checks cannot guarantee their own isolation. Their review stays essential, and maintainers must
+  [keep release PRs separate from workflow changes]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
+  before a pull request enters the queue.
 
 ### Preview a merge group
 

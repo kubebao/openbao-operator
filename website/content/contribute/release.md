@@ -444,17 +444,20 @@ reports `Gate Release PR Merge` for each group on `main`. It passes a group with
 3. Collects the evidence and creates the readiness report again in this attempt of the job. An earlier report does not
    count. An earlier qualification of the same head and merge commit, and an approval after it, stay valid.
 4. Requires a report with `clear_to_merge` and `merge` as the next decision.
-5. Requires that every `Release PR Gate` run on the PR head is complete, names one PR and matches the checks on that
-   head. The current attempt of the last run for this PR must have passed. Runs that name another PR with the same head
-   do not count, and the report of the group uses only the result for this PR. The gate checks this before and after the
-   report. It holds the group if GitHub names no PR for a run, for example because that PR is closed, or names a PR that
-   now has another head.
+5. Requires a passed `Release PR Gate` for this PR, before and after the report. See
+   [Evidence from the PR gate](#evidence-from-the-pr-gate).
 6. Requires that the qualification run, its attempt, and its merge commit are still the ones in the report.
 
 The gate only reads. It runs its scripts from `main` and never checks out the group. It does not replace a step of
 [Run the release](#run-the-release): review the preview, approve the head and add `release:ready` before you queue the
 PR. Also check that DCO passed on the PR head. If the gate holds the group, remove the PR from the queue and resolve the
 reason in the job log. Then queue it again.
+
+The gate cannot protect itself from its own group. GitHub takes the workflow files from the group commit, so a PR in the
+group that changes `release-group.yml` can also change or remove this check, including the rule that a release PR is
+alone. Keep release PRs separate from workflow changes: before you queue a release PR, make sure that no queued PR
+changes a file in `.github/workflows/`, and add none until the release has merged. Before you enable a queue, decide how
+to enforce this before a PR enters it. A check in the group is not enough.
 
 Releases from `release-X.Y` branches do not use a queue. This includes the supported 0.7.x patches from `release-0.7`,
 with a Nightly run or a [local migration matrix](#record-a-local-migration-matrix).
@@ -463,6 +466,30 @@ If a release PR on `main` ever has a 0.7.x version, the gate reads only the late
 commit. It holds the group if there is no such run, or if a migration case in it is missing, not complete or failed,
 even if an earlier run passed. It cannot read a local migration matrix, so a release that depends on one cannot use the
 queue.
+
+#### Evidence from the PR gate
+
+Another PR can have the same head commit as the release PR. GitHub then lists the gate runs of both PRs on that commit.
+The group gate reads all pages of the runs and the checks, reads each run again, and requires that:
+
+- Every run names exactly one PR, and the runs match the checks. A completed run can lack its check only if GitHub
+  cancelled the run.
+- Every run for the release PR is complete, and the current attempt of the last one passed.
+- The collected evidence matches this history and lacks no newer result.
+
+Runs of the other PR do not count, also if they wait or are still running. The report of the group uses only the result
+for the release PR.
+
+The gate holds the group if it cannot prove that the history is complete:
+
+- A page is missing, short or repeated, or the total changes between two pages.
+- The head has 1,000 or more runs or checks of the gate. GitHub returns at most 1,000 runs, so older ones can be
+  missing.
+- GitHub names no PR for a run, for example because that PR is closed, or names a PR that now has another head.
+
+If a result arrived during the check, queue the PR again. In the other cases, the release PR can need a new head and a
+new qualification. The gate reads each run once before and once after the report. A long history can therefore also
+reach the hourly API limit of the workflow token. That holds the group too.
 
 ### Repeat the report before the merge
 

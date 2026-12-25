@@ -32,6 +32,7 @@ GATE = "Gate Release PR Merge"
 ACTIONS_APP = 15368
 GROUP_WORKFLOW = ".github/workflows/release-group.yml"
 PR_GATE_WORKFLOW = ".github/workflows/release-pr-gate.yml"
+PAGE, LIMIT = 100, 1000  # GitHub returns at most 1000 runs of one head, so a full list can be incomplete.
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 
@@ -248,20 +249,29 @@ def without_token():
         os.environ.update(saved)
 
 
+def history(path, key):
+    """Return every entry of a paged list. A list that is truncated, too long or changes between two pages holds."""
+    entries, total = [], None
+    while total is None or len(entries) < total:
+        found = get(f"{path}&per_page={PAGE}&page={len(entries) // PAGE + 1}")
+        total = found["total_count"] if total is None else total
+        require(type(total) is int and 0 < total < LIMIT, f"the PR gate history is empty or reaches {LIMIT} entries")
+        require(found["total_count"] == total and len(found[key]) == min(PAGE, total - len(entries)),
+                "the PR gate history is incomplete or changed between two pages")
+        entries += found[key]
+    require(len({entry["id"] for entry in entries}) == total, "the PR gate history repeats an entry")
+    return entries
+
+
 def pr_gate(number, head):
     """Require the current result of the trusted PR gate for this PR. An incomplete or ambiguous history holds.
 
-    Another PR can have the same head. Its complete runs neither hold this PR nor count for it. Return the current check of
-    this PR and every check on the head, as the readiness evidence records them.
+    Another PR can have the same head. Its runs neither hold this PR nor count for it, also if they are not complete. Return
+    the current check of this PR, every check on the head by URL as the readiness evidence records them, and the URLs that
+    belong to another PR.
     """
-    def complete(path, key):
-        found = get(f"{path}&per_page=100")
-        require(found[key] and found["total_count"] == len(found[key]), f"the PR gate history of {head} is empty or incomplete")
-        require(len({item["id"] for item in found[key]}) == len(found[key]), f"the PR gate history of {head} repeats an entry")
-        return found[key]
-
     def owner(run):
-        """Return the number of the only PR that a complete run of the trusted gate belongs to."""
+        """Return the number of the only PR that a run of the trusted gate belongs to."""
         require((run["path"], run["head_sha"]) == (PR_GATE_WORKFLOW, head)
                 and run["event"] in ("pull_request_target", "pull_request_review"), f"run {run['id']} does not come from the PR gate")
         require(len(run["pull_requests"]) == 1, f"PR gate run {run['id']} does not name one PR")
@@ -269,32 +279,36 @@ def pr_gate(number, head):
         require(type(pull["number"]) is int and (pull["url"], pull["head"]["sha"]) == (
             f"https://api.github.com/repos/{REPOSITORY}/pulls/{pull['number']}", head)
             and (pull["number"] != number or pull["base"]["ref"] == TARGET), f"PR gate run {run['id']} contradicts the PR that it names")
-        require(run["status"] == "completed", f"PR gate run {run['id']} is not complete")
         return pull["number"]
 
-    checks = complete(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all", "check_runs")
-    runs = {run["id"]: run for run in complete(
+    checks = history(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all", "check_runs")
+    runs = {run["id"]: run for run in history(
         f"actions/workflows/{Path(PR_GATE_WORKFLOW).name}/runs?head_sha={head}", "workflow_runs")}
     # The lists come from separate requests. If one is older than the other, a newer result can be missing.
     for run in runs.values():
-        direct = get(f"actions/runs/{run['id']}")
-        require(owner(run) == owner(direct) and all(
-            direct[name] == run[name] for name in ("id", "run_attempt", "run_started_at", "conclusion")),
+        direct, own = get(f"actions/runs/{run['id']}"), owner(run) == number
+        require(not own or run["status"] == direct["status"] == "completed", f"PR gate run {run['id']} is not complete")
+        # A run of another PR can continue between the two requests.
+        same = ("id", "run_attempt", "run_started_at", "conclusion") if run["status"] == "completed" else ("id",)
+        require(owner(run) == owner(direct) and all(direct[name] == run[name] for name in same),
                 f"GitHub gives two states for PR gate run {run['id']}")
     origins = {}
     for check in checks:
         run_id = re.search(r"/actions/runs/(\d+)/", check["details_url"] or "")
         require(check["app"]["id"] == ACTIONS_APP and run_id, f"check {check['id']} does not come from the PR gate")
-        require(check["status"] == "completed", f"PR gate check {check['id']} is not complete")
         origins[check["id"]] = int(run_id[1])
-    # GitHub cancels a waiting run when another one arrives. Only such a run has no check.
-    require({run["id"] for run in runs.values() if run["conclusion"] != "cancelled"} <= set(origins.values()) <= runs.keys(),
-            f"the PR gate runs and checks of {head} disagree")
-    known = {check["id"]: {"name": GATE, "conclusion": check["conclusion"], "started_at": check["started_at"],
-                           "url": check["html_url"]} for check in checks}
+    # GitHub cancels a waiting run when another one arrives. No other complete run can lack a check. This also finds a list
+    # of checks that lacks older ones, because GitHub reads them only from the last 1000 check suites of the head.
+    require({run["id"] for run in runs.values() if run["status"] == "completed" and run["conclusion"] != "cancelled"}
+            <= set(origins.values()) <= runs.keys(), f"the PR gate runs and checks of {head} disagree")
+    known = {check["html_url"]: {"name": GATE, "conclusion": check["conclusion"], "started_at": check["started_at"],
+                                 "url": check["html_url"]} for check in checks}
+    require(len(known) == len(checks), f"two PR gate checks of {head} have the same address")
     runs = {run_id: run for run_id, run in runs.items() if owner(run) == number}
     checks = [check for check in checks if origins[check["id"]] in runs]
     require(checks, f"the PR gate has no result for PR {number}")
+    for check in checks:
+        require(check["status"] == "completed", f"PR gate check {check['id']} is not complete")
     last = max(checks, key=lambda check: (check["started_at"], check["id"]))
     run = max(runs.values(), key=lambda run: (run["run_started_at"], run["id"]))
     require(origins[last["id"]] == run["id"], f"the last PR gate check does not belong to the last run {run['id']}")
@@ -304,17 +318,23 @@ def pr_gate(number, head):
     require(tuple(job[name] for name in ("id", "name", "head_sha", "run_id", "run_attempt", "status", "conclusion")) == (
         last["id"], GATE, head, run["id"], run["run_attempt"], "completed", "success"),
         f"PR gate check {last['id']} does not belong to the current attempt of run {run['id']}")
-    return known[last["id"]], list(known.values())
+    return known[last["html_url"]], known, known.keys() - {check["html_url"] for check in checks}
 
 
 def gate_evidence(evidence, number, head):
     """Return the evidence with only the current PR gate check of this PR. The report would use the last one on the head."""
-    current, known = pr_gate(number, head)
+    current, known, foreign = pr_gate(number, head)
     checks = evidence["pull_request"]["checks"]
     found = [check for check in checks if check["name"] == GATE]
-    # The evidence can omit an older result, but not the last one, and it cannot have a result that the history lacks.
-    require(found and all(check in known for check in found) and max(check["started_at"] for check in found) == max(
-        check["started_at"] for check in known), "the evidence and the PR gate history disagree. Collect the evidence again")
+    # A check of another PR that was not complete can have continued since the collection. Every other check must be the same.
+    require(found and all(check == known.get(check["url"]) or check["url"] in foreign and check["conclusion"] is None
+                          for check in found), "the evidence and the PR gate history disagree. Collect the evidence again")
+    # The evidence can omit an older result, but not one that started after its last check. A check without a start time still
+    # waited at the collection.
+    last = max(check["started_at"] or evidence["observed_at"] for check in found)
+    unseen = known.keys() - {check["url"] for check in found}
+    require(all(known[url]["started_at"] <= last for url in unseen if known[url]["conclusion"]),
+            "the evidence lacks a newer PR gate result. Collect the evidence again")
     others = [check for check in checks if check["name"] != GATE]
     return evidence | {"pull_request": evidence["pull_request"] | {"checks": [*others, current]}}
 
