@@ -249,42 +249,52 @@ def without_token():
 
 
 def pr_gate(number, head):
-    """Require the current result of the trusted PR gate for this PR. Any other or incomplete history holds."""
+    """Require the current result of the trusted PR gate for this PR. An incomplete or ambiguous history holds.
+
+    Another PR can have the same head. Its complete runs neither hold this PR nor count for it.
+    """
     def complete(path, key):
         found = get(f"{path}&per_page=100")
         require(found[key] and found["total_count"] == len(found[key]), f"the PR gate history of {head} is empty or incomplete")
         require(len({item["id"] for item in found[key]}) == len(found[key]), f"the PR gate history of {head} repeats an entry")
         return found[key]
 
-    def trusted(run):
-        pulls = [(pull["url"], pull["base"]["ref"], pull["head"]["sha"]) for pull in run["pull_requests"]]
+    def owner(run):
+        """Return the number of the only PR that a complete run of the trusted gate belongs to."""
         require((run["path"], run["head_sha"]) == (PR_GATE_WORKFLOW, head)
                 and run["event"] in ("pull_request_target", "pull_request_review"), f"run {run['id']} does not come from the PR gate")
-        require(pulls == [(f"https://api.github.com/repos/{REPOSITORY}/pulls/{number}", TARGET, head)],
-                f"PR gate run {run['id']} does not belong only to PR {number}")
+        require(len(run["pull_requests"]) == 1, f"PR gate run {run['id']} does not name one PR")
+        pull = run["pull_requests"][0]
+        require(type(pull["number"]) is int and (pull["url"], pull["head"]["sha"]) == (
+            f"https://api.github.com/repos/{REPOSITORY}/pulls/{pull['number']}", head)
+            and (pull["number"] != number or pull["base"]["ref"] == TARGET), f"PR gate run {run['id']} contradicts the PR that it names")
         require(run["status"] == "completed", f"PR gate run {run['id']} is not complete")
-        return run
+        return pull["number"]
 
     checks = complete(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all", "check_runs")
-    runs = {run["id"]: trusted(run) for run in complete(
+    runs = {run["id"]: run for run in complete(
         f"actions/workflows/{Path(PR_GATE_WORKFLOW).name}/runs?head_sha={head}", "workflow_runs")}
     # The lists come from separate requests. If one is older than the other, a newer result can be missing.
     for run in runs.values():
-        direct = trusted(get(f"actions/runs/{run['id']}"))
-        require(all(direct[name] == run[name] for name in ("id", "run_attempt", "run_started_at", "conclusion")),
+        direct = get(f"actions/runs/{run['id']}")
+        require(owner(run) == owner(direct) and all(
+            direct[name] == run[name] for name in ("id", "run_attempt", "run_started_at", "conclusion")),
                 f"GitHub gives two states for PR gate run {run['id']}")
-    owners = {}
+    origins = {}
     for check in checks:
         run_id = re.search(r"/actions/runs/(\d+)/", check["details_url"] or "")
         require(check["app"]["id"] == ACTIONS_APP and run_id, f"check {check['id']} does not come from the PR gate")
         require(check["status"] == "completed", f"PR gate check {check['id']} is not complete")
-        owners[check["id"]] = int(run_id[1])
+        origins[check["id"]] = int(run_id[1])
     # GitHub cancels a waiting run when another one arrives. Only such a run has no check.
-    require({run["id"] for run in runs.values() if run["conclusion"] != "cancelled"} <= set(owners.values()) <= runs.keys(),
+    require({run["id"] for run in runs.values() if run["conclusion"] != "cancelled"} <= set(origins.values()) <= runs.keys(),
             f"the PR gate runs and checks of {head} disagree")
+    runs = {run_id: run for run_id, run in runs.items() if owner(run) == number}
+    checks = [check for check in checks if origins[check["id"]] in runs]
+    require(checks, f"the PR gate has no result for PR {number}")
     last = max(checks, key=lambda check: (check["started_at"], check["id"]))
     run = max(runs.values(), key=lambda run: (run["run_started_at"], run["id"]))
-    require(owners[last["id"]] == run["id"], f"the last PR gate check does not belong to the last run {run['id']}")
+    require(origins[last["id"]] == run["id"], f"the last PR gate check does not belong to the last run {run['id']}")
     require((last["conclusion"], run["conclusion"]) == ("success", "success"),
             f"the last PR gate check is {last['conclusion']} and its run is {run['conclusion']}")
     job = get(f"actions/jobs/{last['id']}")

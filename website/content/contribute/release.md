@@ -441,10 +441,13 @@ reports `Gate Release PR Merge` for each group on `main`. It passes a group with
 1. Requires that the release PR is the only member, comes from this repository, changes only the
    [allowed paths](#run-the-release), and that `main` is still the commit that it was qualified on.
 2. Renders the documentation preview from the qualified merge commit, with the tools of `main` and without a token.
-3. Collects the readiness evidence again. Evidence from before this attempt of the job does not count.
+3. Collects the evidence and creates the readiness report again in this attempt of the job. An earlier report does not
+   count. An earlier qualification of the same head and merge commit, and an approval after it, stay valid.
 4. Requires a report with `clear_to_merge` and `merge` as the next decision.
-5. Requires that every `Release PR Gate` run on the PR head is complete, belongs only to this PR and matches the
-   checks on that head. The current attempt of the last run must have passed.
+5. Requires that every `Release PR Gate` run on the PR head is complete, names one PR and matches the checks on that
+   head. The current attempt of the last run for this PR must have passed. Runs that name another PR with the same head
+   do not count. The gate holds the group if GitHub names no PR for a run, for example because that PR is closed, or
+   names a PR that now has another head.
 6. Requires that the qualification run, its attempt, and its merge commit are still the ones in the report.
 
 The gate only reads. It runs its scripts from `main` and never checks out the group. It does not replace a step of
@@ -452,9 +455,12 @@ The gate only reads. It runs its scripts from `main` and never checks out the gr
 PR. Also check that DCO passed on the PR head. If the gate holds the group, remove the PR from the queue and resolve the
 reason in the job log. Then queue it again.
 
-A 0.7.x release also needs a Nightly run of the full migration matrix on the qualified merge commit. The gate cannot
-accept a [local migration matrix](#record-a-local-migration-matrix), so such a release cannot use the queue.
-Releases from `release-X.Y` branches do not use a queue.
+Releases from `release-X.Y` branches do not use a queue. This includes the supported 0.7.x patches from `release-0.7`,
+with a Nightly run or a [local migration matrix](#record-a-local-migration-matrix).
+
+If a release PR on `main` ever has a 0.7.x version, the gate reads only the latest Nightly run on the qualified merge
+commit. It holds the group if there is no such run, or if a migration case in it is missing, not complete or failed,
+even if an earlier run passed. It cannot read a local migration matrix, so a release that depends on one cannot use the queue.
 
 ### Repeat the report before the merge
 

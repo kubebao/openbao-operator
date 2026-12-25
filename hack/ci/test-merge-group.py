@@ -88,14 +88,14 @@ class Queue:
         self.members.append({"number": number, "commit": commit, "parent": parent, "branch": branch})
         self.tip = commit
 
-    def add_gate(self, check, run, attempt=1, conclusion="success", status="completed", started=START, job=True):
-        """Record one attempt of the PR gate for PR 7 as GitHub shows it. A waiting run has no job."""
+    def add_gate(self, check, run, attempt=1, conclusion="success", status="completed", started=START, job=True, pull=7):
+        """Record one attempt of the PR gate on the head of PR 7 as GitHub shows it. A waiting run has no job."""
         head = self.pulls[7]["head"]["sha"]
         result = {"status": status, "conclusion": conclusion, "head_sha": head}
         self.gate_runs[run] = result | {
             "id": run, "path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target", "run_attempt": attempt,
             "run_started_at": started,
-            "pull_requests": [{"url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/7",
+            "pull_requests": [{"number": pull, "url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/{pull}",
                                "base": {"ref": "main"}, "head": {"sha": head}}]}
         if job:
             self.gates.append(result | {"id": check, "app": {"id": 15368}, "started_at": started,
@@ -477,9 +477,22 @@ class MergeGroup(unittest.TestCase):
         def listed(change):
             return lambda queue: setattr(queue, "listing", change)
 
-        def other_pull(queue, *more):
-            pulls = queue.gate_runs[2]["pull_requests"]
-            pulls[:] = [*more, pulls[0] | {"url": pulls[0]["url"].replace("/7", "/8")}]
+        def named(change, **values):
+            """Change the PR that a run names. Other runs of PR 7 do not exist."""
+            return lambda queue: queue.gate_runs[2].update(pull_requests=change(queue.gate_runs[2]["pull_requests"][0] | values))
+
+        def foreign(conclusion="success", **options):
+            """Add a run of PR 8 on the same head."""
+            return lambda queue: queue.add_gate(6, 3, conclusion=conclusion, pull=8, **options)
+
+        def failed_first(queue):
+            queue.gates[0].update(conclusion="failure")
+            queue.gate_runs[2].update(conclusion="failure")
+
+        def one(pull):
+            return [pull]
+
+        other = {"number": 8, "url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/8"}
 
         for name, reason, change in (
             ("other workflow", "does not come from the PR gate", run(path=".github/workflows/ci.yml")),
@@ -500,9 +513,22 @@ class MergeGroup(unittest.TestCase):
                 queue.add_gate(6, 2, 2, started=later), listed(lambda runs: [runs[0] | {"run_attempt": 1}])(queue))),
             ("other result in the list", "two states", listed(lambda runs: [runs[0] | {"conclusion": "failure"}])),
             ("other app", "does not come from the PR gate", lambda queue: queue.gates[0].update(app={"id": 1})),
-            ("no PR", "does not belong only to PR 7", run(pull_requests=[])),
-            ("other PR", "does not belong only to PR 7", other_pull),
-            ("two PRs", "does not belong only to PR 7", lambda queue: other_pull(queue, *queue.gate_runs[2]["pull_requests"])),
+            ("no PR", "does not name one PR", run(pull_requests=[])),
+            ("two PRs", "does not name one PR", named(lambda pull: [pull, pull | other])),
+            ("other number", "contradicts", named(one, number=8)),
+            ("other address", "contradicts", named(one, url=other["url"])),
+            ("other repository", "contradicts", named(one, url="https://api.github.com/repos/fork/repo/pulls/7")),
+            ("PR for another branch", "contradicts", named(one, base={"ref": "release-0.7"})),
+            ("PR with another head", "contradicts", named(one, head={"sha": "1" * 40})),
+            ("only another PR", "no result for PR 7", named(one, **other)),
+            ("another PR only in the list", "two states", listed(
+                lambda runs: [runs[0] | {"pull_requests": [runs[0]["pull_requests"][0] | other]}])),
+            ("another PR passes after a failure", "check is failure", lambda queue: (
+                failed_first(queue), foreign(started=later)(queue))),
+            ("another PR passes and this one has no check", "no result for PR 7", lambda queue: (
+                queue.gate_runs[2].update(conclusion="cancelled"), queue.gates.clear(), foreign(started=later)(queue))),
+            ("another PR is not complete", "is not complete", foreign(None, status="in_progress", started=later)),
+            ("another PR lacks its check", "disagree", foreign(job=False)),
             ("failed", "check is failure and its run is failure", lambda queue: queue.add_gate(
                 6, 3, conclusion="failure", started=later)),
             ("failed rerun", "check is failure and its run is failure", lambda queue: queue.add_gate(
@@ -522,11 +548,11 @@ class MergeGroup(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(reason, errors)
 
-        def failed_first(queue):
-            queue.gates[0].update(conclusion="failure")
-            queue.gate_runs[2].update(conclusion="failure")
-
         for name, change in (
+            ("earlier failure of another PR", foreign("failure", started="2026-12-20T14:10:00Z")),
+            ("later failure of another PR", foreign("failure", started=later)),
+            ("later success of another PR", foreign(started=later)),
+            ("cancelled run of another PR", foreign("cancelled", started=later, job=False)),
             ("new run", lambda queue: (failed_first(queue), queue.add_gate(6, 3, started=later))),
             ("new attempt", lambda queue: (failed_first(queue), queue.add_gate(6, 2, 2, started=later))),
             ("cancelled while it waited", lambda queue: (
