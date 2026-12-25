@@ -334,16 +334,18 @@ The wrapper fails early when the library is missing or points to a directory.
 
 ## Protect the static key
 
-When unseal is omitted or set to `static`, the operator creates `<cluster-name>-unseal-key` with data key `key`. The
-Secret is immutable and carries owner proof for the `OpenBaoCluster`.
+When unseal is omitted, or set to `static` without `credentialsSecretRef`, the operator creates
+`<cluster-name>-unseal-key` with data key `key`. The Secret is immutable and carries owner proof for the
+`OpenBaoCluster`.
 
 Do not pre-create, replace, patch, or delete that Secret. An unowned pre-existing Secret is rejected, and a replacement
 key cannot decrypt existing data. After the first voter StatefulSet exists, the operator waits for the original Secret
 instead of creating another key. Back up and retain the operator-owned Secret according to the disposable cluster's
 recovery requirements.
 
-If you set `credentialsSecretRef` for a static seal, a generated Secret that already belongs to the cluster takes
-precedence. The operator waits if its choice differs from the Secret that existing StatefulSets mount. See
+If you set `credentialsSecretRef` for a static seal, the operator does not create a generated Secret. A generated
+Secret that already belongs to the cluster still takes precedence over the reference. The operator waits if the
+selected Secret differs from the one that existing StatefulSets mount. See
 [Resolve a static key mismatch](../../operate/recover-sealed/#resolve-a-static-key-mismatch).
 
 ## Account for private ACME trust

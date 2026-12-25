@@ -57,10 +57,15 @@ Tools that read `data["config.hcl"]` directly must
 [use the key selected by the Pod](../troubleshoot/#recover-a-voter-configuration-source).
 After the rollout, an older controller that writes only `config.hcl` can remove the keys that voters need.
 
-If a cluster uses a static seal, verify that all its StatefulSets
-[mount the original unseal Secret](../recover-sealed/#resolve-a-static-key-mismatch) before upgrading. The operator
-stops changes to a StatefulSet that mounts a different Secret. It also waits if the generated Secret is missing or
-its ownership records are incomplete.
+If a cluster uses a static seal, check its key source before upgrading:
+
+- **Generated key:** Without `spec.unseal.credentialsSecretRef`, verify that `<cluster>-unseal-key` exists and that
+  both ownership records match the cluster. Otherwise, the operator waits for you to
+  [recover the Secret](../recover-sealed/#recover-the-static-seal-secret).
+- **Referenced key:** With `credentialsSecretRef`, verify that all StatefulSets
+  [mount the original unseal Secret](../recover-sealed/#resolve-a-static-key-mismatch). The operator stops changes to a
+  StatefulSet that mounts a different Secret than the one it selects. A cluster that has only ever used the
+  referenced Secret does not need a generated one.
 
 ## Upgrade a Helm installation
 

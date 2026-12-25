@@ -65,8 +65,8 @@ kubectl -n <namespace> get secret <name>-unseal-key -o json | \
   jq '{name: .metadata.name, immutable: .immutable, keys: (.data | keys)}'
 {{< /command >}}
 
-The operator creates this key only for a new cluster. If the Secret is missing once a voter StatefulSet exists or
-initialization is complete, the operator does not create another key. It leaves the workloads unchanged, reports
+Without `spec.unseal.credentialsSecretRef`, the operator creates this key only for a new cluster. If the Secret is
+missing once a voter StatefulSet exists or initialization is complete, the operator does not create another key. It leaves the workloads unchanged, reports
 `PrerequisitesMissing` in `status.workload.lastError`, and continues after you restore the original Secret.
 
 If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
@@ -87,9 +87,13 @@ voter, read-replica, or Green StatefulSet, it compares the selected Secret with 
 StatefulSets mount. If they differ, or if only one ownership record on the generated Secret matches the cluster, it
 stops before changing that StatefulSet.
 
-`status.workload.lastError` names the StatefulSet, the selected Secret, and the mounted Secret. For a Green
-StatefulSet, check `status.adminOps.lastError`. The operator retries after you correct the mismatch. It never changes
-the mounted Secret of an existing StatefulSet.
+Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
+
+- For a mount mismatch, the error names the StatefulSet, the selected Secret, and the mounted Secret.
+- For incomplete ownership, the error names the generated Secret. The operator checks ownership before it compares
+  mounts, so the error does not show whether the mounts match.
+
+The operator retries after you correct the problem. It never changes the mounted Secret of an existing StatefulSet.
 
 {{< callout type="danger" title="Confirm the original key first" >}}
 Keep every candidate Secret, data PVC, and working Pod. Seal state and creation times do not prove which key a Secret
