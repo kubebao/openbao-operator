@@ -20,8 +20,8 @@ def fields:
     bindings: {name: "string", policyName: "string", deny: "boolean"},
     deployments: {name: "string", component: known(["controller", "provisioner"]), managedBy: known(["Helm", "kustomize"]),
       imageVersion: "text", version: "text", current: "boolean", deleting: "boolean", replicas: "count", ready: "count",
-      updated: "count", admissionDisabled: "boolean", policyPrefixes: {each: "string"}, overrides: {each: "string"},
-      hiddenOverrides: {each: "string"}},
+      updated: "count", admissionDisabled: [true, false, null], policyPrefixes: {each: "string"},
+      overrides: {each: "string"}, hiddenOverrides: {each: "string"}},
     clusters: {auditMount: ["none", "valid", "outside"], auditFiles: {each: ["valid", "outside", "padded", "unknown"]},
       mapsPath: "boolean", namespace: "string", name: "string", uid: "string", current: "boolean", deleting: "boolean",
       paused: "boolean", initialized: "boolean", selfInitialized: "boolean", selfInit: "boolean",
@@ -141,7 +141,10 @@ def install_method($i):
 
 def admission($i):
   missing_controller($i),
-  ($i.deployments[] | select(.admissionDisabled) | review(.name; "Admission policy checks are disabled.")),
+  ($i.deployments[]
+    | if .admissionDisabled == true then review(.name; "Admission policy checks are disabled.")
+      elif .admissionDisabled == false then empty
+      else unknown(.name; "The value of OPENBAO_UNSAFE_ADMISSION_DISABLED is not known. Check its source.") end),
   ($i.deployments[] | select(.policyPrefixes == [])
     | unknown(.name; "The policy name prefix is not known, so its policies cannot be matched.")),
   # Compare only the names that this installation uses. Like the manager, prefer the first prefix that has a binding.

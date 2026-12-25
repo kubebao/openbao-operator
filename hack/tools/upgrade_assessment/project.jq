@@ -85,6 +85,15 @@ def binding: select(.metadata.name | rtrimstr("-binding") | is_policy)
   | {name: (.metadata.name | name), policyName: (.spec.policyName | name),
       deny: any(.spec.validationActions[]?; . == "Deny")};
 
+# The manager trims this setting and ignores its case. Return null if the Deployment does not show the value.
+def admission_disabled($env; $sources):
+  "OPENBAO_UNSAFE_ADMISSION_DISABLED" as $name
+  | if $env | has($name) then $env[$name]
+      # Kubernetes expands "$(NAME)", but "$$(NAME)" is only text.
+      | if gsub("\\$\\$"; "") | test("\\$\\([^)]*\\)") then null else ascii_downcase | trimmed == "true" end
+    elif any($sources[]?; (.prefix // "") as $prefix | $name | startswith($prefix)) then null
+    else false end;
+
 def helper_images: [
     "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
     "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
@@ -110,7 +119,7 @@ def deployment:
       replicas: (.spec.replicas | count),
       ready: (.status.readyReplicas // 0 | count),
       updated: (.status.updatedReplicas // 0 | count),
-      admissionDisabled: ($env.OPENBAO_UNSAFE_ADMISSION_DISABLED // "" | ascii_downcase | test("\\A\\s*true\\s*\\z")),
+      admissionDisabled: admission_disabled($env; $manager.envFrom),
       policyPrefixes: policy_prefixes($env; $implicit and ($manager.envFrom | isset)),
       overrides: [helper_images[] | select($env[.] | isset)],
       # An explicit variable replaces one from envFrom, even if it is empty.

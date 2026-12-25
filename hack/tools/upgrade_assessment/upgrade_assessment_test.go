@@ -319,7 +319,7 @@ func TestCollectKeepsNoRawValues(t *testing.T) {
 			if resource == deployments {
 				manager(o)["image"] = "registry.example/" + canary + ":" + canary
 				manager(o)["env"] = append(manager(o)["env"].(list), object{"name": "OPERATOR_INIT_IMAGE", "value": canary},
-					object{"name": canary, "value": canary}, object{"name": "OPENBAO_UNSAFE_ADMISSION_DISABLED", "value": canary})
+					object{"name": canary, "value": canary}, object{"name": unsafeAdmission, "value": canary})
 			}
 		}
 	}
@@ -1087,6 +1087,7 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 		}}, unknown},
 		"prefix can come from envFrom": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil), func(i installation) {
 			for _, d := range i[deployments] {
+				setEnv(d, unsafeAdmission, "")
 				manager(d)["envFrom"] = list{object{"configMapRef": object{"name": canary}}}
 			}
 		}}, unknown},
@@ -1114,6 +1115,82 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 			require.NotContains(t, report, canary)
 		})
 	}
+}
+
+const unsafeAdmission = "OPENBAO_UNSAFE_ADMISSION_DISABLED"
+
+// Only a value that the Deployment shows can say whether the manager checks its policies.
+func TestUnsafeAdmissionSetting(t *testing.T) {
+	t.Parallel()
+	const disabled = "[review] admission: openbao-operator-controller: Admission policy checks are disabled."
+	const unclear = "[unknown] admission: openbao-operator-controller: The value of " + unsafeAdmission +
+		" is not known. Check its source."
+	const policy = "[review] admission: openbao-operator-openbao-enforce-managed-image-digests: " +
+		"The failure policy is not Fail."
+	text := func(value string) object { return object{"value": value} }
+	reference := func(kind string) object {
+		return object{"valueFrom": object{kind: object{"name": canary, "key": canary}}}
+	}
+	source := func(kind, prefix string) object { return object{"prefix": prefix, kind: object{"name": canary}} }
+	secret, other := source("secretRef", ""), source("secretRef", "OTHER_")
+	for name, test := range map[string]struct {
+		env     object
+		envFrom list
+		want    []string
+	}{
+		"true":                        {text("true"), nil, []string{disabled}},
+		"true with spaces":            {text(" TRUE\n"), nil, []string{disabled}},
+		"true instead of envFrom":     {text("true"), list{secret}, []string{disabled}},
+		"absent":                      {nil, nil, nil},
+		"false":                       {text("false"), nil, nil},
+		"other text":                  {text(canary), nil, nil},
+		"text that is no reference":   {text("$$(" + canary + ")"), nil, nil},
+		"false instead of envFrom":    {text("false"), list{secret}, nil},
+		"empty instead of envFrom":    {text(""), list{secret}, nil},
+		"no value instead of envFrom": {object{}, list{secret}, nil},
+		"envFrom with other names":    {nil, list{other}, nil},
+		"ConfigMap in envFrom":        {nil, list{source("configMapRef", "")}, []string{unclear}},
+		"Secret in envFrom":           {nil, list{secret}, []string{unclear}},
+		"envFrom with a prefix":       {nil, list{source("secretRef", "OPENBAO_")}, []string{unclear}},
+		"second source in envFrom":    {nil, list{other, secret}, []string{unclear}},
+		"ConfigMap key":               {reference("configMapKeyRef"), nil, []string{unclear}},
+		"Secret key":                  {reference("secretKeyRef"), nil, []string{unclear}},
+		"Pod field":                   {reference("fieldRef"), nil, []string{unclear}},
+		"reference":                   {text("$(" + canary + ")"), nil, []string{unclear}},
+		"reference after a dollar":    {text("$$$(" + canary + ")"), nil, []string{unclear}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			d := manager(i[deployments][0])
+			if test.env != nil {
+				test.env["name"] = unsafeAdmission
+				d["env"] = append(d["env"].(list), test.env)
+			}
+			if test.envFrom != nil {
+				d["envFrom"] = test.envFrom
+			}
+			// The policies are compared in each case.
+			i.at(policies, "spec")["failurePolicy"] = "Ignore"
+			f := collect(t, i, nil)
+			report := f.assess()
+			found := slices.DeleteFunc(findings(report, "blocker", "review", "unknown"), func(line string) bool {
+				return strings.Contains(line, "] images: ") // envFrom can also supply helper images.
+			})
+			require.Equal(t, append(slices.Clone(test.want), policy), found, "%s", report)
+			data, err := os.ReadFile(f.inventory)
+			require.NoError(t, err)
+			require.NotContains(t, string(data)+report, canary)
+			require.NotRegexp(t, `valueFrom|KeyRef|fieldRef|secretRef|configMapRef|OTHER_`, string(data))
+			require.NotRegexp(t, `(?i) (secrets?|configmaps?)( |$)`, f.calls)
+		})
+	}
+
+	// An invalid value in the inventory does not show the setting either.
+	f := collect(t, healthy(), nil)
+	f.item("deployments", "openbao-operator-controller", change("admissionDisabled", "true"))
+	require.Contains(t, findings(f.assess(), "review", "unknown"), unclear)
+	require.Empty(t, findings(f.assess(), "review"))
 }
 
 // The manager adds a hyphen to OPERATOR_NAME_PREFIX, but not to a prefix from the ServiceAccount.
@@ -1539,6 +1616,7 @@ func TestHelperImagesFromOtherSources(t *testing.T) {
 	from := func(d any, kind string) { manager(d)["envFrom"] = list{object{kind: object{"name": canary}}} }
 	for _, kind := range []string{"configMapRef", "secretRef"} {
 		i := healthy()
+		setEnv(i[deployments][0], unsafeAdmission, "")
 		from(i[deployments][0], kind)
 		require.Equal(t, []string{hidden + strings.Join(settings, ", ") + ". Check its sources."},
 			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))

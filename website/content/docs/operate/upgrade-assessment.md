@@ -10,6 +10,7 @@ verifiedBy:
   - api/v1alpha1/openbaorestore_types.go
   - config/policy
   - internal/platform/admission/check.go
+  - internal/platform/admission/unsafe.go
   - internal/platform/constants/images.go
   - internal/port/openbao/audit_file_storage.go
   - internal/port/openbao/pkcs11.go
@@ -83,7 +84,7 @@ with 0, so automation cannot use it as an approval.
 ## Check by hand
 
 Use these commands without the script, or to follow up on a finding. They print names, states, paths, image references,
-and the operator settings for policy names. The names include the ConfigMaps and Secrets that the operator settings
+and the operator settings for admission. The names include the ConfigMaps and Secrets that the operator settings
 refer to, but the commands print no Secret data. Add `--context <context>` to each command. If you cannot list all
 namespaces, replace `--all-namespaces` with `-n <namespace>` and record which namespaces you checked. Treat an error or
 an empty result as unknown, not as a pass. An empty list of restores or Jobs is normal if the command succeeds.
@@ -96,7 +97,7 @@ kubectl get crd openbaoclusters.kubebao.org openbaorestores.kubebao.org openbaot
 kubectl -n openbao-operator-system get deployments \
   -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image,VERSION:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_VERSION")].value,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,WANTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,MANAGED-BY:.metadata.labels.app\.kubernetes\.io/managed-by'
 kubectl -n openbao-operator-system get deployments \
-  -o custom-columns='NAME:.metadata.name,PREFIX:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_NAME_PREFIX")],SERVICE-ACCOUNT:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_SERVICE_ACCOUNT_NAME")],ENV-FROM:.spec.template.spec.containers[*].envFrom'
+  -o custom-columns='NAME:.metadata.name,PREFIX:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_NAME_PREFIX")],SERVICE-ACCOUNT:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_SERVICE_ACCOUNT_NAME")],UNSAFE-ADMISSION:.spec.template.spec.containers[*].env[?(@.name=="OPENBAO_UNSAFE_ADMISSION_DISABLED")],ENV-FROM:.spec.template.spec.containers[*].envFrom'
 kubectl get validatingadmissionpolicies \
   -o custom-columns='POLICY:.metadata.name,FAILURE:.spec.failurePolicy'
 kubectl get validatingadmissionpolicybindings \
@@ -118,6 +119,11 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
   [Match the admission policies](#match-the-admission-policies). Before 0.8, list the
   [CSI provisioner ServiceAccounts](../../security/admission/#trust-csi-provisioner-serviceaccounts) that update managed
   claims. The default trusts none.
+- **Unsafe admission:** If `UNSAFE-ADMISSION` shows the value `true`, in upper or lower case, the operator works without
+  its [fail-closed gate](../../security/admission/#use-fail-closed-mode). If the value comes from another object or
+  contains `$(`, or the setting is missing and `ENV-FROM` can supply it, treat it as unknown. The script does not read
+  these sources. Check them with an identity that is allowed to read them. An empty value in `env` replaces one from
+  `ENV-FROM` and keeps the gate.
 - **RBAC:** Every tenant is provisioned. Compare custom Roles and bindings with the release. The script cannot check
   effective permissions.
 
