@@ -125,11 +125,28 @@ Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green St
 With `credentialsSecretRef` set, an existing read-replica or Green StatefulSet also waits while the active voter
 StatefulSet is missing. It keeps its current template until the voter returns.
 
-The operator makes the same checks before a scale down removes a Raft peer, so a problem also stops the scale down and
-keeps every peer. After a confirmed removal, the operator still lowers the replica count unless the cluster has been
-paused, held for a restore, or changed in the meantime. When a pool of two voters shrinks to one, an absent second voter
-does not confirm the removal, so the operator waits for manual recovery. You can remove `spec.readReplicas` while only
-the read replicas mount a different Secret, because that never applies their template.
+Before a scale down removes a Raft peer, the operator checks the source for the StatefulSet that is shrinking. With
+`credentialsSecretRef` set, the required mounts depend on the change:
+
+| Change | Mounts that must match the selected Secret |
+| --- | --- |
+| Fewer voters | The voter StatefulSet. A mismatch in only the read replicas does not stop this change |
+| Fewer read replicas | Both the read-replica StatefulSet and the active voter StatefulSet |
+| Removing `spec.readReplicas` | Only the active voter StatefulSet, because the operator never applies the read-replica template |
+
+In all three cases, the scale down also waits if only one ownership record on the generated Secret matches the cluster.
+Without the reference, the operator requires the generated Secret and both ownership records, but does not compare
+mounts.
+
+During a voter reduction, startup checks can pause the operation before the mount check. If
+`status.workload.lastError` shows no new error, check the ownership records and mounts directly. For example, a
+generated Secret that the voters mount can lack the controller reference to this cluster. See
+[Scale with the parent resource](../maintenance/#scale-with-the-parent-resource) for the startup checks.
+
+If a check fails, the operator does not remove the next peer of that StatefulSet. After a confirmed removal, it still
+lowers the replica count unless the cluster has been paused, held for a restore, or changed in the meantime. When a pool
+of two voters shrinks to one, an absent second voter does not confirm the removal, so the operator waits for manual
+recovery.
 
 The operator retries after you correct the problem. It never changes the mounted Secret of an existing StatefulSet.
 
