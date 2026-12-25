@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"slices"
 	"testing"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -108,6 +109,37 @@ func TestResolveVoterTopology(t *testing.T) {
 			}
 			if got := ResolveVoterTopology(cluster); got != test.want {
 				t.Fatalf("got %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestSurvivingPoolNames(t *testing.T) {
+	const reader = "cluster-read"
+	for _, test := range []struct {
+		name   string
+		status *openbaov1alpha1.BlueGreenStatus
+		want   []string
+	}{
+		{name: "no recorded revisions", want: []string{reader}},
+		{name: "idle", status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "blue"},
+			want: []string{reader}},
+		{name: "Green before cutover", want: []string{reader, "cluster-green"},
+			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseDeployingGreen, BlueRevision: "blue", GreenRevision: "green"}},
+		{name: "Blue during cleanup", want: []string{reader, "cluster-blue"},
+			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "blue", GreenRevision: "green"}},
+		{name: "original voters during cleanup", want: []string{reader, "cluster"},
+			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup, GreenRevision: "green"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.5.0", Replicas: 3,
+					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{BlueGreen: test.status},
+			}
+			cluster.Name = "cluster"
+			if got := SurvivingPoolNames(cluster); !slices.Equal(got, test.want) {
+				t.Fatalf("got %v, want %v", got, test.want)
 			}
 		})
 	}

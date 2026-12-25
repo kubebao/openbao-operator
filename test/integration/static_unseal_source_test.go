@@ -145,3 +145,38 @@ func TestStaticUnsealSourceSurvivesLostRecords(t *testing.T) {
 		})
 	}
 }
+
+// Initialization status is never recorded here, so the surviving reader is the
+// only evidence of earlier use once the voter and the generated Secret are lost.
+func TestStaticUnsealReaderPreventsReplacementKey(t *testing.T) {
+	c := newControllerClient(t)
+	namespace := newTestNamespace(t)
+	cluster := newMinimalClusterObj(namespace, "surviving-reader")
+	cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: "static"}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, namespace, cluster.Name)
+	voter, reader := newTestStatefulSetSpec(cluster), newTestStatefulSetSpec(cluster)
+	reader.Name, reader.Pool = resourceidentity.ReadReplicaStatefulSetName(cluster), constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	reconcile := func(spec workloadsvc.StatefulSetSpec) error {
+		return reconcileClusterResources(ctx, discardLogger(), c, k8sScheme, cluster, spec)
+	}
+	require.NoError(t, reconcile(voter))
+	require.NoError(t, reconcile(reader))
+
+	key := types.NamespacedName{Namespace: namespace, Name: resourceidentity.UnsealSecretName(cluster)}
+	voterKey := types.NamespacedName{Namespace: namespace, Name: voter.Name}
+	original := &corev1.Secret{}
+	require.NoError(t, k8sClient.Get(ctx, key, original))
+	require.NoError(t, c.Delete(ctx, original))
+	require.NoError(t, c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: voter.Name}}))
+	for range 2 {
+		require.ErrorIs(t, reconcile(voter), portopenbao.ErrStaticUnsealSourceUnverified)
+	}
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Secret{})), "a replacement key was created")
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, voterKey, &appsv1.StatefulSet{})))
+
+	original.UID, original.ResourceVersion = "", ""
+	require.NoError(t, c.Create(ctx, original))
+	require.NoError(t, reconcile(voter))
+	require.NoError(t, k8sClient.Get(ctx, voterKey, &appsv1.StatefulSet{}))
+}

@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -13,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -130,18 +128,21 @@ func (m *Manager) checkStaticUnsealMounts(
 	if existing.Name != "" {
 		return nil
 	}
-	// The voter is being recreated. A reader or Green can be the last record of
-	// the original key, even after the read pool was disabled in the spec.
-	pools := []string{resourceidentity.ReadReplicaStatefulSetName(cluster)}
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenRevision != "" {
-		pools = append(pools, resourceidentity.VoterStatefulSetName(cluster, bg.GreenRevision))
-	}
-	for _, name := range pools {
+	// The voter is being recreated. Another pool can be the last record of the
+	// original key. Conflicting ownership holds the voter whatever the pool mounts.
+	for _, name := range portworkload.SurvivingPoolNames(cluster) {
 		pool, err := m.staticUnsealPool(ctx, cluster, name)
 		if err != nil {
 			return err
 		}
-		if pool == nil || !recordsStaticUnsealMount(pool, cluster) {
+		if pool == nil {
+			continue
+		}
+		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
+		if err != nil {
+			return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+		}
+		if !recorded {
 			continue
 		}
 		if err := requireStaticUnsealMount(pool, selected); err != nil {
@@ -149,26 +150,6 @@ func (m *Manager) checkStaticUnsealMounts(
 		}
 	}
 	return nil
-}
-
-// recordsStaticUnsealMount reports whether pool can identify the original key.
-// Incomplete or conflicting ownership still counts, so the voter waits. A
-// controller reference with no owner annotation and no operator label does not:
-// the operator never publishes a StatefulSet that way.
-func recordsStaticUnsealMount(pool *appsv1.StatefulSet, cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if !resourceownership.HasOwnerProof(pool, cluster) {
-		return false
-	}
-	if _, annotated := pool.Annotations[constants.AnnotationOpenBaoOwnerUID]; annotated {
-		return true
-	}
-	for key, value := range pool.Labels {
-		if strings.HasPrefix(key, "openbao.org/") ||
-			key == constants.LabelAppManagedBy && value == constants.LabelValueAppManagedByOpenBaoOperator {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *Manager) staticUnsealPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (*appsv1.StatefulSet, error) {

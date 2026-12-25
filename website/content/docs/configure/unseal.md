@@ -339,9 +339,9 @@ When unseal is omitted, or set to `static` without `credentialsSecretRef`, the o
 `OpenBaoCluster`.
 
 Do not pre-create, replace, patch, or delete that Secret. An unowned pre-existing Secret is rejected, and a replacement
-key cannot decrypt existing data. After the first voter StatefulSet exists, the operator waits for the original Secret
-instead of creating another key. Back up and retain the operator-owned Secret according to the disposable cluster's
-recovery requirements.
+key cannot decrypt existing data. Once a StatefulSet or status shows earlier use, the operator waits for the original
+Secret instead of [creating another key](../../operate/recover-sealed/#recover-the-static-seal-secret). Back up and
+retain the operator-owned Secret according to the disposable cluster's recovery requirements.
 
 If you set `credentialsSecretRef` for a static seal, the operator does not create a generated Secret. A generated
 Secret that already belongs to the cluster still takes precedence over the reference. The operator waits if the

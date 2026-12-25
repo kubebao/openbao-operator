@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -26,6 +27,7 @@ const (
 	staticVoter         = "voter"
 	staticReader        = "reader"
 	staticGreen         = "green"
+	staticBlue          = "blue"
 )
 
 // staticKeyFixture is an initialized cluster whose spec references a key. No
@@ -260,70 +262,84 @@ func TestStaticUnsealVoterRecoveryChecksSurvivingPools(t *testing.T) {
 	}
 }
 
-// A pool with any operator record beside its owner reference still counts.
+// Conflicting ownership holds the voter even on the selected Secret. Records that
+// a namespace user could write do not.
 func TestStaticUnsealVoterRecoveryChecksSurvivorOwnership(t *testing.T) {
+	const (
+		managed     = "managed"
+		conflicting = "conflicting"
+		unrelated   = "unrelated"
+	)
 	for _, tt := range []struct {
-		name    string
-		change  func(*appsv1.StatefulSet)
-		ignored bool
+		name   string
+		change func(*appsv1.StatefulSet)
+		want   string
 	}{
-		{name: "legacy controller and labels", change: func(s *appsv1.StatefulSet) { s.Annotations = nil }},
-		{name: "both records", change: func(*appsv1.StatefulSet) {}},
-		{name: "legacy without managed-by label", change: func(s *appsv1.StatefulSet) {
-			s.Annotations = nil
-			delete(s.Labels, constants.LabelAppManagedBy)
-		}},
-		{name: "legacy without cluster label", change: func(s *appsv1.StatefulSet) {
-			s.Annotations = nil
-			delete(s.Labels, constants.LabelOpenBaoCluster)
-		}},
-		{name: "legacy with another cluster label", change: func(s *appsv1.StatefulSet) {
-			s.Annotations, s.Labels = nil, map[string]string{constants.LabelOpenBaoCluster: "other"}
-		}},
-		{name: "annotation only", change: func(s *appsv1.StatefulSet) { s.OwnerReferences, s.Labels = nil, nil }},
-		{name: "foreign controller", change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = staticEarlierUID }},
-		{name: "foreign annotation", change: func(s *appsv1.StatefulSet) {
+		{name: "both records", want: managed, change: func(*appsv1.StatefulSet) {}},
+		{name: "legacy controller and labels", want: managed, change: func(s *appsv1.StatefulSet) { s.Annotations = nil }},
+		{name: "stale controller", want: conflicting, change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = staticEarlierUID }},
+		{name: "stale annotation", want: conflicting, change: func(s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = staticEarlierUID
-			s.Labels = nil
 		}},
-		{name: "wrong controller type", change: func(s *appsv1.StatefulSet) {
+		{name: "annotation only", want: conflicting, change: func(s *appsv1.StatefulSet) { s.OwnerReferences, s.Labels = nil, nil }},
+		{name: "wrong controller type", want: conflicting, change: func(s *appsv1.StatefulSet) {
 			s.OwnerReferences[0].Kind = staticOtherKind
 			s.Annotations = nil
 		}},
-		{name: "controller only", ignored: true, change: func(s *appsv1.StatefulSet) { s.Annotations, s.Labels = nil, nil }},
-		{name: "unrelated label", ignored: true, change: func(s *appsv1.StatefulSet) {
-			s.Annotations, s.Labels = nil, map[string]string{constants.LabelAppManagedBy: "other"}
+		{name: "legacy without managed-by label", want: unrelated, change: func(s *appsv1.StatefulSet) {
+			s.Annotations = nil
+			delete(s.Labels, constants.LabelAppManagedBy)
 		}},
-		{name: "labels only", ignored: true, change: func(s *appsv1.StatefulSet) { s.OwnerReferences, s.Annotations = nil, nil }},
+		{name: "legacy without cluster label", want: unrelated, change: func(s *appsv1.StatefulSet) {
+			s.Annotations = nil
+			delete(s.Labels, constants.LabelOpenBaoCluster)
+		}},
+		{name: "controller only", want: unrelated, change: func(s *appsv1.StatefulSet) { s.Annotations, s.Labels = nil, nil }},
+		{name: "labels only", want: unrelated, change: func(s *appsv1.StatefulSet) { s.OwnerReferences, s.Annotations = nil, nil }},
+		{name: "earlier cluster", want: unrelated, change: func(s *appsv1.StatefulSet) {
+			s.OwnerReferences[0].UID = staticEarlierUID
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = staticEarlierUID
+		}},
 	} {
-		for _, survivor := range []string{staticReader, staticGreen} {
-			t.Run(survivor+"/"+tt.name, func(t *testing.T) {
-				f := newStaticKeyFixture(true)
-				f.blueGreen()
-				name := f.cluster.Name + "-green"
-				if survivor == staticReader {
-					name = resourceidentity.ReadReplicaStatefulSetName(f.cluster)
-				}
-				set := f.pool(name, f.generated)
-				tt.change(set)
-				mgr := workloadOwnershipManager(f.cluster, set)
-				key := client.ObjectKeyFromObject(set)
-				before := &appsv1.StatefulSet{}
-				require.NoError(t, mgr.client.Get(t.Context(), key, before))
+		for _, survivor := range []string{staticReader, staticGreen, staticBlue} {
+			for _, matching := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/matching=%t", survivor, tt.name, matching), func(t *testing.T) {
+					f := newStaticKeyFixture(true)
+					f.blueGreen()
+					voter, name := staticBlue, f.cluster.Name+"-"+survivor
+					switch survivor {
+					case staticReader:
+						name = resourceidentity.ReadReplicaStatefulSetName(f.cluster)
+					case staticBlue: // Green serves during Cleanup, so Blue is the survivor.
+						f.cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+						voter = staticGreen
+					}
+					mounted := f.generated
+					if matching {
+						mounted = staticReferencedKey
+					}
+					set := f.pool(name, mounted)
+					tt.change(set)
+					mgr := workloadOwnershipManager(f.cluster, set)
+					key := client.ObjectKeyFromObject(set)
+					before := &appsv1.StatefulSet{}
+					require.NoError(t, mgr.client.Get(t.Context(), key, before))
 
-				err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: "blue"})
-				mounted := mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-blue")
-				if tt.ignored {
-					require.NoError(t, err)
-					require.Equal(t, staticReferencedKey, mounted)
-				} else {
-					require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
-					require.Empty(t, mounted)
-				}
-				after := &appsv1.StatefulSet{}
-				require.NoError(t, mgr.client.Get(t.Context(), key, after))
-				require.Equal(t, before, after)
-			})
+					err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: voter})
+					published := mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-"+voter)
+					if tt.want == unrelated || tt.want == managed && matching {
+						require.NoError(t, err)
+						require.Equal(t, staticReferencedKey, published)
+					} else {
+						require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
+						require.ErrorContains(t, err, name)
+						require.Empty(t, published)
+					}
+					after := &appsv1.StatefulSet{}
+					require.NoError(t, mgr.client.Get(t.Context(), key, after))
+					require.Equal(t, before, after)
+				})
+			}
 		}
 	}
 }

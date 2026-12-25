@@ -48,3 +48,22 @@ func ResolveVoterTopology(cluster *openbaov1alpha1.OpenBaoCluster) VoterTopology
 	}
 	return voters
 }
+
+// SurvivingPoolNames returns the StatefulSets that can outlive the active
+// voters. The read pool has a fixed name and can remain after it is disabled in
+// the spec. Blue and Green are known only while status records them.
+func SurvivingPoolNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
+	names := []string{resourceidentity.ReadReplicaStatefulSetName(cluster)}
+	bg := cluster.Status.BlueGreen
+	if bg == nil {
+		return names
+	}
+	voters := ResolveVoterTopology(cluster)
+	if voters.BlueRevision != voters.ActiveRevision {
+		names = append(names, resourceidentity.VoterStatefulSetName(cluster, voters.BlueRevision))
+	}
+	if green := strings.TrimSpace(bg.GreenRevision); green != "" && green != voters.ActiveRevision {
+		names = append(names, resourceidentity.VoterStatefulSetName(cluster, green))
+	}
+	return names
+}

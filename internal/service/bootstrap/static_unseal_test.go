@@ -88,6 +88,74 @@ func TestStaticUnsealKeyIsNotReplaced(t *testing.T) {
 	}
 }
 
+// Initialization status and the voter are both lost. A surviving pool still shows
+// that an earlier key was used, whichever Secret it mounts.
+func TestStaticUnsealKeyChecksSurvivingPools(t *testing.T) {
+	const earlierUID = "earlier-cluster"
+	blueGreen := func(phase openbaov1alpha1.BlueGreenPhase) *openbaov1alpha1.BlueGreenStatus {
+		return &openbaov1alpha1.BlueGreenStatus{Phase: phase, BlueRevision: "blue", GreenRevision: "green"}
+	}
+	for _, pool := range []struct {
+		name     string
+		survivor string
+		status   *openbaov1alpha1.BlueGreenStatus
+	}{
+		{name: "reader", survivor: "existing-read"},
+		{name: "Green", survivor: "existing-green", status: blueGreen(openbaov1alpha1.PhaseDeployingGreen)},
+		{name: "Blue during cleanup", survivor: "existing-blue", status: blueGreen(openbaov1alpha1.PhaseCleanup)},
+	} {
+		for _, tt := range []struct {
+			name    string
+			change  func(*appsv1.StatefulSet)
+			created bool
+		}{
+			{name: "both records", change: func(*appsv1.StatefulSet) {}},
+			{name: "legacy", change: func(s *appsv1.StatefulSet) { s.Annotations = nil }},
+			{name: "stale controller", change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = earlierUID }},
+			{name: "stale annotation", change: func(s *appsv1.StatefulSet) {
+				s.Annotations[constants.AnnotationOpenBaoOwnerUID] = earlierUID
+			}},
+			{name: "earlier cluster", created: true, change: func(s *appsv1.StatefulSet) {
+				s.OwnerReferences[0].UID = earlierUID
+				s.Annotations[constants.AnnotationOpenBaoOwnerUID] = earlierUID
+			}},
+			{name: "one label", created: true, change: func(s *appsv1.StatefulSet) {
+				s.Annotations = nil
+				delete(s.Labels, constants.LabelAppManagedBy)
+			}},
+			{name: "labels only", created: true, change: func(s *appsv1.StatefulSet) { s.OwnerReferences, s.Annotations = nil, nil }},
+		} {
+			t.Run(pool.name+"/"+tt.name, func(t *testing.T) {
+				cluster := newMinimalCluster("existing", "default")
+				cluster.Status.BlueGreen = pool.status
+				if pool.status != nil {
+					cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
+				}
+				original := ownedUnsealSecret(cluster)
+				set := &appsv1.StatefulSet{ObjectMeta: *original.ObjectMeta.DeepCopy()}
+				set.Name, set.Labels = pool.survivor, resourceidentity.Labels(cluster)
+				tt.change(set)
+				c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(set).Build()
+				manager := NewManager(c, testScheme, "openbao-operator-system")
+				key := client.ObjectKeyFromObject(original)
+
+				err := manager.ensureUnsealSecret(t.Context(), logr.Discard(), cluster)
+				found := c.Get(t.Context(), key, &corev1.Secret{})
+				if tt.created {
+					require.NoError(t, err)
+					require.NoError(t, found)
+					return
+				}
+				require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
+				require.True(t, apierrors.IsNotFound(found), "a replacement key was created")
+
+				require.NoError(t, c.Create(t.Context(), original))
+				require.NoError(t, manager.ensureUnsealSecret(t.Context(), logr.Discard(), cluster))
+			})
+		}
+	}
+}
+
 func TestStaticUnsealKeyIsCreatedOnceForANewCluster(t *testing.T) {
 	cluster := newMinimalCluster("new", "default")
 	c := newTestClient(t)
@@ -104,12 +172,16 @@ func TestStaticUnsealKeyIsCreatedOnceForANewCluster(t *testing.T) {
 
 func TestStaticUnsealKeyWaitsForReadableEvidence(t *testing.T) {
 	cluster := newMinimalCluster("existing", "default")
-	for _, kind := range []string{"Secret", "StatefulSet"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, denied := range []struct{ kind, name string }{
+		{kind: "Secret", name: resourceidentity.UnsealSecretName(cluster)},
+		{kind: "StatefulSet", name: cluster.Name},
+		{kind: "StatefulSet", name: resourceidentity.ReadReplicaStatefulSetName(cluster)},
+	} {
+		t.Run(denied.kind+"/"+denied.name, func(t *testing.T) {
 			c := newTestClient(t)
 			reader := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if obj.GetObjectKind().GroupVersionKind().Kind == kind {
+					if obj.GetObjectKind().GroupVersionKind().Kind == denied.kind && k.Name == denied.name {
 						return apierrors.NewForbidden(appsv1.Resource("test"), k.Name, nil)
 					}
 					return c.Get(ctx, k, obj, opts...)

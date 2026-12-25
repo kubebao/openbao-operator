@@ -8,6 +8,9 @@ verifiedBy:
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/config_test.go
   - internal/service/bootstrap/static_unseal_test.go
+  - internal/platform/resourceownership/statefulset.go
+  - internal/platform/resourceownership/statefulset_test.go
+  - internal/port/workload/topology.go
   - internal/service/workload/static_unseal_source.go
   - internal/service/workload/static_unseal_source_test.go
   - internal/service/workload/statefulset_builder.go
@@ -66,8 +69,21 @@ kubectl -n <namespace> get secret <name>-unseal-key -o json | \
 {{< /command >}}
 
 Without `spec.unseal.credentialsSecretRef`, the operator creates this key only for a new cluster. If the Secret is
-missing once a voter StatefulSet exists or initialization is complete, the operator does not create another key. It leaves the workloads unchanged, reports
-`PrerequisitesMissing` in `status.workload.lastError`, and continues after you restore the original Secret.
+missing, the operator does not create another key when any of these show earlier use:
+
+- Initialization or self-initialization is complete.
+- The voter StatefulSet exists.
+- A read-replica, Blue, or Green StatefulSet remains with [verified or conflicting ownership
+  records](#resolve-a-static-key-mismatch) for this cluster, whichever Secret it mounts. Unrelated StatefulSets are
+  ignored.
+
+It leaves the workloads unchanged, reports `PrerequisitesMissing` in `status.workload.lastError`, and continues after
+you restore the original Secret.
+
+The operator does not search for StatefulSets. It checks the fixed read-replica name and the revisions in
+`status.blueGreen`. If that status is lost, the operator can derive only the name that a new cluster with the current
+spec would use, so it can miss StatefulSets from earlier revisions. Before the operator reconciles an `OpenBaoCluster`
+without its status, check for remaining StatefulSets and restore the original Secret.
 
 If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
 ownership, leave the original key in place while you verify its origin. Recovery in the same `OpenBaoCluster` requires
@@ -90,11 +106,24 @@ before changing that StatefulSet.
 Without the reference, the operator requires the generated Secret and both ownership records, but does not compare
 mounts. Compare the mounts yourself with the command below.
 
+If the voter StatefulSet is missing, the operator also checks who owns each remaining read-replica, Blue, or Green
+StatefulSet:
+
+| Ownership records | Result |
+| --- | --- |
+| Exact controller reference and matching `openbao.org/owner-uid` annotation | Used as evidence of the original key |
+| Exact controller reference, no annotation, and both the `app.kubernetes.io/managed-by` and `openbao.org/cluster` labels of this cluster | Used as evidence. Earlier releases did not write the annotation |
+| Conflicting or incomplete: only some records identify this cluster, such as a matching annotation with a controller reference to another cluster | The operator waits, even if the mounted Secret matches |
+| No record of this cluster's UID, or a controller reference without the annotation and both labels | Ignored |
+
 Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
 
 - For a mount mismatch, the error names the StatefulSet, the selected Secret, and the mounted Secret.
-- For incomplete ownership, the error names the generated Secret. The operator checks ownership before it compares
-  mounts, so the error does not show whether the mounts match.
+- For incomplete ownership, the error names the generated Secret or the StatefulSet. The operator checks ownership
+  before it compares mounts, so the error does not show whether the mounts match.
+
+With `credentialsSecretRef` set, an existing read-replica or Green StatefulSet also waits while the active voter
+StatefulSet is missing. It keeps its current template until the voter returns.
 
 The operator retries after you correct the problem. It never changes the mounted Secret of an existing StatefulSet.
 
@@ -140,9 +169,12 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
 - Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
   operator keeps maintenance annotations current while it waits.
 
-With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while an owned
-read-replica or Green StatefulSet mounts a different Secret. If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before
-you allow the operator to recreate the voters. If you cannot meet these conditions,
+With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while a remaining
+read-replica, Blue, or Green StatefulSet mounts a different Secret or has conflicting ownership records. The operator
+never repairs those records. Establish which cluster the StatefulSet belongs to before you correct or remove it.
+
+If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before you allow the
+operator to recreate the voters. If you cannot meet these conditions,
 [restore a snapshot into a new cluster](../restore/) with the confirmed original key.
 
 ## Verify recovery

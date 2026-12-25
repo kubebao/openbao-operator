@@ -46,7 +46,7 @@ func usesStaticSeal(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 
 // ensureUnsealSecret manages the static auto-unseal Secret for the OpenBaoCluster.
 // Existing Secrets are checked through metadata only. A new key is created
-// only while no voter could have used an earlier one.
+// only while nothing shows that a voter could have used an earlier one.
 func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Referenced keys are administrator-managed. Kubernetes mounts the Secret;
 	// the operator neither reads its key bytes nor adopts it.
@@ -107,7 +107,8 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 
 // unsealKeyMayBeInUse reports whether a voter could have sealed data with an
 // earlier key. Self-init completion and the first voter are both visible before
-// status records initialization.
+// status records initialization. If those records are lost, another pool of this
+// cluster still shows earlier use, whichever Secret it mounts.
 func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	if cluster.Status.Initialized {
 		return true, nil
@@ -115,19 +116,40 @@ func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alp
 	if completed, err := m.SelfInitCompleted(ctx, cluster); err != nil || completed {
 		return completed, err
 	}
-	voters := &metav1.PartialObjectMetadata{}
-	voters.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
-	key := client.ObjectKey{
-		Namespace: cluster.Namespace,
-		Name:      resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision),
+	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	if voters, err := m.statefulSetMetadata(ctx, cluster.Namespace, voter); err != nil || voters != nil {
+		return voters != nil, err
 	}
-	if err := m.reader.Get(ctx, key, voters); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
+	for _, name := range portworkload.SurvivingPoolNames(cluster) {
+		pool, err := m.statefulSetMetadata(ctx, cluster.Namespace, name)
+		if err != nil {
+			return false, err
 		}
-		return false, fmt.Errorf("check voter StatefulSet %s before creating an unseal key: %w", key, err)
+		if pool == nil {
+			continue
+		}
+		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+		}
+		if recorded {
+			return true, nil
+		}
 	}
-	return true, nil
+	return false, nil
+}
+
+// statefulSetMetadata returns nil if the StatefulSet does not exist.
+func (m *Manager) statefulSetMetadata(ctx context.Context, namespace, name string) (*metav1.PartialObjectMetadata, error) {
+	set := &metav1.PartialObjectMetadata{}
+	set.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, set); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("check StatefulSet %s/%s before creating an unseal key: %w", namespace, name, err)
+	}
+	return set, nil
 }
 
 func (m *Manager) requireGeneratedUnsealSecret(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
