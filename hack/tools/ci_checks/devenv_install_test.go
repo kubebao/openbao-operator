@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,8 @@ func TestDevenvInstallsFromLockedNixpkgs(t *testing.T) {
 		yaml   = "inputs:\n  nixpkgs:\n    url: github:NixOS/nixpkgs/nixos-unstable\n"
 		source = "the nixpkgs source is not github:NixOS/nixpkgs"
 		short  = "the nixpkgs revision is not a full commit"
+		format = "the lock format is not version 7"
+		origin = "the original nixpkgs input is not one branch or the locked revision"
 	)
 	hash := strings.Repeat("a", 41)
 	var step string
@@ -54,14 +57,26 @@ func TestDevenvInstallsFromLockedNixpkgs(t *testing.T) {
 	locked := func(key string, value any) string {
 		return lock(func(_, locked, _ map[string]any) { locked[key] = value })
 	}
+	// original replaces the recorded branch with these fields. The URL in devenv.yaml agrees with the lock.
+	original := func(fields map[string]any) string {
+		return lock(func(_, _, original map[string]any) {
+			delete(original, "ref")
+			maps.Copy(original, fields)
+		})
+	}
+	const branch = "nixos-unstable"
+	otherRev := strings.Repeat("e", 40)
 	valid := lock(func(_, _, _ map[string]any) {})
 	for _, test := range []struct{ name, lock, yaml, problem string }{
 		{"valid", valid, yaml, ""},
 		{"other branch, same revision", lock(func(_, _, original map[string]any) { original["ref"] = "nixos-26.11" }),
-			strings.Replace(yaml, "nixos-unstable", "nixos-26.11", 1), ""},
+			strings.Replace(yaml, branch, "nixos-26.11", 1), ""},
+		{"fixed revision", original(map[string]any{"rev": rev}), strings.Replace(yaml, branch, rev, 1), ""},
 		{"no lock", "", yaml, "Could not open file"},
 		{"malformed lock", valid[1:], yaml, "parse error"},
 		{"two documents", valid + valid, yaml, "expected one JSON document"},
+		{"no format version", strings.Replace(valid, `,"version":7`, "", 1), yaml, format},
+		{"other format version", strings.Replace(valid, `"version":7`, `"version":8`, 1), yaml, format},
 		{"no root input", lock(func(inputs, _, _ map[string]any) { delete(inputs, "nixpkgs") }), yaml,
 			"no nixpkgs input of its own"},
 		{"followed input", lock(func(inputs, _, _ map[string]any) { inputs["nixpkgs"] = []string{"devenv", "nixpkgs"} }),
@@ -71,13 +86,23 @@ func TestDevenvInstallsFromLockedNixpkgs(t *testing.T) {
 		{"other repository", locked("repo", "devenv-nixpkgs"), yaml, source},
 		{"other source type", locked("type", "tarball"), yaml, source},
 		{"other GitHub host", locked("host", "github.example"), yaml, source},
+		{"other original owner", original(map[string]any{"ref": branch, "owner": "someone"}), yaml, source},
+		{"other original host", original(map[string]any{"ref": branch, "host": "github.example"}), yaml, origin},
+		{"original branch and revision", original(map[string]any{"ref": branch, "rev": rev}), yaml, origin},
+		{"no original branch or revision", original(nil), yaml, origin},
+		{"other fixed revision", original(map[string]any{"rev": otherRev}),
+			strings.Replace(yaml, branch, otherRev, 1), origin},
+		{"other revision as branch", original(map[string]any{"ref": otherRev}), strings.Replace(yaml, branch, otherRev, 1),
+			origin},
+		{"original branch with a second line", original(map[string]any{"ref": branch + "\nother"}), yaml, origin},
+		{"empty original branch", original(map[string]any{"ref": ""}), strings.Replace(yaml, branch, "", 1), origin},
 		{"no revision", locked("rev", nil), yaml, "cannot be matched"},
 		{"short revision", locked("rev", rev[:12]), yaml, short},
 		{"branch as revision", locked("rev", "nixos-unstable"), yaml, short},
 		{"revision with a second line", locked("rev", rev+"\n"), yaml, short},
 		{"no content hash", locked("narHash", nil), yaml, "cannot be matched"},
 		{"malformed content hash", locked("narHash", "sha256-"+hash), yaml, "the nixpkgs hash is malformed"},
-		{"stale lock", valid, strings.Replace(yaml, "nixos-unstable", "nixos-26.11", 1), "devenv.yaml requests"},
+		{"stale lock", valid, strings.Replace(yaml, branch, "nixos-26.11", 1), "devenv.yaml requests"},
 		{"no declared input", valid, "inputs: {}\n", "devenv.yaml requests"},
 	} {
 		dir := t.TempDir()

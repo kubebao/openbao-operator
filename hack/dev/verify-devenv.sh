@@ -44,6 +44,7 @@ print_locked_nixpkgs() {
 
   pin="$(jq -ers '
     if length != 1 then error("expected one JSON document") else .[0] end
+    | if .version != 7 then error("the lock format is not version 7") else . end
     | .nodes as $nodes
     | $nodes[.root].inputs.nixpkgs as $name
     | if ($name | type) != "string" then error("the root has no nixpkgs input of its own") else $nodes[$name] end
@@ -53,6 +54,12 @@ print_locked_nixpkgs() {
       then error("the nixpkgs source is not github:NixOS/nixpkgs")
       elif ($locked.rev | test("\\A[0-9a-f]{40}\\z") | not) then error("the nixpkgs revision is not a full commit")
       elif ($locked.narHash | test("\\Asha256-[A-Za-z0-9+/]{43}=\\z") | not) then error("the nixpkgs hash is malformed")
+      # Nix records the requested branch as ref or the requested commit as rev. Other fields change the source.
+      elif (if ($original | keys) == ["owner", "repo", "rev", "type"] then $original.rev == $locked.rev
+          else ($original | keys) == ["owner", "ref", "repo", "type"]
+            and ($original.ref | test("\\A[A-Za-z0-9][A-Za-z0-9._/-]*\\z") and (test("\\A[0-9a-f]{40}\\z") | not))
+          end) | not
+      then error("the original nixpkgs input is not one branch or the locked revision")
       else "github:NixOS/nixpkgs/\($locked.rev)?narHash=\($locked.narHash | @uri)",
         "github:NixOS/nixpkgs/\($original.ref // $original.rev)"
       end
