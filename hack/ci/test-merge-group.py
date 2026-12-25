@@ -51,6 +51,7 @@ class Queue:
         self.pulls, self.members, self.tip = {}, [], self.target
         self.gates, self.gate_runs, self.jobs, self.unlisted = [], {}, {}, 0
         self.listing = lambda runs: runs  # Changes only the list of the PR gate runs.
+        self.collected = lambda checks: checks  # Changes only the PR gate checks in the readiness evidence.
         self.candidates, self.selected = {}, 101  # The runs that qualify PR 7.
         self.nightly, self.attempt = [], 1
         self.on_read = lambda path: None
@@ -99,6 +100,7 @@ class Queue:
                                "base": {"ref": "main"}, "head": {"sha": head}}]}
         if job:
             self.gates.append(result | {"id": check, "app": {"id": 15368}, "started_at": started,
+                                        "html_url": f"https://github.com/o/r/actions/runs/{run}/job/{check}",
                                         "details_url": f"https://github.com/o/r/actions/runs/{run}/job/{check}"})
             self.jobs[check] = result | {"id": check, "name": merge_group.GATE, "run_id": run, "run_attempt": attempt}
 
@@ -350,11 +352,22 @@ class MergeGroup(unittest.TestCase):
             output = Path(arguments[arguments.index("--output") + 1])
             if arguments[0] == "collect":
                 self.assertFalse(output.exists(), "an earlier report must not count")
-                output.write_text("{}")
+                gates = [{"name": merge_group.GATE, "url": check["html_url"]} | {
+                    key: check[key] for key in ("conclusion", "started_at")} for check in queue.gates]
+                output.write_text(json.dumps({"pull_request": {"number": 7, "checks": [
+                    {"name": "DCO", "conclusion": "success"}, *queue.collected(gates)]}}))
                 return 0
+            pull = json.loads(Path(arguments[arguments.index("--evidence") + 1]).read_text())["pull_request"]
+            self.assertEqual((pull["number"], pull["checks"][0]["name"]), (7, "DCO"))
             report = copy.deepcopy(REPORTS[name]) | {"observed_at": observed}
             report["candidate"].update(pull_request=7, head=queue.pulls[7]["head"]["sha"], base_ref="main", base=queue.target,
                                        merge_tree=tree or git(queue.work, "rev-parse", f"{member['commit']}^{{tree}}"))
+            # The real report selects the gate result.
+            last, _, _ = real.Report.gate(types.SimpleNamespace(pull=pull | {"labels": [], "head": None}, original={},
+                                                                approval=lambda: (None, None)))
+            if last["conclusion"] != "success":
+                report["decision"]["name"] = report["procedure"]["next"] = "check-gate"
+                report["procedure"]["clear_to_merge"] = False
             output.mkdir()
             (output / "readiness.json").write_text(json.dumps(report))
             self.late(queue)
@@ -367,7 +380,7 @@ class MergeGroup(unittest.TestCase):
             return queue.selected
 
         real = load("release-readiness")
-        script = types.SimpleNamespace(MIGRATION_LINE="0.7.", WORKFLOW=real.WORKFLOW, read_run=real.read_run, main=main,
+        script = types.SimpleNamespace(MIGRATION_LINE="0.7.", WORKFLOW=real.WORKFLOW, read_run=real.read_run, Report=real.Report, main=main,
                                        selected_run=selected_run, calls=calls, tokens=tokens)
         patch = mock.patch.object(merge_group, "load", lambda name: script if name == "release-readiness" else load(name))
         patch.start()
@@ -562,6 +575,49 @@ class MergeGroup(unittest.TestCase):
                 self.reset()
                 (status, errors, _), _ = self.decide(late=change)
                 self.assertEqual(status, 0, errors)
+
+    def test_the_report_uses_the_pr_gate_of_the_release(self):
+        earlier, later = "2026-12-20T14:10:00Z", "2026-12-20T14:20:00Z"
+
+        def add(*gates, collected=lambda checks: checks):
+            """Add PR gate runs before the collection. The evidence can show only some of the checks."""
+            def change(queue):
+                for number, (conclusion, started, options) in enumerate(gates, 6):
+                    queue.add_gate(number, number, conclusion=conclusion, started=started, **options)
+                queue.collected = collected
+            return change
+
+        other, unknown = {"pull": 8}, "the evidence and the PR gate history disagree"
+        for name, reason, change in (
+            ("earlier failure of another PR", None, add(("failure", earlier, other))),
+            ("later failure of another PR", None, add(("failure", later, other))),
+            ("only the failure of another PR is in the evidence", None, add(
+                ("failure", later, other), collected=lambda checks: checks[1:])),
+            ("failure of this PR, then a success", None, add(("failure", earlier, {}))),
+            ("later failure of this PR", "check is failure", add(("failure", later, {}))),
+            ("later failure of this PR that the evidence lacks", "check is failure", add(
+                ("failure", later, {}), collected=lambda checks: checks[:1])),
+            ("failure of this PR, then a success of another PR", "check is failure", add(
+                ("failure", later, {}), ("success", "2026-12-20T14:25:00Z", other))),
+            ("waiting run of this PR", "is not complete", add((None, later, {"status": "pending", "job": False}))),
+            ("run without a PR", "does not name one PR", lambda queue: (
+                queue.add_gate(6, 3, started=later), queue.gate_runs[3].update(pull_requests=[]))),
+            ("result that the history lacks", unknown, add(collected=lambda checks: [
+                *checks, checks[0] | {"conclusion": "failure", "url": "https://github.com/o/r/actions/runs/9/job/9"}])),
+            ("other result of the same check", unknown, add(collected=lambda checks: [checks[0] | {"conclusion": "failure"}])),
+            ("check that was still running", unknown, add(collected=lambda checks: [checks[0] | {"conclusion": None}])),
+            ("later success that the evidence lacks", unknown, add(("success", later, {}), collected=lambda checks: checks[:1])),
+            ("later result of another PR that the evidence lacks", unknown, add(
+                ("failure", later, other), collected=lambda checks: checks[:1])),
+            ("no result in the evidence", unknown, add(collected=lambda checks: [])),
+        ):
+            with self.subTest(name):
+                self.reset()
+                (status, errors, _), script = self.decide(change)
+                self.assertEqual(status, 1 if reason else 0, errors)
+                self.assertIn(reason or "", errors)
+                # Without a verified gate result, no report exists.
+                self.assertEqual([call[0] for call in script.calls], ["collect"] if reason else ["collect", "report"])
 
     def test_a_second_entry_for_the_release_is_held(self):
         (status, errors, _), _ = self.decide(late=lambda queue: queue.push(

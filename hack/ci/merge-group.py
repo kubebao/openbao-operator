@@ -251,7 +251,8 @@ def without_token():
 def pr_gate(number, head):
     """Require the current result of the trusted PR gate for this PR. An incomplete or ambiguous history holds.
 
-    Another PR can have the same head. Its complete runs neither hold this PR nor count for it.
+    Another PR can have the same head. Its complete runs neither hold this PR nor count for it. Return the current check of
+    this PR and every check on the head, as the readiness evidence records them.
     """
     def complete(path, key):
         found = get(f"{path}&per_page=100")
@@ -289,6 +290,8 @@ def pr_gate(number, head):
     # GitHub cancels a waiting run when another one arrives. Only such a run has no check.
     require({run["id"] for run in runs.values() if run["conclusion"] != "cancelled"} <= set(origins.values()) <= runs.keys(),
             f"the PR gate runs and checks of {head} disagree")
+    known = {check["id"]: {"name": GATE, "conclusion": check["conclusion"], "started_at": check["started_at"],
+                           "url": check["html_url"]} for check in checks}
     runs = {run_id: run for run_id, run in runs.items() if owner(run) == number}
     checks = [check for check in checks if origins[check["id"]] in runs]
     require(checks, f"the PR gate has no result for PR {number}")
@@ -301,6 +304,19 @@ def pr_gate(number, head):
     require(tuple(job[name] for name in ("id", "name", "head_sha", "run_id", "run_attempt", "status", "conclusion")) == (
         last["id"], GATE, head, run["id"], run["run_attempt"], "completed", "success"),
         f"PR gate check {last['id']} does not belong to the current attempt of run {run['id']}")
+    return known[last["id"]], list(known.values())
+
+
+def gate_evidence(evidence, number, head):
+    """Return the evidence with only the current PR gate check of this PR. The report would use the last one on the head."""
+    current, known = pr_gate(number, head)
+    checks = evidence["pull_request"]["checks"]
+    found = [check for check in checks if check["name"] == GATE]
+    # The evidence can omit an older result, but not the last one, and it cannot have a result that the history lacks.
+    require(found and all(check in known for check in found) and max(check["started_at"] for check in found) == max(
+        check["started_at"] for check in known), "the evidence and the PR gate history disagree. Collect the evidence again")
+    others = [check for check in checks if check["name"] != GATE]
+    return evidence | {"pull_request": evidence["pull_request"] | {"checks": [*others, current]}}
 
 
 def decide(event, directory):
@@ -317,9 +333,11 @@ def decide(event, directory):
         nightly = get(f"actions/workflows/nightly.yml/runs?head_sha={candidate['merge']}&per_page=1")["workflow_runs"]
         collect += ["--migration-run", str(nightly[0]["id"])] if nightly else []
     require(readiness.main(collect) == 0, "the release evidence could not be collected")
+    evidence = gate_evidence(json.loads((directory / "evidence.json").read_text()), candidate["number"], candidate["head"])
+    (directory / "group-evidence.json").write_text(json.dumps(evidence, indent=1) + "\n")
     with without_token():  # The report renders the trusted documentation base again.
         status = readiness.main([
-            "report", "--evidence", str(directory / "evidence.json"), "--version", candidate["version"], "--base-ref", TARGET,
+            "report", "--evidence", str(directory / "group-evidence.json"), "--version", candidate["version"], "--base-ref", TARGET,
             "--base", candidate["base"], "--head", candidate["head"], "--tree", candidate["tree"], "--run", str(candidate["run"]),
             "--attempt", str(candidate["attempt"]), "--matrix", str(directory / "matrix.json"),
             "--preview", str(directory / "preview/result.json"), "--docs-base", candidate["base"], "--output", str(report)])
