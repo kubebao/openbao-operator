@@ -6,6 +6,7 @@ verifiedBy:
   - devenv.nix
   - devenv.yaml
   - devenv.lock
+  - hack/dev/verify-devenv.sh
   - hack/dev/tool-versions.env
   - hack/dev/doctor.sh
   - mk/ci.mk
@@ -37,6 +38,11 @@ devenv shell
 - `operator:bootstrap` installs the remaining repository-managed tools.
 - `operator:doctor` checks Docker and Kubernetes access. It only warns when Docker is unreachable, but the baseline
   below needs Docker.
+
+**Devenv Contract (advisory)** runs `devenv test` for the base and editor profiles on Linux. It installs the devenv
+CLI from the nixpkgs revision in `devenv.lock`, so CI can use an older CLI than your own. To update the revision, run
+`devenv update nixpkgs` and commit `devenv.lock`. The job runs on that pull request. It stops before the installation
+if the lock has no valid nixpkgs revision or does not match the URL in `devenv.yaml`.
 
 Run `devenv tasks list` to see the other entry points. For Gopls, Delve, and other editor tooling, use
 `devenv --profile editor shell`. The hook bypass variables are for deliberate one-off exceptions only.

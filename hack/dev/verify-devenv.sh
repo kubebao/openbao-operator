@@ -34,6 +34,47 @@ require_nix_command() {
   ok "${name}: ${resolved_path}"
 }
 
+# Print the immutable nixpkgs reference that the root of devenv.lock pins. CI installs the devenv CLI from it
+# before the environment exists. The content hash makes Nix reject any other source.
+print_locked_nixpkgs() {
+  local declared=""
+  local pin=""
+  local reference=""
+  local requested=""
+
+  pin="$(jq -ers '
+    if length != 1 then error("expected one JSON document") else .[0] end
+    | .nodes as $nodes
+    | $nodes[.root].inputs.nixpkgs as $name
+    | if ($name | type) != "string" then error("the root has no nixpkgs input of its own") else $nodes[$name] end
+    | .locked as $locked | .original as $original
+    | if [$locked, $original | .type, .owner, .repo] != ["github", "NixOS", "nixpkgs", "github", "NixOS", "nixpkgs"]
+        or ($locked | keys) - ["lastModified", "narHash", "owner", "repo", "rev", "type"] != []
+      then error("the nixpkgs source is not github:NixOS/nixpkgs")
+      elif ($locked.rev | test("\\A[0-9a-f]{40}\\z") | not) then error("the nixpkgs revision is not a full commit")
+      elif ($locked.narHash | test("\\Asha256-[A-Za-z0-9+/]{43}=\\z") | not) then error("the nixpkgs hash is malformed")
+      else "github:NixOS/nixpkgs/\($locked.rev)?narHash=\($locked.narHash | @uri)",
+        "github:NixOS/nixpkgs/\($original.ref // $original.rev)"
+      end
+  ' devenv.lock)" || fail "devenv.lock does not pin a valid nixpkgs revision"
+  { read -r reference; read -r requested; } <<<"${pin}"
+
+  declared="$(awk '/^  nixpkgs:/{getline; sub(/^    url: /, ""); print; exit}' devenv.yaml)"
+  if [[ "${declared}" != "${requested}" ]]; then
+    fail "devenv.yaml requests nixpkgs from '${declared}', but devenv.lock was made for '${requested}'"
+  fi
+  printf '%s\n' "${reference}"
+}
+
+case "${1:-}" in
+  "") ;;
+  locked-nixpkgs)
+    print_locked_nixpkgs
+    exit 0
+    ;;
+  *) fail "unknown argument: $1" ;;
+esac
+
 if [[ -z "${DEVENV_ROOT:-}" ]]; then
   fail "DEVENV_ROOT is not set; run this check through 'devenv test' or 'devenv shell'"
 fi
