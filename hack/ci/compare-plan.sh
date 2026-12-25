@@ -49,7 +49,34 @@ case "$CI_PLAN_EVENT" in
   *) exit 1 ;;
 esac
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-make --no-print-directory ci-plan CI_PLAN_MATCHER=shell > "$out/plan.json"
+# The results step runs only if plan.json exists, so publish it only when it is complete.
+rm -f "$out/plan.json"
+status=0
+make --no-print-directory ci-plan CI_PLAN_MATCHER=shell > "$out/plan.partial" 2> "$out/preview.log" || status=$?
+if ((status != 0)); then
+  cat "$out/preview.log" >&2
+  rm -f "$out/plan.partial"
+  reason=$(sed -n 's/^ci_checks: /    /p' "$out/preview.log")
+  {
+    echo "The shell preview failed, so neither the CI routing nor the planned results were compared."
+    echo
+    # Without a ci_checks reason, name the log. Its other lines are not safe to show as Markdown.
+    if [[ -n "$reason" ]]; then
+      printf '%s\n' "$reason"
+    elif [[ -s "$out/preview.log" ]]; then
+      echo "\`make ci-plan\` stopped with exit status $status. See \`preview.log\` in the" \
+        "\`ci-change-plan-$GITHUB_RUN_ATTEMPT\` artifact."
+    else
+      echo "\`make ci-plan\` stopped with exit status $status and no error output. Check out \`$GITHUB_SHA\`" \
+        "and repeat the preview with all inputs of the original event. Use \`CI_PLAN_MODE=committed\` and the" \
+        "original \`CI_PLAN_EVENT\`. For a pull request, also reuse \`CI_PLAN_BASE\`, \`CI_PLAN_HEAD\`," \
+        "\`CI_PLAN_FORK\` and \`CI_PLAN_LABELS\`."
+    fi
+  } | tee -a "$GITHUB_STEP_SUMMARY" >&2
+  exit 1
+fi
+cat "$out/preview.log" >&2
+mv "$out/plan.partial" "$out/plan.json"
 
 # A failed-job rerun can inherit an older artifact with the same name and SHA.
 # Require successful producers in this attempt before claiming parity.
@@ -75,14 +102,20 @@ jq -eS -s 'select(length == 3) | {routing: .[0], expected: .[1], lanes: .[2]}' "
   "$artifacts/ci-routing/expected-checks.json" "$out/lanes.json" > "$out/recorded.json"
 jq -S '{routing, expected, lanes}' "$out/plan.json" > "$out/preview.json"
 matched=true
-diff -u "$out/recorded.json" "$out/preview.json" | tee "$out/comparison.diff" || matched=false
+mismatch() {
+  echo "$1" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+  matched=false
+}
+diff -u "$out/recorded.json" "$out/preview.json" | tee "$out/comparison.diff" ||
+  mismatch "The shell preview differs from the recorded CI plan."
 # The shell matcher drives CI. Plan the same inputs independently with the Go matcher.
 if make --no-print-directory ci-plan CI_PLAN_MATCHER=go > "$out/go-plan.json"; then
   jq -S '{routing, expected, lanes}' "$out/go-plan.json" > "$out/go-preview.json"
-  diff -u "$out/recorded.json" "$out/go-preview.json" | tee -a "$out/comparison.diff" || matched=false
+  diff -u "$out/recorded.json" "$out/go-preview.json" | tee -a "$out/comparison.diff" ||
+    mismatch "The Go preview differs from the recorded CI plan."
 else
-  echo "The Go matcher did not produce a plan." | tee -a "$out/comparison.diff"
-  matched=false
+  echo "The Go matcher did not produce a plan." >> "$out/comparison.diff"
+  mismatch "The Go matcher did not produce a plan."
 fi
 test "$matched" = true
 echo "The shell and Go previews match the recorded routes, job expectations and complete E2E matrix." >> "$GITHUB_STEP_SUMMARY"

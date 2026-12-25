@@ -15,6 +15,7 @@
     "tree": "dddddddddddddddddddddddddddddddddddddddd",
     "target": "refs/heads/main",
     "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "testedBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "pullRequest": 42
   },
