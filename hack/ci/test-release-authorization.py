@@ -116,16 +116,29 @@ else:
     def test_release_report_uses_the_package_selected_by_the_successful_attempt(self):
         resolve = step("reproducibility.yml", "Resolve successful release run")
         download = step("reproducibility.yml", "Download reproducibility report artifact")
+        # Each case has its selected report, exit status and error. A silent jq check exits with 1.
+        history = (None, 5, "Incomplete release job history")
+        package = (None, 5, "No unique successful package for this release")
+        upload = (None, 5, "No unique successful report upload")
         cases = {
-            "manual": "release-reproducibility-report-2",
-            "repackaged": "release-reproducibility-report-2",
-            "promotion_only": "release-reproducibility-report-1",
-            "delayed": "release-reproducibility-report-2",
-            "legacy": "release-reproducibility-report",
-            "legacy_retry": None, "expired": None, "missing_artifact": None, "duplicate": None,
-            "missing_job": None, "unknown_attempt": None, "missing_step": None, "failed": None,
-            "jobs_error": None, "other_tag": None, "stale_jobs": None, "ambiguous_step": None,
+            "manual": ("release-reproducibility-report-2", 0, ""),
+            "repackaged": ("release-reproducibility-report-2", 0, ""),
+            "promotion_only": ("release-reproducibility-report-1", 0, ""),
+            "delayed": ("release-reproducibility-report-2", 0, ""),
+            "legacy": ("release-reproducibility-report", 0, ""),
+            "legacy_retry": ("release-reproducibility-report", 1, ""),
+            "expired": ("release-reproducibility-report-2", 1, ""),
+            "missing_artifact": ("release-reproducibility-report-2", 1, ""),
+            "jobs_error": (None, 5, "HTTP 502 from the test double"),
+            "other_tag": (None, 1, "No successful Release workflow run found for tag 0.7.1"),
+            "unknown_attempt": history, "stale_jobs": history,
+            "missing_job": package, "duplicate": package, "failed": package,
+            "missing_step": upload, "ambiguous_step": upload,
         }
+        repo = "repos/kubebao/openbao-operator"
+        run = repo + "/actions/runs/101"
+        lookup = [f"api {repo}/git/ref/tags/0.7.1", f"api {repo}/actions/workflows/release.yml/runs?"
+                  f"event=push&status=completed&head_sha={SHA}&per_page=100"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / "gh"
@@ -136,6 +149,8 @@ case = os.environ["CASE"]
 repo = "repos/kubebao/openbao-operator"
 run = repo + "/actions/runs/101"
 args = sys.argv[1:]
+with open("calls", "a") as calls:
+    print(*args, file=calls)
 if args == ["api", repo + "/git/ref/tags/0.7.1"]:
     data = {"object": {"type": "commit", "sha": "a" * 40}}
 elif args[0] == "api" and args[1].startswith(repo + "/actions/workflows/release.yml/runs?"):
@@ -146,7 +161,7 @@ elif args[0] == "api" and args[1].startswith(repo + "/actions/workflows/release.
     data = {"workflow_runs": runs}
 elif args == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
     if case == "jobs_error":
-        sys.exit(1)
+        sys.exit("HTTP 502 from the test double")
     upload = "Upload attempt reproducibility report"
     if case.startswith("legacy"):
         upload = "Upload reproducibility report"
@@ -158,7 +173,7 @@ elif args == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
     if case == "duplicate":
         jobs.append(jobs[-1])
     if case == "missing_job":
-        jobs = []
+        jobs = [dict(job, name="Another job")]
     if case == "missing_step":
         jobs[-1]["steps"] = []
     if case == "ambiguous_step":
@@ -190,29 +205,50 @@ else:
 print(json.dumps(data))
 ''')
             binary.chmod(0o700)
-            for case, expected in cases.items():
+            calls = root / "calls"
+            for case, (selected, status, error) in cases.items():
                 with self.subTest(case=case):
                     output = root / "output"
                     output.write_text("")
+                    calls.write_text("")
                     event = "workflow_dispatch" if case in ("manual", "other_tag") else "workflow_run"
                     env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case, EVENT_NAME=event,
                                WORKFLOW_RUN_ID="101", WORKFLOW_RUN_ATTEMPT="2", WORKFLOW_RUN_HEAD_BRANCH="0.7.1",
                                INPUT_TAG="0.7.1", REPO="kubebao/openbao-operator", GH_REPO="kubebao/openbao-operator",
                                GITHUB_OUTPUT=str(output))
-                    result = subprocess.run(["bash", "-c", resolve], cwd=root, env=env, capture_output=True, text=True)
+                    # Bash can read the startup files of the user when stdin is a socket. They can replace PATH.
+                    result = subprocess.run(["bash", "-c", resolve], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                            capture_output=True, text=True)
+                    self.assertEqual(calls.read_text().splitlines(), lookup if event == "workflow_dispatch" else [],
+                                     result.stderr)
                     if case == "other_tag":
-                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual((result.returncode, result.stderr.strip()), (status, error))
+                        self.assertEqual(output.read_text(), "")
                         continue
                     self.assertEqual(result.returncode, 0, result.stderr)
                     resolved = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(resolved, {"run_id": "101", "run_attempt": "2", "tag": "0.7.1"})
                     report = root / "dist/report/reproducibility-report.md"
                     report.unlink(missing_ok=True)
+                    calls.write_text("")
                     env.update(RUN_ID=resolved["run_id"], RUN_ATTEMPT=resolved["run_attempt"])
-                    result = subprocess.run(["bash", "-c", download], cwd=root, env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
-                    if expected:
-                        self.assertEqual(report.read_text(), expected)
+                    result = subprocess.run(["bash", "-c", download], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                            capture_output=True, text=True)
+                    expected = [f"api --paginate {run}/jobs?filter=all&per_page=100"]
+                    if selected:
+                        expected.append(f"api {run}/artifacts?name={selected}")
+                    downloaded = selected and case not in ("expired", "missing_artifact")
+                    if downloaded:
+                        expected.append(f"run download 101 -n {selected} -D dist/report")
+                    if case.startswith("legacy"):
+                        expected.append(f"api {run}")
+                    self.assertEqual(calls.read_text().splitlines(), expected, result.stderr)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if error:
+                        self.assertIn(error, result.stderr)
+                    else:
+                        self.assertEqual(result.stderr, "")
+                    self.assertEqual(report.read_text() if report.exists() else None, selected if downloaded else None)
 
     def test_release_pr_requires_review_and_qualification(self):
         with tempfile.TemporaryDirectory() as directory:
