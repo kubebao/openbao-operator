@@ -23,6 +23,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
@@ -156,6 +157,23 @@ func createTLSSecret(t *testing.T, namespace, clusterName string) {
 	}
 
 	createCASecret(t, namespace, clusterName, caPEM)
+}
+
+// createUnsealKey adds the generated key that an existing cluster already owns.
+func createUnsealKey(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster) {
+	t.Helper()
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resourceidentity.UnsealSecretName(cluster), Namespace: cluster.Namespace,
+			Labels:          resourceidentity.Labels(cluster),
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
+		},
+		Data: map[string][]byte{"key": []byte("placeholder")},
+	}
+	if err := newControllerClient(t).Create(ctx, secret); err != nil {
+		t.Fatalf("create unseal Secret: %v", err)
+	}
 }
 
 func createCASecret(t *testing.T, namespace, clusterName string, caPEM []byte) {

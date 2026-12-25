@@ -144,10 +144,11 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if maintenanceEnabled && (errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
-		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate)) {
+		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate) ||
+		errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified)) {
 		// Allow maintenance on existing workloads without applying the rejected template.
 		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while audit file storage is blocked: %w", syncErr))
+			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while the workload is blocked: %w", syncErr))
 		}
 	}
 	return result, err

@@ -13,6 +13,8 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // testScheme is a shared scheme used across tests.
@@ -74,5 +76,20 @@ func newMinimalCluster(name, namespace string) *openbaov1alpha1.OpenBaoCluster {
 				Image: "openbao/openbao-init:latest",
 			},
 		},
+	}
+}
+
+// ownedUnsealSecret returns the generated key of an existing cluster. The
+// placeholder is not a usable key.
+func ownedUnsealSecret(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resourceidentity.UnsealSecretName(cluster), Namespace: cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")),
+			},
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		},
+		Data: map[string][]byte{unsealSecretKey: []byte("original placeholder")},
 	}
 }

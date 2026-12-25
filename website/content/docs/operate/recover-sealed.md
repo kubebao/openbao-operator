@@ -7,6 +7,13 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/config_test.go
+  - internal/service/bootstrap/static_unseal_test.go
+  - internal/service/workload/static_unseal_source.go
+  - internal/service/workload/static_unseal_source_test.go
+  - internal/service/workload/statefulset_builder.go
+  - internal/service/workload/finalization.go
+  - internal/app/openbaocluster/infra_static_unseal_test.go
+  - test/integration/static_unseal_source_test.go
   - internal/service/bootstrap/unseal_validation.go
   - internal/service/workloadidentity/cloud_unseal.go
   - internal/controller/openbaocluster/status_cloud_unseal_identity.go
@@ -58,6 +65,10 @@ kubectl -n <namespace> get secret <name>-unseal-key -o json | \
   jq '{name: .metadata.name, immutable: .immutable, keys: (.data | keys)}'
 {{< /command >}}
 
+The operator creates this key only for a new cluster. If the Secret is missing once a voter StatefulSet exists or
+initialization is complete, the operator does not create another key. It leaves the workloads unchanged, reports
+`PrerequisitesMissing` in `status.workload.lastError`, and continues after you restore the original Secret.
+
 If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
 ownership, leave the original key in place while you verify its origin. Recovery in the same `OpenBaoCluster` requires
 the original key bytes, an exact controller reference to that cluster, and a matching `openbao.org/owner-uid`
@@ -67,6 +78,65 @@ Secret write permission do not authorize changing that annotation when admission
 
 If no authorized in-place path exists, [restore the snapshot into a new cluster](../restore/) with the original
 unseal material. If the key is lost, a Raft snapshot alone does not recreate it.
+
+## Resolve a static key mismatch
+
+A static seal can also use the Secret named in `spec.unseal.credentialsSecretRef`. A generated `<cluster>-unseal-key`
+Secret that belongs to the current cluster takes precedence over that reference. Before the operator publishes a
+voter, read-replica, or Green StatefulSet, it compares the selected Secret with the Secret that the existing
+StatefulSets mount. If they differ, or if only one ownership record on the generated Secret matches the cluster, it
+stops before changing that StatefulSet.
+
+`status.workload.lastError` names the StatefulSet, the selected Secret, and the mounted Secret. For a Green
+StatefulSet, check `status.adminOps.lastError`. The operator retries after you correct the mismatch. It never changes
+the mounted Secret of an existing StatefulSet.
+
+{{< callout type="danger" title="Confirm the original key first" >}}
+Keep every candidate Secret, data PVC, and working Pod. Seal state and creation times do not prove which key a Secret
+holds now. A referenced Secret can change in place, and a running Pod can still use a key that it loaded earlier. If
+you cannot confirm the original key, stop and use your authorized recovery procedure.
+{{< /callout >}}
+
+First, collect the evidence without changing the cluster:
+
+1. List the Secret that each StatefulSet and each running Pod mounts. A Pod can predate the current template.
+
+   {{< command label="inspect" title="Compare the mounted unseal Secrets" >}}
+   kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
+     jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
+       ((.spec.template.spec // .spec).volumes[]? | select(.name == "unseal") | .secret.secretName)'
+   {{< /command >}}
+
+2. Confirm the original key independently. Use your protected recovery records to verify which Secret held the key when
+   the cluster was initialized, and that the Secret still has the same contents. Do not print key data.
+3. Check for an active upgrade or restore in the cluster status. Verify Raft membership and quorum, a current backup,
+   and access to the recovery material.
+
+Then correct the source that disagrees with the confirmed key:
+
+- If the original is `<cluster>-unseal-key`, restore its contents and both ownership records. Follow
+  [Recover the static-seal Secret](#recover-the-static-seal-secret).
+- If the original is the referenced Secret, a generated Secret with current ownership still takes precedence. Resolve
+  that conflict through your authorized recovery procedure, and keep a protected copy of both Secrets.
+- If the selected Secret is correct but a StatefulSet mounts a different one, that StatefulSet needs a new template. The
+  mounted Secret is locked, so only a controlled recreation can change it.
+
+Treat recreation as a separate recovery decision with its own authorization. Before you approve it:
+
+- Read `spec.persistentVolumeClaimRetentionPolicy` on the live StatefulSet. The operator requests `whenDeleted: Retain`,
+  but the live policy can differ. Do not proceed unless you have verified that deletion retains every data PVC.
+- Keep a working quorum. If the voters with the wrong mount are needed for quorum, plan the outage and the restore path
+  first.
+- Resolve an active upgrade first. For a Green StatefulSet, use the supported
+  [blue-green controls](../upgrades/#control-a-blue-green-promotion) instead of recreating it. If a rollback has failed,
+  follow [Recover a failed rollback](../recover-failed-rollback/).
+- Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
+  operator keeps maintenance annotations current while it waits.
+
+The operator does not recreate a missing voter StatefulSet while an owned read-replica or Green StatefulSet mounts a
+different Secret. If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before
+you allow the operator to recreate the voters. If you cannot meet these conditions,
+[restore a snapshot into a new cluster](../restore/) with the confirmed original key.
 
 ## Verify recovery
 

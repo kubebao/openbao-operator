@@ -53,7 +53,7 @@ func TestSelfInitCompletionSurvivesStatusInterruption(t *testing.T) {
 				require.NoError(t, controllerutil.SetControllerReference(cluster, completed, testScheme))
 				require.NoError(t, resourceownership.SetOwnerUIDAnnotation(completed, cluster))
 			}
-			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cluster, completed).Build()
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cluster, completed, ownedUnsealSecret(cluster)).Build()
 			manager := NewManager(c, testScheme, "operator")
 			config, err := manager.PrepareWorkload(context.Background(), logr.Discard(), cluster)
 			if !owned {

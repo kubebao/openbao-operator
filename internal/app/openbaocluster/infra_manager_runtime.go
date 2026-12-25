@@ -8,6 +8,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	identitymanager "github.com/kubebao/openbao-operator/internal/service/identity"
 	networkingmanager "github.com/kubebao/openbao-operator/internal/service/networking"
@@ -87,7 +88,8 @@ func (r *infraReconciler) mapManagerReconcileError(err error) error {
 		return operatorerrors.WithReason(constants.ReasonAPIServerNetworkConfigurationInvalid, err)
 	case errors.Is(err, networkingmanager.ErrServiceIPFamilyChangeNotSupported):
 		return operatorerrors.WithReason(constants.ReasonServiceIPFamilyChangeNotSupported, err)
-	case errors.Is(err, workloadsvc.ErrStatefulSetPrerequisitesMissing):
+	case errors.Is(err, workloadsvc.ErrStatefulSetPrerequisitesMissing),
+		errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified):
 		return operatorerrors.WithReason(constants.ReasonPrerequisitesMissing, err)
 	case errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate):
 		return operatorerrors.WithReason(constants.ReasonAuditFileStorageStatefulSetRecreateRequired, err)

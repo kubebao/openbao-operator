@@ -7,11 +7,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestVAP_OpenBaoCluster_StaticUnsealSourceIsImmutable(t *testing.T) {
@@ -52,6 +59,89 @@ func TestVAP_OpenBaoCluster_StaticUnsealSourceIsImmutable(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestStaticUnsealSourceSurvivesLostRecords(t *testing.T) {
+	c := newControllerClient(t)
+	for _, tt := range []struct {
+		name string
+		ref  string
+	}{
+		{name: "generated"},
+		{name: "legacy-reference", ref: "referenced-key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace := newTestNamespace(t)
+			cluster := newMinimalClusterObj(namespace, tt.name)
+			cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: "static"}
+			if tt.ref != "" {
+				cluster.Spec.Unseal.CredentialsSecretRef = &corev1.LocalObjectReference{Name: tt.ref}
+			}
+			require.NoError(t, k8sClient.Create(ctx, cluster))
+			createTLSSecret(t, namespace, cluster.Name)
+			key := types.NamespacedName{Namespace: namespace, Name: resourceidentity.UnsealSecretName(cluster)}
+			generated := func(owner []metav1.OwnerReference) *corev1.Secret {
+				return &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: key.Name, Namespace: namespace, OwnerReferences: owner,
+						Labels:      resourceidentity.Labels(cluster),
+						Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+					},
+					Data: map[string][]byte{"key": []byte("placeholder")},
+				}
+			}
+			owner := []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+			if tt.ref != "" {
+				// Earlier releases generated a key even when the spec had a reference.
+				require.NoError(t, c.Create(ctx, generated(owner)))
+			}
+			voter, reader := newTestStatefulSetSpec(cluster), newTestStatefulSetSpec(cluster)
+			reader.Name, reader.Pool = resourceidentity.ReadReplicaStatefulSetName(cluster), constants.LabelValueOpenBaoWorkloadPoolReadReplica
+			reconcile := func(spec workloadsvc.StatefulSetSpec) error {
+				return reconcileClusterResources(ctx, discardLogger(), c, k8sScheme, cluster, spec)
+			}
+			mounted := func(name string) string {
+				t.Helper()
+				set := &appsv1.StatefulSet{}
+				require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, set))
+				for _, volume := range set.Spec.Template.Spec.Volumes {
+					if volume.Name == constants.VolumeUnseal {
+						return volume.Secret.SecretName
+					}
+				}
+				return ""
+			}
+			require.NoError(t, reconcile(voter))
+			require.Equal(t, key.Name, mounted(voter.Name))
+
+			secret := &corev1.Secret{}
+			require.NoError(t, k8sClient.Get(ctx, key, secret))
+			require.NoError(t, c.Delete(ctx, secret))
+			for range 2 {
+				require.ErrorIs(t, reconcile(reader), portopenbao.ErrStaticUnsealSourceUnverified)
+			}
+			require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Secret{})), "a replacement key was created")
+			require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx,
+				types.NamespacedName{Namespace: namespace, Name: reader.Name}, &appsv1.StatefulSet{})))
+			require.Equal(t, key.Name, mounted(voter.Name))
+
+			// The voter is lost too. An incomplete record must not select the reference.
+			require.NoError(t, c.Create(ctx, generated(nil)))
+			require.NoError(t, c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: voter.Name}}))
+			require.ErrorIs(t, reconcile(voter), portopenbao.ErrStaticUnsealSourceUnverified)
+
+			require.NoError(t, k8sClient.Get(ctx, key, secret))
+			secret.OwnerReferences = owner
+			require.NoError(t, c.Update(ctx, secret))
+			for _, spec := range []workloadsvc.StatefulSetSpec{voter, reader} {
+				require.NoError(t, reconcile(spec))
+				require.Equal(t, key.Name, mounted(spec.Name))
+			}
+			restored := &corev1.Secret{}
+			require.NoError(t, k8sClient.Get(ctx, key, restored))
+			require.Equal(t, secret.ResourceVersion, restored.ResourceVersion)
 		})
 	}
 }

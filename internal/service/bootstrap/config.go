@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +26,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const completedSelfInitConfig = constants.CompletedSelfInitConfig
@@ -42,9 +45,8 @@ func usesStaticSeal(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 }
 
 // ensureUnsealSecret manages the static auto-unseal Secret for the OpenBaoCluster.
-// This function implements a "blind create" pattern: it generates the key in
-// memory and attempts to create the Secret without reading Secret data. If a
-// Secret already exists, only metadata ownership proof is accepted.
+// Existing Secrets are checked through metadata only. A new key is created
+// only while no voter could have used an earlier one.
 func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Referenced keys are administrator-managed. Kubernetes mounts the Secret;
 	// the operator neither reads its key bytes nor adopts it.
@@ -53,6 +55,17 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 	}
 
 	secretName := resourceidentity.UnsealSecretName(cluster)
+	missing := m.requireGeneratedUnsealSecret(ctx, cluster, secretName)
+	if !apierrors.IsNotFound(missing) {
+		return missing
+	}
+	used, err := m.unsealKeyMayBeInUse(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if used {
+		return missing
+	}
 
 	// Generate key in memory
 	key, genErr := generateUnsealKey()
@@ -81,15 +94,9 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 		return err
 	}
 
-	// Attempt CREATE first. Existing Secrets are accepted only when metadata
-	// proves they already belong to this OpenBaoCluster.
 	if err := m.client.Create(ctx, secret); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			if proofErr := m.requireExistingSecretOwnerProof(ctx, cluster, secretName, "use existing unseal Secret"); proofErr != nil {
-				return proofErr
-			}
-			logger.V(1).Info("Unseal Secret already exists; skipping creation", "secret", secretName)
-			return nil
+			return m.requireGeneratedUnsealSecret(ctx, cluster, secretName)
 		}
 		return fmt.Errorf("failed to create unseal Secret %s/%s: %w", cluster.Namespace, secretName, err)
 	}
@@ -98,14 +105,46 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 	return nil
 }
 
-func (m *Manager) requireExistingSecretOwnerProof(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, secretName, action string) error {
+// unsealKeyMayBeInUse reports whether a voter could have sealed data with an
+// earlier key. Self-init completion and the first voter are both visible before
+// status records initialization.
+func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if cluster.Status.Initialized {
+		return true, nil
+	}
+	if completed, err := m.SelfInitCompleted(ctx, cluster); err != nil || completed {
+		return completed, err
+	}
+	voters := &metav1.PartialObjectMetadata{}
+	voters.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
+	key := client.ObjectKey{
+		Namespace: cluster.Namespace,
+		Name:      resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision),
+	}
+	if err := m.reader.Get(ctx, key, voters); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check voter StatefulSet %s before creating an unseal key: %w", key, err)
+	}
+	return true, nil
+}
+
+func (m *Manager) requireGeneratedUnsealSecret(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := m.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: secretName}, metadata); err != nil {
-		return fmt.Errorf("failed to verify existing Secret %s/%s owner proof: %w", cluster.Namespace, secretName, err)
+	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, metadata); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("%w: restore the original unseal Secret %s/%s: %w",
+				portopenbao.ErrStaticUnsealSourceUnverified, cluster.Namespace, name, err)
+		}
+		return fmt.Errorf("failed to verify existing Secret %s/%s owner proof: %w", cluster.Namespace, name, err)
 	}
-	return resourceownership.RequireManagedControllerOwnerProof(action, metadata, cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
+	if err := resourceownership.RequireManagedControllerOwnerProof("use existing unseal", metadata, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+	}
+	return nil
 }
 
 // generateUnsealKey generates a 32-byte random key for the static unseal Secret.

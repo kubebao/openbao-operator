@@ -30,6 +30,7 @@ func TestPrepareWorkloadLeavesMainConfigToWorkload(t *testing.T) {
 			require.NoError(t, c.Create(t.Context(), cluster))
 			key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
 			if tt.published {
+				require.NoError(t, c.Create(t.Context(), ownedUnsealSecret(cluster)))
 				require.NoError(t, c.Create(t.Context(), &corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: key.Name, Namespace: key.Namespace,

@@ -14,6 +14,7 @@ verifiedBy:
   - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
+  - internal/service/workload/static_unseal_source.go
   - internal/service/workload/voter_config.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_prefix.go
@@ -55,6 +56,11 @@ a digest-specific key in the same ConfigMap. Existing init images can still read
 Tools that read `data["config.hcl"]` directly must
 [use the key selected by the Pod](../troubleshoot/#recover-a-voter-configuration-source).
 After the rollout, an older controller that writes only `config.hcl` can remove the keys that voters need.
+
+If a cluster uses a static seal, verify that all its StatefulSets
+[mount the original unseal Secret](../recover-sealed/#resolve-a-static-key-mismatch) before upgrading. The operator
+stops changes to a StatefulSet that mounts a different Secret. It also waits if the generated Secret is missing or
+its ownership records are incomplete.
 
 ## Upgrade a Helm installation
 
