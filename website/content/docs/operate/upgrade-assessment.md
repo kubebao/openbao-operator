@@ -11,7 +11,9 @@ verifiedBy:
   - config/policy
   - internal/platform/admission/check.go
   - internal/port/openbao/audit_file_storage.go
+  - internal/port/openbao/pkcs11.go
   - internal/service/backup/manager_preconditions.go
+  - internal/service/workload/audit_file_storage.go
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -125,6 +127,9 @@ the name prefix of each operator Deployment from the first setting that has a va
 | `OPERATOR_SERVICE_ACCOUNT_NAME`, if it ends with `controller` | The value without `controller` |
 | Neither | `openbao-operator-`, or no prefix |
 
+The operator adds no `-` to a prefix from the ServiceAccount. For example, `bankcontroller` gives `bankopenbao-<policy>`,
+and `bank-controller` gives `bank-openbao-<policy>`.
+
 If a value comes from another object or contains `$(`, or `ENV-FROM` can supply a missing setting, treat the prefix as
 unknown.
 
@@ -180,8 +185,13 @@ kubectl get statefulsets,persistentvolumeclaims --all-namespaces -l app.kubernet
 kubectl get openbaoclusters.kubebao.org --all-namespaces \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid'
 kubectl get openbaoclusters.kubebao.org --all-namespaces -o json | jq '
-  .items[] | select(.spec.auditFileStorage) | {
+  .items[]
+  | (.spec.unseal | .type == "pkcs11" and .credentialsSecretRef != null
+      and any(.pkcs11.runtime | (.env, .fileEnv)[]?; .name == "PATH")) as $mapsPath
+  | select(.spec.auditFileStorage or $mapsPath) | {
     cluster: "\(.metadata.namespace)/\(.metadata.name)",
+    auditStorage: (.spec.auditFileStorage != null),
+    mapsPath: $mapsPath,
     mount: .spec.auditFileStorage.mountPath,
     devices: [.spec.audit[]? | {type, file: .fileOptions.filePath, olderFile: .options.file_path}],
     selfInit: .spec.selfInit.enabled,
@@ -205,11 +215,11 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
   controller.
 - **Storage:** Every replica has a bound claim that is not being deleted, and no resize is pending. Record the volumes
   and classes to compare after the upgrade.
-- **Audit storage:** The third command prints only the clusters with audit storage. The mount is `/openbao/audit` or a
-  directory below it. An empty mount means `/openbao/audit`. Otherwise,
-  [migrate the audit mount](../../configure/storage/#migrate-a-custom-audit-mount). The path of each `file` device is
-  below that mount, not the mount itself. The operator uses `file` first, and then `olderFile`. The values `stdout` and
-  `discard` are also valid. If a `file` device shows no path, inspect the cluster.
+- **Audit storage:** The third command prints only the clusters with audit storage or with `mapsPath: true`. If
+  `auditStorage` is `true`, the mount is `/openbao/audit` or a directory below it. An empty mount means
+  `/openbao/audit`. Otherwise, [migrate the audit mount](../../configure/storage/#migrate-a-custom-audit-mount). The
+  path of each `file` device is below that mount, not the mount itself. The operator uses `file` first, and then
+  `olderFile`. The values `stdout` and `discard` are also valid. If a `file` device shows no path, inspect the cluster.
 - **Audit requests:** If self-init is enabled, the same path rule applies to `file` requests that start with
   `sys/audit/`, even after self-init is complete. Two more rules apply only while neither `initialized` nor
   `selfInitialized` is `true`. The rule then includes requests that start with `/sys/audit/`, and the file path must
@@ -217,8 +227,13 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
   record that in a ConfigMap before it updates the status, and the script does not read ConfigMaps. In both cases,
   finish bootstrap before the upgrade.
 - **Audit containers:** The last command lists every container and init container that mounts audit storage. Each mount
-  path follows the same rule and has no trailing slash. No listed container sets `PATH`. Without audit storage, the
-  command prints only the header.
+  path follows the same rule and has no trailing slash. No listed container sets `PATH`. If no container mounts
+  audit storage, the command prints only the header.
+- **PKCS#11 variables:** `mapsPath` is `true` if the `pkcs11` seal has a `credentialsSecretRef` and sets `PATH` in
+  `runtime.env` or `runtime.fileEnv`. This is a blocker if `auditStorage` is `true`, or if the last command lists the
+  `openbao` container of a StatefulSet that this cluster owns. A StatefulSet keeps its audit mount after you remove
+  `spec.auditFileStorage`. Check the cluster even if no container sets `PATH` yet, because a change can wait for
+  reconciliation, for example during a pause. Remove the mapping before the upgrade.
 - **Secrets:** The script never reads them. Check the owners of the
   [generated Secrets](../../security/secrets/#know-the-generated-secrets) and keep the original seal key available. Even
   if `kubectl get secret` prints only metadata, it downloads the contents. Use an identity that is allowed to read them.

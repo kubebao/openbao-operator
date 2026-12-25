@@ -214,6 +214,15 @@ def storage($i):
       else empty end),
   ([$i.clusters[] | select(.auditMount == "outside")] + [$i.statefulsets[] | select(.auditMountOutside)] | map(id)
     | unique[] | blocker(.; "The audit mount is outside /openbao/audit. Migrate it before the upgrade.")),
+  # The cluster can be ahead of its StatefulSets, which keep an audit mount that the cluster no longer requests.
+  ($i.clusters[] | . as $c
+    | [pool($i; $c; false, true)[].auditMounted] as $mounted
+    | if .mapsPath == false or (.mapsPath and .auditMount == "none" and all($mounted[]; . == false)) then empty
+      elif .mapsPath and (.auditMount != "none" or any($mounted[]; . == true))
+      then blocker(id; "The PKCS#11 runtime settings map PATH, and OpenBao mounts audit storage. "
+        + "Remove the mapping before the upgrade.")
+      else unknown(id; "The inventory does not show whether PATH from the PKCS#11 runtime settings reaches an audit mount.")
+      end),
   ($i.statefulsets[] | select(.auditPathOverride)
     | blocker(id; "A container with the audit mount sets PATH. Remove it before the upgrade."));
 
@@ -261,8 +270,8 @@ def valid_record:
 
 [inputs | (fromjson? // "malformed") | if type == "object" then . else "malformed" end] as $lines
 | [$lines[] | objects] as $records
-| ($records[0] | if (.assessment == 1 or .assessment == 2) and (.started | type) == "number" and (.namespaces | type) == "array"
-    then . else null end) as $header
+| ($records[0] | if (.assessment == 1 or .assessment == 2 or .assessment == 3) and (.started | type) == "number"
+      and (.namespaces | type) == "array" then . else null end) as $header
 | (if $header then now - $header.started else null end) as $age
 | ($header != null and $header.namespaces != []) as $limited
 | (if $limited then $header.namespaces else ["*"] end) as $scopes
@@ -286,7 +295,7 @@ def valid_record:
          and ({read, scope} as $source | any($reads[]; {read, scope} == $source) | not))
        then "The inventory has a malformed line." else empty end),
      (if $header == null then "The inventory has no valid header."
-       elif $header.assessment == 1
+       elif $header.assessment != 3
        then "An earlier version of this script created the inventory. Collect it again." else empty end),
      (if $lines[-1] != {complete: true} then "The inventory is cut short." else empty end),
      (if $age == null then empty elif $age < -60 then "The collection time is in the future."

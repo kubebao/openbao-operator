@@ -300,6 +300,9 @@ func TestCollectKeepsNoRawValues(t *testing.T) {
 		object{"path": "sys/audit/" + canary,
 			"auditDevice": object{"type": "file", "fileOptions": object{"filePath": canary}}})
 	within(spec, "backup", "restoreTest", "clusterTemplate")["image"] = canary
+	mapping := list{object{"name": canary, "secretKey": canary}}
+	spec["unseal"] = object{"type": "pkcs11", "credentialsSecretRef": object{"name": canary},
+		"pkcs11": object{"lib": canary, "pin": canary, "runtime": object{"env": mapping, "fileEnv": mapping}}}
 	i.at(sets, "spec", "template", "spec")["containers"] = list{object{"name": "bao",
 		"env":          list{object{"name": "PATH", "value": canary}},
 		"volumeMounts": list{object{"name": "audit-file-storage", "mountPath": "/" + canary}}}}
@@ -688,7 +691,13 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 	t.Parallel()
 	age := func(d time.Duration) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = fmt.Sprintf(`{"assessment":2,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
+			lines[0] = fmt.Sprintf(`{"assessment":3,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
+			return lines
+		}
+	}
+	format := func(version int) func([]string) []string {
+		return func(lines []string) []string {
+			lines[0] = strings.Replace(lines[0], `"assessment":3`, fmt.Sprintf(`"assessment":%d`, version), 1)
 			return lines
 		}
 	}
@@ -717,10 +726,9 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 		"unknown read": {func(l []string) []string {
 			return slices.Insert(l, 1, `{"read":"jobs","scope":"other","item":{"finished":false}}`)
 		}, "The inventory has a malformed line."},
-		"earlier format": {func(l []string) []string {
-			l[0] = strings.Replace(l[0], `"assessment":2`, `"assessment":1`, 1)
-			return l
-		}, "An earlier version of this script created the inventory. Collect it again."},
+		"format 1": {format(1), "An earlier version of this script created the inventory. Collect it again."},
+		"format 2": {format(2), "An earlier version of this script created the inventory. Collect it again."},
+		"format 4": {format(4), "The inventory has no valid header."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -896,6 +904,56 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 			require.Equal(t, test.want, findings(report, "blocker", "review", "unknown"), "%s", report)
 			require.Contains(t, report, "[unknown] admission: policy contents:")
 			require.NotContains(t, report, canary)
+		})
+	}
+}
+
+// The manager adds a hyphen to OPERATOR_NAME_PREFIX, but not to a prefix from the ServiceAccount.
+func TestAdmissionPrefixWithoutAHyphen(t *testing.T) {
+	t.Parallel()
+	const policy = "openbao-enforce-managed-image-digests"
+	audit := func(i installation) { i.at(bindings, "spec")["validationActions"] = list{"Audit"} }
+	other := func(i installation) {
+		o := healthy()
+		rename(o, "bank-")
+		audit(o)
+		i[policies], i[bindings] = append(i[policies], o[policies]...), append(i[bindings], o[bindings]...)
+	}
+	for name, test := range map[string]struct {
+		installed       string // The prefix of the installed policies.
+		prefix, account any
+		change          func(installation)
+		want            int
+		first           string
+	}{
+		"ServiceAccount":                     {installed: "bank", account: "bankcontroller"},
+		"ServiceAccount, other installation": {installed: "bank", account: "bankcontroller", change: other},
+		"ServiceAccount, binding with Audit": {"bank", nil, "bankcontroller", audit, 1,
+			"bank" + policy + ": The binding does"},
+		"ServiceAccount with a hyphen":        {"bank", nil, "bank-controller", nil, 15, "bank-" + policy + ": The 0.7.1"},
+		"ServiceAccount, policies with one":   {"bank-", nil, "bankcontroller", nil, 15, "bank" + policy + ": The 0.7.1"},
+		"explicit prefix":                     {"bank", "bank", "bankcontroller", nil, 15, "bank-" + policy + ": The 0.7.1"},
+		"explicit prefix, policies with one":  {installed: "bank-", prefix: "bank", account: "bankcontroller"},
+		"prefix that looks like a policy":     {installed: "openbao-lock-", prefix: "openbao-lock"},
+		"ServiceAccount that names no prefix": {installed: "", account: "controller"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			rename(i, test.installed)
+			for _, d := range i[deployments] {
+				setEnv(d, "OPERATOR_NAME_PREFIX", test.prefix)
+				setEnv(d, "OPERATOR_SERVICE_ACCOUNT_NAME", test.account)
+			}
+			if test.change != nil {
+				test.change(i)
+			}
+			report := collect(t, i, nil).assess()
+			found := findings(report, "blocker", "review", "unknown")
+			require.Len(t, found, test.want, "%s", report)
+			if test.want > 0 {
+				require.Contains(t, found[0], "[review] admission: "+test.first)
+			}
 		})
 	}
 }
@@ -1078,6 +1136,139 @@ func TestAuditStorage(t *testing.T) {
 				require.NotContains(t, string(data), private)
 			}
 		})
+	}
+}
+
+// The operator takes the environment from the cluster but keeps the mounts of the StatefulSet.
+func TestRequestedPath(t *testing.T) {
+	t.Parallel()
+	const requested = "[blocker] storage: team/bao: The PKCS#11 runtime settings map PATH, " +
+		"and OpenBao mounts audit storage. Remove the mapping before the upgrade."
+	const live = "[blocker] storage: team/bao: A container with the audit mount sets PATH. Remove it before the upgrade."
+	runtime := func(field string, names ...string) func(installation) {
+		return func(i installation) {
+			mappings := make(list, 0, len(names))
+			for _, name := range names {
+				mappings = append(mappings, object{"name": name, "secretKey": canary})
+			}
+			unseal := i.at(clusters, "spec", "unseal")
+			unseal["type"], unseal["credentialsSecretRef"] = "pkcs11", object{"name": canary}
+			within(unseal, "pkcs11", "runtime")[field] = mappings
+			i.at(clusters, "spec")["auditFileStorage"] = object{"mode": "ManagedPVC"}
+		}
+	}
+	unseal := func(field string, value any) func(installation) {
+		return func(i installation) { i.at(clusters, "spec", "unseal")[field] = value }
+	}
+	noStorage := func(i installation) { delete(i.at(clusters, "spec"), "auditFileStorage") }
+	mounted := func(container string, env ...any) func(installation) {
+		return func(i installation) {
+			i.at(sets, "spec", "template", "spec")["containers"] = list{object{"name": container, "env": env,
+				"volumeMounts": list{object{"name": "audit-file-storage", "mountPath": "/openbao/audit"}}}}
+		}
+	}
+	// readers adds a read-replica StatefulSet. Only this one mounts audit storage.
+	readers := func(i installation) {
+		data, err := json.Marshal(i[sets][0])
+		require.NoError(t, err)
+		voters := object{}
+		require.NoError(t, json.Unmarshal(data, &voters))
+		mounted("openbao")(i)
+		i.at(sets, "metadata")["name"] = "bao-read"
+		i[sets] = append(i[sets], voters)
+		within(i.at(clusters, "spec"), "readReplicas")["replicas"] = 3
+	}
+	// unrelated adds a StatefulSet with an audit mount that this cluster does not own.
+	unrelated := func(field string, value any) func(installation) {
+		return func(i installation) {
+			owned := i[sets][0]
+			data, err := json.Marshal(owned)
+			require.NoError(t, err)
+			other := object{}
+			require.NoError(t, json.Unmarshal(data, &other))
+			i[sets][0] = other
+			mounted("openbao")(i)
+			within(other, "metadata")["name"] = "other"
+			switch field {
+			case "namespace":
+				within(other, "metadata")[field] = value
+			case "cluster":
+				within(other, "metadata", "labels")["openbao.org/cluster"] = value
+			default:
+				within(other, "metadata")["ownerReferences"] = value
+			}
+			i[sets] = append(i[sets], owned)
+		}
+	}
+	all := func(changes ...func(installation)) []func(installation) { return changes }
+	env, fileEnv := runtime("env", "HSM_URL", "PATH"), runtime("fileEnv", "HSM_CONF", "PATH")
+	otherNames := runtime("env", "HSM_PATH", "path")
+	pause := func(i installation) { i.at(clusters, "spec")["paused"] = true }
+	livePath := mounted("openbao", object{"name": "PATH"})
+	for name, test := range map[string]struct {
+		changes []func(installation)
+		want    []string
+	}{
+		"env":                      {all(env), []string{requested}},
+		"fileEnv":                  {all(fileEnv), []string{requested}},
+		"paused":                   {all(env, pause), []string{requested}},
+		"other names":              {all(otherNames, runtime("fileEnv", "PATHS")), nil},
+		"static seal":              {all(env, unseal("type", "static")), nil},
+		"default seal":             {all(env, unseal("type", nil)), nil},
+		"other seal":               {all(fileEnv, unseal("type", "kmip")), nil},
+		"no credentials":           {all(env, unseal("credentialsSecretRef", nil)), nil},
+		"no audit storage":         {all(env, noStorage), nil},
+		"env, retained mount":      {all(env, noStorage, mounted("openbao")), []string{requested}},
+		"fileEnv, retained mount":  {all(fileEnv, noStorage, mounted("openbao")), []string{requested}},
+		"retained reader mount":    {all(env, noStorage, readers), []string{requested}},
+		"sidecar mount":            {all(env, noStorage, mounted("sidecar")), nil},
+		"mount in other namespace": {all(env, noStorage, unrelated("namespace", "other")), nil},
+		"mount of other cluster":   {all(env, noStorage, unrelated("cluster", "other")), nil},
+		"mount without owner":      {all(env, noStorage, unrelated("owner", nil)), nil},
+		"retained mount, no PATH":  {all(otherNames, noStorage, mounted("openbao")), nil},
+		"requested and live":       {all(env, livePath), []string{requested, live}},
+		"live":                     {all(otherNames, livePath), []string{live}},
+		"live PATH in a sidecar":   {all(otherNames, mounted("sidecar", object{"name": "PATH"})), []string{live}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			for _, change := range test.changes {
+				change(i)
+			}
+			f := collect(t, i, nil)
+			report := f.assess()
+			var found []string
+			for _, line := range findings(report, "blocker", "review", "unknown") {
+				if strings.Contains(line, "PATH") {
+					found = append(found, line)
+				}
+			}
+			require.ElementsMatch(t, test.want, found, "%s", report)
+			data, err := os.ReadFile(f.inventory)
+			require.NoError(t, err)
+			for _, private := range []string{canary, "PATH", "HSM_", "pkcs11", "credentials"} {
+				require.NotContains(t, string(data), private)
+			}
+		})
+	}
+
+	// A record without this evidence is not a clean result.
+	for _, field := range []string{`"mapsPath":true,`, `"auditMounted":true,`} {
+		i := healthy()
+		env(i)
+		noStorage(i)
+		mounted("openbao")(i)
+		f := collect(t, i, nil)
+		f.edit(func(lines []string) []string {
+			require.Contains(t, strings.Join(lines, "\n"), field)
+			for n := range lines {
+				lines[n] = strings.Replace(lines[n], field, "", 1)
+			}
+			return lines
+		})
+		require.Contains(t, f.assess(), "[unknown] storage: team/bao: The inventory does not show whether PATH from "+
+			"the PKCS#11 runtime settings reaches an audit mount.")
 	}
 }
 

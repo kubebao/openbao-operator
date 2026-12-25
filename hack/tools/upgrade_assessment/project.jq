@@ -65,23 +65,23 @@ def policy_prefixes($env; $hidden):
       else ["openbao-operator-", ""] end)
   | if all(.[]; . != null and (. + "x" | name) != "unrecognized") then . else null end;
 
-def policy_name:
-  [capture("(\\A|-)openbao-(?<policy>(enforce|lock|protect|restrict|validate)-[a-z-]+)\\z").policy][0]
-  | known([
+# A prefix can end without a hyphen, so compare only the end of the name. The assessment compares the full name.
+def is_policy:
+  . as $name
+  | any([
       "enforce-managed-image-digests", "lock-controller-statefulset-mutations", "lock-managed-resource-mutations",
       "lock-managed-statefulset-scale", "protect-bootstrap-voter", "protect-restore-execution",
       "restrict-bootstrap-voter-adoption", "restrict-controller-rbac", "restrict-controller-secret-writes",
       "restrict-controller-serviceaccounts", "restrict-provisioner-namespace-mutations",
       "restrict-provisioner-rbac", "restrict-provisioner-tenant-governance", "restrict-workload-pod-registration",
       "validate-openbao-tenant", "validate-openbaocluster", "validate-openbaorestore"
-    ]);
+    ][]; . as $policy | $name | endswith("openbao-" + $policy));
 
-def policy: (.metadata.name | policy_name) as $p | select($p != null and $p != "unrecognized")
+def policy: select(.metadata.name | is_policy)
   | {name: (.metadata.name | name), failurePolicy: (.spec.failurePolicy | known(["Fail", "Ignore"]))};
 
 # The manager finds a binding by its own name, not by the policy that it names.
-def binding: (.metadata.name | rtrimstr("-binding") | policy_name) as $p
-  | select($p != null and $p != "unrecognized")
+def binding: select(.metadata.name | rtrimstr("-binding") | is_policy)
   | {name: (.metadata.name | name), policyName: (.spec.policyName | name),
       deny: any(.spec.validationActions[]?; . == "Deny")};
 
@@ -145,8 +145,15 @@ def audit:
       }
   end;
 
+# The operator adds these variables to the OpenBao container only for this seal, and only with a credentials reference.
+# Keep only whether one of them is PATH.
+def maps_path:
+  .spec.unseal | .type == "pkcs11" and .credentialsSecretRef != null
+    and any(.pkcs11.runtime | (.env, .fileEnv)[]?; .name == "PATH");
+
 def cluster:
   audit + {
+    mapsPath: maps_path,
     namespace: (.metadata.namespace | name),
     name: (.metadata.name | name),
     uid: (.metadata.uid | uid),
@@ -213,6 +220,7 @@ def statefulset($clusters):
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
     auditMountOutside: any(audit_containers | .volumeMounts[] | select(.name == "audit-file-storage") | .mountPath;
       (audit_mount and . == clean) | not),
+    auditMounted: any(audit_containers; .name == "openbao"),
     auditPathOverride: any(audit_containers | .env[]?; .name == "PATH")
   };
 
