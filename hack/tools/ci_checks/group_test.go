@@ -158,8 +158,7 @@ func TestGroupPlanKeepsTheBytesOfEachPath(t *testing.T) {
 	// Not every file system can hold this name, so only the first commit contains it.
 	blob := gitCommand(t, dir, "rev-parse", "HEAD:Makefile")
 	gitCommand(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
-	gitCommand(t, dir, "commit", "--quiet", "--message", "add")
-	first := gitCommand(t, dir, "rev-parse", "HEAD")
+	first := commitIndex(t, dir)
 	gitCommand(t, dir, "rm", "--quiet", "--cached", path)
 	writeFile(t, filepath.Join(dir, "website/docs.md"), "head\n")
 	second := commitFixture(t, dir)
