@@ -38,6 +38,11 @@ func TestPlanVoterScaleDown(t *testing.T) {
 			s.Status.CurrentRevision = s.Status.UpdateRevision
 		}},
 		{name: "legacy two-to-one", want: backfillVoterOwnerUID, mutate: legacyVoters},
+		{name: "legacy three-to-two", want: backfillVoterOwnerUID, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			legacyVoters(c, s)
+			*s.Spec.Replicas = 3
+			s.Status.Replicas, s.Status.CurrentReplicas, s.Status.ReadyReplicas = 3, 3, 3
+		}},
 		{name: "conflicting owner UID", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			legacyVoters(c, s)
 			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "different"

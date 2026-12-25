@@ -198,9 +198,9 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 			target.spec.Replicas, voterRemoved, err = r.handleScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
 		}
 		if err != nil {
-			return scaleDownWaitResult(logger, err, target == &reads), nil
+			return scaleDownWait(logger, err, target == &reads)
 		}
-		if step.replicaOnly {
+		if r.writeCountFirst(ctx, logger, cluster, step, voters.sts) {
 			action := requireSameOperation
 			if voterRemoved && target.spec.Replicas == 1 {
 				action = finishTwoToOne

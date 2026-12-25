@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -68,6 +69,9 @@ func (r *infraReconciler) planScaleDown(
 	if err := r.guardAuditFileStorageScaleDown(cluster, *voters, *reads); err != nil {
 		return scaleDownStep{}, err
 	}
+	if err := r.recordLegacyReadOwner(ctx, cluster, *voters, *reads); err != nil {
+		return scaleDownStep{}, err
+	}
 	var step scaleDownStep
 	switch {
 	case voters.shrinking():
@@ -99,6 +103,22 @@ func (r *infraReconciler) planScaleDown(
 		step.replicaOnly = true
 	}
 	return step, nil
+}
+
+// writeCountFirst reports whether the count must precede other changes. Raft
+// no longer has the peer, so a missing startup input must not block the count.
+// If an input disappears after this check, the next pass repeats it.
+func (r *infraReconciler) writeCountFirst(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, step scaleDownStep, voters *appsv1.StatefulSet,
+) bool {
+	if step.replicaOnly || voters == nil || !cluster.Status.Initialized {
+		return step.replicaOnly
+	}
+	err := r.checkVoterStartupInputs(ctx, cluster, voters)
+	if err != nil {
+		logger.Info("Writing the replica count before other changes", "statefulset", step.target.sts.Name, "reason", err.Error())
+	}
+	return err != nil
 }
 
 // Commit the prepared count on the accepted template. The next pass can
@@ -314,7 +334,7 @@ func (r *infraReconciler) handleScaleDownSafety(
 
 	removed, err := r.deps.ScaleDown.Runtime.PrepareScaleDown(
 		ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
-		func(ctx context.Context) error { return r.checkScaleDown(ctx, cluster) },
+		func(ctx context.Context) error { return r.checkVoterRemoval(ctx, cluster, currentSTS) },
 	)
 	if err != nil {
 		return currentReplicas, false, err
@@ -322,6 +342,69 @@ func (r *infraReconciler) handleScaleDownSafety(
 
 	logger.Info("Safe scale down step prepared")
 	return nextReplicas, removed, nil
+}
+
+// checkVoterRemoval runs immediately before each Raft change.
+func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	if err := r.checkVoterStartupInputs(ctx, cluster, target); err != nil {
+		return err
+	}
+	return r.checkRemovalTarget(ctx, cluster, target)
+}
+
+// A retained voter must be able to restart with its own inputs.
+func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	pod, content, ready, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, target, func() (string, error) {
+		return configuration.Render(cluster, configuration.RenderOptions{})
+	})
+	if err == nil && ready {
+		ready, err = r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, cluster, pod, content)
+	}
+	if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
+		return operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+	}
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return fmt.Errorf("waiting for the startup inputs of StatefulSet %s/%s", target.Namespace, target.Name)
+	}
+	return nil
+}
+
+// checkRemovalTarget confirms the live pool, then checks restore authority last.
+func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	live := &appsv1.StatefulSet{}
+	if err := r.infraReader().Get(ctx, client.ObjectKeyFromObject(target), live); err != nil {
+		return fmt.Errorf("read StatefulSet before peer removal: %w", err)
+	}
+	if !samePreparedWorkload(target, live) || !statefulSetSettledAtReplicas(live, *target.Spec.Replicas) ||
+		live.Status.CurrentRevision != target.Status.CurrentRevision || live.Status.UpdateRevision != target.Status.UpdateRevision ||
+		live.Status.UpdatedReplicas != target.Status.UpdatedReplicas {
+		return fmt.Errorf("StatefulSet %s/%s changed before peer removal", target.Namespace, target.Name)
+	}
+	if err := validateScaleDownWorkloadIdentity(cluster, live); err != nil {
+		return err
+	}
+	return r.checkScaleDown(ctx, cluster)
+}
+
+// recordLegacyReadOwner makes a read pool from an earlier release eligible for
+// maintenance revocation and ownership checks before either pool loses a peer.
+// After it records the owner, the next pass must observe the pool again.
+func (r *infraReconciler) recordLegacyReadOwner(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, reads guardedStatefulSet,
+) error {
+	if !cluster.Status.Initialized || reads.sts == nil || (!voters.shrinking() && !reads.shrinking()) {
+		return nil
+	}
+	if _, recorded := reads.sts.Annotations[constants.AnnotationOpenBaoOwnerUID]; recorded {
+		return nil
+	}
+	if err := r.newWorkloadManager().RecordLegacyOwner(ctx, cluster, reads.sts); err != nil {
+		return err
+	}
+	return errScaleDownChanged
 }
 
 func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
@@ -365,7 +448,7 @@ func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, 
 	logger.Info("Detected read-replica scale down operation; preparing safe replica decrement")
 
 	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
-		func(ctx context.Context) error { return r.checkScaleDown(ctx, cluster) },
+		func(ctx context.Context) error { return r.checkRemovalTarget(ctx, cluster, currentSTS) },
 	); err != nil {
 		return currentReplicas, err
 	}
@@ -388,6 +471,14 @@ func statefulSetSettledAtReplicas(sts *appsv1.StatefulSet, replicas int32) bool 
 		return false
 	}
 	return sts.Status.CurrentReplicas == replicas
+}
+
+// Missing startup inputs need an administrator, so report them in status.
+func scaleDownWait(logger logr.Logger, err error, readReplica bool) (recon.Result, error) {
+	if reason, _ := operatorerrors.Reason(err); reason == constants.ReasonVoterStartupInputsMissing {
+		return recon.Result{}, err
+	}
+	return scaleDownWaitResult(logger, err, readReplica), nil
 }
 
 func scaleDownWaitResult(logger logr.Logger, err error, readReplica bool) recon.Result {

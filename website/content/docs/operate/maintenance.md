@@ -31,8 +31,10 @@ verifiedBy:
   - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_restart_inputs.go
   - test/integration/scale_down_restore_test.go
   - test/integration/voter_rollout_inputs_test.go
+  - test/integration/voter_removal_inputs_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -87,15 +89,20 @@ against the current StatefulSet template and its mounted configuration.
 - If changing `spec.unseal.credentialsSecretRef` removed the operator's access to the old Secret, restore
   the previous unseal configuration. The provisioner reconciles read access from the current reference.
   Restoring the Secret alone cannot restore access.
-- Restore any missing Secret or file. For a KMS plugin, include the files that the published seal
-  configuration references under `/etc/bao/seal-creds`.
-- For a static seal, restore the original key material. The operator checks only the Secret metadata
-  and does not generate a replacement key during this wait.
+- Restore any missing Secret or file, including the TLS Secret. For a KMS plugin, include the files that the
+  published seal configuration references under `/etc/bao/seal-creds`.
+- For a static seal, restore the original key material. The operator checks only the metadata of the static
+  key and TLS Secrets, not their contents. It does not generate a replacement key during this wait.
 
-The operator checks the published inputs again before it replaces another voter. If every voter in an
-`OnDelete` repair is already Ready on the corrected template, the operator can finish the repair without
-reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you restored
-the previous reference, reapply the change after the rollout and reduction finish.
+Even without a rollout, the operator checks the configuration, self-initialization marker, unseal Secret, and
+TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
+count. The reduction continues after you restore the input. The operator does not repeat this check after Raft
+confirms a removal.
+
+During a rollout, the operator checks the published inputs again before it replaces another voter. If every
+voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair
+without reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you
+restored the previous reference, reapply the change after the rollout and reduction finish.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
 copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.

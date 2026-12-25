@@ -34,7 +34,7 @@ func (m *Manager) PublishedVoterInputsReady(
 			if err != nil || !ready {
 				return false, err
 			}
-		case constants.VolumeUnseal, constants.VolumeSealCredentials:
+		case constants.VolumeUnseal, constants.VolumeSealCredentials, constants.VolumeTLS:
 			source := volume.Secret
 			if source == nil || source.SecretName == "" {
 				return false, providerPrerequisitesError(fmt.Errorf("expected a Secret for voter volume %q", volume.Name))
@@ -42,7 +42,7 @@ func (m *Manager) PublishedVoterInputsReady(
 			if ptr.Deref(source.Optional, false) {
 				continue
 			}
-			if volume.Name == constants.VolumeUnseal {
+			if volume.Name != constants.VolumeSealCredentials {
 				if err := m.checkPublishedMount(ctx, cluster, source.SecretName); err != nil {
 					return false, err
 				}
@@ -92,7 +92,7 @@ func (m *Manager) publishedSelfInitReady(
 	return false, m.applySelfInitConfigMap(ctx, cluster, observed, completedSelfInitConfig)
 }
 
-// Kubernetes mounts static keys. Never retrieve their contents.
+// Kubernetes mounts static keys and TLS files. Never retrieve their contents.
 func (m *Manager) checkPublishedMount(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
