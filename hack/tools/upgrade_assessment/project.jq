@@ -54,13 +54,23 @@ def crd:
       stored: [.status.storedVersions[]? | known(["v1alpha1"])]
     };
 
+# Return whether envFrom can supply this variable. A source adds its prefix to each key, and a key is never empty. A
+# variable in env replaces one from a source, even if it is empty.
+def supplied($env; $sources):
+  . as $name
+  | ($env | has($name) | not)
+    and any($sources[]? | .prefix // ""; . as $prefix | $name != $prefix and ($name | startswith($prefix)));
+# Kubernetes expands "$(NAME)", but "$$(NAME)" is only text.
+def has_reference: gsub("\\$\\$"; "") | test("\\$\\([^)]*\\)");
+
 # Return the name prefixes that the manager tries for its policies, as DefaultNamePrefixes does. Return none if the
 # Deployment does not show them.
-def policy_prefixes($env; $hidden):
+def policy_prefixes($env; $sources):
   ($env.OPERATOR_NAME_PREFIX // "" | trimmed) as $prefix
   | ($env.OPERATOR_SERVICE_ACCOUNT_NAME // "" | trimmed) as $account
   | (if $prefix != "" then [($prefix | rtrimstr("-")) + "-"]
-      elif $hidden or ($account | contains("$(")) then [null]
+      elif ($account | has_reference)
+        or any("OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME"; supplied($env; $sources)) then [null]
       elif $account | endswith("controller") then [$account | rtrimstr("controller")]
       else ["openbao-operator-", ""] end)
   | if all(.[]; . != null and (. + "x" | name) != "unrecognized") then . else [] end;
@@ -88,11 +98,8 @@ def binding: select(.metadata.name | rtrimstr("-binding") | is_policy)
 # The manager trims this setting and ignores its case. Return null if the Deployment does not show the value.
 def admission_disabled($env; $sources):
   "OPENBAO_UNSAFE_ADMISSION_DISABLED" as $name
-  | if $env | has($name) then $env[$name]
-      # Kubernetes expands "$(NAME)", but "$$(NAME)" is only text.
-      | if gsub("\\$\\$"; "") | test("\\$\\([^)]*\\)") then null else ascii_downcase | trimmed == "true" end
-    elif any($sources[]?; (.prefix // "") as $prefix | $name | startswith($prefix)) then null
-    else false end;
+  | $env[$name] // ""
+  | if has_reference or ($name | supplied($env; $sources)) then null else ascii_downcase | trimmed == "true" end;
 
 def helper_images: [
     "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
@@ -104,10 +111,9 @@ def deployment:
   ([.spec.template.spec.containers[]? | select(.name == "manager" and any(.env[]?; .name == "OPERATOR_VERSION"))][0])
     as $manager
   | select($manager)
-  # Kubernetes expands "$(NAME)", so this marks a value that the Deployment does not show.
+  # A reference marks a value that the Deployment does not show.
   | ([$manager.env[] | {key: .name, value: (if .valueFrom then "$(valueFrom)" else .value // "" end)}] | from_entries)
     as $env
-  | (["OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME"] | all(. as $name | $env | has($name)) | not) as $implicit
   | {
       name: (.metadata.name | name),
       component: (.metadata.labels["app.kubernetes.io/component"] | known(["controller", "provisioner"])),
@@ -120,10 +126,9 @@ def deployment:
       ready: (.status.readyReplicas // 0 | count),
       updated: (.status.updatedReplicas // 0 | count),
       admissionDisabled: admission_disabled($env; $manager.envFrom),
-      policyPrefixes: policy_prefixes($env; $implicit and ($manager.envFrom | isset)),
+      policyPrefixes: policy_prefixes($env; $manager.envFrom),
       overrides: [helper_images[] | select($env[.] | isset)],
-      # An explicit variable replaces one from envFrom, even if it is empty.
-      hiddenOverrides: [select($manager.envFrom | isset) | helper_images[] | select(. as $name | $env | has($name) | not)]
+      hiddenOverrides: [helper_images[] | select(supplied($env; $manager.envFrom))]
     };
 
 # Return the names of the fields that set an image, and never the image.

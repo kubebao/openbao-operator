@@ -1193,6 +1193,88 @@ func TestUnsafeAdmissionSetting(t *testing.T) {
 	require.Empty(t, findings(f.assess(), "review"))
 }
 
+// A source can supply only a missing setting whose name is its prefix and at least one more character.
+func TestEnvFromPrefix(t *testing.T) {
+	t.Parallel()
+	const subject = ": openbao-operator-controller: "
+	const flag = "[unknown] admission" + subject + "The value of " + unsafeAdmission + " is not known. Check its source."
+	const prefix = "[unknown] admission" + subject +
+		"The policy name prefix is not known, so its policies cannot be matched."
+	const name, account = "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME"
+	image := func(settings string) string {
+		return "[unknown] images" + subject + "envFrom can supply these helper image settings: " + settings +
+			". Check its sources."
+	}
+	images := image("OPERATOR_INIT_IMAGE, OPERATOR_BACKUP_IMAGE, OPERATOR_UPGRADE_IMAGE, " +
+		"OPERATOR_INIT_IMAGE_REPOSITORY, OPERATOR_BACKUP_IMAGE_REPOSITORY, OPERATOR_UPGRADE_IMAGE_REPOSITORY")
+	empty := object{name: "", account: "", unsafeAdmission: ""}
+	for _, setting := range []string{"INIT", "BACKUP", "UPGRADE"} {
+		empty["OPERATOR_"+setting+"_IMAGE"], empty["OPERATOR_"+setting+"_IMAGE_REPOSITORY"] = "", ""
+	}
+	own := object{account: "openbao-operator-controller"}
+	for title, test := range map[string]struct {
+		prefixes list
+		env      object
+		want     []string
+	}{
+		"no prefix":                    {list{nil}, nil, []string{flag, prefix, images}},
+		"empty prefix":                 {list{""}, nil, []string{flag, prefix, images}},
+		"no prefix, all settings":      {list{nil}, empty, nil},
+		"other prefix":                 {list{"OTHER_"}, nil, nil},
+		"other case":                   {list{"operator_"}, nil, nil},
+		"middle of the names":          {list{"_IMAGE", "ADMISSION_", "NAME_"}, nil, nil},
+		"operator settings":            {list{"OPERATOR_"}, nil, []string{prefix, images}},
+		"other settings":               {list{"OPENBAO_"}, nil, []string{flag}},
+		"one more character":           {list{strings.TrimSuffix(unsafeAdmission, "D")}, nil, []string{flag}},
+		"full name of the flag":        {list{unsafeAdmission}, nil, nil},
+		"longer than the flag":         {list{unsafeAdmission + "_"}, nil, nil},
+		"full name of the prefix":      {list{name}, nil, nil},
+		"full name of the account":     {list{account}, nil, nil},
+		"full name of a repository":    {list{"OPERATOR_INIT_IMAGE_REPOSITORY"}, nil, nil},
+		"full name of an image":        {list{"OPERATOR_INIT_IMAGE"}, nil, []string{image("OPERATOR_INIT_IMAGE_REPOSITORY")}},
+		"second source":                {list{"OTHER_", "OPENBAO_"}, nil, []string{flag}},
+		"two other sources":            {list{"OTHER_", unsafeAdmission}, nil, nil},
+		"two sources":                  {list{"OPENBAO_", "OPERATOR_NAME_"}, nil, []string{flag, prefix}},
+		"explicit prefix":              {list{"OPERATOR_"}, object{name: "openbao-operator"}, []string{images}},
+		"account, missing prefix":      {list{"OPERATOR_"}, own, []string{prefix, images}},
+		"account, empty prefix":        {list{"OPERATOR_"}, object{name: " ", account: own[account]}, []string{images}},
+		"account, no prefix source":    {list{"OPERATOR_SERVICE_"}, own, nil},
+		"missing account":              {list{"OPERATOR_SERVICE_"}, nil, []string{prefix}},
+		"missing account, empty name":  {list{"OPERATOR_SERVICE_"}, object{name: ""}, []string{prefix}},
+		"missing account, prefix":      {list{"OPERATOR_SERVICE_"}, object{name: "openbao-operator-"}, nil},
+		"prefix with a reference":      {list{"OTHER_"}, object{name: "$(" + canary + ")"}, []string{prefix}},
+		"account with a reference":     {list{"OTHER_"}, object{account: "$(" + canary + ")"}, []string{prefix}},
+		"account that is no reference": {list{"OTHER_"}, object{account: "$$(" + canary + ")"}, nil},
+	} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			d := i[deployments][0]
+			setEnv(d, name, test.env[name])
+			setEnv(d, account, test.env[account])
+			for setting, value := range test.env {
+				setEnv(d, setting, value)
+			}
+			sources := make(list, 0, len(test.prefixes))
+			for _, p := range test.prefixes {
+				source := object{"secretRef": object{"name": canary}}
+				if p != nil {
+					source["prefix"] = p
+				}
+				sources = append(sources, source)
+			}
+			manager(d)["envFrom"] = sources
+			f := collect(t, i, nil)
+			report := f.assess()
+			require.Equal(t, test.want, findings(report, "blocker", "review", "unknown"), "%s", report)
+			data, err := os.ReadFile(f.inventory)
+			require.NoError(t, err)
+			require.NotContains(t, string(data)+report, canary)
+			require.NotRegexp(t, `OTHER_|secretRef|envFrom`, string(data))
+		})
+	}
+}
+
 // The manager adds a hyphen to OPERATOR_NAME_PREFIX, but not to a prefix from the ServiceAccount.
 func TestAdmissionPrefixWithoutAHyphen(t *testing.T) {
 	t.Parallel()

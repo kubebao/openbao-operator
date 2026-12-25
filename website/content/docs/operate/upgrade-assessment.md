@@ -73,7 +73,8 @@ A denied or failed read, a damaged file, or a limit to some namespaces gives `un
 does not return the operator controller, a cluster, or an expected StatefulSet, and an inventory that is more than one
 hour old. That age is only advice for this assessment. The state can change sooner, so collect again
 immediately before the upgrade. If an earlier version of the script created the inventory, collect it again. It does not
-contain the evidence for every check.
+contain the evidence for every check, or it can show an operator setting as unknown although `ENV-FROM` cannot supply
+it.
 
 An `unknown` result does not cancel the other findings of a check. If one namespace or record cannot be used, the report
 still shows the blockers from the others. Resolve those blockers, and collect again to replace the missing evidence.
@@ -120,12 +121,25 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
   [CSI provisioner ServiceAccounts](../../security/admission/#trust-csi-provisioner-serviceaccounts) that update managed
   claims. The default trusts none.
 - **Unsafe admission:** If `UNSAFE-ADMISSION` shows the value `true`, in upper or lower case, the operator works without
-  its [fail-closed gate](../../security/admission/#use-fail-closed-mode). If the value comes from another object or
-  contains `$(`, or the setting is missing and `ENV-FROM` can supply it, treat it as unknown. The script does not read
-  these sources. Check them with an identity that is allowed to read them. An empty value in `env` replaces one from
-  `ENV-FROM` and keeps the gate.
+  its [fail-closed gate](../../security/admission/#use-fail-closed-mode). An empty value keeps the gate. If the value is
+  [not visible](#find-settings-from-other-sources), treat it as unknown.
 - **RBAC:** Every tenant is provisioned. Compare custom Roles and bindings with the release. The script cannot check
   effective permissions.
+
+#### Find settings from other sources
+
+The Deployment does not show the value of an operator setting in these cases:
+
+- The value comes from another object, or contains a reference such as `$(NAME)`.
+- The setting is missing, and a source in `ENV-FROM` can supply it.
+
+A source adds its `prefix` to each of its keys. It can supply a setting only if the name of the setting starts with the
+prefix and is longer than the prefix. For example, `OTHER_` can supply none of the settings on this page, and
+`OPERATOR_INIT_IMAGE` can supply only `OPERATOR_INIT_IMAGE_REPOSITORY`. A source without a prefix can supply every
+missing setting. A setting in `env` replaces one from a source, even if it is empty.
+
+The script applies the same rules, but it does not read the sources. Check them with an identity that is allowed to
+read them.
 
 #### Match the admission policies
 
@@ -141,8 +155,9 @@ the name prefix of each operator Deployment from the first setting that has a va
 The operator adds no `-` to a prefix from the ServiceAccount. For example, `bankcontroller` gives `bankopenbao-<policy>`,
 and `bank-controller` gives `bank-openbao-<policy>`.
 
-If a value comes from another object or contains `$(`, or `ENV-FROM` can supply a missing setting, treat the prefix as
-unknown.
+Only a visible `OPERATOR_NAME_PREFIX` that is not empty takes precedence. If it is empty or contains only spaces in
+`env`, `ENV-FROM` cannot supply it, and the operator uses `OPERATOR_SERVICE_ACCOUNT_NAME`. If a value that the operator
+needs for this choice is [not visible](#find-settings-from-other-sources), treat the prefix as unknown.
 
 For each policy in the [release policy set](../../security/admission/#keep-the-release-policy-set-intact):
 
@@ -182,9 +197,8 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
 - **Image overrides:** Decide whether each override suits the target release. Include the images for restore tests and
   restore targets. Also check the
   `OPERATOR_INIT_IMAGE`, `OPERATOR_BACKUP_IMAGE`, and `OPERATOR_UPGRADE_IMAGE` settings, and their `_REPOSITORY`
-  variants, on the operator Deployments. If `ENV-FROM` in the Deployment commands is not empty, a ConfigMap or Secret can
-  supply each of these settings that `env` does not contain. The script does not read these sources and reports the
-  settings as unknown. Check them with an identity that is allowed to read them.
+  variants, on the operator Deployments. `ENV-FROM` in the Deployment commands can
+  [supply missing settings](#find-settings-from-other-sources). The script reports those as unknown.
 - **External TLS:** For `External`, check the keys, serving chain, and expiry in `<cluster>-tls-ca` and
   `<cluster>-tls-server`. See [Supply external certificates](../../configure/expose/#supply-external-certificates).
 - **Restarts:** Assume that the upgrade restarts every cluster. The inventory cannot show otherwise. A single voter is
