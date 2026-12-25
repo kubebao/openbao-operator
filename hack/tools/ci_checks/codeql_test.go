@@ -76,12 +76,12 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 	}
 	for event := range events {
 		switch event {
-		case "pull_request", "push", "schedule", "workflow_dispatch":
+		case eventPullRequest, eventPush, "schedule", eventWorkflowDispatch, eventMergeGroup:
 		default:
 			t.Fatalf("CodeQL must not execute fork code through %s", event)
 		}
 	}
-	for _, event := range []string{"pull_request", "push"} {
+	for _, event := range []string{eventPullRequest, eventPush, eventMergeGroup} {
 		trigger, exists := events[event]
 		if !exists {
 			t.Fatalf("missing CodeQL trigger %s", event)
@@ -95,9 +95,15 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 		if err := trigger.Decode(&config); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(config.Branches, []string{"main", "release-[0-9]*.[0-9]*"}) ||
-			len(config.Paths) != 0 || len(config.PathsIgnore) != 0 {
-			t.Fatalf("%s must scan main and release branches without path exclusions", event)
+		branches := []string{"main", "release-[0-9]*.[0-9]*"}
+		if event == eventMergeGroup {
+			branches = branches[:1]
+			if !reflect.DeepEqual(config.Types, []string{"checks_requested"}) {
+				t.Fatal("CodeQL must scan a merge group only when its checks are requested")
+			}
+		}
+		if !reflect.DeepEqual(config.Branches, branches) || len(config.Paths) != 0 || len(config.PathsIgnore) != 0 {
+			t.Fatalf("%s must scan %v without path exclusions", event, branches)
 		}
 		if event == "pull_request" && !reflect.DeepEqual(config.Types,
 			[]string{"opened", "synchronize", "reopened", "ready_for_review"}) {
@@ -134,6 +140,10 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 	for i, step := range analyze.Steps {
 		if step.Name == "Require processed results" {
 			positions["processing"], steps["processing"] = i, step
+			continue
+		}
+		if step.Name == "Verify the merge group checkout" {
+			positions["group"], steps["group"] = i, step
 			continue
 		}
 		if step.Uses == "" {
@@ -178,12 +188,42 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 		t.Fatal("CodeQL must upload and process results with the default token")
 	}
 	order := []string{
-		"actions/checkout", "actions/setup-go", "github/codeql-action/init", "build", "github/codeql-action/analyze",
-		"processing",
+		"actions/checkout", "group", "actions/setup-go", "github/codeql-action/init", "build",
+		"github/codeql-action/analyze", "processing",
 	}
 	for i := 1; i < len(order); i++ {
 		if positions[order[i-1]] >= positions[order[i]] {
 			t.Fatal("CodeQL must initialize tracing before the manual build and analyze after it")
+		}
+	}
+}
+
+func TestCodeQLScansTheMergeGroupCommit(t *testing.T) {
+	_, _, jobs := readCodeQLWorkflow(t)
+	var step codeQLStep
+	for _, candidate := range jobs["analyze"].Steps {
+		if candidate.Name == "Verify the merge group checkout" {
+			step = candidate
+		}
+	}
+	if step.If != "github.event_name == 'merge_group'" ||
+		step.Env["HEAD_SHA"] != "${{ github.event.merge_group.head_sha }}" {
+		t.Fatal("group analysis must verify its checkout")
+	}
+	dir := t.TempDir()
+	gitCommand(t, dir, "init", "--quiet")
+	writeFile(t, filepath.Join(dir, "old"), "base\n")
+	other := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "new"), "head\n")
+	head := commitFixture(t, dir)
+	for _, test := range []struct {
+		event, run string
+		valid      bool
+	}{{head, head, true}, {other, head, false}, {head, other, false}, {other, other, false}, {"", "", false}} {
+		cmd := exec.Command("bash", "-e", "-c", step.Run)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "HEAD_SHA="+test.event, "GITHUB_SHA="+test.run)
+		if err := cmd.Run(); (err == nil) != test.valid {
+			t.Errorf("event %q, run %q: %v", test.event, test.run, err)
 		}
 	}
 }

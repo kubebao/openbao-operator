@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// eventMergeGroup is accepted by local previews only. The CI plan command rejects it.
+// eventMergeGroup needs a record of its members, because the event names only the preceding group.
 const eventMergeGroup = "merge_group"
 
 // mergeGroup describes a queued revision. Base is the event base, which can already contain
@@ -132,13 +132,35 @@ func (p *changePlan) collectGroup(path, sha string) (string, error) {
 	return strings.Join(slices.Compact(requests), ","), nil
 }
 
+// planEventGroup records the CI plan of a merge group. The shell matcher drives CI.
+func planEventGroup(path, target, sha string, event eventPayload) (changePlan, error) {
+	plan := changePlan{Version: planVersion, Mode: committed, Matcher: shellMatcher, Base: target}
+	if head, err := commitSHA("HEAD"); err != nil || head != sha {
+		return plan, fmt.Errorf("the checkout is at %q, not at the tested commit %q", head, sha)
+	}
+	requests, err := plan.collectGroup(path, sha)
+	if err != nil {
+		return plan, err
+	}
+	if plan.Group.Base != event.MergeGroup.BaseSHA || plan.Group.Head != event.MergeGroup.HeadSHA {
+		return plan, errors.New("the recorded group does not match the base and head of the event")
+	}
+	err = plan.expect(eventMergeGroup, sha, requests, "")
+	return plan, err
+}
+
 // broaden selects every route and scenario when a path matches no rule, because its impact is unknown.
 func (p *changePlan) broaden(requests string) (string, error) {
-	_, unrouted, err := routePaths(".", p.Paths)
-	if err != nil || len(unrouted) == 0 {
-		return requests, err
+	if p.Matcher == shellMatcher {
+		// The Go matcher has already reported these paths.
+		var err error
+		if p.Unrouted, err = selectorUnrouted(".", p.Paths); err != nil {
+			return "", err
+		}
 	}
-	p.Unrouted = unrouted
+	if len(p.Unrouted) == 0 {
+		return requests, nil
+	}
 	for key := range routeRules {
 		p.Routing[key] = routingTrue
 	}

@@ -2,6 +2,9 @@ name: CI
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI Supplementary · {0} · {1}', inputs.pr_number || github.ref_name, github.sha) || github.event.pull_request.title || github.event.head_commit.message }}
 
 on:
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -66,7 +69,7 @@ jobs:
       manual_seal_e2e: ${{ steps.diff.outputs.manual_seal_e2e }}
       chart: ${{ steps.diff.outputs.chart }}
       workflow: ${{ steps.diff.outputs.workflow }}
-      toolchain: ${{ steps.diff.outputs.toolchain }}
+      toolchain: ${{ steps.diff.outputs.toolchain || steps.plan.outputs.toolchain }}
       docs: ${{ steps.diff.outputs.docs }}
       go_quality: ${{ steps.diff.outputs.go_quality }}
       ast_grep: ${{ steps.diff.outputs.ast_grep }}
@@ -91,8 +94,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # The event names only the preceding group. Verify every member before the planner reads them.
+      - name: Verify merge group members
+        id: group
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 hack/ci/merge-group.py members --output artifacts/ci-routing/group.json
+
       - name: Detect chart changes
         id: diff
+        if: github.event_name != 'merge_group'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -179,17 +191,25 @@ jobs:
         id: plan
         env:
           GOFLAGS: -mod=vendor
+          GROUP_TARGET: ${{ steps.group.outputs.target }}
           ROUTING_JSON: ${{ toJSON(steps.diff.outputs) }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci-routing
-          printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
+          group=()
+          if [[ "${GITHUB_EVENT_NAME}" == merge_group ]]; then
+            # The planner collects the paths and requests of every member and writes the routing record.
+            group=(--group artifacts/ci-routing/group.json --target "${GROUP_TARGET}")
+          else
+            printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
+          fi
           go build -o artifacts/ci-routing/ ./hack/tools/ci_checks ./hack/tools/ci_report
           artifacts/ci-routing/ci_checks plan \
             --event "${GITHUB_EVENT_PATH}" --event-name "${GITHUB_EVENT_NAME}" \
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
             --routing artifacts/ci-routing/routing.json --changed-paths artifacts/ci-routing/changed-paths \
-            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
+            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}" "${group[@]}"
+          jq -r '"toolchain=\(.toolchain)"' artifacts/ci-routing/routing.json >> "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {
             echo '## Planned jobs'
@@ -746,7 +766,7 @@ jobs:
     name: Build E2E Images Once
     runs-on: *runner
     needs: [changes, build-artifacts]
-    if: fromJSON(needs.changes.outputs.expected_checks)['build-e2e-images'] && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: fromJSON(needs.changes.outputs.expected_checks)['build-e2e-images'] && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     env:
       BUILD_SEAL_FIXTURES: ${{ needs.changes.outputs.build_seal_fixtures }}
     permissions:
@@ -921,7 +941,7 @@ jobs:
     name: Build Fork E2E Image Artifacts
     runs-on: *runner
     needs: [changes, build-artifacts]
-    if: fromJSON(needs.changes.outputs.expected_checks)['build-e2e-image-artifacts'] && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: fromJSON(needs.changes.outputs.expected_checks)['build-e2e-image-artifacts'] && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
     permissions:
       contents: read
     env:
@@ -1562,7 +1582,9 @@ jobs:
         run: |
           set -euo pipefail
           tree="$(git rev-parse --verify "${GITHUB_SHA}^{tree}")"
-          go run ./hack/tools/ci_checks results --artifacts ../artifacts \
+          group=()
+          if [[ -f ../artifacts/ci-routing/group.json ]]; then group=(--group ../artifacts/ci-routing/group.json); fi
+          go run ./hack/tools/ci_checks results --artifacts ../artifacts "${group[@]}" \
             --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
             --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
             --out ../artifacts/change-plan/results.json | tee -a "${GITHUB_STEP_SUMMARY}"

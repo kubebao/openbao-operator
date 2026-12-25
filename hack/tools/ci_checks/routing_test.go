@@ -53,6 +53,12 @@ func readFiles(t *testing.T, dir string) map[string]string {
 func commitFixture(t *testing.T, dir string) string {
 	t.Helper()
 	gitCommand(t, dir, "add", ".")
+	return commitIndex(t, dir)
+}
+
+// commitIndex does not use the Git configuration of the user, which CI does not have.
+func commitIndex(t *testing.T, dir string) string {
+	t.Helper()
 	gitCommand(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
 		"-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", "commit", "--quiet", "-m", "fixture")
 	return gitCommand(t, dir, "rev-parse", "HEAD")

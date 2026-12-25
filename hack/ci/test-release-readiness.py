@@ -530,6 +530,28 @@ class Readiness(unittest.TestCase):
         self.assertEqual(early["decision"]["name"], "cut")
         self.assertEqual(early["current_gate"]["differences"][0], "Approval of the original head is older than the qualification")
 
+    def test_a_group_report_uses_the_gate_of_its_release(self):
+        """Another PR can have the same head. Only the group gate replaces its results with the one that it verified."""
+        script = load("hack/ci/merge-group.py")
+        # The evidence can omit an earlier result, but not the last one.
+        for started, conclusion, only in (
+                ("2026-12-20T14:28:00Z", "failure", False), ("2026-12-20T14:29:30Z", "failure", False),
+                ("2026-12-20T14:29:30Z", "failure", True), (None, None, False), (None, None, True)):
+            with self.subTest(started=started, only=only):
+                data, preview = self.approved()
+                checks = data["pull_request"]["checks"]
+                own = checks.pop()
+                other = own | {"conclusion": conclusion, "started_at": started, "url": "https://example.com/other"}
+                known = {check["url"]: check for check in (*checks, own, other) if check["name"] == readiness.GATE}
+                checks += [other] if only else [own, other]
+                ordinary = self.report(data, preview, at=LATER)["decision"]["name"]
+                self.assertEqual(ordinary, "check-gate" if not started or started > own["started_at"] else "merge")
+                with mock.patch.object(script, "pr_gate", lambda number, head: (own, known, {other["url"]})):
+                    changed = script.gate_evidence(data, data["pull_request"]["number"], EXPECTED["head"])
+                report = self.report(changed, preview, at=LATER)
+                self.assertEqual((report["decision"]["name"], report["procedure"]["clear_to_merge"]), ("merge", True))
+                self.assertEqual(report["checks"], self.report(data, preview, at=LATER)["checks"])
+
     def approved(self, seconds=60, conclusion="success", labels=("release:ready",), reviews=({},), again=False, copies=True):
         """Complete evidence with a review some seconds after the qualification, and with a gate result."""
         data, preview = self.complete()

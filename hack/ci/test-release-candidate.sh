@@ -248,6 +248,7 @@ unset HEAD_SHA
 if [[ "${1:-}" != --shell-only ]]; then
   python3 "${ROOT_DIR}/hack/ci/test-release-readiness.py"
   python3 "${ROOT_DIR}/hack/ci/test-release-cut.py"
+  python3 "${ROOT_DIR}/hack/ci/test-merge-group.py"
 fi
 
 echo "release candidate checks passed"

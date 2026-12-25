@@ -22,16 +22,18 @@ type channelWorkflow struct {
 		If    string            `yaml:"if"`
 		Uses  string            `yaml:"uses"`
 		With  map[string]string `yaml:"with"`
-		Steps []struct {
-			ID   string            `yaml:"id"`
-			Name string            `yaml:"name"`
-			If   string            `yaml:"if"`
-			Uses string            `yaml:"uses"`
-			Run  string            `yaml:"run"`
-			With map[string]string `yaml:"with"`
-			Env  map[string]string `yaml:"env"`
-		} `yaml:"steps"`
+		Steps []channelStep     `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+type channelStep struct {
+	ID   string            `yaml:"id"`
+	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
+	Uses string            `yaml:"uses"`
+	Run  string            `yaml:"run"`
+	With map[string]string `yaml:"with"`
+	Env  map[string]string `yaml:"env"`
 }
 
 func TestEdgeCompletionConcurrency(t *testing.T) {

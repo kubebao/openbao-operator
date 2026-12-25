@@ -125,10 +125,42 @@ the downloaded records. For a merge group, set `--group` to the participants rec
 generate `plan.json` from the checkout. The comparison uses the commits in that plan to check the member order and
 that each group commit contains the listed pull request head.
 
+### Merge groups
+
+`main` has no merge queue. CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`, but GitHub
+starts them only if a maintainer enables a queue. That is a separate decision. The checks for pull requests, pushes and
+manual runs do not change.
+
+The event names the group commit and the commit before it, but no pull requests. `hack/ci/merge-group.py` starts at the
+tip of `main` and finds the pull request of each commit from the queue branch
+`gh-readonly-queue/main/pr-<number>-<parent>`. It then checks that:
+
+- Each commit is one squash commit on the commit before it.
+- The pull request is open, targets `main`, and has the same head in the API and in Git.
+- A merge of that head into the parent gives the tree of the commit.
+- All of this, including the labels, is unchanged at the end of the check.
+
+If one of these points fails, the job fails and the group cannot merge. If the queue still contains the group, rerun
+the job.
+
+The CI plan of a group combines the paths and `ci:` labels of all its pull requests, even if a later one reverts a
+change. Every group passes its E2E images between jobs as artifacts and never publishes them to the registry. CodeQL
+analyzes all four language groups on the group commit.
+
+Before you enable a queue, prove these assumptions with a rehearsal:
+
+- GitHub documents only the `gh-readonly-queue/main` prefix. The rest of the branch name comes from earlier rehearsals.
+- The workflow token can read pull requests, checks and approvals with the current read permissions.
+- GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
+- The branches of all entries still exist when the jobs start.
+- GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
+  own group, so these checks cannot guarantee their own isolation. Their review stays essential, and maintainers must
+  [keep release PRs separate from workflow changes]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
+  before a pull request enters the queue.
+
 ### Preview a merge group
 
-The preview can plan several pull requests as one group. CI does not run on `merge_group` events. Check out the
-group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
+The preview can plan several pull requests as one group. Check out the group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
 
 ```json
 {
@@ -146,13 +178,14 @@ group head and describe the group in a JSON file outside the checkout, such as `
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE="$target_sha" CI_PLAN_GROUP=/tmp/group.json
 ```
 
-Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
+CI stores this file as `group.json` in the `ci-routing` artifact. Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
 The target branch can advance to an earlier member, and a later replay from that commit would leave the member out.
 
 List every member in order, including members already contained in the event base. The plan
 combines the paths and requests of all members, even if a later member reverts a change. The preview rejects
 missing or reordered members. If a path matches no rule, the plan selects every route and the full E2E matrix.
-If the group needs E2E images and any member comes from a fork, the plan selects the fork image jobs.
+Each matcher decides this with its own rules. If the group needs E2E images, the plan selects the fork image jobs,
+which use artifacts. `fork` in the plan shows whether a member comes from a fork.
 
 ## Pull-request jobs
 

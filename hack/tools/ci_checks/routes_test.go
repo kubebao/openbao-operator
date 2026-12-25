@@ -299,7 +299,7 @@ func TestComparisonDetectsLostSelectorRule(t *testing.T) {
 	if recorded.Routing["e2e_upgrade"] != routingFalse {
 		t.Fatal("fixture still selects upgrade tests")
 	}
-	artifacts := recordComparison(t, recorded, map[string]string{"before": base})
+	artifacts := recordComparison(t, advisoryMatrixPath(t), recorded, map[string]string{"before": base})
 	log, err := comparePlans(dir, artifacts, eventPush, recorded.Expected.SHA)
 	if err == nil || !strings.Contains(log, `+    "e2e_upgrade": "true"`) {
 		t.Fatalf("comparison accepted a selector that lost upgrade coverage: %v\n%s", err, log)
@@ -307,14 +307,14 @@ func TestComparisonDetectsLostSelectorRule(t *testing.T) {
 }
 
 // recordComparison stores the artifacts that a successful CI attempt supplies.
-func recordComparison(t *testing.T, plan changePlan, event any) string {
+func recordComparison(t *testing.T, matrix string, plan changePlan, event any) string {
 	t.Helper()
 	artifacts := t.TempDir()
 	for name, value := range map[string]any{
 		"event.json":                      event,
 		"ci-routing/routing.json":         plan.Routing,
 		"ci-routing/expected-checks.json": plan.Expected,
-		advisoryMatrixPath(t):             map[string]any{"include": plan.Lanes},
+		matrix:                            map[string]any{"include": plan.Lanes},
 		"ci-measurements/summary.json": map[string]any{
 			"run": map[string]int{"run_attempt": 1}, "testedSHA": plan.Expected.SHA,
 			"expectedChecks": plan.Expected.Checks,
@@ -331,7 +331,7 @@ func recordComparison(t *testing.T, plan changePlan, event any) string {
 		writeFile(t, filepath.Join(artifacts, name), string(data))
 	}
 	if len(plan.Lanes) == 0 {
-		if err := os.Remove(filepath.Join(artifacts, advisoryMatrixPath(t))); err != nil {
+		if err := os.Remove(filepath.Join(artifacts, matrix)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -361,7 +361,7 @@ func TestShellPlanSurvivesGoMatcherFailure(t *testing.T) {
 	if plan.Matcher != shellMatcher || !plan.Expected.Checks["docs"] {
 		t.Fatalf("incorrect fallback plan: %+v", plan)
 	}
-	artifacts := recordComparison(t, plan, map[string]string{"before": base})
+	artifacts := recordComparison(t, advisoryMatrixPath(t), plan, map[string]string{"before": base})
 	log, err := comparePlans(dir, artifacts, eventPush, plan.Expected.SHA)
 	if err == nil || !strings.Contains(log, "compile e2e_seal routing") || strings.Contains(log, "+++") {
 		t.Fatalf("comparison hid a failed Go matcher or lost the shell result: %v\n%s", err, log)
