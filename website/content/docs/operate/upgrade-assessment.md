@@ -10,6 +10,7 @@ verifiedBy:
   - api/v1alpha1/openbaorestore_types.go
   - config/policy
   - internal/platform/admission/check.go
+  - internal/platform/constants/images.go
   - internal/port/openbao/audit_file_storage.go
   - internal/port/openbao/pkcs11.go
   - internal/service/backup/manager_preconditions.go
@@ -73,15 +74,19 @@ hour old. That age is only advice for this assessment. The state can change soon
 immediately before the upgrade. If an earlier version of the script created the inventory, collect it again. It does not
 contain the evidence for every check.
 
+An `unknown` result does not cancel the other findings of a check. If one namespace or record cannot be used, the report
+still shows the blockers from the others. Resolve those blockers, and collect again to replace the missing evidence.
+
 The command exits with 2 if it finds a blocker and with 3 otherwise. It exits with 1 if it cannot run. It never exits
 with 0, so automation cannot use it as an approval.
 
 ## Check by hand
 
 Use these commands without the script, or to follow up on a finding. They print names, states, paths, image references,
-and the operator settings for policy names, but no Secret data. Add `--context <context>` to each command. If you cannot
-list all namespaces, replace `--all-namespaces` with `-n <namespace>` and record which namespaces you checked. Treat an
-error or an empty result as unknown, not as a pass. An empty list of restores or Jobs is normal if the command succeeds.
+and the operator settings for policy names. The names include the ConfigMaps and Secrets that the operator settings
+refer to, but the commands print no Secret data. Add `--context <context>` to each command. If you cannot list all
+namespaces, replace `--all-namespaces` with `-n <namespace>` and record which namespaces you checked. Treat an error or
+an empty result as unknown, not as a pass. An empty list of restores or Jobs is normal if the command succeeds.
 
 ### Installation
 
@@ -171,7 +176,9 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
 - **Image overrides:** Decide whether each override suits the target release. Include the images for restore tests and
   restore targets. Also check the
   `OPERATOR_INIT_IMAGE`, `OPERATOR_BACKUP_IMAGE`, and `OPERATOR_UPGRADE_IMAGE` settings, and their `_REPOSITORY`
-  variants, on the operator Deployments.
+  variants, on the operator Deployments. If `ENV-FROM` in the Deployment commands is not empty, a ConfigMap or Secret can
+  supply each of these settings that `env` does not contain. The script does not read these sources and reports the
+  settings as unknown. Check them with an identity that is allowed to read them.
 - **External TLS:** For `External`, check the keys, serving chain, and expiry in `<cluster>-tls-ca` and
   `<cluster>-tls-server`. See [Supply external certificates](../../configure/expose/#supply-external-certificates).
 - **Restarts:** Assume that the upgrade restarts every cluster. The inventory cannot show otherwise. A single voter is

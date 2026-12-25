@@ -54,7 +54,7 @@ def crd:
       stored: [.status.storedVersions[]? | known(["v1alpha1"])]
     };
 
-# Return the name prefixes that the manager tries for its policies, as DefaultNamePrefixes does. Return null if the
+# Return the name prefixes that the manager tries for its policies, as DefaultNamePrefixes does. Return none if the
 # Deployment does not show them.
 def policy_prefixes($env; $hidden):
   ($env.OPERATOR_NAME_PREFIX // "" | trimmed) as $prefix
@@ -63,7 +63,7 @@ def policy_prefixes($env; $hidden):
       elif $hidden or ($account | contains("$(")) then [null]
       elif $account | endswith("controller") then [$account | rtrimstr("controller")]
       else ["openbao-operator-", ""] end)
-  | if all(.[]; . != null and (. + "x" | name) != "unrecognized") then . else null end;
+  | if all(.[]; . != null and (. + "x" | name) != "unrecognized") then . else [] end;
 
 # A prefix can end without a hyphen, so compare only the end of the name. The assessment compares the full name.
 def is_policy:
@@ -84,6 +84,11 @@ def policy: select(.metadata.name | is_policy)
 def binding: select(.metadata.name | rtrimstr("-binding") | is_policy)
   | {name: (.metadata.name | name), policyName: (.spec.policyName | name),
       deny: any(.spec.validationActions[]?; . == "Deny")};
+
+def helper_images: [
+    "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
+    "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
+  ];
 
 # Helm name overrides change the name and labels, so identify the operator by its container.
 def deployment:
@@ -107,10 +112,9 @@ def deployment:
       updated: (.status.updatedReplicas // 0 | count),
       admissionDisabled: ($env.OPENBAO_UNSAFE_ADMISSION_DISABLED // "" | ascii_downcase | test("\\A\\s*true\\s*\\z")),
       policyPrefixes: policy_prefixes($env; $implicit and ($manager.envFrom | isset)),
-      overrides: [
-        "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
-        "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY" | select($env[.] | isset)
-      ]
+      overrides: [helper_images[] | select($env[.] | isset)],
+      # An explicit variable replaces one from envFrom, even if it is empty.
+      hiddenOverrides: [select($manager.envFrom | isset) | helper_images[] | select(. as $name | $env | has($name) | not)]
     };
 
 # Return the names of the fields that set an image, and never the image.

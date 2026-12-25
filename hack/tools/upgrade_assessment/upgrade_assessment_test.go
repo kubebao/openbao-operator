@@ -3,9 +3,11 @@ package upgradeassessment
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -220,6 +222,39 @@ func (f *fixture) edit(change func(lines []string) []string) {
 	require.NoError(f.t, err)
 	lines := change(strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"))
 	require.NoError(f.t, os.WriteFile(f.inventory, []byte(strings.Join(lines, "\n")), 0o600))
+}
+
+// item changes the first record of a list that contains the text. It fails if there is none.
+func (f *fixture) item(read, text string, change func(item object)) {
+	f.t.Helper()
+	f.edit(func(lines []string) []string {
+		for n, line := range lines {
+			var record object
+			if json.Unmarshal([]byte(line), &record) != nil || record["read"] != read || record["item"] == nil ||
+				!strings.Contains(line, text) {
+				continue
+			}
+			change(record["item"].(object))
+			data, err := json.Marshal(record)
+			require.NoError(f.t, err)
+			lines[n] = string(data)
+			return lines
+		}
+		require.Fail(f.t, "no such record", "%s %s", read, text)
+		return lines
+	})
+}
+
+// missing removes a field instead of changing its value.
+const missing = "remove this field"
+
+func change(field string, value any) func(object) {
+	return func(item object) {
+		item[field] = value
+		if value == missing {
+			delete(item, field)
+		}
+	}
 }
 
 // findings returns the lines of a report with the result, except those that every installation gets.
@@ -691,13 +726,13 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 	t.Parallel()
 	age := func(d time.Duration) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = fmt.Sprintf(`{"assessment":3,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
+			lines[0] = fmt.Sprintf(`{"assessment":4,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
 			return lines
 		}
 	}
 	format := func(version int) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = strings.Replace(lines[0], `"assessment":3`, fmt.Sprintf(`"assessment":%d`, version), 1)
+			lines[0] = strings.Replace(lines[0], `"assessment":4`, fmt.Sprintf(`"assessment":%d`, version), 1)
 			return lines
 		}
 	}
@@ -728,7 +763,8 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 		}, "The inventory has a malformed line."},
 		"format 1": {format(1), "An earlier version of this script created the inventory. Collect it again."},
 		"format 2": {format(2), "An earlier version of this script created the inventory. Collect it again."},
-		"format 4": {format(4), "The inventory has no valid header."},
+		"format 3": {format(3), "An earlier version of this script created the inventory. Collect it again."},
+		"format 5": {format(5), "The inventory has no valid header."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -806,6 +842,175 @@ func TestDamagedRecordsStayUnknown(t *testing.T) {
 	i[jobs] = list{nil}
 	require.Contains(t, collect(t, i, nil).assess(),
 		"[unknown] operations: jobs (all namespaces): The read did not succeed: unreadable.")
+}
+
+// everyList adds a restore and a Job, so that each list has a record.
+func everyList() installation {
+	i := healthy()
+	i[restores] = list{object{"metadata": object{"namespace": "team", "name": "again"},
+		"status": object{"phase": "Completed", "target": object{"cleanup": "Complete"}}}}
+	i[jobs] = list{object{"metadata": object{"namespace": "team", "name": "backup"},
+		"status": object{"conditions": list{object{"type": "Complete", "status": "True"}}}}}
+	return i
+}
+
+// Damage one field in the first record of every list at once. No check can use the lost value or report a clean result.
+func TestInvalidFieldsStayUnknown(t *testing.T) {
+	t.Parallel()
+	source := collect(t, everyList(), nil)
+	require.Empty(t, findings(source.assess(), "blocker", "review", "unknown"))
+	data, err := os.ReadFile(source.inventory)
+	require.NoError(t, err)
+	fields := map[string][]string{}
+	most := 0
+	for line := range strings.Lines(string(data)) {
+		var record struct {
+			Read string
+			Item object
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &record))
+		if record.Item != nil && fields[record.Read] == nil {
+			fields[record.Read] = slices.Sorted(maps.Keys(record.Item))
+			most = max(most, len(record.Item))
+		}
+	}
+	require.Len(t, fields, 10)
+	for n := range most {
+		for name, value := range map[string]any{
+			"missing": missing, "object": object{}, "list": list{7}, "true text": "true",
+		} {
+			t.Run(fmt.Sprintf("field %d %s", n, name), func(t *testing.T) {
+				t.Parallel()
+				f := &fixture{t: t, inventory: filepath.Join(t.TempDir(), "inventory.jsonl")}
+				require.NoError(t, os.WriteFile(f.inventory, data, 0o600))
+				damaged := map[string]string{}
+				for read, names := range fields {
+					// Any text is a valid name or version. Those values cannot be checked without the cluster.
+					text := []string{"name", "namespace", "uid", "policyName", "version", "imageVersion", "cluster"}
+					if n < len(names) && (name != "true text" || !slices.Contains(text, names[n])) {
+						f.item(read, "", change(names[n], value))
+						damaged[read] = names[n]
+					}
+				}
+				report := f.assess()
+				require.Empty(t, findings(report, "blocker", "review"), "%v\n%s", damaged, report)
+				for read, field := range damaged {
+					require.Regexp(t, `\[unknown\] [a-z ]+: `+read+` \([a-z ]+\): The read did not succeed: incomplete\.`,
+						report, field)
+				}
+			})
+		}
+	}
+}
+
+// Every value that the projection keeps must be valid in the assessment.
+func TestAssessmentAcceptsEveryKnownValue(t *testing.T) {
+	t.Parallel()
+	projection, err := os.ReadFile("project.jq")
+	require.NoError(t, err)
+	assessment, err := os.ReadFile("assess.jq")
+	require.NoError(t, err)
+	compact := strings.Join(strings.Fields(string(assessment)), "")
+	lists := regexp.MustCompile(`(?s)known\((\[".*?\])\)`).FindAllStringSubmatch(string(projection), -1)
+	require.Greater(t, len(lists), 10)
+	for _, values := range lists {
+		if values[1] != `["v1alpha1"]` { // The assessment reports other stored versions as unknown.
+			require.Contains(t, compact, "known("+strings.Join(strings.Fields(values[1]), "")+")")
+		}
+	}
+}
+
+// A damaged record must not hide what the other records show.
+func TestValidRecordsRemain(t *testing.T) {
+	t.Parallel()
+	job := func(name string) object { return object{"metadata": object{"namespace": "team", "name": name}} }
+	for name, value := range map[string]any{
+		"text": "false", "number": 0, "missing": missing, "null": nil, "list": list{}, "object": object{},
+	} {
+		t.Run("Job finished "+name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			i[jobs] = list{job("damaged"), job("backup")}
+			f := collect(t, i, nil)
+			f.item("jobs", "damaged", change("finished", value))
+			require.Equal(t, []string{
+				"[blocker] operations: team/backup: The Job is not finished.",
+				"[unknown] operations: jobs (all namespaces): The read did not succeed: incomplete.",
+			}, findings(f.assess(), "blocker", "review", "unknown"))
+		})
+	}
+
+	// The other fields of the same record, and records of other lists, also remain.
+	i := healthy()
+	i.at(clusters, "status")["phase"] = "Upgrading"
+	i.at(claims, "metadata", "annotations")["openbao.org/owner-uid"] = otherUID
+	i.at(crds, "status")["conditions"] = list{}
+	f := collect(t, i, nil)
+	f.item("clusters", "", change("paused", "false"))
+	f.item("claims", "data-bao-1", change("deleting", 0))
+	f.item("crds", "openbaotenants", change("stored", missing))
+	require.Equal(t, []string{
+		"[blocker] crds: openbaoclusters.kubebao.org: The CRD is not established.",
+		"[blocker] operations: team/bao: The cluster phase is Upgrading.",
+		"[blocker] ownership: team/data-bao-0 (claim): The openbao.org/owner-uid annotation names a different cluster.",
+	}, findings(f.assess(), "blocker", "review"))
+}
+
+// A denied read in one namespace must not hide what another namespace shows.
+func TestOtherNamespacesRemain(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		change func(installation)
+		want   string
+	}{
+		"StatefulSet UID": {func(i installation) {
+			i.at(sets, "metadata", "annotations")["openbao.org/owner-uid"] = otherUID
+		}, "[blocker] ownership: team/bao (statefulset): The openbao.org/owner-uid annotation names a different cluster."},
+		"controller UID": {func(i installation) {
+			i.at(sets, "metadata")["ownerReferences"].(list)[0].(object)["uid"] = otherUID
+		}, "[blocker] ownership: team/bao (statefulset): The controller is not this kubebao.org/v1alpha1 OpenBaoCluster."},
+		"no controller": {func(i installation) { delete(i.at(sets, "metadata"), "ownerReferences") },
+			"[blocker] ownership: team/bao (statefulset): The controller reference is missing."},
+		"claim UID": {func(i installation) {
+			i.at(claims, "metadata", "annotations")["openbao.org/owner-uid"] = otherUID
+		}, "[blocker] ownership: team/data-bao-0 (claim): The openbao.org/owner-uid annotation names a different cluster."},
+		"unknown cluster": {func(i installation) {
+			i.at(claims, "metadata", "labels")["openbao.org/cluster"] = "gone"
+		}, "[review] ownership: team/data-bao-0 (claim): The cluster label matches no cluster in this inventory."},
+		"no voters": {func(i installation) { i[sets] = list{} },
+			"[unknown] ownership: team/bao: Expected one voter StatefulSet owned by this cluster and found 0."},
+		"missing claim": {func(i installation) { i[claims] = i[claims][:2] },
+			"[unknown] storage: team/data-bao-2: The inventory has no claim with this name for bao."},
+	} {
+		for _, order := range [][]string{{"team", "other"}, {"other", "team"}} {
+			t.Run(name+" "+order[0]+" first", func(t *testing.T) {
+				t.Parallel()
+				i := healthy()
+				test.change(i)
+				f := collect(t, i, nil, "--namespace", order[0], "--namespace", order[1])
+				// The stub returns the same lists for every namespace. In the other one, every read is denied.
+				f.edit(func(lines []string) []string {
+					lines = slices.DeleteFunc(lines, func(line string) bool {
+						return strings.Contains(line, `"scope":"other"`) && !strings.Contains(line, `"result"`)
+					})
+					for n := range lines {
+						if strings.Contains(lines[n], `"scope":"other"`) {
+							lines[n] = strings.Replace(lines[n], `"result":"ok"`, `"result":"forbidden"`, 1)
+						}
+					}
+					return lines
+				})
+				report := f.assess()
+				require.Contains(t, report, test.want)
+				require.Contains(t, report, "[unknown] ownership: clusters (other): The read did not succeed: forbidden.")
+			})
+		}
+	}
+
+	// Without the clusters of a namespace, its objects can still belong to one of them.
+	i := healthy()
+	f := collect(t, i, map[string]string{clusters: "", clusters + ".fail": ""}, "--namespace", "team")
+	require.Empty(t, findings(f.assess(), "blocker", "review"))
 }
 
 func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
@@ -901,7 +1106,10 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 				require.Contains(t, report, "[review] admission: bank-"+policy+": The 0.7.1 admission policy is missing.")
 				return
 			}
-			require.Equal(t, test.want, findings(report, "blocker", "review", "unknown"), "%s", report)
+			found := slices.DeleteFunc(findings(report, "blocker", "review", "unknown"), func(line string) bool {
+				return strings.Contains(line, "] images: ") // envFrom can also supply helper images.
+			})
+			require.Equal(t, test.want, found, "%s", report)
 			require.Contains(t, report, "[unknown] admission: policy contents:")
 			require.NotContains(t, report, canary)
 		})
@@ -1253,22 +1461,47 @@ func TestRequestedPath(t *testing.T) {
 		})
 	}
 
-	// A record without this evidence is not a clean result.
-	for _, field := range []string{`"mapsPath":true,`, `"auditMounted":true,`} {
-		i := healthy()
-		env(i)
-		noStorage(i)
-		mounted("openbao")(i)
-		f := collect(t, i, nil)
-		f.edit(func(lines []string) []string {
-			require.Contains(t, strings.Join(lines, "\n"), field)
-			for n := range lines {
-				lines[n] = strings.Replace(lines[n], field, "", 1)
-			}
-			return lines
-		})
-		require.Contains(t, f.assess(), "[unknown] storage: team/bao: The inventory does not show whether PATH from "+
-			"the PKCS#11 runtime settings reaches an audit mount.")
+	// Use only values that the collector can write. Another value or no value is not evidence.
+	const unknown = "[unknown] storage: team/bao: The inventory does not show whether PATH from " +
+		"the PKCS#11 runtime settings reaches an audit mount."
+	invalid := map[string]any{"missing": missing, "null": nil, "text": "yes", "true text": "true", "number": 1,
+		"list": list{true}, "object": object{}}
+	other := func(value any) map[string]any {
+		values := maps.Clone(invalid)
+		values["boolean"] = value
+		return values
+	}
+	kept := all(env, noStorage, mounted("openbao"))
+	for name, test := range map[string]struct {
+		read, field string
+		values      map[string]any
+		changes     []func(installation)
+		want        string
+	}{
+		"mapping":                   {"clusters", "mapsPath", invalid, all(env), unknown},
+		"mapping, retained mount":   {"clusters", "mapsPath", invalid, kept, unknown},
+		"request":                   {"clusters", "auditMount", other(true), all(env), unknown},
+		"no request":                {"clusters", "auditMount", other(false), all(env, noStorage), unknown},
+		"request, retained mount":   {"clusters", "auditMount", other(true), kept, requested},
+		"retained mount":            {"statefulsets", "auditMounted", invalid, kept, unknown},
+		"retained mount, requested": {"statefulsets", "auditMounted", invalid, all(env, mounted("openbao")), requested},
+	} {
+		for kind, value := range test.values {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				i := healthy()
+				for _, change := range test.changes {
+					change(i)
+				}
+				f := collect(t, i, nil)
+				f.item(test.read, "", change(test.field, value))
+				report := f.assess()
+				require.Contains(t, report, test.want)
+				require.NotContains(t, report, map[string]string{unknown: requested, requested: unknown}[test.want])
+				require.Contains(t, report,
+					"[unknown] storage: "+test.read+" (all namespaces): The read did not succeed: incomplete.")
+			})
+		}
 	}
 }
 
@@ -1295,4 +1528,46 @@ func TestImageOverrides(t *testing.T) {
 		require.Equal(t, []string{"[review] images: team/again: Image overrides: " + field + "."},
 			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
 	}
+}
+
+// The value of a helper image can come from a source that the collector does not read.
+func TestHelperImagesFromOtherSources(t *testing.T) {
+	t.Parallel()
+	const hidden = "[unknown] images: openbao-operator-controller: envFrom can supply these helper image settings: "
+	settings := []string{"OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE",
+		"OPERATOR_INIT_IMAGE_REPOSITORY", "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"}
+	from := func(d any, kind string) { manager(d)["envFrom"] = list{object{kind: object{"name": canary}}} }
+	for _, kind := range []string{"configMapRef", "secretRef"} {
+		i := healthy()
+		from(i[deployments][0], kind)
+		require.Equal(t, []string{hidden + strings.Join(settings, ", ") + ". Check its sources."},
+			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+
+		// An explicit variable replaces the one from envFrom.
+		setEnv(i[deployments][0], settings[0], canary)
+		f := collect(t, i, nil)
+		report := f.assess()
+		require.Equal(t, []string{
+			"[review] images: openbao-operator-controller: Helper image settings: OPERATOR_INIT_IMAGE.",
+			hidden + strings.Join(settings[1:], ", ") + ". Check its sources.",
+		}, findings(report, "blocker", "review", "unknown"))
+		data, err := os.ReadFile(f.inventory)
+		require.NoError(t, err)
+		require.NotContains(t, string(data)+report, canary)
+		require.NotContains(t, string(data), kind)
+		require.NotRegexp(t, `(?i) (secrets?|configmaps?)( |$)`, f.calls)
+
+		for _, name := range settings {
+			setEnv(i[deployments][0], name, "")
+		}
+		require.Empty(t, findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+	}
+
+	// A reference still shows that the setting has a value.
+	i := healthy()
+	manager(i[deployments][0])["env"] = append(manager(i[deployments][0])["env"].(list),
+		object{"name": settings[1], "valueFrom": object{"configMapKeyRef": object{"name": canary, "key": canary}}})
+	require.Equal(t,
+		[]string{"[review] images: openbao-operator-controller: Helper image settings: OPERATOR_BACKUP_IMAGE."},
+		findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
 }
