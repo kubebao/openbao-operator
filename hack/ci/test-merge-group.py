@@ -484,6 +484,11 @@ class MergeGroup(unittest.TestCase):
         for name, reason, change in (
             ("other workflow", "does not come from the PR gate", run(path=".github/workflows/ci.yml")),
             ("other event", "does not come from the PR gate", run(event="pull_request")),
+            ("failed run with a passed check", "check is success and its run is failure", run(conclusion="failure")),
+            ("conflicting records of a run", "repeats an entry", listed(
+                lambda runs: [runs[0] | {"run_attempt": 2, "conclusion": "failure"}, *runs])),
+            ("conflicting records of a check", "repeats an entry", lambda queue: queue.gates.insert(
+                0, queue.gates[0] | {"conclusion": "failure"})),
             ("newer failure without a check", "disagree", lambda queue: queue.add_gate(
                 6, 3, conclusion="failure", started=later, job=False)),
             ("newer cancelled run", "does not belong to the last run", lambda queue: queue.add_gate(
@@ -498,8 +503,10 @@ class MergeGroup(unittest.TestCase):
             ("no PR", "does not belong only to PR 7", run(pull_requests=[])),
             ("other PR", "does not belong only to PR 7", other_pull),
             ("two PRs", "does not belong only to PR 7", lambda queue: other_pull(queue, *queue.gate_runs[2]["pull_requests"])),
-            ("failed", "last PR gate result is failure", lambda queue: queue.add_gate(6, 3, conclusion="failure", started=later)),
-            ("failed rerun", "last PR gate result", lambda queue: queue.add_gate(6, 2, 2, conclusion="failure", started=later)),
+            ("failed", "check is failure and its run is failure", lambda queue: queue.add_gate(
+                6, 3, conclusion="failure", started=later)),
+            ("failed rerun", "check is failure and its run is failure", lambda queue: queue.add_gate(
+                6, 2, 2, conclusion="failure", started=later)),
             ("queued rerun", "is not complete", lambda queue: queue.add_gate(6, 2, 2, None, "queued", later)),
             ("rerun without a job", "is not complete", lambda queue: queue.add_gate(6, 2, 2, None, "queued", job=False)),
             ("waiting run", "is not complete", lambda queue: queue.add_gate(6, 3, 1, None, "pending", job=False)),

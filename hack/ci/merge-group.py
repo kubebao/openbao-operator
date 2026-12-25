@@ -253,6 +253,7 @@ def pr_gate(number, head):
     def complete(path, key):
         found = get(f"{path}&per_page=100")
         require(found[key] and found["total_count"] == len(found[key]), f"the PR gate history of {head} is empty or incomplete")
+        require(len({item["id"] for item in found[key]}) == len(found[key]), f"the PR gate history of {head} repeats an entry")
         return found[key]
 
     def trusted(run):
@@ -284,7 +285,8 @@ def pr_gate(number, head):
     last = max(checks, key=lambda check: (check["started_at"], check["id"]))
     run = max(runs.values(), key=lambda run: (run["run_started_at"], run["id"]))
     require(owners[last["id"]] == run["id"], f"the last PR gate check does not belong to the last run {run['id']}")
-    require((last["conclusion"], run["conclusion"]) == ("success", "success"), f"the last PR gate result is {last['conclusion']}")
+    require((last["conclusion"], run["conclusion"]) == ("success", "success"),
+            f"the last PR gate check is {last['conclusion']} and its run is {run['conclusion']}")
     job = get(f"actions/jobs/{last['id']}")
     require(tuple(job[name] for name in ("id", "name", "head_sha", "run_id", "run_attempt", "status", "conclusion")) == (
         last["id"], GATE, head, run["id"], run["run_attempt"], "completed", "success"),
