@@ -172,6 +172,7 @@ time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160).
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
 from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
 recovery. If the second voter is a Raft member again, the operator can remove it and finish the reduction.
+You can still enable or disable maintenance during this hold.
 Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block

@@ -17,6 +17,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 type removalInterruption string
@@ -35,12 +36,16 @@ type peerRemoval struct {
 	interrupt removalInterruption
 	stopped   bool
 	removals  int
+	observed  func() // runs when the peer is already absent
 }
 
 func (r *peerRemoval) PrepareScaleDown(
 	ctx context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, _ int32, check func(context.Context) error,
 ) (bool, error) {
 	if r.raft.voters < int(from) {
+		if r.observed != nil {
+			r.observed()
+		}
 		return false, nil
 	}
 	if err := check(ctx); err != nil {
@@ -166,6 +171,52 @@ func TestTwoToOneRequiresConfirmedRemoval(t *testing.T) {
 			require.Equal(t, 2, removal.removals)
 		})
 	}
+}
+
+func (f *voterScaleDownFixture) requireMaintenance(t *testing.T, granted bool) {
+	t.Helper()
+	sts := f.requireVoters(t, 2)
+	objects := []client.Object{sts}
+	for i := range *sts.Spec.Replicas {
+		pod := &corev1.Pod{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: fmt.Sprintf("%s-%d", sts.Name, i)}, pod))
+		objects = append(objects, pod)
+	}
+	for _, obj := range objects {
+		require.Equal(t, granted, obj.GetAnnotations()[constants.AnnotationMaintenance] == "true", "%T %s", obj, obj.GetName())
+	}
+}
+
+// Manual recovery can need direct access while the operator waits.
+func TestMaintenanceDuringUnconfirmedRemoval(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	set := func(enabled bool) func(*api.OpenBaoClusterSpec) {
+		return func(s *api.OpenBaoClusterSpec) { s.Maintenance = &api.MaintenanceConfig{Enabled: enabled} }
+	}
+	t.Run("grant and revoke", func(t *testing.T) {
+		f := newVoterScaleDownFixture(t, 2)
+		removal := f.interruptRemoval(t, 1, responseLost)
+		f.requireMaintenance(t, false)
+		for _, enabled := range []bool{true, false} {
+			f.editCluster(t, set(enabled))
+			f.reconcile(t)
+			f.requireMaintenance(t, enabled)
+		}
+		require.Equal(t, 1, removal.removals)
+	})
+	t.Run("grant withdrawn during the pass", func(t *testing.T) {
+		f := newVoterScaleDownFixture(t, 2)
+		removal := f.interruptRemoval(t, 1, responseLost)
+		f.editCluster(t, set(true))
+		removal.observed = func() {
+			live := getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name)
+			live.Spec.Maintenance = nil
+			require.NoError(t, k8sClient.Update(ctx, live))
+		}
+		f.reconcile(t)
+		f.requireMaintenance(t, false)
+		require.Equal(t, 1, removal.removals)
+	})
 }
 
 func TestInterruptedRemovalThatCanFinish(t *testing.T) {

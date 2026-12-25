@@ -223,7 +223,7 @@ func TestHandleScaleDownSafetyWithAbsentVoter(t *testing.T) {
 		current, want int32
 		err           string
 	}{
-		{current: 2, want: 2, err: "cannot confirm the removal of voter voters-1"},
+		{current: 2, want: 2, err: "cannot confirm voter removal: voter voters-1"},
 		{current: 3, want: 2},
 	} {
 		t.Run(fmt.Sprintf("%d voters", tc.current), func(t *testing.T) {
