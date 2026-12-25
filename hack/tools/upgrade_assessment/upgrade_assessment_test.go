@@ -29,6 +29,7 @@ const (
 	restores    = "openbaorestores.kubebao.org"
 	tenants     = "openbaotenants.kubebao.org"
 	sets        = "statefulsets.apps"
+	readPool    = "bao-read" // The operator fixes this name.
 	claims      = "persistentvolumeclaims"
 	jobs        = "jobs.batch"
 
@@ -93,7 +94,7 @@ func healthy() installation {
 		sets: {object{
 			"metadata": managed("bao"),
 			"spec":     object{"replicas": 3, "updateStrategy": object{"type": "RollingUpdate"}},
-			"status": object{"observedGeneration": 1, "readyReplicas": 3, "updatedReplicas": 3,
+			"status": object{"observedGeneration": 1, "replicas": 3, "readyReplicas": 3, "updatedReplicas": 3,
 				"currentRevision": "bao-1", "updateRevision": "bao-1"},
 		}},
 		claims: {claim("data-bao-0"), claim("data-bao-1"), claim("data-bao-2")},
@@ -651,7 +652,7 @@ func TestMissingPoolsStayUnknown(t *testing.T) {
 		"other owner": {func(i installation) {
 			i.at(sets, "metadata")["ownerReferences"].(list)[0].(object)["uid"] = otherUID
 		}, "Expected one voter StatefulSet owned by this cluster and found 0."},
-		"only the read pool": {func(i installation) { i.at(sets, "metadata")["name"] = "bao-read" },
+		"only the read pool": {func(i installation) { i.at(sets, "metadata")["name"] = readPool },
 			"Expected one voter StatefulSet owned by this cluster and found 0."},
 		"two voter pools": {func(i installation) { i[sets] = append(i[sets], i[sets][0]) },
 			"Expected one voter StatefulSet owned by this cluster and found 2."},
@@ -1271,6 +1272,121 @@ func TestDeploymentRollout(t *testing.T) {
 	}
 }
 
+// A StatefulSet can have extra Pods while its other counts, revisions, and generations match.
+func TestStatefulSetPodCount(t *testing.T) {
+	t.Parallel()
+	// pool returns an installation in which only the status of the named pool differs from a settled one.
+	pool := func(name string, wanted int, strategy string, status object) installation {
+		i := healthy()
+		if name == readPool {
+			i[sets] = append(i[sets], healthy()[sets]...)
+			i.at(clusters, "spec")["readReplicas"] = object{"replicas": wanted}
+			for n := range wanted {
+				claim := healthy()[claims][n].(object)
+				within(claim, "metadata")["name"] = fmt.Sprintf("data-bao-read-%d", n)
+				i[claims] = append(i[claims], claim)
+			}
+		}
+		set := i[sets][len(i[sets])-1].(object)
+		within(set, "metadata")["name"] = name
+		within(set, "spec")["replicas"] = wanted
+		within(set, "spec", "updateStrategy")["type"] = strategy
+		counts := within(set, "status")
+		counts["replicas"], counts["readyReplicas"], counts["updatedReplicas"] = wanted, wanted, wanted
+		maps.Copy(counts, status)
+		return i
+	}
+	check := func(t *testing.T, i installation, want ...string) {
+		t.Helper()
+		report := collect(t, i, nil).assess()
+		require.ElementsMatch(t, want, findings(report, "blocker", "review", "unknown"), "%s", report)
+		require.Equal(t, len(want) == 0, strings.Contains(report, "[no issue found] operations"), "%s", report)
+	}
+	for name, wanted := range map[string]int{"bao": 3, readPool: 1} {
+		blocker, unknown := "[blocker] operations: team/"+name+": ", "[unknown] operations: team/"+name+": "
+		extra := fmt.Sprintf("%s%d Pods exist, but %d are wanted.", blocker, wanted+1, wanted)
+		unready := fmt.Sprintf("%s0 of %d replicas are ready.", blocker, wanted)
+		for _, strategy := range []string{"RollingUpdate", "OnDelete"} {
+			revision := []string{blocker + "The rollout is not finished."}
+			unclear := revision
+			if strategy == "OnDelete" {
+				revision = []string{"[review] operations: team/" + name +
+					": The revisions differ. Confirm that no rollout is pending."}
+				unclear = append(slices.Clone(revision), unknown+"The Pod count is not known.")
+			}
+			for title, test := range map[string]struct {
+				status object
+				want   []string
+			}{
+				"settled":   {object{}, nil},
+				"extra Pod": {object{"replicas": wanted + 1}, []string{extra}},
+				"missing Pod": {object{"replicas": wanted - 1},
+					[]string{fmt.Sprintf("%s%d Pods exist, but %d are wanted.", blocker, wanted-1, wanted)}},
+				"extra Pod, other revision": {object{"replicas": wanted + 1, "updateRevision": "bao-2"}, []string{extra}},
+				"extra Pod, not ready":      {object{"replicas": wanted + 1, "readyReplicas": 0}, []string{unready}},
+				"extra Pod, old status": {object{"replicas": wanted + 1, "observedGeneration": 0},
+					[]string{unknown + "The StatefulSet status is not current."}},
+				"other revision":           {object{"updateRevision": "bao-2"}, revision},
+				"no total":                 {object{"replicas": nil}, []string{unknown + "The rollout status is not known."}},
+				"invalid total":            {object{"replicas": "3"}, []string{unknown + "The rollout status is not known."}},
+				"no total, not ready":      {object{"replicas": nil, "readyReplicas": 0}, []string{unready}},
+				"no total, other revision": {object{"replicas": nil, "updateRevision": "bao-2"}, unclear},
+			} {
+				t.Run(name+" "+strategy+" "+title, func(t *testing.T) {
+					t.Parallel()
+					check(t, pool(name, wanted, strategy, test.status), test.want...)
+				})
+			}
+		}
+	}
+
+	// Unlike an operator Deployment, a read pool can have no replicas.
+	const readers = "operations: team/bao-read: "
+	for title, test := range map[string]struct {
+		status object
+		want   []string
+	}{
+		"settled":           {object{}, nil},
+		"no other counts":   {object{"readyReplicas": nil, "updatedReplicas": nil}, nil},
+		"Pod still present": {object{"replicas": 1}, []string{"[blocker] " + readers + "1 Pods exist, but 0 are wanted."}},
+		"no total":          {object{"replicas": nil}, []string{"[unknown] " + readers + "The rollout status is not known."}},
+	} {
+		t.Run("no readers "+title, func(t *testing.T) {
+			t.Parallel()
+			check(t, pool(readPool, 0, "RollingUpdate", test.status), test.want...)
+		})
+	}
+
+	// A damaged total does not hide the other evidence.
+	for kind, value := range map[string]any{
+		"missing": missing, "text": "3", "list": list{3}, "boolean": true, "negative": -1, "fraction": 3.5,
+	} {
+		t.Run("damaged "+kind, func(t *testing.T) {
+			t.Parallel()
+			f := collect(t, healthy(), nil)
+			f.item("statefulsets", "", change("total", value))
+			report := f.assess()
+			require.Empty(t, findings(report, "blocker", "review"))
+			require.Contains(t, report, "[unknown] operations: team/bao: The rollout status is not known.")
+			require.Contains(t, report,
+				"[unknown] operations: statefulsets (all namespaces): The read did not succeed: incomplete.")
+			for _, proven := range []struct {
+				field string
+				value any
+				want  string
+			}{
+				{"sameRevision", false, "The rollout is not finished."},
+				{"partition", 2, "The rollout is held at partition 2."},
+				{"ready", 0, "0 of 3 replicas are ready."},
+			} {
+				f.item("statefulsets", "", change(proven.field, proven.value))
+				require.Equal(t, []string{"[blocker] operations: team/bao: " + proven.want},
+					findings(f.assess(), "blocker", "review"))
+			}
+		})
+	}
+}
+
 const unsafeAdmission = "OPENBAO_UNSAFE_ADMISSION_DISABLED"
 
 // Only a value that the Deployment shows can say whether the manager checks its policies.
@@ -1695,7 +1811,7 @@ func TestRequestedPath(t *testing.T) {
 		voters := object{}
 		require.NoError(t, json.Unmarshal(data, &voters))
 		mounted("openbao")(i)
-		i.at(sets, "metadata")["name"] = "bao-read"
+		i.at(sets, "metadata")["name"] = readPool
 		i[sets] = append(i[sets], voters)
 		within(i.at(clusters, "spec"), "readReplicas")["replicas"] = 3
 	}

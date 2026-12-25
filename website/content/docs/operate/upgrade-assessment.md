@@ -191,13 +191,15 @@ kubectl get openbaoclusters.kubebao.org --all-namespaces \
 kubectl get openbaorestores.kubebao.org --all-namespaces \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,CLEANUP:.status.target.cleanup,COMPLETED:.status.completionTime,DISPOSITION:.status.administratorDisposition,RELEASED:.status.conditions[?(@.type=="RecoveryReleased")].status,RELEASED-FOR:.status.conditions[?(@.type=="RecoveryReleased")].observedGeneration,GENERATION:.metadata.generation,IMAGE:.spec.image,TARGET-IMAGE:.spec.clusterTemplate.image,TARGET-INIT-IMAGE:.spec.clusterTemplate.initContainer.image'
 kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator \
-  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,WANTED:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,PARTITION:.spec.updateStrategy.rollingUpdate.partition,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision'
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,WANTED:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,TOTAL:.status.replicas,PARTITION:.spec.updateStrategy.rollingUpdate.partition,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision'
 kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator
 ```
 
 - **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, blue-green phase
   other than `Idle`, restore test, retention run, restore, or Job is active. Every StatefulSet has equal generations and
-  a finished rollout, its partition is 0 or empty, and it is not being deleted.
+  a finished rollout, its partition is 0 or empty, and it is not being deleted. `WANTED`, `READY`, and `TOTAL` show the
+  same number. If `TOTAL` differs, Kubernetes still adds or removes Pods, even when the revisions match. A StatefulSet
+  can want zero Pods. `TOTAL` is then 0, and an empty `READY` also means 0.
   Keep a pause in place until its owner approves resuming.
 - **Restores with an unknown outcome:** A restore keeps the phase `Unknown` after an administrator releases it. It is
   released only if it has a completion time, its disposition is `Resume` or `Abandon`, `RELEASED` is `True`, and

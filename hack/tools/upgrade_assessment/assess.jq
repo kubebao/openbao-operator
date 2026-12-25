@@ -38,7 +38,7 @@ def fields:
       overrides: {each: "string"}},
     tenants: {namespace: "string", name: "string", provisioned: "boolean"},
     statefulsets: (owner + {namespace: "string", name: "string", current: "boolean", deleting: "boolean",
-      replicas: "count", ready: "count", updated: "count", sameRevision: "boolean",
+      replicas: "count", ready: "count", updated: "count", total: "count", sameRevision: "boolean",
       strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", auditMountOutside: "boolean",
       auditMounted: "boolean", auditPathOverride: "boolean"}),
     claims: (owner + {namespace: "string", name: "string", phase: known(["Pending", "Bound", "Lost"]),
@@ -217,11 +217,13 @@ def operations($i):
   ($i.statefulsets[]
     | if .current | not then unknown(id; "The StatefulSet status is not current.")
       elif differs(.ready; .replicas) then blocker(id; "\(.ready) of \(.replicas) replicas are ready.")
+      elif differs(.total; .replicas) then blocker(id; "\(.total) Pods exist, but \(.replicas) are wanted.")
       elif differs(.partition; 0) then blocker(id; "The rollout is held at partition \(.partition).")
       elif differs(.updated; .replicas) or .sameRevision == false
       then if .strategy == "RollingUpdate" then blocker(id; "The rollout is not finished.")
-        else review(id; "The revisions differ. Confirm that no rollout is pending.") end
-      elif any(.ready, .updated, .replicas, .partition, .sameRevision; . == null)
+        else review(id; "The revisions differ. Confirm that no rollout is pending."),
+          (select(.total == null) | unknown(id; "The Pod count is not known.")) end
+      elif any(.ready, .updated, .total, .replicas, .partition, .sameRevision; . == null)
       then unknown(id; "The rollout status is not known.")
       else empty end),
   ($i.jobs[] | select(.finished == false) | blocker(id; "The Job is not finished."));

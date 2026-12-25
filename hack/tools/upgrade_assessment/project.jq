@@ -235,6 +235,8 @@ def statefulset($clusters):
     replicas: (.spec.replicas | count),
     ready: (.status.readyReplicas // 0 | count),
     updated: (.status.updatedReplicas // 0 | count),
+    # A missing count is not known, not 0.
+    total: (.status.replicas | count),
     sameRevision: ((.status.currentRevision | isset) and .status.currentRevision == .status.updateRevision),
     strategy: (.spec.updateStrategy.type | known(["RollingUpdate", "OnDelete"])),
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
