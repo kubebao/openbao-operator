@@ -67,6 +67,7 @@ type sourceRecord struct {
 	Tree        string        `json:"tree"`
 	Target      string        `json:"target"`
 	Base        string        `json:"base"`
+	TestedBase  string        `json:"testedBase,omitempty"`
 	Head        string        `json:"head"`
 	PullRequest int           `json:"pullRequest,omitempty"`
 	Members     []groupMember `json:"members,omitempty"`
@@ -219,8 +220,11 @@ type binaryIdentity struct {
 type testedRun struct {
 	SHA     string
 	Tree    string
-	ID      int64
-	Attempt int
+	Parents []string
+	// MergeBase is the common ancestor of the event base and the first parent, for a pull request.
+	MergeBase string
+	ID        int64
+	Attempt   int
 }
 
 type resultEvidence struct {
@@ -245,6 +249,9 @@ func results(args []string) error {
 	var tested testedRun
 	flags.StringVar(&tested.SHA, "sha", "", "tested commit")
 	flags.StringVar(&tested.Tree, "tree", "", "tree of the tested commit, read from the checkout")
+	parents := flags.String("parents", "", "space-separated parents of the tested commit, read from the checkout")
+	flags.StringVar(&tested.MergeBase, "merge-base", "",
+		"merge base of the event base and the first parent of a pull request merge, read from the checkout")
 	flags.Int64Var(&tested.ID, "run-id", 0, "workflow run ID")
 	flags.IntVar(&tested.Attempt, "attempt", 0, "workflow run attempt")
 	workflow := flags.String("workflow", ciWorkflow, "CI workflow at the tested commit")
@@ -266,6 +273,7 @@ func results(args []string) error {
 	if err != nil {
 		return err
 	}
+	tested.Parents = strings.Fields(*parents)
 	evidence.testedRun = tested
 	record := compareResults(evidence)
 	if err := writeJSON(*out, record); err != nil {
@@ -381,6 +389,14 @@ func (r resultRecord) markdown() string {
 		r.Status, r.Scope, r.Gate)
 	fmt.Fprintf(&b, "Run %d, attempt %d, commit `%s`, tree `%s`.\n",
 		r.Run.ID, r.Run.Attempt, r.Source.Commit, r.Source.Tree)
+	if r.Source.TestedBase != "" {
+		fmt.Fprintf(&b, "Event base `%s`, tested base `%s`, pull request head `%s`.\n",
+			r.Source.Base, r.Source.TestedBase, r.Source.Head)
+		if r.Source.TestedBase != r.Source.Base {
+			b.WriteString("The tested base differs from the event base. " +
+				"A valid plan compares the pull request head with the event base.\n")
+		}
+	}
 	fmt.Fprintf(&b, "%d planned jobs, %d lanes, %d of %d reported cases passed.\n",
 		len(r.Jobs), len(r.Lanes), passed, cases)
 	for _, section := range []struct {

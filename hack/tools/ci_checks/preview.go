@@ -27,10 +27,14 @@ const (
 var requestLabels = []string{"ci:full-e2e", "ci:backup", "ci:upgrade", "ci:hardened", "ci:seal"}
 
 type changePlan struct {
-	Version  int                 `json:"version"`
-	Mode     string              `json:"mode"`
-	Matcher  string              `json:"matcher"`
-	Base     string              `json:"base"`
+	Version int    `json:"version"`
+	Mode    string `json:"mode"`
+	Matcher string `json:"matcher"`
+	// Base is where the diff starts. For a pull request, CI routes from the base that the event names.
+	Base string `json:"base"`
+	// TestedBase is the target commit in the tested merge. It descends from Base if the target advanced.
+	TestedBase string `json:"testedBase,omitempty"`
+
 	Head     string              `json:"head"`
 	Fork     bool                `json:"fork"`
 	Group    *mergeGroup         `json:"group,omitempty"`
@@ -226,14 +230,8 @@ func (p *changePlan) collect(event, sha string) error {
 	}
 	if p.Head == "" {
 		p.Head = sha
-	} else {
-		parents, err := gitOutput("show", "-s", "--format=%P", sha)
-		if err != nil {
-			return err
-		}
-		if p.Mode != committed || strings.TrimSpace(parents) != p.Base+" "+p.Head {
-			return errors.New("base and PR head must be the two parents of the tested merge")
-		}
+	} else if err := p.verifyMerge(sha); err != nil {
+		return err
 	}
 	if event == eventWorkflowDispatch {
 		if p.Base != "" {
@@ -264,6 +262,39 @@ func (p *changePlan) collect(event, sha string) error {
 		}
 	}
 	p.sortPaths()
+	return nil
+}
+
+// verifyMerge requires the tested commit to merge the PR head into the event base or a later target commit.
+// The target can advance between the event and the merge. Changes from the target do not belong to the pull
+// request, so Base stays the start of the diff and TestedBase records the first parent.
+func (p *changePlan) verifyMerge(sha string) error {
+	if p.Mode != committed {
+		return errors.New("a PR head applies only to a committed merge")
+	}
+	if err := requireCommits(p.Base); err != nil {
+		return fmt.Errorf("event base: %w", err)
+	}
+	data, err := gitOutput("show", "-s", "--format=%P", sha)
+	if err != nil {
+		return err
+	}
+	parents := strings.Fields(data)
+	if len(parents) != 2 {
+		return fmt.Errorf("tested commit %s has %d parents, want the target and the PR head", sha, len(parents))
+	}
+	if parents[1] != p.Head {
+		return fmt.Errorf("tested commit %s merges head %s, but the event names head %s", sha, parents[1], p.Head)
+	}
+	_, err = gitOutput("merge-base", "--is-ancestor", p.Base, parents[0])
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return fmt.Errorf("tested base %s does not descend from the event base %s", parents[0], p.Base)
+	}
+	if err != nil {
+		return err
+	}
+	p.TestedBase = parents[0]
 	return nil
 }
 
