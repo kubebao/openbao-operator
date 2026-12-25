@@ -38,4 +38,7 @@ type StatefulSetSpec struct {
 
 	// staticUnsealSecret keeps an existing operator-generated static key.
 	staticUnsealSecret string
+
+	// verifyGeneratedUnsealKey is set for Green, which is published without Bootstrap.
+	verifyGeneratedUnsealKey bool
 }

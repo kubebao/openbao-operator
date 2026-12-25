@@ -118,8 +118,12 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 			otherPod := pod.DeepCopy()
 			otherPod.Name = "other-0"
 			otherPod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(unprovenSet, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+			unsealKey := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: resourceidentity.UnsealSecretName(cluster), Namespace: cluster.Namespace,
+				Annotations: set.Annotations, OwnerReferences: set.OwnerReferences,
+			}}
 			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields().
-				WithObjects(cluster, set, pod, unprovenSet, otherPod).Build()
+				WithObjects(cluster, set, pod, unprovenSet, otherPod, unsealKey).Build()
 			scaleDownCalls := 0
 			recordScaleDown := func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
 				scaleDownCalls++

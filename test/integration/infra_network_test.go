@@ -480,6 +480,7 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 		t.Fatalf("create stale green Service: %v", err)
 	}
 
+	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{

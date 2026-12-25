@@ -140,6 +140,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	cluster.Spec.Image = "openbao/openbao:" + scaleDownInitialVersion
 	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.CurrentVersion = cluster.Spec.Version
