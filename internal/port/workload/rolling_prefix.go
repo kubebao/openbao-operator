@@ -19,7 +19,8 @@ const DeferredVoterTemplatePrefix = "deferred:"
 // VersionPrefixDiffers reports the one spelling difference that can describe
 // the same server version and still select a different container tag.
 func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
-	return cluster.Status.CurrentVersion != cluster.Spec.Version && SameServerVersion(cluster)
+	current, desired := cluster.Status.CurrentVersion, cluster.Spec.Version
+	return current != "" && current != desired && strings.TrimPrefix(current, "v") == strings.TrimPrefix(desired, "v")
 }
 
 // SameServerVersion covers image changes that do not change the server
