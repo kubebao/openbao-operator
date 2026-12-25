@@ -10,6 +10,7 @@ verifiedBy:
   - internal/service/bootstrap/static_unseal_test.go
   - internal/platform/resourceownership/statefulset.go
   - internal/platform/resourceownership/statefulset_test.go
+  - internal/port/workload/strategy.go
   - internal/port/workload/topology.go
   - internal/service/workload/static_unseal_source.go
   - internal/service/workload/static_unseal_source_test.go
@@ -17,7 +18,9 @@ verifiedBy:
   - internal/service/workload/finalization.go
   - internal/app/openbaocluster/infra_static_unseal_test.go
   - internal/app/openbaocluster/infra_static_unseal_scale_down_test.go
+  - internal/app/openbaocluster/workload.go
   - internal/service/workload/maintenance.go
+  - internal/service/workload/voter_rollout.go
   - test/integration/static_unseal_source_test.go
   - internal/service/bootstrap/unseal_validation.go
   - internal/service/workloadidentity/cloud_unseal.go
@@ -191,14 +194,66 @@ so check both StatefulSets:
 
 To withdraw the reduction, read the Raft membership again. If it still lists every read replica, set
 `spec.readReplicas.replicas` to the current `spec` count of the `<name>-read` StatefulSet, not to another value. The
-operator then publishes the voter template without removing a peer. The read replicas keep their template, and the
-error remains until you resolve their mount. If you plan to recreate the `<name>-read` StatefulSet, withdraw the
-reduction first. A recreation at the lower count skips the Raft removal.
+operator then publishes the voter template without removing a peer. If you plan to recreate the `<name>-read`
+StatefulSet, withdraw the reduction first. A recreation at the lower count skips the Raft removal.
 
 Do not remove `spec.readReplicas` to release the voter template change. That removes every read replica.
 
-Verify that the voter rollout finishes and that Raft lists every expected peer. Request the reduction again only after
-both StatefulSets mount the selected Secret.
+A published template does not show that the voters use it. The read replicas keep their template, and their mismatch
+stops each reconciliation before the voter rollout. With more than one voter, all voters can stay on the old template
+until you repair the read replicas. Do not wait for new voter Pods first. Do not lower the StatefulSet partition or
+delete voter Pods to force the rollout.
+
+After you withdraw the reduction:
+
+1. Identify the active voter StatefulSet. If `status.blueGreen.blueRevision` is empty, its name is `<name>`. Otherwise,
+   it is `<name>-<blueRevision>`, even if the cluster now uses rolling updates. In the mounts that you listed, confirm
+   that its controller is this `OpenBaoCluster`, with the same UID.
+
+   {{< command label="inspect" title="Read the recorded voter revision" >}}
+   kubectl -n <namespace> get openbaocluster <name> \
+     -o jsonpath='uid={.metadata.uid}{"\n"}blueRevision={.status.blueGreen.blueRevision}{"\n"}'
+   {{< /command >}}
+
+2. Check the published template and list the Raft peers again. Replace `.resources` with the field that you changed.
+
+   {{< command label="inspect" title="Check the published voter template" >}}
+   kubectl -n <namespace> get statefulset <voter-statefulset> -o json | \
+     jq '{uid: .metadata.uid, generation: .metadata.generation, observed: .status.observedGeneration,
+       change: (.spec.template.spec.containers[] | select(.name == "openbao") | .resources),
+       partition: .spec.updateStrategy.rollingUpdate.partition, updateRevision: .status.updateRevision}'
+   {{< /command >}}
+
+   Continue only if `change` shows the requested value, `generation` equals `observed`, and Raft still lists every
+   voter and read replica. Otherwise, establish the state again before you change anything.
+
+3. Repair the read-replica mount before you wait for the voter rollout. The mounted Secret is locked, so follow
+   the conditions for a controlled recreation in
+   [the next section](#confirm-the-original-key-and-correct-the-source). Keep the withdrawn count. If you cannot repair
+   the mount yet, leave the count as it is. The voter change stays pending.
+
+4. List the mounts again. When both StatefulSets mount the selected Secret, the operator can continue with the voter
+   rollout. `lastError` can still show the old mismatch until the rollout finishes, so check the mounts and not only
+   the error.
+
+5. Wait for the voter rollout. Run the command from step 2 again, because `updateRevision` can change. Then list every
+   Pod in the namespace. The command does not filter by label, because a Pod of this cluster can lack its labels.
+
+   {{< command label="verify" title="Check the running Pods" >}}
+   kubectl -n <namespace> get pods \
+     -o custom-columns='POD:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].name,CONTROLLER-UID:.metadata.ownerReferences[?(@.controller==true)].uid,REVISION:.metadata.labels.controller-revision-hash,READY:.status.conditions[?(@.type=="Ready")].status'
+   {{< /command >}}
+
+   The voter Pods are those with the name and `uid` of the voter StatefulSet as their controller. Their number must equal
+   the voter count, and each `REVISION` must equal `updateRevision`. Find the read replicas in the same way. If a Pod or
+   its revision is missing, the rollout is not confirmed. If the voters keep the old revision, check `lastError` and the
+   cluster events for another cause.
+
+Request the reduction again only when all of these are true:
+
+- Every voter Pod is Ready and runs `updateRevision`, and every read replica is Ready.
+- Raft lists every voter and read replica.
+- Both StatefulSets and all their Pods mount the selected Secret.
 
 ### Confirm the original key and correct the source
 
