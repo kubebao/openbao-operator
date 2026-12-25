@@ -46,6 +46,24 @@ type (
 	installation map[string]list
 )
 
+// rename gives the operator and its policies another name prefix, as a chart or Kustomize would.
+func rename(i installation, prefix string) {
+	replace := func(o object, key string) {
+		o[key] = strings.Replace(o[key].(string), "openbao-operator-", prefix, 1)
+	}
+	for _, resource := range []string{deployments, policies, bindings} {
+		for _, item := range i[resource] {
+			replace(within(item.(object), "metadata"), "name")
+			if resource == bindings {
+				replace(within(item.(object), "spec"), "policyName")
+			}
+			if resource == deployments {
+				setEnv(item, "OPERATOR_SERVICE_ACCOUNT_NAME", prefix+"controller")
+			}
+		}
+	}
+}
+
 // healthy returns a 0.7.1 installation with one settled cluster and three voters.
 func healthy() installation {
 	managed := func(name string) object {
@@ -84,7 +102,9 @@ func healthy() installation {
 				"app.kubernetes.io/component": component, "app.kubernetes.io/managed-by": "Helm"}},
 			"spec": object{"replicas": 1, "template": object{"spec": object{"containers": list{object{
 				"name": "manager", "image": "ghcr.io/kubebao/openbao-operator:0.7.1",
-				"env": list{object{"name": "OPERATOR_VERSION", "value": "0.7.1"}},
+				"env": list{object{"name": "OPERATOR_VERSION", "value": "0.7.1"},
+					object{"name": "OPERATOR_NAME_PREFIX", "value": "openbao-operator-"},
+					object{"name": "OPERATOR_SERVICE_ACCOUNT_NAME", "value": "openbao-operator-controller"}},
 			}}}}},
 			"status": object{"observedGeneration": 1, "readyReplicas": 1, "updatedReplicas": 1},
 		})
@@ -128,6 +148,17 @@ func within(o object, path ...string) object {
 
 func manager(deployment any) object {
 	return within(deployment.(object), "spec", "template", "spec")["containers"].(list)[0].(object)
+}
+
+// setEnv replaces or adds one variable of the manager. A nil value removes it.
+func setEnv(deployment any, name string, value any) {
+	env := slices.DeleteFunc(slices.Clone(manager(deployment)["env"].(list)), func(item any) bool {
+		return item.(object)["name"] == name
+	})
+	if value != nil {
+		env = append(env, object{"name": name, "value": value})
+	}
+	manager(deployment)["env"] = env
 }
 
 type fixture struct {
@@ -197,7 +228,8 @@ func findings(report string, results ...string) []string {
 	for line := range strings.SplitSeq(report, "\n") {
 		result, _, ok := strings.Cut(strings.TrimPrefix(line, "["), "]")
 		if ok && slices.Contains(results, result) && !strings.Contains(line, "all clusters:") &&
-			!strings.Contains(line, "CSI provisioners:") && !strings.Contains(line, "rbac: permissions:") {
+			!strings.Contains(line, "CSI provisioners:") && !strings.Contains(line, "rbac: permissions:") &&
+			!strings.Contains(line, "admission: policy contents:") {
 			found = append(found, line)
 		}
 	}
@@ -261,6 +293,18 @@ func TestCollectKeepsNoRawValues(t *testing.T) {
 		object{"name": canary, "data": object{"password": canary}}}}
 	spec["image"], spec["version"] = canary, "2.6.5-"+canary
 	spec["audit"] = list{object{"type": "file", "fileOptions": object{"filePath": "/" + canary}}}
+	spec["auditFileStorage"] = object{"mountPath": "/openbao/audit/" + canary}
+	spec["audit"] = append(spec["audit"].(list),
+		object{"type": "file", "options": object{"file_path": "/openbao/audit/" + canary + "/log", "mode": canary}})
+	spec["selfInit"].(object)["requests"] = append(spec["selfInit"].(object)["requests"].(list),
+		object{"path": "sys/audit/" + canary,
+			"auditDevice": object{"type": "file", "fileOptions": object{"filePath": canary}}})
+	within(spec, "backup", "restoreTest", "clusterTemplate")["image"] = canary
+	i.at(sets, "spec", "template", "spec")["containers"] = list{object{"name": "bao",
+		"env":          list{object{"name": "PATH", "value": canary}},
+		"volumeMounts": list{object{"name": "audit-file-storage", "mountPath": "/" + canary}}}}
+	setEnv(i[deployments][0], "OPERATOR_NAME_PREFIX", canary)
+	i.at(bindings, "spec")["policyName"] = canary
 	within(spec, "tls")["mode"] = canary
 	within(status, "operationLock")["operation"], within(status, "operationLock")["holder"] = canary, canary
 	within(status, "upgrade", "failure")["message"] = canary
@@ -269,7 +313,8 @@ func TestCollectKeepsNoRawValues(t *testing.T) {
 	i.at(claims, "metadata", "labels")["openbao.org/cluster"] = canary
 	i.at(crds, "status")["storedVersions"] = list{canary}
 	i[restores] = list{object{"metadata": object{"namespace": "team", "name": "again"},
-		"spec": object{"image": canary}, "status": object{"phase": canary, "message": canary}}}
+		"spec":   object{"image": canary, "clusterTemplate": object{"initContainer": object{"image": canary}}},
+		"status": object{"phase": canary, "message": canary, "administratorDisposition": canary}}}
 	i[jobs] = list{object{"metadata": object{"namespace": "team", "name": "backup"},
 		"spec": object{"template": object{"spec": object{"containers": list{object{"env": list{object{"value": canary}}}}}}}}}
 
@@ -287,7 +332,11 @@ func TestCollectKeepsNoRawValues(t *testing.T) {
 		"[unknown] operations: jobs (all namespaces): The read did not succeed: failed.", "[unknown] tls: team/bao:",
 		"[blocker] ownership: team/bao (statefulset):", "[review] ownership: team/data-bao-0 (claim):",
 		"[review] images: openbao-operator-controller: Helper image settings: OPERATOR_INIT_IMAGE.",
-		"[review] images: team/bao: Image overrides: spec.image.",
+		"[review] images: team/bao: Image overrides: spec.image, spec.backup.restoreTest.clusterTemplate.image.",
+		"[review] images: team/again: Image overrides: spec.image, spec.clusterTemplate.initContainer.image.",
+		"[unknown] admission: openbao-operator-controller: The policy name prefix is not known",
+		"[blocker] storage: team/bao: An audit file path is outside",
+		"[blocker] storage: team/bao: The audit mount is outside",
 	} {
 		require.Contains(t, report, want)
 	}
@@ -300,15 +349,7 @@ func TestInstallationMethods(t *testing.T) {
 	manifest := func(i installation) {
 		for _, d := range i[deployments] {
 			within(d.(object), "metadata", "labels")["app.kubernetes.io/managed-by"] = "kustomize"
-		}
-	}
-	rename := func(i installation, prefix string) {
-		for resource, field := range map[string]string{deployments: "metadata", policies: "metadata", bindings: "spec"} {
-			key := map[string]string{"metadata": "name", "spec": "policyName"}[field]
-			for _, item := range i[resource] {
-				o := within(item.(object), field)
-				o[key] = strings.Replace(o[key].(string), "openbao-operator-", prefix, 1)
-			}
+			setEnv(d, "OPERATOR_NAME_PREFIX", nil) // Only the chart sets the prefix.
 		}
 	}
 	for name, test := range map[string]struct {
@@ -320,6 +361,7 @@ func TestInstallationMethods(t *testing.T) {
 		"Helm with name overrides": {change: func(i installation) {
 			rename(i, "platform-")
 			for _, d := range i[deployments] {
+				setEnv(d, "OPERATOR_NAME_PREFIX", "platform")
 				within(d.(object), "metadata", "labels")["app.kubernetes.io/name"] = "acme"
 			}
 		}},
@@ -335,8 +377,8 @@ func TestInstallationMethods(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := healthy()
-			i[deployments] = append(i[deployments], object{"metadata": object{"name": "unrelated"}})
 			test.change(i)
+			i[deployments] = append(i[deployments], object{"metadata": object{"name": "unrelated"}})
 			report := collect(t, i, nil).assess()
 			require.Equal(t, test.want, findings(report, "blocker", "review", "unknown"), "%s", report)
 		})
@@ -363,7 +405,7 @@ func TestFindings(t *testing.T) {
 		return func(i installation) {
 			for _, d := range i[deployments] {
 				manager(d)["image"] = image
-				manager(d)["env"] = list{object{"name": "OPERATOR_VERSION", "value": version}}
+				setEnv(d, "OPERATOR_VERSION", version)
 			}
 		}
 	}
@@ -393,9 +435,9 @@ func TestFindings(t *testing.T) {
 		"operator rollout": {func(i installation) { i.at(deployments, "status")["updatedReplicas"] = 0 },
 			"[blocker] version: openbao-operator-controller: The Deployment is not fully rolled out"},
 		"missing policy": {func(i installation) { i[policies] = i[policies][1:] },
-			"[review] admission: openbao-enforce-managed-image-digests:"},
+			"[review] admission: openbao-operator-openbao-enforce-managed-image-digests: The 0.7.1 admission policy"},
 		"audit binding": {func(i installation) { i.at(bindings, "spec")["validationActions"] = list{"Audit"} },
-			"[review] admission: openbao-operator-openbao-enforce-managed-image-digests: No binding"},
+			"[review] admission: openbao-operator-openbao-enforce-managed-image-digests: The binding does not deny"},
 		"tenant": {func(i installation) { i.at(tenants, "status")["provisioned"] = false },
 			"[review] rbac: openbao-operator-system/team:"},
 		"stale status": {status("observedGeneration", 1), "[unknown] operations: team/bao: The status does not match"},
@@ -462,7 +504,7 @@ func TestFindings(t *testing.T) {
 		"unbound claim": {func(i installation) { i.at(claims, "status")["phase"] = "Pending" },
 			"[blocker] storage: team/data-bao-0:"},
 		"audit path": {spec("auditFileStorage", object{"mountPath": "/openbao/audit/../data"}),
-			"[blocker] storage: team/bao: An audit path"},
+			"[blocker] storage: team/bao: The audit mount"},
 		"audit mount": {set("spec", "template", object{"spec": object{"containers": list{object{"volumeMounts": list{
 			object{"name": "audit-file-storage", "mountPath": "/var/log"}}}}}}),
 			"[blocker] storage: team/bao: The audit mount"},
@@ -646,7 +688,7 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 	t.Parallel()
 	age := func(d time.Duration) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = fmt.Sprintf(`{"assessment":1,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
+			lines[0] = fmt.Sprintf(`{"assessment":2,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
 			return lines
 		}
 	}
@@ -672,6 +714,13 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 		"future":        {age(time.Hour), "The collection time is in the future."},
 		"missing items": {remove(`"item":`), "The read did not succeed: incomplete."},
 		"no results":    {remove(`"result":`), "The read did not succeed: incomplete."},
+		"unknown read": {func(l []string) []string {
+			return slices.Insert(l, 1, `{"read":"jobs","scope":"other","item":{"finished":false}}`)
+		}, "The inventory has a malformed line."},
+		"earlier format": {func(l []string) []string {
+			l[0] = strings.Replace(l[0], `"assessment":2`, `"assessment":1`, 1)
+			return l
+		}, "An earlier version of this script created the inventory. Collect it again."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -699,4 +748,360 @@ func TestCollectKeepsAnExistingFile(t *testing.T) {
 	data, err := os.ReadFile(output)
 	require.NoError(t, err)
 	require.Equal(t, "keep", string(data))
+}
+
+// A damaged record must not count as an object, or a check would miss what it described.
+func TestDamagedRecordsStayUnknown(t *testing.T) {
+	t.Parallel()
+	const job = `"read":"jobs","scope":"*"`
+	for name, change := range map[string]func(line string) string{
+		"text":          func(string) string { return `{` + job + `,"item":"backup"}` },
+		"number":        func(string) string { return `{` + job + `,"item":1}` },
+		"list":          func(string) string { return `{` + job + `,"item":[{"finished":true}]}` },
+		"true":          func(string) string { return `{` + job + `,"item":true}` },
+		"false":         func(string) string { return `{` + job + `,"item":false}` },
+		"null":          func(string) string { return `{` + job + `,"item":null}` },
+		"no item":       func(string) string { return `{` + job + `}` },
+		"other key":     func(line string) string { return strings.Replace(line, `"item"`, `"items"`, 1) },
+		"count as text": func(line string) string { return strings.Replace(line, `"count":1`, `"count":"1"`, 1) },
+		"count too low": func(line string) string { return strings.Replace(line, `"count":1`, `"count":0`, 1) },
+		"second count": func(line string) string {
+			return strings.Replace(line, `"count":1}`, `"count":1}`+"\n{"+job+`,"count":0}`, 1)
+		},
+		"second result": func(line string) string {
+			return strings.Replace(line, `"result":"ok"}`, `"result":"ok"}`+"\n{"+job+`,"result":null}`, 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			i[jobs] = list{object{"metadata": object{"namespace": "team", "name": "backup"}}}
+			f := collect(t, i, nil)
+			require.Contains(t, f.assess(), "[blocker] operations: team/backup: The Job is not finished.")
+			f.edit(func(lines []string) []string {
+				for n, line := range lines {
+					countOrResult := strings.Contains(name, "count") || strings.Contains(name, "result")
+					if strings.Contains(line, job) && strings.Contains(line, `"item"`) != countOrResult {
+						lines[n] = change(line)
+					}
+				}
+				return lines
+			})
+			report := f.assess()
+			require.Contains(t, report, "[unknown] operations: jobs (all namespaces): The read did not succeed: incomplete.")
+			require.NotContains(t, report, "[no issue found] operations")
+		})
+	}
+
+	// The API never returns such an item, so the collector must not skip it.
+	i := healthy()
+	i[jobs] = list{nil}
+	require.Contains(t, collect(t, i, nil).assess(),
+		"[unknown] operations: jobs (all namespaces): The read did not succeed: unreadable.")
+}
+
+func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
+	t.Parallel()
+	const policy = "openbao-enforce-managed-image-digests"
+	// other adds the first policy of another installation, with a binding that enforces it or not.
+	other := func(prefix, action string) func(installation) {
+		return func(i installation) {
+			i[policies] = append(i[policies], object{"metadata": object{"name": prefix + policy},
+				"spec": object{"failurePolicy": "Fail"}})
+			i[bindings] = append(i[bindings], object{"metadata": object{"name": prefix + policy + "-binding"},
+				"spec": object{"policyName": prefix + policy, "validationActions": list{action}}})
+		}
+	}
+	env := func(name string, value any) func(installation) {
+		return func(i installation) {
+			for _, d := range i[deployments] {
+				setEnv(d, name, value)
+			}
+		}
+	}
+	unprefixed := func(i installation) {
+		rename(i, "")
+		env("OPERATOR_NAME_PREFIX", nil)(i)
+	}
+	const expected = "[review] admission: openbao-operator-" + policy + ": "
+	const missing = "The binding openbao-operator-" + policy + "-binding is missing."
+	unknown := make([]string, 0, 2)
+	for _, component := range []string{"controller", "provisioner"} {
+		unknown = append(unknown, "[unknown] admission: openbao-operator-"+component+
+			": The policy name prefix is not known, so its policies cannot be matched.")
+	}
+	for name, test := range map[string]struct {
+		changes []func(installation)
+		want    []string
+	}{
+		"other installation": {[]func(installation){other("bank-", "Deny")}, nil},
+		// Another installation must not cause a finding either.
+		"other installation without Deny": {[]func(installation){other("bank-", "Audit")}, nil},
+		"policy only in the other installation": {[]func(installation){other("bank-", "Deny"),
+			func(i installation) { i[policies], i[bindings] = i[policies][1:], i[bindings][1:] }},
+			[]string{expected + "The 0.7.1 admission policy is missing."}},
+		"default policies do not replace a selected prefix": {[]func(installation){env("OPERATOR_NAME_PREFIX", "bank-"),
+			func(i installation) { i[policies], i[bindings] = i[policies][:1], i[bindings][:1] }}, nil},
+		"no binding": {[]func(installation){func(i installation) { i[bindings] = i[bindings][1:] }},
+			[]string{expected + missing}},
+		"binding with another name": {[]func(installation){
+			func(i installation) { i.at(bindings, "metadata")["name"] = "mine" }}, []string{expected + missing}},
+		"binding of another policy": {[]func(installation){other("bank-", "Deny"),
+			func(i installation) { i.at(bindings, "spec")["policyName"] = "bank-" + policy }},
+			[]string{expected + "The binding names another policy."}},
+		"failure policy": {[]func(installation){func(i installation) { i.at(policies, "spec")["failurePolicy"] = "Ignore" }},
+			[]string{expected + "The failure policy is not Fail."}},
+		"prefix with spaces and no dash": {[]func(installation){env("OPERATOR_NAME_PREFIX", " openbao-operator ")}, nil},
+		"prefix from the ServiceAccount": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil)}, nil},
+		"other prefix from the ServiceAccount": {[]func(installation){func(i installation) { rename(i, "bank-") },
+			env("OPERATOR_NAME_PREFIX", nil), env("OPERATOR_SERVICE_ACCOUNT_NAME", " bank-controller ")}, nil},
+		"empty prefix": {[]func(installation){env("OPERATOR_NAME_PREFIX", " ")}, nil},
+		"default prefix": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil),
+			env("OPERATOR_SERVICE_ACCOUNT_NAME", "custom")}, nil},
+		"no prefix": {[]func(installation){unprefixed, env("OPERATOR_SERVICE_ACCOUNT_NAME", nil)}, nil},
+		// The manager reads the binding of the first prefix that has one.
+		"default prefix comes first": {[]func(installation){unprefixed, env("OPERATOR_SERVICE_ACCOUNT_NAME", nil),
+			other("openbao-operator-", "Audit")}, []string{expected + "The binding does not deny requests."}},
+		"policy without a binding does not count": {[]func(installation){unprefixed,
+			env("OPERATOR_SERVICE_ACCOUNT_NAME", nil), other("openbao-operator-", "Deny"),
+			func(i installation) { i[bindings] = i[bindings][:len(i[bindings])-1] }}, nil},
+		"prefix from another object": {[]func(installation){func(i installation) {
+			for _, d := range i[deployments] {
+				setEnv(d, "OPERATOR_NAME_PREFIX", nil)
+				manager(d)["env"] = append(manager(d)["env"].(list), object{"name": "OPERATOR_NAME_PREFIX",
+					"valueFrom": object{"configMapKeyRef": object{"name": canary, "key": canary}}})
+			}
+		}}, unknown},
+		"prefix can come from envFrom": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil), func(i installation) {
+			for _, d := range i[deployments] {
+				manager(d)["envFrom"] = list{object{"configMapRef": object{"name": canary}}}
+			}
+		}}, unknown},
+		"ServiceAccount with a reference": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil),
+			env("OPERATOR_SERVICE_ACCOUNT_NAME", "$(NAME)")}, unknown},
+		"prefix with a reference": {[]func(installation){env("OPERATOR_NAME_PREFIX", "$(POD_NAMESPACE)-")}, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			for _, change := range test.changes {
+				change(i)
+			}
+			report := collect(t, i, nil).assess()
+			if name == "default policies do not replace a selected prefix" {
+				require.Len(t, findings(report, "review"), 15, "%s", report)
+				require.Contains(t, report, "[review] admission: bank-"+policy+": The 0.7.1 admission policy is missing.")
+				return
+			}
+			require.Equal(t, test.want, findings(report, "blocker", "review", "unknown"), "%s", report)
+			require.Contains(t, report, "[unknown] admission: policy contents:")
+			require.NotContains(t, report, canary)
+		})
+	}
+}
+
+// The operator releases a restore only with all of these records. See restoreRecoveryReleased.
+func TestRestoreRelease(t *testing.T) {
+	t.Parallel()
+	released := func(disposition string) object {
+		return object{"phase": "Unknown", "administratorDisposition": disposition, "completionTime": "2026-01-01T00:00:00Z",
+			"conditions": list{object{"type": "RecoveryReleased", "status": "True", "observedGeneration": 2}}}
+	}
+	condition := func(key string, value any) func(object) {
+		return func(status object) { status["conditions"].(list)[0].(object)[key] = value }
+	}
+	const uncertain = "[blocker] operations: team/again: " +
+		"The restore outcome is unknown and its release is not confirmed. Recover it first."
+	const kept = "[review] operations: team/again: "
+	for name, test := range map[string]struct {
+		disposition string
+		change      func(object)
+		want        string
+	}{
+		"Resume": {"Resume", func(object) {},
+			kept + "Management resumed, but the snapshot outcome is still unknown. Check the restored data."},
+		"Abandon": {"Abandon", func(object) {},
+			kept + "An administrator took over this restore. Confirm that the manual recovery is complete."},
+		"no disposition":      {"Resume", func(s object) { delete(s, "administratorDisposition") }, uncertain},
+		"unknown disposition": {"Later", func(object) {}, uncertain},
+		"no completion time":  {"Resume", func(s object) { delete(s, "completionTime") }, uncertain},
+		"no condition":        {"Resume", func(s object) { delete(s, "conditions") }, uncertain},
+		"not released":        {"Resume", condition("status", "False"), uncertain},
+		"unknown release":     {"Abandon", condition("status", "Unknown"), uncertain},
+		"older generation":    {"Resume", condition("observedGeneration", 1), uncertain},
+		"no generation":       {"Resume", condition("observedGeneration", nil), uncertain},
+		"other condition":     {"Resume", condition("type", "Ready"), uncertain},
+		"still running": {"Resume", func(s object) { s["phase"] = "Running" },
+			"[blocker] operations: team/again: The restore is in phase Running."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			status := released(test.disposition)
+			test.change(status)
+			i[restores] = list{object{
+				"metadata": object{"namespace": "team", "name": "again", "generation": 2}, "status": status}}
+			report := collect(t, i, nil).assess()
+			require.Equal(t, []string{test.want}, findings(report, "blocker", "review", "unknown"), "%s", report)
+		})
+	}
+
+	// Without generations, a condition cannot show that it describes this request.
+	i := healthy()
+	status := released("Resume")
+	condition("observedGeneration", nil)(status)
+	i[restores] = list{object{"metadata": object{"namespace": "team", "name": "again"}, "status": status}}
+	require.Contains(t, collect(t, i, nil).assess(), uncertain)
+}
+
+// The rules match ValidateAuditFileStorageConfiguration and validateAuditFileStoragePodMounts.
+func TestAuditStorage(t *testing.T) {
+	t.Parallel()
+	const storage = "storage: team/bao: "
+	const outside = "[blocker] " + storage + "An audit file path is outside the audit mount. Change it before the upgrade."
+	const mount = "[blocker] " + storage + "The audit mount is outside /openbao/audit. Migrate it before the upgrade."
+	const override = "[blocker] " + storage + "A container with the audit mount sets PATH. Remove it before the upgrade."
+	const unclear = "[unknown] " + storage + "The path of an audit file is not known."
+	file := func(path any) object { return object{"type": "file", "fileOptions": object{"filePath": path}} }
+	legacy := func(options any) object { return object{"type": "file", "options": options} }
+	request := func(path, file string) object {
+		return object{"path": path, "auditDevice": object{"type": "file", "fileOptions": object{"filePath": file}}}
+	}
+	spec := func(mountPath any, devices ...any) func(installation) {
+		return func(i installation) {
+			i.at(clusters, "spec")["auditFileStorage"] = object{"mode": "ManagedPVC", "mountPath": mountPath}
+			i.at(clusters, "spec")["audit"] = devices
+		}
+	}
+	const padded = "[review] " + storage +
+		"A self-init audit file path has outer spaces. 0.8 rejects it if self-init still has to run."
+	selfInit := func(initialized, selfInitialized any, requests ...any) func(installation) {
+		return func(i installation) {
+			spec("/openbao/audit/team")(i)
+			i.at(clusters, "status")["initialized"] = initialized
+			i.at(clusters, "status")["selfInitialized"] = selfInitialized
+			i.at(clusters, "spec")["selfInit"] = object{"enabled": true, "requests": requests}
+		}
+	}
+	container := func(path string, env ...any) object {
+		return object{"env": env, "volumeMounts": list{object{"name": "audit-file-storage", "mountPath": path}}}
+	}
+	pod := func(key string, containers ...any) func(installation) {
+		return func(i installation) { i.at(sets, "spec", "template", "spec")[key] = containers }
+	}
+	path := object{"name": "PATH", "value": canary}
+	for name, test := range map[string]struct {
+		change func(installation)
+		want   []string
+	}{
+		"below the mount":        {spec("/openbao/audit/team", file("/openbao/audit/team/a/log")), nil},
+		"beside the mount":       {spec("/openbao/audit/team", file("/openbao/audit/other.log")), []string{outside}},
+		"the mount itself":       {spec("/openbao/audit/team", file("/openbao/audit/team/")), []string{outside}},
+		"same start of the name": {spec("/openbao/audit/team", file("/openbao/audit/team-b/log")), []string{outside}},
+		"leaves the mount":       {spec("/openbao/audit/team", file("/openbao/audit/team/../log")), []string{outside}},
+		"relative":               {spec("/openbao/audit", file("openbao/audit/log")), []string{outside}},
+		"second device":          {spec(nil, file("/openbao/audit/a"), file("/var/log/b")), []string{outside}},
+		"default mount":          {spec(nil, file("/openbao/audit/log")), nil},
+		"blank mount":            {spec(" ", file("/openbao/audit/log")), nil},
+		"mount needs cleaning":   {spec(" /openbao//audit/./team/ ", file(" /openbao/audit/team//log ")), nil},
+		"mount outside":          {spec("/openbao/audit/../data", file("/openbao/data/log")), []string{mount}},
+		"special destinations":   {spec("/openbao/audit", file("stdout"), file(" discard ")), nil},
+		"no storage": {func(i installation) { i.at(clusters, "spec")["audit"] = list{file("/var/log/audit")} },
+			nil},
+		"other device type": {spec("/openbao/audit", object{"type": "socket", "options": object{"file_path": "/x"}}), nil},
+		"type with spaces": {spec("/openbao/audit", object{"type": " file ",
+			"fileOptions": object{"filePath": "/var/log/audit"}}), []string{outside}},
+		"legacy below":   {spec("/openbao/audit", legacy(object{"file_path": "/openbao/audit/log", "mode": 600})), nil},
+		"legacy outside": {spec("/openbao/audit", legacy(object{"file_path": "/var/log/audit"})), []string{outside}},
+		"legacy stdout":  {spec("/openbao/audit", legacy(object{"file_path": "stdout"})), nil},
+		"structured first": {spec("/openbao/audit", object{"type": "file", "options": object{"file_path": "/var/log/audit"},
+			"fileOptions": object{"filePath": "/openbao/audit/log"}}), nil},
+		"structured first, outside": {spec("/openbao/audit", object{"type": "file",
+			"options": object{"file_path": "/openbao/audit/log"}, "fileOptions": object{"filePath": "/var/log/audit"}}),
+			[]string{outside}},
+		"legacy without a path": {spec("/openbao/audit", legacy(object{"mode": "0600"})), []string{unclear}},
+		"legacy with an object": {spec("/openbao/audit", legacy(object{"file_path": object{"x": canary}})),
+			[]string{unclear}},
+		"legacy text":     {spec("/openbao/audit", legacy(canary)), []string{unclear}},
+		"no options":      {spec("/openbao/audit", object{"type": "file"}), []string{unclear}},
+		"self-init below": {selfInit(true, true, request("sys/audit/file", "/openbao/audit/team/log")), nil},
+		"self-init outside": {selfInit(true, true, request(" sys/audit/file", " /openbao/audit/log")),
+			[]string{outside}},
+		"self-init other path": {selfInit(true, true, request("sys/auth/file", "/openbao/audit/log")), nil},
+		"self-init disabled": {func(i installation) {
+			selfInit(nil, nil, request("sys/audit/file", "/openbao/audit/log"))(i)
+			i.at(clusters, "spec", "selfInit")["enabled"] = false
+		}, nil},
+		// The operator renders requests until either status reports completion. Only then does it accept a leading slash
+		// and reject a padded path.
+		"slash, pending": {selfInit(nil, false, request("/sys/audit/file", "/openbao/audit/log")),
+			[]string{outside}},
+		"slash, initialized":      {selfInit(true, false, request("/sys/audit/file", "/openbao/audit/log")), nil},
+		"slash, self-initialized": {selfInit(false, true, request("/sys/audit/file", "/openbao/audit/log")), nil},
+		"padded, pending": {selfInit(nil, nil, request("sys/audit/file", "/openbao/audit/team/log ")),
+			[]string{padded}},
+		"padded stdout, pending": {selfInit(nil, nil, request("/sys/audit/file", " stdout")), []string{padded}},
+		"padded outside, pending": {selfInit(nil, nil, request("sys/audit/file", " /var/log")),
+			[]string{outside, padded}},
+		"padded, initialized":      {selfInit(true, nil, request("sys/audit/file", " stdout")), nil},
+		"padded, self-initialized": {selfInit(nil, true, request("sys/audit/file", " /openbao/audit/team/log")), nil},
+
+		"container mount":         {pod("containers", container("/openbao/audit/team")), nil},
+		"container mount outside": {pod("containers", container("/var/log")), []string{mount}},
+		"unclean mount":           {pod("containers", container("/openbao/audit/")), []string{mount}},
+		"container PATH":          {pod("containers", container("/openbao/audit", path)), []string{override}},
+		"init container PATH":     {pod("initContainers", container("/openbao/audit", path)), []string{override}},
+		"PATH from a Secret": {pod("containers", container("/openbao/audit", object{"name": "PATH",
+			"valueFrom": object{"secretKeyRef": object{"name": canary, "key": canary}}})), []string{override}},
+		"both": {pod("containers", container("/var/log", path)), []string{mount, override}},
+		"PATH in another container": {pod("containers", container("/openbao/audit"),
+			object{"env": list{path}, "volumeMounts": list{object{"name": "data", "mountPath": "/openbao/data"}}}), nil},
+		"other variable": {pod("containers",
+			container("/openbao/audit", object{"name": "LD_LIBRARY_PATH", "value": "/x"})), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			test.change(i)
+			f := collect(t, i, nil)
+			report := f.assess()
+			var found []string
+			for _, line := range findings(report, "blocker", "review", "unknown") {
+				if strings.Contains(line, storage) {
+					found = append(found, line)
+				}
+			}
+			require.ElementsMatch(t, test.want, found, "%s", report)
+			data, err := os.ReadFile(f.inventory)
+			require.NoError(t, err)
+			for _, private := range []string{canary, "/openbao/", "/var/log", "PATH"} {
+				require.NotContains(t, string(data), private)
+			}
+		})
+	}
+}
+
+func TestImageOverrides(t *testing.T) {
+	t.Parallel()
+	set := func(o object, field string) {
+		path := strings.Split(field, ".")
+		within(o, path[:len(path)-1]...)[path[len(path)-1]] = "registry.example/" + canary
+	}
+	for _, field := range []string{"spec.image", "spec.initContainer.image", "spec.backup.image", "spec.upgrade.image",
+		"spec.backup.restoreTest.clusterTemplate.image", "spec.backup.restoreTest.clusterTemplate.initContainer.image"} {
+		i := healthy()
+		set(i[clusters][0].(object), field)
+		require.Equal(t, []string{"[review] images: team/bao: Image overrides: " + field + "."},
+			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+	}
+	for _, field := range []string{
+		"spec.image", "spec.clusterTemplate.image", "spec.clusterTemplate.initContainer.image",
+	} {
+		i := healthy()
+		restore := object{"metadata": object{"namespace": "team", "name": "again"}, "status": object{"phase": "Completed"}}
+		set(restore, field)
+		i[restores] = list{restore}
+		require.Equal(t, []string{"[review] images: team/again: Image overrides: " + field + "."},
+			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+	}
 }

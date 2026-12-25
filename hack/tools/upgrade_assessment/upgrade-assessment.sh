@@ -85,7 +85,7 @@ collect() {
 	part="$(mktemp "$output.XXXXXX")" || fail "cannot create the output file"
 	trap 'rm -f "$part"' EXIT
 
-	jq -cn '{assessment: 1, started: (now | floor), namespaces: $ARGS.positional}' \
+	jq -cn '{assessment: 2, started: (now | floor), namespaces: $ARGS.positional}' \
 		--args ${namespaces[@]+"${namespaces[@]}"} >>"$part"
 
 	read_list crds cluster customresourcedefinitions.apiextensions.k8s.io

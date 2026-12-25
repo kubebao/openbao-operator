@@ -82,18 +82,26 @@ def install_method($i):
       else unknown(.name; "The labels do not show the installation method.") end);
 
 def admission($i):
+  missing_controller($i),
   ($i.deployments[] | select(.admissionDisabled) | review(.name; "Admission policy checks are disabled.")),
+  ($i.deployments[] | select(.policyPrefixes == null)
+    | unknown(.name; "The policy name prefix is not known, so its policies cannot be matched.")),
+  # Compare only the names that this installation uses. Like the manager, prefer the first prefix that has a binding.
   (select($i.complete.policies and $i.complete.bindings)
+    | ([$i.deployments[].policyPrefixes | arrays] | unique[]) as $prefixes
     | one_per_policy[] as $p
-    | [$i.policies[] | select(.policy == $p)] as $found
-    | if $found == [] then review("openbao-" + $p; "The 0.7.1 admission policy is missing.")
-      else $found[]
-        | . as $policy
-        | [$i.bindings[] | select(.name == $policy.name)] as $bindings
-        | if any($bindings[]; .deny) | not then review(.name; "No binding enforces this policy with Deny.")
-          elif .failurePolicy != "Fail" then review(.name; "The failure policy is not Fail.")
-          else empty end
-      end),
+    | [$prefixes[] + "openbao-" + $p] as $names
+    | ([$names[] | select(. as $name | any($i.bindings[]; .name == $name + "-binding"))][0]
+        // [$names[] | select(. as $name | any($i.policies[]; .name == $name))][0] // $names[0]) as $name
+    | [$i.policies[] | select(.name == $name)][0] as $policy
+    | [$i.bindings[] | select(.name == $name + "-binding")][0] as $binding
+    | if $policy == null then review($name; "The 0.7.1 admission policy is missing.")
+      elif $binding == null then review($name; "The binding \($name)-binding is missing.")
+      elif $binding.policyName != $name then review($name; "The binding names another policy.")
+      elif $binding.deny | not then review($name; "The binding does not deny requests.")
+      elif $policy.failurePolicy != "Fail" then review($name; "The failure policy is not Fail.")
+      else empty end),
+  unknown("policy contents"; "Rules, parameters, and binding scopes are not compared. Check that the operator is ready."),
   review("CSI provisioners"; "List each CSI ServiceAccount that updates managed claims. 0.8 trusts none by default.");
 
 def rbac($i):
@@ -122,7 +130,12 @@ def operations($i):
       (if .restoreTest then blocker($id; "A restore test is active.") else empty end),
       (if .retention then blocker($id; "Backup retention is active.") else empty end)),
   ($i.restores[]
-    | if .phase == "Unknown" then blocker(id; "The restore outcome is uncertain. Recover it first.")
+    | if .phase == "Unknown" and (.released | not)
+      then blocker(id; "The restore outcome is unknown and its release is not confirmed. Recover it first.")
+      elif .phase == "Unknown" and .disposition == "Resume"
+      then review(id; "Management resumed, but the snapshot outcome is still unknown. Check the restored data.")
+      elif .phase == "Unknown"
+      then review(id; "An administrator took over this restore. Confirm that the manual recovery is complete.")
       elif .phase == "Completed" or .phase == "Failed"
       then select(.cleanup == "Pending" or .cleanup == "Failed" or .cleanup == "unrecognized")
         | review(id; "The restore finished, but its target cleanup did not.")
@@ -168,8 +181,8 @@ def ownership($i):
 def images($i):
   missing_controller($i),
   ($i.deployments[] | select(.overrides != []) | review(.name; "Helper image settings: \(.overrides | list).")),
-  ($i.clusters[] | select(.overrides != []) | review(id; "Image overrides: \(.overrides | list).")),
-  ($i.restores[] | select(.imageOverride) | review(id; "The restore overrides its image."));
+  ($i.clusters[], $i.restores[] | select((.overrides // []) != [])
+    | review(id; "Image overrides: \(.overrides | list)."));
 
 def tls($i):
   $i.clusters[]
@@ -192,10 +205,17 @@ def storage($i):
     | range(.replicas // 0) | "data-\($set.name)-\(.)" as $name
     | select(any($i.claims[]; .namespace == $c.namespace and .cluster == $c.name and .name == $name) | not)
     | unknown("\($c.namespace)/\($name)"; "The inventory has no claim with this name for \($c.name).")),
-  ($i.clusters[] | select(.auditPathOutside)
-    | blocker(id; "An audit path is outside /openbao/audit. Migrate it before the upgrade.")),
-  ($i.statefulsets[] | select(.auditMountOutside)
-    | blocker(id; "The audit mount is outside /openbao/audit. Migrate it before the upgrade."));
+  ($i.clusters[] | id as $id | .auditFiles[]?
+    | if . == "outside"
+      then blocker($id; "An audit file path is outside the audit mount. Change it before the upgrade.")
+      elif . == "padded"
+      then review($id; "A self-init audit file path has outer spaces. 0.8 rejects it if self-init still has to run.")
+      elif . == "unknown" then unknown($id; "The path of an audit file is not known.")
+      else empty end),
+  ([$i.clusters[] | select(.auditMount == "outside")] + [$i.statefulsets[] | select(.auditMountOutside)] | map(id)
+    | unique[] | blocker(.; "The audit mount is outside /openbao/audit. Migrate it before the upgrade.")),
+  ($i.statefulsets[] | select(.auditPathOverride)
+    | blocker(id; "A container with the audit mount sets PATH. Remove it before the upgrade."));
 
 def restarts($i):
   unknown("all clusters"; "The inventory cannot show whether 0.8 replaces Pods. Plan for a restart of every cluster."),
@@ -233,9 +253,15 @@ def run($name; $i):
   elif $name == "storage" then storage($i)
   else restarts($i) end;
 
+# Every record holds one item, one count, or one result. The number of items must equal the count.
+def valid_record:
+  (keys - ["read", "scope"]) as $key
+  | ($key == ["item"] and (.item | type) == "object") or $key == ["count"]
+    or ($key == ["result"] and (.result | type) == "string");
+
 [inputs | (fromjson? // "malformed") | if type == "object" then . else "malformed" end] as $lines
 | [$lines[] | objects] as $records
-| ($records[0] | if .assessment == 1 and (.started | type) == "number" and (.namespaces | type) == "array"
+| ($records[0] | if (.assessment == 1 or .assessment == 2) and (.started | type) == "number" and (.namespaces | type) == "array"
     then . else null end) as $header
 | (if $header then now - $header.started else null end) as $age
 | ($header != null and $header.namespaces != []) as $limited
@@ -244,18 +270,24 @@ def run($name; $i):
 | [ ({read: ("crds", "policies", "bindings"), scope: "cluster"}, {read: "deployments", scope: "operator"},
       {read: namespaced[], scope: $scopes[]}) as $want
     | [$records[] | select(.read == $want.read and .scope == $want.scope)] as $found
-    | [$found[] | .result | strings] as $results
-    | [$found[] | .count | numbers] as $counts
+    | [$found[] | select(has("result")) | .result] as $results
+    | [$found[] | select(has("count")) | .count] as $counts
+    | [$found[] | select(has("item")) | .item] as $items
     | $want + {
-        items: [$found[] | .item | objects],
-        problem: (if ($results | length) != 1 then "incomplete" elif $results != ["ok"] then $results[0]
-          elif $counts != [$found | map(select(.item)) | length] then "incomplete" else null end)
+        items: $items,
+        problem: (if ($results | length) != 1 or any($found[]; valid_record | not) then "incomplete"
+          elif $results != ["ok"] then $results[0]
+          elif $counts != [$items | length] then "incomplete" else null end)
       }
   ] as $reads
 | (reduce $reads[] as $r ({}; .[$r.read] += (if $r.problem then [] else $r.items end)
     | .complete[$r.read] = (.complete[$r.read] != false and $r.problem == null))) as $i
-| ([ (if any($lines[]; . == "malformed") then "The inventory has a malformed line." else empty end),
-     (if $header == null then "The inventory has no valid header." else empty end),
+| ([ (if any($lines[]; . == "malformed") or any($records[1:][]; . != {complete: true}
+         and ({read, scope} as $source | any($reads[]; {read, scope} == $source) | not))
+       then "The inventory has a malformed line." else empty end),
+     (if $header == null then "The inventory has no valid header."
+       elif $header.assessment == 1
+       then "An earlier version of this script created the inventory. Collect it again." else empty end),
      (if $lines[-1] != {complete: true} then "The inventory is cut short." else empty end),
      (if $age == null then empty elif $age < -60 then "The collection time is in the future."
        elif $age > 3600 then "The inventory is more than one hour old." else empty end)
