@@ -1056,6 +1056,7 @@ license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped G
 	} > "$${tmp}" 2> "$(LICENSE_REPORT_DIR)/go-licenses-report.stderr.log"; \
 	sort -u -o "$${tmp}" "$${tmp}"; \
 	chmod =rw "$${tmp}"; \
+	if [ -d "$${report}" ]; then echo "Cannot write the license report: $${report} is a directory" >&2; exit 1; fi; \
 	mv -f -- "$${tmp}" "$${report}"
 	@echo "License report written to $(LICENSE_REPORT_DIR)/go-licenses-report.csv"
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -653,6 +654,53 @@ exec "`+sort+`" "$@"
 			if got := readFiles(t, report); !maps.Equal(got, files) {
 				t.Errorf("failure %q after report %q leaves %q, want %q", failure, previous, got, files)
 			}
+		}
+	}
+}
+
+// A directory at the report path must fail the target and stay unchanged, also when it appears during the scans.
+func TestLicenseReportRejectsDirectory(t *testing.T) {
+	t.Parallel()
+	for name, create := range map[string]string{
+		"directory": `mkdir -p "$REPORT" && echo kept > "$REPORT/kept"`,
+		"link":      `mkdir -p "$TARGET" "${REPORT%/*}" && echo kept > "$TARGET/kept" && ln -s "$TARGET" "$REPORT"`,
+	} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s during scans %t", name, during), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				tool, report := filepath.Join(dir, "go-licenses"), filepath.Join(dir, "license report", "go-licenses-report.csv")
+				writeFile(t, tool, fmt.Sprintf(`#!/bin/sh
+echo row,url,MIT
+if %t && [ "$GOOS" = darwin ]; then %s; fi
+`, during, create))
+				if err := os.Chmod(tool, 0755); err != nil {
+					t.Fatal(err)
+				}
+				run := func(name string, args ...string) (string, error) {
+					cmd := exec.Command(name, args...)
+					cmd.Dir = repoRoot
+					cmd.Env = append(os.Environ(), "GOPROXY=off", "REPORT="+report, "TARGET="+filepath.Join(dir, "target"))
+					output, err := cmd.CombinedOutput()
+					return string(output), err
+				}
+				if !during {
+					if output, err := run("sh", "-c", create); err != nil {
+						t.Fatalf("%v\n%s", err, output)
+					}
+				}
+				output, err := run("make", "-o", "go-licenses", "-o", "verify-vendor", "license-report",
+					"GO_LICENSES="+tool, "LICENSE_REPORT_DIR="+filepath.Dir(report))
+				if err == nil || !strings.Contains(output, report+" is a directory") {
+					t.Errorf("license-report: %v\n%s", err, output)
+				}
+				if got := readFiles(t, report); !maps.Equal(got, map[string]string{"kept": "kept\n"}) {
+					t.Errorf("the directory contains %q", got)
+				}
+				if left, err := filepath.Glob(report + ".*"); err != nil || len(left) != 0 {
+					t.Errorf("temporary files remain: %q, %v", left, err)
+				}
+			})
 		}
 	}
 }
