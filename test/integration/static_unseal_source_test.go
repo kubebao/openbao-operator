@@ -180,3 +180,63 @@ func TestStaticUnsealReaderPreventsReplacementKey(t *testing.T) {
 	require.NoError(t, reconcile(voter))
 	require.NoError(t, k8sClient.Get(ctx, voterKey, &appsv1.StatefulSet{}))
 }
+
+// A real API server keeps the exact owner records and resource versions, and the
+// controller identity passes through the operator's admission policies.
+func TestMaintenanceReachesOwnedPoolsWithoutIdentityLabels(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	c := newControllerClient(t)
+	namespace := newTestNamespace(t)
+	cluster := newMinimalClusterObj(namespace, "unlabelled-pools")
+	cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: "static"}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	createTLSSecret(t, namespace, cluster.Name)
+	voter, reader := newTestStatefulSetSpec(cluster), newTestStatefulSetSpec(cluster)
+	reader.Name, reader.Pool = resourceidentity.ReadReplicaStatefulSetName(cluster), constants.LabelValueOpenBaoWorkloadPoolReadReplica
+
+	voter.Replicas, reader.Replicas = 3, 2
+	// The first publication creates the key. Before initialization a new cluster has one voter and no readers.
+	require.NoError(t, reconcileClusterResources(ctx, discardLogger(), c, k8sScheme, cluster, voter))
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) { status.Initialized = true })
+
+	objects := make([]client.Object, 0, 4)
+	for _, spec := range []workloadsvc.StatefulSetSpec{voter, reader} {
+		require.NoError(t, reconcileClusterResources(ctx, discardLogger(), c, k8sScheme, cluster, spec))
+		set := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: spec.Name}, set))
+		require.Equal(t, spec.Replicas, *set.Spec.Replicas)
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: spec.Name + "-0", Namespace: namespace,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "pause", Image: "registry.k8s.io/pause:3.9"}}},
+		}
+		require.NoError(t, c.Create(ctx, pod))
+		unlabelled := set.DeepCopy()
+		delete(unlabelled.Labels, constants.LabelOpenBaoCluster)
+		require.NoError(t, c.Patch(ctx, unlabelled, client.MergeFrom(set)))
+		objects = append(objects, unlabelled, pod)
+	}
+	// This Pod has the next name in the voter pool, but another StatefulSet controlled it.
+	stale := objects[1].DeepCopyObject().(*corev1.Pod)
+	stale.ObjectMeta = metav1.ObjectMeta{Name: voter.Name + "-1", Namespace: namespace, OwnerReferences: stale.OwnerReferences}
+	stale.OwnerReferences[0].UID = "replaced-set"
+	require.NoError(t, c.Create(ctx, stale))
+
+	manager := workloadsvc.NewManager(c, k8sScheme, "")
+	for _, enabled := range []bool{true, false} {
+		cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: enabled}
+		require.NoError(t, manager.ReconcileOwnedMaintenance(ctx, cluster))
+		for _, obj := range objects {
+			generation := obj.GetGeneration()
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+			_, marked := obj.GetAnnotations()[constants.AnnotationMaintenance]
+			require.Equal(t, enabled, marked, "%T %s", obj, obj.GetName())
+			require.Equal(t, generation, obj.GetGeneration())
+			require.NotContains(t, obj.GetLabels(), constants.LabelOpenBaoCluster)
+		}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(stale), stale))
+		require.NotContains(t, stale.Annotations, constants.AnnotationMaintenance)
+	}
+}

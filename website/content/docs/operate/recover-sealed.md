@@ -16,6 +16,8 @@ verifiedBy:
   - internal/service/workload/statefulset_builder.go
   - internal/service/workload/finalization.go
   - internal/app/openbaocluster/infra_static_unseal_test.go
+  - internal/app/openbaocluster/infra_static_unseal_scale_down_test.go
+  - internal/service/workload/maintenance.go
   - test/integration/static_unseal_source_test.go
   - internal/service/bootstrap/unseal_validation.go
   - internal/service/workloadidentity/cloud_unseal.go
@@ -150,6 +152,56 @@ recovery.
 
 The operator retries after you correct the problem. It never changes the mounted Secret of an existing StatefulSet.
 
+### Resume a voter template change behind a held read-replica reduction
+
+The operator handles a pending read-replica reduction before it publishes the voter Pod template. While a mount
+mismatch holds that reduction, a change to the voter template, such as new resource requests, waits with it.
+
+A change to the voter count is separate. The operator handles a voter reduction first, and a mismatch in only the read
+replicas does not hold it.
+
+First, compare the requested count, the StatefulSet, and Raft:
+
+{{< command label="inspect" title="Check how far the reduction has progressed" >}}
+kubectl -n <namespace> get openbaocluster <name> \
+  -o jsonpath='requested={.spec.readReplicas.replicas}{"\n"}lastError={.status.workload.lastError}{"\n"}'
+kubectl -n <namespace> get statefulset <name>-read \
+  -o jsonpath='spec={.spec.replicas} status={.status.replicas} generation={.metadata.generation} observed={.status.observedGeneration}{"\n"}'
+kubectl -n <namespace> exec <voter-pod> -- bao operator raft list-peers
+{{< /command >}}
+
+`raft list-peers` needs an authenticated session with access to the Raft configuration. The operator removes the read
+replica with the highest ordinal first. If the StatefulSet has three replicas, that is `<name>-read-2`.
+
+| What you see | State |
+| --- | --- |
+| `requested` is lower than `spec`, `spec` equals `status`, `generation` equals `observed`, and Raft lists every read replica of the StatefulSet | The reduction is held before removal. Continue with the next table |
+| The same counts, but Raft no longer lists the read replica with the highest ordinal | The removal has happened. Do not raise `requested`. The operator lowers the StatefulSet to match Raft. Check again when `spec` equals `status` |
+| Anything else, or you cannot read the membership | Unknown. Do not change the count. Establish the state first |
+
+For a reduction that is held before removal, list the mounts with the command in the next section and
+[confirm the original key](#confirm-the-original-key-and-correct-the-source). `lastError` names only the first mismatch,
+so check both StatefulSets:
+
+| Mounted Secrets | How to resume |
+| --- | --- |
+| The voters mount the confirmed original, which is also the Secret that the operator selects. Only the read replicas mount a different one | Withdraw the reduction. No source matches both StatefulSets, so restoring a source cannot release this hold |
+| The voters and the read replicas both mount the confirmed original, but the operator selects a different Secret or cannot verify the ownership of the original | [Restore the original source](#confirm-the-original-key-and-correct-the-source). The reduction then continues, followed by the voter template change. Withdrawing the reduction does not help, because the voters are held too |
+| Anything else, or the original key is not confirmed | Do not change the count or the source. Use your authorized recovery procedure |
+
+To withdraw the reduction, read the Raft membership again. If it still lists every read replica, set
+`spec.readReplicas.replicas` to the current `spec` count of the `<name>-read` StatefulSet, not to another value. The
+operator then publishes the voter template without removing a peer. The read replicas keep their template, and the
+error remains until you resolve their mount. If you plan to recreate the `<name>-read` StatefulSet, withdraw the
+reduction first. A recreation at the lower count skips the Raft removal.
+
+Do not remove `spec.readReplicas` to release the voter template change. That removes every read replica.
+
+Verify that the voter rollout finishes and that Raft lists every expected peer. Request the reduction again only after
+both StatefulSets mount the selected Secret.
+
+### Confirm the original key and correct the source
+
 {{< callout type="danger" title="Confirm the original key first" >}}
 Keep every candidate Secret, data PVC, and working Pod. Seal state and creation times do not prove which key a Secret
 holds now. A referenced Secret can change in place, and a running Pod can still use a key that it loaded earlier. If
@@ -198,7 +250,9 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
   [blue-green controls](../upgrades/#control-a-blue-green-promotion) instead of recreating it. If a rollback has failed,
   follow [Recover a failed rollback](../recover-failed-rollback/).
 - Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
-  operator keeps maintenance annotations current while it waits.
+  operator keeps maintenance annotations current while it waits, even if the StatefulSet or its Pods lost an identity
+  label. The StatefulSet still needs the exact controller reference and a matching `openbao.org/owner-uid` annotation,
+  and each Pod needs that StatefulSet as its controller.
 
 With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while a remaining
 read-replica, Blue, or Green StatefulSet mounts a different Secret or has conflicting ownership records. The operator

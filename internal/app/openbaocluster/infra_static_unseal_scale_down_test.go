@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -482,6 +483,158 @@ func TestStaticUnsealHoldGrantsLegacyMaintenance(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The hold comes before the publication that restores labels, so maintenance
+// must reach a verified pool without them.
+func TestStaticUnsealHoldMaintainsUnlabelledPool(t *testing.T) {
+	loseLabel := func(f *heldFixture, name string, obj client.Object) {
+		f.get(name, obj)
+		delete(obj.GetLabels(), constants.LabelOpenBaoCluster)
+		require.NoError(f.t, f.c.Update(f.t.Context(), obj))
+	}
+	for _, pool := range []string{heldVoters, heldReaders} {
+		for _, tt := range []struct {
+			name      string
+			set, pod  bool
+			afterward bool // The labels are lost after the grant.
+			refused   bool
+			change    func(*openbaov1alpha1.OpenBaoCluster)
+		}{
+			{name: "StatefulSet", set: true},
+			{name: "Pod", pod: true},
+			{name: "both", set: true, pod: true},
+			{name: "both after the grant", set: true, pod: true, afterward: true},
+			{name: "restore hold", set: true, pod: true, refused: true, change: func(c *openbaov1alpha1.OpenBaoCluster) {
+				c.Annotations = map[string]string{constants.AnnotationRestoreHold: "restore"}
+			}},
+		} {
+			t.Run(pool+"/"+tt.name, func(t *testing.T) {
+				f := newHeldFixture(t, func(o *heldObjects) {
+					o.useReference()
+					mountReferencedKey(o.voters)
+					if pool == heldReaders {
+						mountReferencedKey(o.reads)
+					}
+					if tt.change != nil {
+						tt.change(o.cluster)
+					}
+				})
+				lose := func() {
+					if tt.set {
+						loseLabel(f, pool, &appsv1.StatefulSet{})
+					}
+					if tt.pod {
+						loseLabel(f, pool+"-0", &corev1.Pod{})
+					}
+				}
+				requireMaintenance := func(want bool) {
+					t.Helper()
+					pod := &corev1.Pod{}
+					f.get(pool+"-0", pod)
+					for _, annotations := range []map[string]string{f.set(pool).Annotations, pod.Annotations} {
+						_, granted := annotations[constants.AnnotationMaintenance]
+						require.Equal(t, want, granted)
+					}
+				}
+				if !tt.afterward {
+					lose()
+				}
+				before := f.set(pool)
+				f.requireHold(f.reconcile())
+				requireMaintenance(!tt.refused)
+				if tt.afterward {
+					lose()
+					before = f.set(pool)
+				}
+				f.updateCluster(func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Maintenance.Enabled = false })
+				f.requireHold(f.reconcile())
+				requireMaintenance(false)
+				stored := f.set(pool)
+				require.Equal(t, before.Spec, stored.Spec)
+				require.Equal(t, before.Labels, stored.Labels)
+				require.Equal(t, before.OwnerReferences, stored.OwnerReferences)
+				require.Len(t, f.raft.peers, 5)
+			})
+		}
+	}
+}
+
+// A reader reduction runs before the voter template is published. While the
+// reader mount holds that reduction, a voter update waits too. The guide relies
+// on these ways to resume.
+func TestHeldReaderReductionDelaysVoterUpdate(t *testing.T) {
+	const cpu = "145m"
+	voterUpdate := &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}}
+	updated := func(f *heldFixture) bool {
+		for _, container := range f.set(heldVoters).Spec.Template.Spec.Containers {
+			if container.Resources.Requests.Cpu().String() == cpu {
+				return true
+			}
+		}
+		return false
+	}
+	newFixture := func(t *testing.T) *heldFixture {
+		t.Helper()
+		return newHeldFixture(t, func(o *heldObjects) {
+			o.useReference()
+			mountReferencedKey(o.reads)
+			shrinkReaders(o)
+			o.cluster.Spec.Resources = voterUpdate
+		})
+	}
+	const departing = heldReaders + "-1"
+
+	t.Run("withdrawn before removal", func(t *testing.T) {
+		f := newFixture(t)
+		for range 2 {
+			f.requireHold(f.reconcile())
+			require.False(t, updated(f))
+			require.True(t, f.raft.peers[departing])
+		}
+		f.updateCluster(func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.ReadReplicas.Replicas = 2 })
+		f.requireHold(f.reconcile()) // The readers still mount another Secret.
+		require.True(t, updated(f))
+		require.Len(t, f.raft.peers, 5)
+		require.Equal(t, int32(2), *f.set(heldReaders).Spec.Replicas)
+	})
+	// No source matches both pools when only the readers differ. A restored
+	// source helps if both mount the original and the operator selected another.
+	t.Run("original source restored", func(t *testing.T) {
+		var original *corev1.Secret
+		f := newHeldFixture(t, func(o *heldObjects) {
+			o.useReference()
+			shrinkReaders(o)
+			o.cluster.Spec.Resources = voterUpdate
+			original, o.withoutKey = o.key, true
+		})
+		f.requireHold(f.reconcile())
+		require.False(t, updated(f))
+		require.Len(t, f.raft.peers, 5)
+		original.ResourceVersion = ""
+		require.NoError(t, f.c.Create(t.Context(), original))
+		require.NoError(t, f.reconcile())
+		require.False(t, f.raft.peers[departing])
+		reads := f.set(heldReaders)
+		require.Equal(t, int32(1), *reads.Spec.Replicas)
+		settleHeldPool(reads)
+		require.NoError(t, f.c.Status().Update(t.Context(), reads))
+		require.NoError(t, f.reconcile())
+		require.True(t, updated(f))
+		require.Len(t, f.raft.peers, 4)
+	})
+	t.Run("peer already removed", func(t *testing.T) {
+		f := newFixture(t)
+		delete(f.raft.peers, departing)
+		require.NoError(t, f.reconcile())
+		reads := f.set(heldReaders)
+		require.Equal(t, int32(1), *reads.Spec.Replicas)
+		settleHeldPool(reads)
+		require.NoError(t, f.c.Status().Update(t.Context(), reads))
+		f.requireHold(f.reconcile())
+		require.True(t, updated(f))
+		require.Len(t, f.raft.peers, 4)
+	})
 }
 
 // Only the static key hold replaces a publication that recorded owner UIDs.

@@ -8,19 +8,22 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const maintenanceAnnotationEnabledValue = "true"
 
 // ReconcileOwnedMaintenance updates maintenance authorization independently of workload templates.
-// It does not update Pod templates or grant access to resources based only on labels.
+// It does not update Pod templates or grant access to resources based only on names or labels.
 func (m *Manager) ReconcileOwnedMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if cluster.UID == "" {
 		return nil // No workload can be verified as owned by a cluster without a UID.
@@ -33,28 +36,40 @@ func (m *Manager) ReconcileOwnedMaintenance(ctx context.Context, cluster *openba
 		return fmt.Errorf("failed to list StatefulSets: %w", err)
 	}
 
-	var errs []error
+	// A failed read of one pool must not leave the grants of another in place.
+	unlisted, err := m.unlistedPools(ctx, cluster, sets.Items)
+	errs := []error{err}
 	owned := make(map[string]*appsv1.StatefulSet)
-	for i := range sets.Items {
-		set := &sets.Items[i]
-		if !resourceownership.HasManagedControllerOwnerProof(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+	pools := append(sets.Items, unlisted...)
+	for i := range pools {
+		set := &pools[i]
+		if !resourceownership.HasManagedControllerOwnerProof(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
+			(enabled && hasConflictingIdentity(set, cluster)) {
 			continue
 		}
-		owned[set.Name] = set
 		if err := m.patchOwnedMaintenance(ctx, set, set.DeepCopy(), enabled); err != nil {
 			errs = append(errs, err)
+			if enabled {
+				continue // The set can have been replaced. Its old UID must not grant access to a Pod.
+			}
 		}
+		owned[set.Name] = set
 	}
 	if len(owned) == 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 
 	var pods corev1.PodList
 	if err := m.reader.List(ctx, &pods, namespace, labels); err != nil {
 		return errors.Join(append(errs, fmt.Errorf("failed to list pods: %w", err))...)
 	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	candidates := pods.Items
+	for _, set := range owned {
+		unlisted, err := m.unlistedPods(ctx, cluster, set, pods.Items)
+		errs, candidates = append(errs, err), append(candidates, unlisted...)
+	}
+	for i := range candidates {
+		pod := &candidates[i]
 		ref := metav1.GetControllerOfNoCopy(pod)
 		if ref == nil {
 			continue
@@ -68,6 +83,86 @@ func (m *Manager) ReconcileOwnedMaintenance(ctx context.Context, cluster *openba
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unlistedPools reads the pools that the label selector missed. It uses only the
+// names that the spec and status give, and returns them without an ownership check.
+func (m *Manager) unlistedPools(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, listed []appsv1.StatefulSet,
+) ([]appsv1.StatefulSet, error) {
+	seen := make(map[string]bool, len(listed))
+	for i := range listed {
+		seen[listed[i].Name] = true
+	}
+	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	var pools []appsv1.StatefulSet
+	var errs []error
+	for _, name := range append(portworkload.SurvivingPoolNames(cluster), voter) {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		var set appsv1.StatefulSet
+		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &set); err != nil {
+			if !apierrors.IsNotFound(err) {
+				errs = append(errs, fmt.Errorf("failed to get StatefulSet %s/%s: %w", cluster.Namespace, name, err))
+			}
+			continue
+		}
+		pools = append(pools, set)
+	}
+	return pools, errors.Join(errs...)
+}
+
+// unlistedPods reads the Pods of a verified pool that the label selector missed.
+// A name proves nothing, so the caller must check the controller of each Pod.
+func (m *Manager) unlistedPods(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, listed []corev1.Pod,
+) ([]corev1.Pod, error) {
+	if !resourceownership.HasManagedControllerOwnerProof(set, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(listed))
+	for i := range listed {
+		seen[listed[i].Name] = true
+	}
+	enabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled
+	first := int32(0)
+	if set.Spec.Ordinals != nil {
+		first = set.Spec.Ordinals.Start
+	}
+	var pods []corev1.Pod
+	var errs []error
+	// During a scale down, status still counts the Pods above the new size.
+	for i := range max(ptr.Deref(set.Spec.Replicas, 1), set.Status.Replicas) {
+		name := fmt.Sprintf("%s-%d", set.Name, first+i)
+		if seen[name] {
+			continue
+		}
+		var pod corev1.Pod
+		if err := m.reader.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, &pod); err != nil {
+			if !apierrors.IsNotFound(err) {
+				errs = append(errs, fmt.Errorf("failed to get Pod %s/%s: %w", set.Namespace, name, err))
+			}
+			continue
+		}
+		if !enabled || !hasConflictingIdentity(&pod, cluster) {
+			pods = append(pods, pod)
+		}
+	}
+	return pods, errors.Join(errs...)
+}
+
+// hasConflictingIdentity reports whether an identity label names something else.
+// A missing label is not a conflict.
+func hasConflictingIdentity(obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	labels := obj.GetLabels()
+	for key, want := range resourceidentity.Labels(cluster) {
+		if got, found := labels[key]; found && got != want {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) patchOwnedMaintenance(ctx context.Context, original, desired client.Object, enabled bool) error {
@@ -114,9 +209,14 @@ func (m *Manager) reconcileMaintenanceAnnotationsForPods(
 	); err != nil {
 		return fmt.Errorf("failed to list pods: %w", err)
 	}
+	unlisted, err := m.unlistedPods(ctx, cluster, set, pods.Items)
+	if err != nil {
+		return err
+	}
 
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	candidates := append(pods.Items, unlisted...)
+	for i := range candidates {
+		pod := &candidates[i]
 		if pod.DeletionTimestamp != nil {
 			continue
 		}
