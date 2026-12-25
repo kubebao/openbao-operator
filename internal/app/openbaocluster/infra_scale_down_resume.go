@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
-	"net/url"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -328,7 +326,7 @@ func validateScaleDownResumeMembership(
 	seenIDs, seenHosts, found := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	leaders := 0
 	for _, server := range config.Config.Servers {
-		host, err := scaleDownResumeRaftHost(server.Address)
+		host, err := portopenbao.RaftMemberHost(server.Address)
 		if err != nil || server.NodeID == "" || seenIDs[server.NodeID] || seenHosts[host] {
 			return fmt.Errorf("ambiguous Raft member identity prevents scale-down resume")
 		}
@@ -369,28 +367,12 @@ func validateScaleDownResumeMemberHealth(
 	server portopenbao.RaftServer, host string, voter bool, autopilot *portopenbao.RaftAutopilotStateResponse,
 ) error {
 	health, ok := autopilot.Servers[server.NodeID]
-	healthHost, err := scaleDownResumeRaftHost(health.Address)
+	healthHost, err := portopenbao.RaftMemberHost(health.Address)
 	if !ok || health.ID != server.NodeID || !health.Healthy || err != nil || healthHost != host ||
 		(server.Leader && (!voter || autopilot.Leader != server.NodeID)) {
 		return fmt.Errorf("retained Raft member %s lacks current health or leadership proof", server.NodeID)
 	}
 	return nil
-}
-
-func scaleDownResumeRaftHost(address string) (string, error) {
-	if strings.Contains(address, "://") {
-		parsed, err := url.Parse(address)
-		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Path != "" ||
-			parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-			return "", fmt.Errorf("invalid Raft member address")
-		}
-		address = parsed.Host
-	}
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || port != "8201" || host == "" {
-		return "", fmt.Errorf("invalid Raft member address")
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".cluster.local"), nil
 }
 
 func patchReplicaDecrement(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, replicas int32) error {

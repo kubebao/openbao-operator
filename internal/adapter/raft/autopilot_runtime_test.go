@@ -511,9 +511,9 @@ func TestScaleDownReadsMembershipAfterRefusedAutopilotChange(t *testing.T) {
 		{"absent peer of two", 2, false, nil, refused, []string{"read-autopilot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			servers := []portopenbao.RaftServer{{NodeID: "cluster-0", Voter: true, Leader: true}}
+			servers := raftVoters(int(tc.voters) - 1)
 			if tc.victim {
-				servers = append(servers, portopenbao.RaftServer{NodeID: fmt.Sprintf("cluster-%d", tc.voters-1), Voter: true})
+				servers = raftVoters(int(tc.voters))
 			}
 			c := &fakeScaleDownClient{readErr: tc.readErr, raftConfig: &portopenbao.RaftConfigurationResponse{
 				Config: portopenbao.RaftConfiguration{Servers: servers},
@@ -525,6 +525,94 @@ func TestScaleDownReadsMembershipAfterRefusedAutopilotChange(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, tc.calls, c.calls)
 		})
+	}
+}
+
+func raftVoters(count int) []portopenbao.RaftServer {
+	servers := make([]portopenbao.RaftServer, 0, count)
+	for i := range count {
+		name := fmt.Sprintf("cluster-%d", i)
+		servers = append(servers, portopenbao.RaftServer{NodeID: name, Address: name + ".cluster.ns.svc:8201", Voter: true, Leader: i == 0})
+	}
+	return servers
+}
+
+func TestScaleDownRequiresRetainedVoters(t *testing.T) {
+	refused := errors.New("startup input is missing")
+	reader := portopenbao.RaftServer{NodeID: "cluster-read-0", Address: "cluster-read-0.cluster.ns.svc:8201"}
+	for _, tc := range []struct {
+		name   string
+		change func([]portopenbao.RaftServer) []portopenbao.RaftServer
+		ok     bool
+	}{
+		{"all retained voters", func(s []portopenbao.RaftServer) []portopenbao.RaftServer { return s }, true},
+		{"node IDs that are not Pod names", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[0].NodeID, s[1].NodeID = "node-a", "node-b"
+			return s
+		}, true},
+		{"address with scheme and cluster domain", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].Address = "https://cluster-1.cluster.ns.svc.cluster.local:8201"
+			return s
+		}, true},
+		{"read replica", func(s []portopenbao.RaftServer) []portopenbao.RaftServer { return append(s, reader) }, true},
+		{"missing voter", func(s []portopenbao.RaftServer) []portopenbao.RaftServer { return s[:1] }, false},
+		{"missing voter with read replica", func(s []portopenbao.RaftServer) []portopenbao.RaftServer { return append(s[:1], reader) }, false},
+		{"nonvoting retained member", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].Voter = false
+			return s
+		}, false},
+		{"voting read replica", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			r := reader
+			r.Voter = true
+			return append(s, r)
+		}, false},
+		{"duplicate node ID", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].NodeID = s[0].NodeID
+			return s
+		}, false},
+		{"duplicate address", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].NodeID, s[1].Address = "node-b", s[0].Address
+			return s
+		}, false},
+		{"empty node ID", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].NodeID = ""
+			return s
+		}, false},
+		{"node ID of another Pod", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].NodeID = reader.NodeID
+			return s
+		}, false},
+		{"unknown voter", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			return append(s, portopenbao.RaftServer{NodeID: "node-c", Address: "10.0.0.3:8201", Voter: true})
+		}, false},
+		{"another namespace", func(s []portopenbao.RaftServer) []portopenbao.RaftServer {
+			s[1].Address = "cluster-1.cluster.other.svc:8201"
+			return s
+		}, false},
+	} {
+		for _, pending := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pending Autopilot %t", tc.name, pending), func(t *testing.T) {
+				c := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{
+					Config: portopenbao.RaftConfiguration{Servers: tc.change(raftVoters(2))},
+				}}
+				mgr, cluster := newMaintenanceTestManager(c)
+				if !pending {
+					step := cluster.DeepCopy()
+					step.Spec.Replicas = 2
+					c.autopilotConfig = portopenbao.BuildAutopilotConfig(step)
+				}
+				removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2,
+					func(context.Context) error { return refused })
+				require.False(t, removed)
+				require.Equal(t, []string{"read-autopilot", "read"}, c.calls)
+				if tc.ok {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, "cannot confirm the retained voters")
+				require.Equal(t, pending, errors.Is(err, refused))
+			})
+		}
 	}
 }
 
@@ -751,8 +839,18 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 			name: "removal failure preserves server id", client: &fakeScaleDownClient{raftConfig: follower, removeErr: failure},
 			wantCalls: []string{"read-autopilot", "configure", "read", "remove:peer-id"}, wantError: `failed to remove Raft peer "peer-id" before scale down: injected failure`, wantCause: failure,
 		},
-		{name: "nil membership still configures autopilot", client: &fakeScaleDownClient{}, wantCalls: []string{"read-autopilot", "configure", "read"}},
-		{name: "absent peer still configures autopilot", client: &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{}}, wantCalls: []string{"read-autopilot", "configure", "read"}},
+		{
+			name: "nil membership cannot confirm removal", client: &fakeScaleDownClient{},
+			wantCalls: []string{"read-autopilot", "configure", "read"}, wantError: "cannot confirm the retained voters: no Raft membership was returned",
+		},
+		{
+			name: "empty membership cannot confirm removal", client: &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{}},
+			wantCalls: []string{"read-autopilot", "configure", "read"}, wantError: "cannot confirm the retained voters: found 0 of 2 expected voters",
+		},
+		{
+			name: "absent peer still configures autopilot", wantCalls: []string{"read-autopilot", "configure", "read"},
+			client: &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: raftVoters(2)}}},
+		},
 		{
 			name: "read replica membership failure", readReplica: true, client: &fakeScaleDownClient{raftConfig: nonvoter, readErr: failure},
 			wantCalls: []string{"read"}, wantError: "failed to read Raft configuration before read-replica scale down: injected failure", wantCause: failure,
@@ -969,7 +1067,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 		{name: "scale down read failure", scaleDown: true, readFailure: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &fakeScaleDownClient{}
+			c := &fakeScaleDownClient{raftConfig: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: raftVoters(2)}}}
 			mgr, cluster := newMaintenanceTestManager(c)
 			target := cluster.DeepCopy()
 			if tt.scaleDown {

@@ -25,7 +25,7 @@ import (
 // removalAPI simulates the OpenBao API behind the real Raft adapter.
 type removalAPI struct {
 	raft.Client
-	cluster             string
+	cluster, service    string
 	peers               int
 	autopilot           bao.AutopilotConfig
 	beforeAutopilotRead func()
@@ -64,8 +64,9 @@ func (r *removalAPI) ConfigureRaftAutopilot(_ context.Context, config bao.Autopi
 func (r *removalAPI) ReadRaftConfiguration(context.Context) (*bao.RaftConfigurationResponse, error) {
 	config := &bao.RaftConfigurationResponse{}
 	for i := range r.peers {
+		name := fmt.Sprintf("%s-%d", r.cluster, i)
 		config.Config.Servers = append(config.Config.Servers,
-			bao.RaftServer{NodeID: fmt.Sprintf("%s-%d", r.cluster, i), Voter: true, Leader: i == 0})
+			bao.RaftServer{NodeID: name, Address: name + r.service, Voter: true, Leader: i == 0})
 	}
 	return config, nil
 }
@@ -93,7 +94,8 @@ func (f *restoreScaleDownFixture) useRaftAdapter(t *testing.T, peers int) *remov
 	require.NoError(t, err)
 	step := c.DeepCopy()
 	step.Spec.Replicas = *f.target.Spec.Replicas - 1
-	r := &removalAPI{cluster: c.Name, peers: peers, autopilot: bao.BuildAutopilotConfig(step)}
+	service := fmt.Sprintf(".%s.%s.svc:%d", c.Name, c.Namespace, constants.PortCluster)
+	r := &removalAPI{cluster: c.Name, service: service, peers: peers, autopilot: bao.BuildAutopilotConfig(step)}
 	f.deps.ScaleDown.Runtime = raft.NewManager(k8sfake.NewClientset(
 		secret(c.Name+constants.SuffixRootToken, map[string][]byte{"token": []byte("fixture")}),
 		secret(trust.SecretName, map[string][]byte{trust.SecretKey: []byte("fixture")}),
@@ -121,7 +123,7 @@ func (f *restoreScaleDownFixture) deferPromotion(t *testing.T) {
 // show that an earlier pass removed the peer.
 func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
-	for _, state := range []string{"changed Autopilot", "deferred promotion"} {
+	for _, state := range []string{"changed Autopilot", "current Autopilot", "deferred promotion"} {
 		for _, in := range voterStartupInputs() {
 			if in.recover {
 				continue
@@ -133,14 +135,20 @@ func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 			}{
 				{"absent peer", 3, 2},
 				{"present peer", 3, 3},
+				{"missing retained voter", 3, 1},
+				{"empty membership", 3, 0},
 				{"absent peer of two", 2, 1}, // cannot prove the original majority
 			} {
+				if state == "current Autopilot" && tc.voters == 2 {
+					continue // no Raft change reaches the input check
+				}
 				t.Run(state+"/"+in.name+"/"+tc.name, func(t *testing.T) {
 					f := newRestoreScaleDown(t, tc.voters, false)
 					r := f.useRaftAdapter(t, tc.peers)
-					if state == "changed Autopilot" {
+					switch state {
+					case "changed Autopilot":
 						r.autopilot.MaxTrailingLogs++
-					} else {
+					case "deferred promotion":
 						f.deferPromotion(t)
 					}
 					restore := in.remove(t, f)
@@ -155,10 +163,22 @@ func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 						f.checkCount(t, 2)
 						return
 					}
-					reason, _ := operatorerrors.Reason(err)
-					require.Equal(t, constants.ReasonVoterStartupInputsMissing, reason, "%v", err)
+					// Without a pending Raft change, only the membership holds the count.
+					incomplete := tc.peers < int(tc.voters)-1
+					if !incomplete || state == "changed Autopilot" {
+						reason, _ := operatorerrors.Reason(err)
+						require.Equal(t, constants.ReasonVoterStartupInputsMissing, reason, "%v", err)
+					}
 					f.checkCount(t, tc.voters)
 					if tc.voters == 2 {
+						return
+					}
+					if incomplete {
+						r.peers = 2
+						require.NoError(t, f.pass(t))
+						require.Zero(t, r.configured)
+						require.Zero(t, r.removed)
+						f.checkCount(t, 2)
 						return
 					}
 					restore()

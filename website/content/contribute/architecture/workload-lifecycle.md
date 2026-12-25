@@ -25,6 +25,7 @@ verifiedBy:
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
   - internal/adapter/raft/autopilot_runtime_test.go
+  - internal/adapter/raft/retained_voters.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -566,8 +567,16 @@ verifies the inputs that a remaining voter needs to restart. If a full partition
 current revision, those inputs come from the first voter Pod, not from the published template.
 
 If this check refuses a voter Autopilot change, the adapter makes no change and reads the Raft membership. If the
-departing peer is already absent, the replica decrement can finish and a later reconciliation applies the
-Autopilot settings. Otherwise the adapter returns the refusal. A two-to-one reduction always returns it.
+departing peer is already absent and the retained voters are confirmed, the replica decrement can finish and a
+later reconciliation applies the Autopilot settings. Otherwise the adapter returns the refusal. A two-to-one
+reduction always returns it.
+
+An absent peer alone does not allow a decrement to two or more voters, even when Autopilot needs no change. The
+adapter matches members to Pods by their Raft address, because a node ID can have any name. The voters must be
+exactly the Pods that the lower count keeps. Any other member must be a nonvoter with the address of a read
+pool Pod. The count holds if a retained voter is missing, duplicated or not a voter, or if a member matches
+neither pool. This check does not confirm that each read replica exists, compare the read pool with its requested
+count, or check leader health.
 
 The workload writer checks again after it verifies StatefulSet ownership. Draining disabled readers and
 deferring a voter configuration change use the same replica-only patch. Each retry checks the cluster,

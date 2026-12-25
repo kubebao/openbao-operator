@@ -108,8 +108,9 @@ which change to write first. If an input is unavailable, it writes the lower cou
 this check, it can restore a missing configuration or the marker of a completed self-initialization. It does not
 recreate an unseal Secret. It cannot repair inputs while a restore holds the operation lock.
 
-If the operator stopped after a voter left Raft and at least two voters remain, a later attempt reads the Raft
-membership and finishes the reduction.
+If the operator stopped after a voter left Raft and at least two voters should remain, a later attempt reads
+the Raft membership. It finishes the reduction only if every remaining voter Pod is a Raft voter and any other
+members are nonvoting read replicas. Otherwise, it keeps the voter count and tries again.
 
 During a rollout, the operator checks the published inputs again before it replaces another voter. If every
 voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair
