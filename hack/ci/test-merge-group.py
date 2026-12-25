@@ -50,6 +50,7 @@ class Queue:
         git(root, "clone", "--quiet", str(self.origin), str(self.checkout))
         self.pulls, self.members, self.tip = {}, [], self.target
         self.gates, self.gate_runs, self.jobs, self.unlisted = [], {}, {}, 0
+        self.listing = lambda runs: runs  # Changes only the list of the PR gate runs.
         self.candidates, self.selected = {}, 101  # The runs that qualify PR 7.
         self.nightly, self.attempt = [], 1
         self.on_read = lambda path: None
@@ -93,6 +94,7 @@ class Queue:
         result = {"status": status, "conclusion": conclusion, "head_sha": head}
         self.gate_runs[run] = result | {
             "id": run, "path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target", "run_attempt": attempt,
+            "run_started_at": started,
             "pull_requests": [{"url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/7",
                                "base": {"ref": "main"}, "head": {"sha": head}}]}
         if job:
@@ -119,7 +121,8 @@ class Queue:
         if path.startswith("commits/"):
             return {"total_count": len(self.gates) + self.unlisted, "check_runs": copy.deepcopy(self.gates)}
         if path.startswith("actions/workflows/release-pr-gate.yml/"):
-            return {"total_count": len(self.gate_runs), "workflow_runs": copy.deepcopy(list(self.gate_runs.values()))}
+            runs = self.listing(copy.deepcopy(list(self.gate_runs.values())))
+            return {"total_count": len(runs), "workflow_runs": runs}
         if path.startswith("actions/jobs/"):
             return copy.deepcopy(self.jobs[int(path[13:])])
         if path.startswith("actions/runs/") and path[13:].isdigit():
@@ -471,6 +474,9 @@ class MergeGroup(unittest.TestCase):
         def run(**values):
             return lambda queue: queue.gate_runs[2].update(values)
 
+        def listed(change):
+            return lambda queue: setattr(queue, "listing", change)
+
         def other_pull(queue, *more):
             pulls = queue.gate_runs[2]["pull_requests"]
             pulls[:] = [*more, pulls[0] | {"url": pulls[0]["url"].replace("/7", "/8")}]
@@ -478,6 +484,16 @@ class MergeGroup(unittest.TestCase):
         for name, reason, change in (
             ("other workflow", "does not come from the PR gate", run(path=".github/workflows/ci.yml")),
             ("other event", "does not come from the PR gate", run(event="pull_request")),
+            ("newer failure without a check", "disagree", lambda queue: queue.add_gate(
+                6, 3, conclusion="failure", started=later, job=False)),
+            ("newer cancelled run", "does not belong to the last run", lambda queue: queue.add_gate(
+                6, 3, conclusion="cancelled", started=later, job=False)),
+            ("check of an unlisted run", "disagree", lambda queue: (
+                queue.add_gate(6, 3, started=later), listed(lambda runs: runs[:1])(queue))),
+            ("newer attempt only in the list", "two states", listed(lambda runs: [runs[0] | {"run_attempt": 2}])),
+            ("newer attempt not in the list", "two states", lambda queue: (
+                queue.add_gate(6, 2, 2, started=later), listed(lambda runs: [runs[0] | {"run_attempt": 1}])(queue))),
+            ("other result in the list", "two states", listed(lambda runs: [runs[0] | {"conclusion": "failure"}])),
             ("other app", "does not come from the PR gate", lambda queue: queue.gates[0].update(app={"id": 1})),
             ("no PR", "does not belong only to PR 7", run(pull_requests=[])),
             ("other PR", "does not belong only to PR 7", other_pull),
@@ -498,10 +514,21 @@ class MergeGroup(unittest.TestCase):
                 (status, errors, _), _ = self.decide(late=change)
                 self.assertEqual(status, 1)
                 self.assertIn(reason, errors)
-        # A later success replaces an earlier failure.
-        self.reset()
-        self.assertEqual(self.decide(lambda queue: (queue.gates[0].update(conclusion="failure"), queue.gate_runs[2].update(
-            conclusion="failure"), queue.add_gate(6, 3, started=later)))[0][0], 0)
+
+        def failed_first(queue):
+            queue.gates[0].update(conclusion="failure")
+            queue.gate_runs[2].update(conclusion="failure")
+
+        for name, change in (
+            ("new run", lambda queue: (failed_first(queue), queue.add_gate(6, 3, started=later))),
+            ("new attempt", lambda queue: (failed_first(queue), queue.add_gate(6, 2, 2, started=later))),
+            ("cancelled while it waited", lambda queue: (
+                queue.add_gate(6, 3, conclusion="cancelled", job=False), queue.add_gate(7, 4, started=later))),
+        ):
+            with self.subTest(name):
+                self.reset()
+                (status, errors, _), _ = self.decide(late=change)
+                self.assertEqual(status, 0, errors)
 
     def test_a_second_entry_for_the_release_is_held(self):
         (status, errors, _), _ = self.decide(late=lambda queue: queue.push(

@@ -443,8 +443,8 @@ reports `Gate Release PR Merge` for each group on `main`. It passes a group with
 2. Renders the documentation preview from the qualified merge commit, with the tools of `main` and without a token.
 3. Collects the readiness evidence again. Evidence from before this attempt of the job does not count.
 4. Requires a report with `clear_to_merge` and `merge` as the next decision.
-5. Requires that every `Release PR Gate` run on the PR head is complete and belongs only to this PR, and that the current
-   attempt of the last one passed.
+5. Requires that every `Release PR Gate` run on the PR head is complete, belongs only to this PR and matches the
+   checks on that head. The current attempt of the last run must have passed.
 6. Requires that the qualification run, its attempt, and its merge commit are still the ones in the report.
 
 The gate only reads. It runs its scripts from `main` and never checks out the group. It does not replace a step of

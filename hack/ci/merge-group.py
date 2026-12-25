@@ -265,18 +265,27 @@ def pr_gate(number, head):
         return run
 
     checks = complete(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all", "check_runs")
-    # A run that waits for an earlier one has no check yet.
-    for run in complete(f"actions/workflows/{Path(PR_GATE_WORKFLOW).name}/runs?head_sha={head}", "workflow_runs"):
-        trusted(run)
-    runs = {}
+    runs = {run["id"]: trusted(run) for run in complete(
+        f"actions/workflows/{Path(PR_GATE_WORKFLOW).name}/runs?head_sha={head}", "workflow_runs")}
+    # The lists come from separate requests. If one is older than the other, a newer result can be missing.
+    for run in runs.values():
+        direct = trusted(get(f"actions/runs/{run['id']}"))
+        require(all(direct[name] == run[name] for name in ("id", "run_attempt", "run_started_at", "conclusion")),
+                f"GitHub gives two states for PR gate run {run['id']}")
+    owners = {}
     for check in checks:
         run_id = re.search(r"/actions/runs/(\d+)/", check["details_url"] or "")
         require(check["app"]["id"] == ACTIONS_APP and run_id, f"check {check['id']} does not come from the PR gate")
-        runs[check["id"]] = trusted(get(f"actions/runs/{run_id[1]}"))
         require(check["status"] == "completed", f"PR gate check {check['id']} is not complete")
+        owners[check["id"]] = int(run_id[1])
+    # GitHub cancels a waiting run when another one arrives. Only such a run has no check.
+    require({run["id"] for run in runs.values() if run["conclusion"] != "cancelled"} <= set(owners.values()) <= runs.keys(),
+            f"the PR gate runs and checks of {head} disagree")
     last = max(checks, key=lambda check: (check["started_at"], check["id"]))
-    run, job = runs[last["id"]], get(f"actions/jobs/{last['id']}")
+    run = max(runs.values(), key=lambda run: (run["run_started_at"], run["id"]))
+    require(owners[last["id"]] == run["id"], f"the last PR gate check does not belong to the last run {run['id']}")
     require((last["conclusion"], run["conclusion"]) == ("success", "success"), f"the last PR gate result is {last['conclusion']}")
+    job = get(f"actions/jobs/{last['id']}")
     require(tuple(job[name] for name in ("id", "name", "head_sha", "run_id", "run_attempt", "status", "conclusion")) == (
         last["id"], GATE, head, run["id"], run["run_attempt"], "completed", "success"),
         f"PR gate check {last['id']} does not belong to the current attempt of run {run['id']}")
