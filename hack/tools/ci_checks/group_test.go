@@ -2,12 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const upgradePath = "internal/service/upgrade/new.go"
@@ -114,7 +119,7 @@ func TestGroupPlanIncludesEveryMember(t *testing.T) {
 	if !reflect.DeepEqual(got, shell) {
 		t.Errorf("group plans differ\nGo:    %+v\nshell: %+v", got, shell)
 	}
-	// Only a local preview accepts a group. CI still rejects the event.
+	// The event alone cannot plan a group. It does not name the members.
 	if _, err := buildPlan(eventMergeGroup, mainRef, "owner/repo", group.Head, eventPayload{}, got.Routing); err == nil {
 		t.Error("CI plan accepted merge_group")
 	}
@@ -137,8 +142,8 @@ func TestGroupPlanBroadensUnknownImpact(t *testing.T) {
 			t.Errorf("%s: unknown impact stayed narrow: %+v", matcher, plan.Expected)
 		}
 		for job, required := range plan.Expected.Checks {
-			forkOnly := strings.HasPrefix(job, "fork-") || job == "build-e2e-image-artifacts"
-			if required == forkOnly {
+			registry := job == "e2e" || job == "operator-upgrade-e2e" || job == "build-e2e-images"
+			if required == registry {
 				t.Errorf("%s: %s required = %t", matcher, job, required)
 			}
 		}
@@ -223,5 +228,231 @@ func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 	}
 	if _, err := planGroup(t, valid.Target, valid, goMatcher); err != nil {
 		t.Errorf("rejected the complete group after the target branch advanced: %v", err)
+	}
+}
+
+func TestGroupPlanNeverUsesTheRegistry(t *testing.T) {
+	dir := previewRepo(t)
+	target := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "test/integration/a.go"), "head\n")
+	writeFile(t, filepath.Join(dir, "internal/service/upgrade/a.go"), "head\n")
+	first := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "website/b.md"), "head\n")
+	second := commitFixture(t, dir)
+	t.Chdir(dir)
+	var lanes []previewLane
+	for _, forks := range [][2]bool{{false, false}, {false, true}, {true, false}, {true, true}} {
+		group := mergeGroup{target, first, second, []groupMember{
+			{21, first, first, &forks[0], []string{}}, {22, second, second, &forks[1], []string{"ci:backup"}},
+		}}
+		for _, matcher := range []string{shellMatcher, goMatcher} {
+			plan, err := planGroup(t, target, group, matcher)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks := plan.Expected.Checks
+			if checks["build-e2e-images"] || checks["e2e"] || checks["operator-upgrade-e2e"] ||
+				!checks["build-e2e-image-artifacts"] || !checks["fork-e2e"] || !checks["fork-operator-upgrade-e2e"] {
+				t.Errorf("%s: members from forks %v do not use artifacts: %v", matcher, forks, checks)
+			}
+			if plan.Fork != (forks[0] || forks[1]) || !reflect.DeepEqual(plan.Group.Members, group.Members) {
+				t.Errorf("%s: the plan lost the origin of the members: %+v", matcher, plan)
+			}
+			if lanes == nil {
+				lanes = plan.Lanes
+			}
+			if len(lanes) == 0 || !reflect.DeepEqual(plan.Lanes, lanes) {
+				t.Errorf("%s: the origin of the members %v changes the scenarios", matcher, forks)
+			}
+		}
+	}
+}
+
+// The shell matcher must still plan unknown paths if the Go matcher cannot read a rule.
+func TestGroupMatchersAreIndependent(t *testing.T) {
+	dir := previewRepo(t)
+	copySelector(t, dir)
+	writeFile(t, filepath.Join(dir, sealPaths), `^(x)\1$`+"\n") // Valid for grep, unsupported by Go.
+	target := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "new-component/main.rs"), "head\n")
+	writeFile(t, filepath.Join(dir, "website/new.md"), "head\n")
+	head := commitFixture(t, dir)
+	t.Chdir(dir)
+	fork := false
+	group := mergeGroup{target, target, head, []groupMember{{21, head, head, &fork, []string{}}}}
+	plan, err := planGroup(t, target, group, shellMatcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Expected.E2E.Full || !slices.Equal(plan.Unrouted, []string{"new-component/main.rs"}) {
+		t.Errorf("incorrect shell plan: %+v", plan)
+	}
+	if _, err := planGroup(t, target, group, goMatcher); err == nil || !strings.Contains(err.Error(), "e2e_seal routing") {
+		t.Errorf("the Go matcher did not report its own failure: %v", err)
+	}
+	writeFile(t, filepath.Join(dir, "hack/ci/route-paths.sh"), "exit 3\n")
+	if _, err := selectorUnrouted(dir, []string{"website/new.md"}); err == nil {
+		t.Error("a failed shell matcher looks like a routed path")
+	}
+}
+
+func TestCIPlansAMergeGroup(t *testing.T) {
+	matrix := advisoryMatrixPath(t) // Read the workflow before the fixture becomes the working directory.
+	dir, group := queueFixture(t)
+	t.Chdir(dir)
+	gitCommand(t, dir, "checkout", "--quiet", "--detach", group.Head)
+	preview, err := planGroup(t, group.Target, group, goMatcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := map[string]any{"merge_group": map[string]string{"base_sha": group.Base, "head_sha": group.Head}}
+	artifacts := recordComparison(t, matrix, preview, event)
+	file := func(name string) string { return filepath.Join(artifacts, name) }
+	if err := writeJSON(file("ci-routing/group.json"), group); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(options ...string) error {
+		return run(append([]string{"plan", "--event", file("event.json"), "--event-name", eventMergeGroup,
+			"--repository", "owner/repo", "--sha", group.Head, "--routing", file("ci-routing/routing.json"),
+			"--changed-paths", file("ci-routing/changed-paths"), "--plan", file("ci-routing/expected-checks.json"),
+			"--group", file("ci-routing/group.json"), "--target", group.Target}, options...))
+	}
+	if err := plan(); err != nil {
+		t.Fatal(err)
+	}
+	var recorded checkPlan
+	var routing map[string]string
+	if err := errors.Join(readJSON(file("ci-routing/expected-checks.json"), &recorded),
+		readJSON(file("ci-routing/routing.json"), &routing)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(recorded, preview.Expected) || !maps.Equal(routing, preview.Routing) {
+		t.Errorf("CI plan differs from the preview: %+v", recorded)
+	}
+	if log, err := comparePlans(dir, artifacts, eventMergeGroup, group.Head); err != nil {
+		t.Errorf("both matchers must reproduce the recorded plan: %v\n%s", err, log)
+	}
+	// CI Measurement uses a new checkout, which has only the history of the group.
+	fresh := previewRepo(t)
+	gitCommand(t, dir, "config", "uploadpack.allowAnySHA1InWant", "true")
+	gitCommand(t, fresh, "remote", "add", "origin", dir)
+	gitCommand(t, fresh, "fetch", "--quiet", "origin", group.Head)
+	gitCommand(t, fresh, "checkout", "--quiet", "--force", "--detach", group.Head)
+	absent := exec.Command("git", "-C", fresh, "cat-file", "-e", group.Members[2].Head)
+	if absent.Run() == nil {
+		t.Fatal("fixture must not contain the head of a squashed member")
+	}
+	if log, err := comparePlans(fresh, artifacts, eventMergeGroup, group.Head); err != nil {
+		t.Errorf("a new checkout must reproduce the recorded plan: %v\n%s", err, log)
+	}
+	for name, options := range map[string][]string{
+		"group without members":       {"--group", "", "--target", ""},
+		"group without a target":      {"--target", ""},
+		"predecessor as the target":   {"--target", group.Base},
+		"members of a pull request":   {"--event-name", eventPullRequest},
+		"commit outside the checkout": {"--sha", group.Base},
+	} {
+		if plan(options...) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	// A record of another group must not replace the members of this event.
+	event["merge_group"].(map[string]string)["base_sha"] = group.Target
+	if err := writeJSON(file("event.json"), event); err != nil {
+		t.Fatal(err)
+	}
+	if plan() == nil {
+		t.Error("accepted a group with another event base")
+	}
+	if _, err := comparePlans(dir, artifacts, eventMergeGroup, group.Head); err == nil {
+		t.Error("compared a group with another event base")
+	}
+}
+
+// Run the planning step of the workflow with the record that the member check writes.
+func TestWorkflowPlansAMergeGroup(t *testing.T) {
+	steps := readChannelWorkflow(t, "../../../.github/workflows/ci.yml").Jobs[changesJob].Steps
+	members := slices.IndexFunc(steps, func(step channelStep) bool { return step.ID == "group" })
+	planner := slices.IndexFunc(steps, func(step channelStep) bool { return step.ID == "plan" })
+	if members < 0 || planner < members || steps[members].If != "github.event_name == 'merge_group'" ||
+		steps[members].Run != "python3 hack/ci/merge-group.py members --output artifacts/ci-routing/group.json" ||
+		steps[planner].Env["GROUP_TARGET"] != "${{ steps.group.outputs.target }}" {
+		t.Fatal("the workflow must verify the members before it plans a group")
+	}
+	dir, group := queueFixture(t)
+	gitCommand(t, dir, "checkout", "--quiet", "--detach", group.Head)
+	writeFile(t, filepath.Join(dir, ".git/info/exclude"), "artifacts/\n")
+	routing, event := filepath.Join(dir, "artifacts/ci-routing"), filepath.Join(t.TempDir(), "event.json")
+	writeFile(t, filepath.Join(routing, "group.json"), "")
+	output := filepath.Join(t.TempDir(), "output")
+	writeFile(t, output, "")
+	if err := errors.Join(writeJSON(filepath.Join(routing, "group.json"), group), writeJSON(event, map[string]any{
+		"merge_group": map[string]string{"base_sha": group.Base, "head_sha": group.Head},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", steps[planner].Run)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GITHUB_EVENT_NAME="+eventMergeGroup, "GITHUB_EVENT_PATH="+event,
+		"GITHUB_OUTPUT="+output, "GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-13-"+group.Base,
+		"GITHUB_REPOSITORY=owner/repo",
+		"GITHUB_SHA="+group.Head, "GITHUB_STEP_SUMMARY="+filepath.Join(t.TempDir(), "summary"), "GOFLAGS="+trimmedBuild,
+		"GROUP_TARGET="+group.Target, "ROUTING_JSON={}")
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("plan the group: %v\n%s", err, log)
+	}
+	outputs := readOutputs(t, output)
+	var checks map[string]bool
+	if err := json.Unmarshal([]byte(outputs["expected_checks"]), &checks); err != nil {
+		t.Fatal(err)
+	}
+	if !checks["docs"] || !checks["test-unit"] || !checks["fork-e2e"] || checks["build-e2e-images"] ||
+		outputs["build_seal_fixtures"] != routingTrue || outputs["toolchain"] != routingFalse {
+		t.Errorf("incorrect group outputs: %v", outputs)
+	}
+}
+
+// The release check of a group must stay as limited as the gate for pull requests.
+func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
+	data, err := os.ReadFile("../../../.github/workflows/release-group.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On          map[string]any    `yaml:"on"`
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			Name        string            `yaml:"name"`
+			If          string            `yaml:"if"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []channelStep     `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	trigger := map[string]any{eventMergeGroup: map[string]any{
+		"types": []any{"checks_requested"}, "branches": []any{"main"}}}
+	read := map[string]string{"actions": "read", "contents": "read", "pull-requests": "read"}
+	gate := workflow.Jobs["gate"]
+	if !reflect.DeepEqual(workflow.On, trigger) || !maps.Equal(workflow.Permissions, read) || len(workflow.Jobs) != 1 ||
+		gate.Name != "Gate Release PR Merge" || gate.If != "" || gate.Permissions != nil {
+		t.Error("the workflow must only read, and always report the required check for groups on main")
+	}
+	if strings.Contains(string(data), "secrets.") {
+		t.Error("the release check of a group must not receive repository secrets")
+	}
+	for i, step := range gate.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && (step.With["persist-credentials"] != routingFalse ||
+			step.With["ref"] != "refs/heads/${{ github.event.repository.default_branch }}") {
+			t.Error("the release check must not check out the group or keep credentials")
+		}
+		if i > 1 && step.If != "steps.inspect.outputs.release != 'false'" {
+			t.Errorf("%q can be skipped for a release", step.Name)
+		}
+		_, token := step.Env["GH_TOKEN"]
+		reads := strings.Contains(step.Run, "merge-group.py inspect") || strings.Contains(step.Run, "merge-group.py decide")
+		if token != reads {
+			t.Errorf("%q has the wrong access to the token", step.Name)
+		}
 	}
 }

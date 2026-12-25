@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -105,13 +107,9 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	return p.plan(event, sha, labels, manual)
 }
 
-// plan expands the collected paths and requests into jobs and scenarios.
-func (p *changePlan) plan(event, sha, labels, manual string) error {
-	dir, err := os.MkdirTemp("", "ci-plan-*")
-	if err != nil {
-		return fmt.Errorf("create plan directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
+// expect turns the collected paths and requests into job expectations.
+func (p *changePlan) expect(event, sha, labels, manual string) error {
+	var err error
 	if p.Matcher == goMatcher {
 		p.Routing, p.Unrouted, err = routePaths(".", p.Paths)
 	} else {
@@ -128,13 +126,23 @@ func (p *changePlan) plan(event, sha, labels, manual string) error {
 			return err
 		}
 	}
-	if err := p.explain(event, sha, labels); err != nil {
+	return p.explain(event, sha, labels)
+}
+
+// plan adds the scenarios of each lane to the job expectations.
+func (p *changePlan) plan(event, sha, labels, manual string) error {
+	if err := p.expect(event, sha, labels, manual); err != nil {
 		return err
 	}
 	p.Lanes = []previewLane{}
 	if !p.Expected.Checks["e2e-matrix"] {
 		return nil
 	}
+	dir, err := os.MkdirTemp("", "ci-plan-*")
+	if err != nil {
+		return fmt.Errorf("create plan directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "expected-checks.json")
 	if err := writeJSON(path, p.Expected); err != nil {
 		return err
@@ -342,6 +350,33 @@ func selectorRouting(root string, paths []string) (map[string]string, error) {
 	return routes, nil
 }
 
+// selectorUnrouted returns the paths that select no output of the shell matcher. The matcher reports
+// only the combined outputs of its list, so it runs once for each path.
+func selectorUnrouted(root string, paths []string) ([]string, error) {
+	routed, failures := make([]bool, len(paths)), make([]error, len(paths))
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var wait sync.WaitGroup
+	for i, path := range paths {
+		slots <- struct{}{}
+		wait.Go(func() {
+			defer func() { <-slots }()
+			routes, err := selectorRouting(root, []string{path})
+			failures[i] = err
+			for _, value := range routes {
+				routed[i] = routed[i] || value == routingTrue
+			}
+		})
+	}
+	wait.Wait()
+	var unrouted []string
+	for i, path := range paths {
+		if !routed[i] {
+			unrouted = append(unrouted, path)
+		}
+	}
+	return unrouted, errors.Join(failures...)
+}
+
 func addManual(routes map[string]string, manual string) error {
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
@@ -360,6 +395,12 @@ func addManual(routes map[string]string, manual string) error {
 	return nil
 }
 
+// usesImageArtifacts reports whether images travel as artifacts instead of through the registry. No group
+// may publish images, even if every member comes from this repository. Fork keeps the actual origin.
+func (p *changePlan) usesImageArtifacts() bool {
+	return p.Fork || p.Group != nil
+}
+
 // Replay each active input through the existing planner so the explanation
 // follows its job policy, including the mutually exclusive image transports.
 func (p *changePlan) explain(event, sha, labels string) error {
@@ -371,7 +412,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	}
 	var payload eventPayload
 	payload.PullRequest.Head.Repo.FullName = repo
-	if p.Fork {
+	if p.usesImageArtifacts() {
 		payload.PullRequest.Head.Repo.FullName = "fork/repo"
 	}
 	empty := make(map[string]string, len(routingKeys))

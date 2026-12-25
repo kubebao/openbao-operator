@@ -223,12 +223,12 @@ func TestWorkflowUsesRecordedExpectations(t *testing.T) {
 		}
 		want := "fromJSON(needs.changes.outputs.expected_checks)['" + job + "']"
 		if job == "build-e2e-images" {
-			want += " && (github.event_name != 'pull_request' || " +
+			want += " && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || " +
 				"github.event.pull_request.head.repo.full_name == github.repository)"
 		}
 		if job == "build-e2e-image-artifacts" {
-			want += " && github.event_name == 'pull_request' && " +
-				"github.event.pull_request.head.repo.full_name != github.repository"
+			want += " && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && " +
+				"github.event.pull_request.head.repo.full_name != github.repository))"
 		}
 		if workflow.Jobs[job].If != want {
 			t.Errorf("%s condition = %q, want %q", job, workflow.Jobs[job].If, want)

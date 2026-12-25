@@ -427,10 +427,31 @@ run does not start it. The proposed rule therefore needs a gate that also runs a
 `hack/ci/release-group.py` rehearses the same rules for a merge group. It requires a record of every PR and commit, and a
 release PR must be alone in its group. It checks only that the record is consistent. A real gate must first verify the
 Git trees and the PRs. The command exits with status 0 only if the `active` simulation allows the group and the procedure
-does not hold its release PR. No merge queue or workflow uses the script.
+does not hold its release PR.
 
 Keep `release:ready` until a separate decision replaces it. To return to the current rule after such a change, restore
 the label check in the gate, add the label again and rerun the gate. Do not merge a release PR in between.
+
+### Release PRs in a merge group
+
+`main` has no merge queue, so this section applies only after a maintainer enables one. `Release Group Gate` then
+reports `Gate Release PR Merge` for each group on `main`. It passes a group without a release PR after it
+[verifies the members]({{< relref "/contribute/ci.md#merge-groups" >}}). For a group with a release PR, it:
+
+1. Requires that the release PR is the only member, comes from this repository, changes only the
+   [allowed paths](#run-the-release), and that `main` is still the commit that it was qualified on.
+2. Renders the documentation preview from the qualified merge commit, with the tools of `main` and without a token.
+3. Collects the readiness evidence again. Evidence from before this attempt of the job does not count.
+4. Requires a passed `Release PR Gate` on the PR head, and a report with `clear_to_merge` and `merge` as the next decision.
+
+The gate only reads. It runs its scripts from `main` and never checks out the group. It does not replace a step of
+[Run the release](#run-the-release): review the preview, approve the head and add `release:ready` before you queue the
+PR. Also check that DCO passed on the PR head. If the gate holds the group, remove the PR from the queue and resolve the
+reason in the job log. Then queue it again.
+
+A 0.7.x release also needs a Nightly run of the full migration matrix on the qualified merge commit. The gate cannot
+accept a [local migration matrix](#record-a-local-migration-matrix), so such a release cannot use the queue.
+Releases from `release-X.Y` branches do not use a queue.
 
 ### Repeat the report before the merge
 

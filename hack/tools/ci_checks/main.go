@@ -52,6 +52,10 @@ type eventPayload struct {
 		} `json:"head"`
 		Labels []requestLabel `json:"labels"`
 	} `json:"pull_request"`
+	MergeGroup struct {
+		BaseSHA string `json:"base_sha"`
+		HeadSHA string `json:"head_sha"`
+	} `json:"merge_group"`
 }
 
 type jobResult struct {
@@ -92,6 +96,8 @@ func run(args []string) error {
 	repository := flags.String("repository", "", "GitHub repository name")
 	routingPath := flags.String("routing", "", "change-detection outputs JSON path")
 	changedPath := flags.String("changed-paths", "", "NUL-delimited changed path list; empty without a diff")
+	groupPath := flags.String("group", "", "merge group JSON path; needs the merge_group event")
+	target := flags.String("target", "", "original target commit of the merge group")
 	needsPath := flags.String("needs", "", "completed GitHub needs JSON path")
 	outputPath := flags.String("github-output", "", "GitHub step output path")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -102,46 +108,12 @@ func run(args []string) error {
 	}
 	switch args[0] {
 	case "plan":
-		var event eventPayload
-		var routing map[string]string
-		if err := readJSON(*eventPath, &event); err != nil {
-			return err
-		}
-		if err := readJSON(*routingPath, &routing); err != nil {
-			return err
-		}
-		// A missing list must not look like a change without E2E files.
-		data, err := os.ReadFile(*changedPath)
-		if err != nil {
-			return fmt.Errorf("read changed paths: %w", err)
-		}
-		paths, err := splitPaths(string(data))
+		inputs := planInputs{*eventName, *eventPath, *ref, *repository, *sha, *routingPath, *changedPath, *groupPath, *target}
+		plan, err := inputs.build()
 		if err != nil {
 			return err
 		}
-		plan, err := buildPlan(*eventName, *ref, *repository, *sha, event, routing)
-		if err != nil {
-			return err
-		}
-		if err := plan.selectChangedCases(".", paths, shellMatcher); err != nil {
-			return err
-		}
-		if err := writeJSON(*planPath, plan); err != nil {
-			return err
-		}
-		if *outputPath == "" {
-			return nil
-		}
-		checks, err := json.Marshal(plan.Checks)
-		if err != nil {
-			return fmt.Errorf("encode check expectations: %w", err)
-		}
-		f, err := os.OpenFile(*outputPath, os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			return fmt.Errorf("open GitHub output: %w", err)
-		}
-		_, writeErr := fmt.Fprintf(f, "expected_checks=%s\n", checks)
-		return errors.Join(writeErr, f.Close())
+		return plan.record(*planPath, *outputPath)
 	case "check":
 		var plan checkPlan
 		var results map[string]jobResult
@@ -162,6 +134,71 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unsupported command %q", args[0])
 	}
+}
+
+type planInputs struct {
+	EventName, Event, Ref, Repository, SHA string
+	Routing, ChangedPaths                  string
+	Group, Target                          string
+}
+
+// build plans a merge group from its members. Every other event supplies its routing and changed paths.
+func (in planInputs) build() (checkPlan, error) {
+	var event eventPayload
+	if err := readJSON(in.Event, &event); err != nil {
+		return checkPlan{}, err
+	}
+	if (in.EventName == eventMergeGroup) != (in.Group != "") || (in.Group != "") != (in.Target != "") {
+		return checkPlan{}, errors.New("merge_group, --group and --target must be used together")
+	}
+	if in.Group != "" {
+		plan, err := planEventGroup(in.Group, in.Target, in.SHA, event)
+		if err != nil {
+			return checkPlan{}, err
+		}
+		// CI Measurement compares these files with an independent plan.
+		err = errors.Join(writeJSON(in.Routing, plan.Routing),
+			os.WriteFile(in.ChangedPaths, []byte(joinPaths(plan.Paths)), 0600))
+		return plan.Expected, err
+	}
+	var routing map[string]string
+	if err := readJSON(in.Routing, &routing); err != nil {
+		return checkPlan{}, err
+	}
+	// A missing list must not look like a change without E2E files.
+	data, err := os.ReadFile(in.ChangedPaths)
+	if err != nil {
+		return checkPlan{}, fmt.Errorf("read changed paths: %w", err)
+	}
+	paths, err := splitPaths(string(data))
+	if err != nil {
+		return checkPlan{}, err
+	}
+	plan, err := buildPlan(in.EventName, in.Ref, in.Repository, in.SHA, event, routing)
+	if err != nil {
+		return checkPlan{}, err
+	}
+	err = plan.selectChangedCases(".", paths, shellMatcher)
+	return plan, err
+}
+
+func (p checkPlan) record(path, output string) error {
+	if err := writeJSON(path, p); err != nil {
+		return err
+	}
+	if output == "" {
+		return nil
+	}
+	checks, err := json.Marshal(p.Checks)
+	if err != nil {
+		return fmt.Errorf("encode check expectations: %w", err)
+	}
+	f, err := os.OpenFile(output, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("open GitHub output: %w", err)
+	}
+	_, writeErr := fmt.Fprintf(f, "expected_checks=%s\n", checks)
+	return errors.Join(writeErr, f.Close())
 }
 
 func buildPlan(

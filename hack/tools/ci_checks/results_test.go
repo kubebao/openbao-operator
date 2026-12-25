@@ -599,10 +599,7 @@ func TestResultsMatchImageProducer(t *testing.T) {
 	fork.Workflow["fork-e2e"], fork.Workflow["build-e2e-image-artifacts"] =
 		fork.Workflow["e2e"], fork.Workflow["build-e2e-images"]
 	requireResult(t, compareResults(fork), statusFailed, `want "openbao-fork-e2e-manager:1001-1"`)
-	fork.setImages("E2E_OPERATOR_IMAGE", "openbao-fork-e2e-manager:1001-1")
-	fork.setImages("E2E_CONFIG_INIT_IMAGE", "openbao-fork-e2e-config-init:1001-1")
-	fork.setImages("E2E_BACKUP_EXECUTOR_IMAGE", "openbao-fork-e2e-backup-executor:1001-1")
-	fork.setImages("E2E_UPGRADE_EXECUTOR_IMAGE", "openbao-fork-e2e-upgrade-executor:1001-1")
+	fork.useImageArtifacts()
 	requireResult(t, compareResults(fork), statusPassed)
 
 	push := exampleEvidence(t)
@@ -611,6 +608,38 @@ func TestResultsMatchImageProducer(t *testing.T) {
 	requireResult(t, compareResults(push), statusPassed)
 	push.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1")
 	requireResult(t, compareResults(push), statusFailed, "E2E_OPERATOR_IMAGE is")
+}
+
+func (e *resultEvidence) useImageArtifacts() {
+	for key, role := range map[string]string{"E2E_OPERATOR_IMAGE": "manager", "E2E_CONFIG_INIT_IMAGE": "config-init",
+		"E2E_BACKUP_EXECUTOR_IMAGE": "backup-executor", "E2E_UPGRADE_EXECUTOR_IMAGE": "upgrade-executor"} {
+		e.setImages(key, "openbao-fork-e2e-"+role+":1001-1")
+	}
+}
+
+// A group never uses the registry, even if every member comes from this repository.
+func TestGroupResultsUseImageArtifacts(t *testing.T) {
+	evidence := exampleEvidence(t)
+	evidence.onRef(eventMergeGroup, "")
+	evidence.Workflow["fork-e2e"], evidence.Workflow["build-e2e-image-artifacts"] =
+		evidence.Workflow["e2e"], evidence.Workflow["build-e2e-images"]
+	target, fork := strings.Repeat("a", 40), false
+	group := mergeGroup{target, target, evidence.SHA, []groupMember{
+		{11, strings.Repeat("b", 40), evidence.SHA, &fork, []string{}}}}
+	evidence.Group, evidence.Plan.Group, evidence.Plan.Base = &group, &group, target
+	evidence.Plan.Source = []testedCommit{{evidence.SHA, evidence.Tree, []string{target}, evidence.Tree}}
+	event := &evidence.Event.MergeGroup
+	event.BaseRef, event.BaseSHA, event.HeadSHA = mainRef, target, evidence.SHA
+	requireResult(t, compareResults(evidence), statusFailed, `want "openbao-fork-e2e-manager:1001-1"`)
+	evidence.useImageArtifacts()
+	requireResult(t, compareResults(evidence), statusPassed)
+	for _, image := range []string{
+		"openbao-fork-e2e-manager:1001-2", "openbao-fork-e2e-manager:1002-1",
+		"ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1",
+	} {
+		evidence.setImages("E2E_OPERATOR_IMAGE", image)
+		requireResult(t, compareResults(evidence), statusFailed, "E2E_OPERATOR_IMAGE")
+	}
 }
 
 // onRef turns the example into a run on a branch, which has no pull request merge commit.

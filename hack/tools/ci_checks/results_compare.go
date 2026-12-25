@@ -391,7 +391,7 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 		OpenBaoImage: row.text("openbao_image"), NetworkProfile: row.text("network_profile"),
 		Result: statusFailed, Cases: []caseRecord{}}
 	job := "e2e"
-	if c.Plan.Fork {
+	if c.Plan.usesImageArtifacts() {
 		job = "fork-e2e"
 	}
 	display, err := renderJobName(c.Workflow[job].Name, row)
@@ -528,7 +528,7 @@ func (c *comparison) checkImages(name string, row previewLane, images map[string
 		planned["E2E_UPGRADE_EXECUTOR_IMAGE"] = image
 	}
 	producer := "build-e2e-images"
-	if c.Plan.Fork {
+	if c.Plan.usesImageArtifacts() {
 		producer = "build-e2e-image-artifacts"
 	}
 	// One job builds every image. A reused job keeps the tag of its own attempt in all lanes.
@@ -553,7 +553,7 @@ func (c *comparison) checkImages(name string, row previewLane, images map[string
 	}
 	for _, role := range builtImages {
 		want, ok := planned[role.key]
-		if !ok && c.Plan.Fork {
+		if !ok && c.Plan.usesImageArtifacts() {
 			want = fmt.Sprintf("openbao-fork-e2e-%s:%d-%d", role.fork, c.ID, attempt)
 		} else if !ok {
 			want = fmt.Sprintf("ghcr.io/%s/%s-%s:e2e-%d-%d", owner, prefix, role.registry, c.ID, attempt)

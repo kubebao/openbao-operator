@@ -7,7 +7,7 @@ mkdir -p "$out"
 trap 'echo "Advisory CI comparison failed. See the comparison step and change plan artifact." >> "$GITHUB_STEP_SUMMARY"' ERR
 
 export CI_PLAN_MODE=committed CI_PLAN_EVENT="$GITHUB_EVENT_NAME"
-export CI_PLAN_HEAD="" CI_PLAN_BASE="" CI_PLAN_LABELS="" CI_PLAN_MANUAL="" CI_PLAN_FORK=false
+export CI_PLAN_HEAD="" CI_PLAN_BASE="" CI_PLAN_LABELS="" CI_PLAN_MANUAL="" CI_PLAN_FORK=false CI_PLAN_GROUP=""
 case "$CI_PLAN_EVENT" in
   pull_request)
     CI_PLAN_HEAD=$(jq -er '.pull_request.head.sha | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
@@ -16,6 +16,19 @@ case "$CI_PLAN_EVENT" in
     if [[ "$head_repo" != "$GITHUB_REPOSITORY" ]]; then CI_PLAN_FORK=true; fi
     CI_PLAN_LABELS=$(jq -er '[.pull_request.labels[].name | ascii_downcase |
       select(test("^ci:(full-e2e|backup|upgrade|hardened|seal)$"))] | join(",")' "$GITHUB_EVENT_PATH")
+    ;;
+  merge_group)
+    # The target branch can advance during the run. Use the members and the target that change detection recorded.
+    CI_PLAN_GROUP="$(cd "$artifacts" && pwd)/ci-routing/group.json"
+    CI_PLAN_BASE=$(jq -er --slurpfile event "$GITHUB_EVENT_PATH" '
+      select(.base == $event[0].merge_group.base_sha and .head == $event[0].merge_group.head_sha and .head == env.GITHUB_SHA) |
+      .target | select(test("^[a-f0-9]{40}$"))' "$CI_PLAN_GROUP")
+    # Squash commits do not contain the heads of the PRs, so a new checkout lacks them.
+    jq -er '.members[].head | if test("^[a-f0-9]{40}$") then . else error("invalid head") end' "$CI_PLAN_GROUP" > "$out/group-heads"
+    while IFS= read -r head; do
+      git cat-file -e "${head}^{commit}" 2>/dev/null || git fetch --no-tags origin "$head"
+      git cat-file -e "${head}^{commit}"
+    done < "$out/group-heads"
     ;;
   push)
     CI_PLAN_BASE=$(jq -er '.before | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
