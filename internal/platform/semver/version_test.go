@@ -103,6 +103,7 @@ func TestSameVersion(t *testing.T) {
 		{name: "equal", a: "2.7.3", b: "2.7.3", want: true},
 		{name: "v prefix on first", a: "v2.7.3", b: "2.7.3", want: true},
 		{name: "v prefix on second", a: "2.7.3", b: "v2.7.3", want: true},
+		{name: "surrounding whitespace", a: " v2.7.3\n", b: "2.7.3", want: true},
 		{name: "different version", a: "v2.7.3", b: "2.7.2", want: false},
 		{name: "build metadata counts", a: "2.7.3+build.1", b: "2.7.3+build.2", want: false},
 		{name: "build metadata is not prerelease", a: "2.7.3+build.1", b: "2.7.3-build.1", want: false},
