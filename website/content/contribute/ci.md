@@ -89,7 +89,8 @@ After validation, **CI Measurement (advisory)** compares the shell and Go plans 
 outputs, job expectations, and E2E matrix. Inspect the `ci-change-plan-<attempt>` artifact for both plans
 and any differences. If a rerun reuses an earlier routing or matrix job, the comparison reports that it
 cannot verify the current attempt. Comparison failures do not affect the CI gate. If the shell preview fails, the
-step summary gives the reason. There is then no plan, so CI skips the results comparison below.
+step summary gives the reason or names the log to read. There is then no plan, so CI skips the results
+comparison below.
 
 ### Compare results with the plan
 

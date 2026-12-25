@@ -393,7 +393,8 @@ func (r resultRecord) markdown() string {
 		fmt.Fprintf(&b, "Event base `%s`, tested base `%s`, pull request head `%s`.\n",
 			r.Source.Base, r.Source.TestedBase, r.Source.Head)
 		if r.Source.TestedBase != r.Source.Base {
-			b.WriteString("The tested base differs from the event base. CI selected the jobs from the event base.\n")
+			b.WriteString("The tested base differs from the event base. " +
+				"A valid plan compares the pull request head with the event base.\n")
 		}
 	}
 	fmt.Fprintf(&b, "%d planned jobs, %d lanes, %d of %d reported cases passed.\n",

@@ -201,6 +201,46 @@ func TestComparisonAfterTheTargetAdvances(t *testing.T) {
 	}
 }
 
+// Make can fail before ci_checks starts. The summary then names the log, but does not copy it into Markdown.
+func TestComparisonExplainsMakeFailures(t *testing.T) {
+	dir := previewRepo(t)
+	base := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "LICENSE"), "changed\n")
+	sha := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "Makefile"), "include mk/ci.mk\n</details> **injected**\n")
+	realPath, stubs := os.Getenv("PATH"), t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "make"), []byte("#!/bin/sh\nexit 3\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ name, path, log, want string }{
+		{"syntax error", realPath, "Makefile:2:", "exit status 2. See `preview.log` in the `ci-change-plan-1` artifact."},
+		{"empty log", stubs + ":" + realPath, "", "exit status 3 and no error output. Check out `" + sha + "`"},
+	} {
+		t.Setenv("PATH", test.path)
+		artifacts := t.TempDir()
+		writeFile(t, filepath.Join(artifacts, "event.json"), `{"before":"`+base+`"}`)
+		writeFile(t, filepath.Join(artifacts, "change-plan/plan.json"), "{}")
+		if log, err := comparePlans(dir, artifacts, eventPush, sha); err == nil {
+			t.Errorf("%s: comparison accepts a failed preview:\n%s", test.name, log)
+		}
+		if _, err := os.Stat(filepath.Join(artifacts, "change-plan/plan.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: a failed preview left a plan: %v", test.name, err)
+		}
+		saved, err := os.ReadFile(filepath.Join(artifacts, "change-plan/preview.log"))
+		if err != nil || !strings.Contains(string(saved), test.log) || (test.log == "") != (len(saved) == 0) {
+			t.Errorf("%s: unexpected log %q: %v", test.name, saved, err)
+		}
+		summary, err := os.ReadFile(filepath.Join(artifacts, "summary.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(summary), test.want) || strings.Contains(string(summary), "Makefile:2") ||
+			strings.Contains(string(summary), "injected") {
+			t.Errorf("%s: summary lacks %q or copies the log:\n%s", test.name, test.want, summary)
+		}
+	}
+}
+
 func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	f := newTargetFixture(t)
 	sha := f.merge(t, f.advanced)

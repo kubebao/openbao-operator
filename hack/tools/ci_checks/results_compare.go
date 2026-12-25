@@ -88,6 +88,10 @@ func (c *comparison) checkSource() {
 	p := c.Plan
 	source := &c.record.Source
 	*source = sourceRecord{Commit: c.SHA, Tree: c.Tree, Base: p.Base, Head: p.Head}
+	if pr := c.Event.PullRequest; c.Run.Event == eventPullRequest {
+		// The plan can be wrong. Record the commits of the event and report planned values as problems.
+		source.Base, source.Head = pr.Base.SHA, pr.Head.SHA
+	}
 	if p.Mode != committed || len(p.Source) == 0 {
 		c.problem("the plan does not describe a committed revision")
 		return

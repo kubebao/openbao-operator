@@ -51,13 +51,25 @@ esac
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 # The results step runs only if plan.json exists, so publish it only when it is complete.
 rm -f "$out/plan.json"
-if ! make --no-print-directory ci-plan CI_PLAN_MATCHER=shell > "$out/plan.partial" 2> "$out/preview.log"; then
+status=0
+make --no-print-directory ci-plan CI_PLAN_MATCHER=shell > "$out/plan.partial" 2> "$out/preview.log" || status=$?
+if ((status != 0)); then
   cat "$out/preview.log" >&2
   rm -f "$out/plan.partial"
+  reason=$(sed -n 's/^ci_checks: /    /p' "$out/preview.log")
   {
-    echo "The shell preview failed, so neither the CI routing nor the planned results were compared:"
+    echo "The shell preview failed, so neither the CI routing nor the planned results were compared."
     echo
-    sed -n 's/^ci_checks: /    /p' "$out/preview.log"
+    # Without a ci_checks reason, name the log. Its other lines are not safe to show as Markdown.
+    if [[ -n "$reason" ]]; then
+      printf '%s\n' "$reason"
+    elif [[ -s "$out/preview.log" ]]; then
+      echo "\`make ci-plan\` stopped with exit status $status. See \`preview.log\` in the" \
+        "\`ci-change-plan-$GITHUB_RUN_ATTEMPT\` artifact."
+    else
+      echo "\`make ci-plan\` stopped with exit status $status and no error output. Check out \`$GITHUB_SHA\`" \
+        "and run it again with \`CI_PLAN_MODE=committed\`."
+    fi
   } | tee -a "$GITHUB_STEP_SUMMARY" >&2
   exit 1
 fi

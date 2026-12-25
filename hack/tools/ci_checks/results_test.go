@@ -508,6 +508,38 @@ func TestResultsReportEachSource(t *testing.T) {
 	}
 }
 
+// A plan with other commits must not change what the record says about the event and the tested merge.
+func TestResultsKeepEventSourcesForAnotherPlan(t *testing.T) {
+	base, head, otherHead := strings.Repeat("b", 40), strings.Repeat("a", 40), strings.Repeat("9", 40)
+	for _, mode := range []string{committed, localPreview} {
+		evidence := exampleEvidence(t)
+		evidence.advanceTarget()
+		evidence.Plan.Mode, evidence.Plan.Base, evidence.Plan.Head = mode, otherCommit, otherHead
+		record := compareResults(evidence)
+		if record.Source.Base != base || record.Source.Head != head {
+			t.Errorf("%s plan replaces the event commits: %+v", mode, record.Source)
+		}
+		summary := record.markdown()
+		if strings.Contains(summary, "CI selected") {
+			t.Errorf("summary claims a selection that the comparison did not verify:\n%s", summary)
+		}
+		if mode == localPreview {
+			requireResult(t, record, statusFailed, "committed revision")
+			continue
+		}
+		requireResult(t, record, statusFailed, fmt.Sprintf("planned base is %q, want %q", otherCommit, base),
+			fmt.Sprintf("planned head is %q, want %q", otherHead, head))
+		for _, want := range []string{
+			"Event base `" + base + "`, tested base `" + otherCommit + "`, pull request head `" + head + "`.",
+			"The tested base differs from the event base.",
+		} {
+			if !strings.Contains(summary, want) {
+				t.Errorf("summary lacks %q:\n%s", want, summary)
+			}
+		}
+	}
+}
+
 func TestResultsSeparateInheritedWork(t *testing.T) {
 	const oldLane, newLane = "E2E (Upgrade Gateway / 1.36.0", "E2E (Upgrade Gateway / 1.37.0"
 	evidence := exampleEvidence(t)
