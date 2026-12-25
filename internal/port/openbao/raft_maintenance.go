@@ -1,6 +1,9 @@
 package openbao
 
 import (
+	"fmt"
+	"net"
+	"net/url"
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -124,4 +127,21 @@ func findRaftServerForPod(config *RaftConfigurationResponse, podName string) (Ra
 	}
 
 	return RaftServer{}, false
+}
+
+// RaftMemberHost returns the normalized host of a member address on the cluster port.
+func RaftMemberHost(address string) (string, error) {
+	if strings.Contains(address, "://") {
+		parsed, err := url.Parse(address)
+		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Path != "" ||
+			parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+			return "", fmt.Errorf("invalid Raft member address")
+		}
+		address = parsed.Host
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || port != "8201" || host == "" {
+		return "", fmt.Errorf("invalid Raft member address")
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".cluster.local"), nil
 }

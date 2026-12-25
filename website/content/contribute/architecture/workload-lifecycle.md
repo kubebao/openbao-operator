@@ -25,6 +25,7 @@ verifiedBy:
   - internal/service/networking/services_test.go
   - internal/adapter/raft/autopilot.go
   - internal/adapter/raft/autopilot_runtime_test.go
+  - internal/adapter/raft/retained_voters.go
   - internal/port/initmanager/initmanager.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
@@ -47,6 +48,9 @@ verifiedBy:
   - internal/adapter/config/published_seal.go
   - internal/service/workload/seal_wiring.go
   - internal/service/bootstrap/voter_inputs.go
+  - internal/service/workload/voter_restart_inputs.go
+  - test/integration/voter_removal_inputs_test.go
+  - test/integration/voter_removal_resume_test.go
   - internal/adapter/cluster/rbac.go
   - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/bootstrap/manager.go
@@ -185,9 +189,9 @@ published digest. Read replicas and the initial single-voter restore handoff use
 
 When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
 Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
-Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys.
-For a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to
-files in the credentials mount. It checks only metadata for static unseal Secrets. It can restore a completed
+Bootstrap uses those bytes and the Pod template to identify the required seal files and environment keys. For
+a declared KMS plugin, Bootstrap checks string attributes in the matching seal block that point to files in
+the credentials mount. It checks only metadata for static unseal and TLS Secrets. It can restore a completed
 self-init marker and verify it on the next pass.
 
 Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
@@ -201,10 +205,22 @@ published template, Workload holds replacements and retries. Restoring the previ
 the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
 does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
 
-When a voter HCL edit accompanies a scale-down, infrastructure applies the prepared replica decrement to the
-existing template first. This lets the decrement finish even if both sources together exceed the ConfigMap
-size limit. If a StatefulSet status update causes a conflict, infrastructure checks the workload identity,
-metadata and spec again before retrying only the replica write.
+When a voter HCL edit accompanies a scale-down, or a voter startup input is unavailable after Raft removes a
+peer, infrastructure applies the prepared replica decrement to the existing template before it reconciles
+other changes. A missing input or an oversized ConfigMap therefore cannot block the decrement after Raft
+removes the peer. If a StatefulSet status update causes a conflict, infrastructure checks the workload
+identity, metadata and spec again before retrying only the replica write.
+
+When the pool is settled and the cluster is initialized, `planScaleDown` sets `replicaOnly` for a two-to-one
+voter reduction or a change to the voter HCL. In either case, `writeCountFirst` returns immediately. It skips
+the second startup check and any associated input repair. The replica patch still checks authority before it
+writes the lower count.
+
+Otherwise, if the cluster is initialized and the voter StatefulSet exists, `writeCountFirst` checks startup
+inputs after the Raft adapter returns. This check selects the replica-only patch if an input is unavailable.
+A successful check allows the full apply to publish other changes with the count. Both the pre-removal check
+and the optional second check verify scale-down authority before they can restore a missing configuration or
+completed self-initialization marker. Neither repairs inputs while a restore holds the operation lock.
 
 The services share three contracts:
 
@@ -490,8 +506,9 @@ During a failed upgrade retry, infrastructure publishes the requested generation
 controls Pod resets and releases the retry hold after the Raft checks pass.
 
 If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
-Workload verifies the published startup inputs before a new reduction. Matching revisions need no repair.
-An interrupted decrement can still finish when the departing peer is already absent.
+Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
+Raft membership, so an interrupted decrement can finish when the departing peer is already absent. With two
+voters, Workload verifies the inputs first because an absent peer does not confirm the removal.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
@@ -544,11 +561,28 @@ Only then can Infrastructure publish the original voter template and create a re
 
 Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
 The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
-or removing a peer. The workload writer checks again after it verifies StatefulSet ownership. Draining disabled
-readers and deferring a voter configuration change use the same replica-only patch. Each retry checks the
-cluster, StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource
-version and preserves unrelated annotations. A conflict retries the checks and the patch without repeating
-the Raft action.
+or removing a peer. For both pools, this check also reads the live StatefulSet again. The spec, ownership,
+readiness, and revisions must still match the observation that started the removal. For voters, it also
+verifies the inputs that a remaining voter needs to restart. If a full partition holds the pool on its
+current revision, those inputs come from the first voter Pod, not from the published template.
+
+If this check refuses a voter Autopilot change, the adapter makes no change and reads the Raft membership. If the
+departing peer is already absent and the retained voters are confirmed, the replica decrement can finish and a
+later reconciliation applies the Autopilot settings. Otherwise the adapter returns the refusal. A two-to-one
+reduction always returns it.
+
+An absent peer alone does not allow a decrement to two or more voters, even when Autopilot needs no change. The
+adapter matches members to Pods by their Raft address, because a node ID can have any name. The voters must be
+exactly the Pods that the lower count keeps. Any other member must be a nonvoter with the address of a read
+pool Pod. The count holds if a retained voter is missing, duplicated or not a voter, or if a member matches
+neither pool. This check does not confirm that each read replica exists, compare the read pool with its requested
+count, or check leader health.
+
+The workload writer checks again after it verifies StatefulSet ownership. Draining disabled readers and
+deferring a voter configuration change use the same replica-only patch. Each retry checks the cluster,
+StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource version and
+preserves unrelated annotations. A conflict retries the checks and the patch without repeating the Raft
+action.
 
 New Raft actions and interrupted recovery require the same cluster UID, generation, pool selection, and
 operation identity.
@@ -556,7 +590,7 @@ A restore lock blocks new Raft actions and interrupted recovery before the resto
 These reads and the subsequent writes are separate requests. A check cannot cancel an action that Raft
 has already accepted.
 
-Before reducing two voters to one, the operator records a missing owner UID on a legacy StatefulSet with
+Before reducing either pool, the operator records a missing owner UID on a legacy StatefulSet with
 the exact controller reference and matching management labels. This check ends the pass without enabling
 maintenance or removing a peer. After recording the UID, the operator rechecks ownership on the next pass.
 

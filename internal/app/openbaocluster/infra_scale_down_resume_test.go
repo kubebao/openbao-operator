@@ -360,7 +360,7 @@ func TestScaleDownResumeRaftHost(t *testing.T) {
 		{"resume-0:8200", ""}, {"https://user@resume-0:8201", ""}, {"https://resume-0:8201/path", ""}, {"https://resume-0:8201?x=y", ""},
 	} {
 		t.Run(tc.address, func(t *testing.T) {
-			got, err := scaleDownResumeRaftHost(tc.address)
+			got, err := portopenbao.RaftMemberHost(tc.address)
 			if tc.want == "" {
 				require.Error(t, err)
 			} else {

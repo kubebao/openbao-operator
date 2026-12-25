@@ -113,14 +113,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	case checkScaleDownSafety:
 		return VoterScaleDownCheckSafety, nil
 	case backfillVoterOwnerUID:
-		if m.checkScaleDown == nil {
-			return VoterScaleDownWaitForOwner, fmt.Errorf("scale-down check is required before recording the owner UID")
-		}
-		if err := m.checkScaleDown(ctx, cluster); err != nil {
-			return VoterScaleDownWaitForOwner, err
-		}
-		_, err := m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())
-		return VoterScaleDownWaitForOwner, err
+		return VoterScaleDownWaitForOwner, m.RecordLegacyOwner(ctx, cluster, sts)
 	case waitForVoterPublication:
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, nil
@@ -185,8 +178,7 @@ func (m *Manager) readPublishedVoterConfig(
 		return "", false, err
 	}
 	if err == nil {
-		if err := resourceownership.RequireManagedControllerOwnerProof("observe voter configuration", config, cluster,
-			api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		if err := resourceownership.RequirePublishedInputOwnerProof("observe voter configuration", config, cluster); err != nil {
 			return "", false, err
 		}
 		if config.DeletionTimestamp != nil {
@@ -221,15 +213,18 @@ func planVoterScaleDown(
 		if needsVoterOwnerUID(spec, sts) {
 			return backfillVoterOwnerUID
 		}
-		// The partition and deferred marker can precede the template.
-		// Check inputs before a new removal, but leave an interrupted
-		// decrement recoverable when the departing peer is already gone.
+		// The partition and deferred marker can precede the template. The
+		// removal check covers the inputs after Raft shows whether the peer
+		// is already gone. That cannot prove a majority of two voters, so
+		// check their inputs first.
 		if rolling && template.deferred && sts.Spec.Replicas != nil &&
 			sts.Status.Replicas == *sts.Spec.Replicas && allReplicasCurrentAndReady(sts) {
 			if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" {
 				return waitForVoterPublication
 			}
-			return checkDeferredVoterInputs
+			if *sts.Spec.Replicas == 2 {
+				return checkDeferredVoterInputs
+			}
 		}
 		return checkScaleDownSafety
 	}
@@ -266,12 +261,12 @@ func VoterRevisionsConverged(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSe
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
-// The two-to-one replica patch bypasses the normal apply that records
-// the owner UID. Migrate only a settled legacy workload before removal.
+// The replica patch bypasses the normal apply that records the owner UID.
+// Migrate only a settled legacy workload before removal.
 func needsVoterOwnerUID(spec StatefulSetSpec, sts *appsv1.StatefulSet) bool {
 	_, stamped := sts.Annotations[constants.AnnotationOpenBaoOwnerUID]
-	return !stamped && !spec.SkipReconciliation && spec.Replicas == 1 &&
-		sts.Spec.Replicas != nil && *sts.Spec.Replicas == 2 && sts.DeletionTimestamp.IsZero() &&
+	return !stamped && !spec.SkipReconciliation &&
+		sts.Spec.Replicas != nil && spec.Replicas < *sts.Spec.Replicas && sts.DeletionTimestamp.IsZero() &&
 		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas &&
 		allReplicasCurrentAndReady(sts)
 }

@@ -91,7 +91,7 @@ func scaleDownResumeMembershipIdentity(config *portopenbao.RaftConfigurationResp
 	}
 	identity := make(map[string]scaleDownResumeMemberIdentity, len(config.Config.Servers))
 	for _, server := range config.Config.Servers {
-		host, err := scaleDownResumeRaftHost(server.Address)
+		host, err := portopenbao.RaftMemberHost(server.Address)
 		if _, duplicate := identity[server.NodeID]; err != nil || server.NodeID == "" || duplicate {
 			return nil, fmt.Errorf("ambiguous Raft member identity prevents scale-down resume")
 		}

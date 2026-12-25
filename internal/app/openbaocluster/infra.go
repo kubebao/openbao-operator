@@ -200,7 +200,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		if err != nil {
 			return r.waitForScaleDown(ctx, logger, cluster, err, target == &reads)
 		}
-		if step.replicaOnly {
+		if r.writeCountFirst(ctx, logger, cluster, step, voters.sts) {
 			action := requireSameOperation
 			if voterRemoved && target.spec.Replicas == 1 {
 				action = finishTwoToOne
