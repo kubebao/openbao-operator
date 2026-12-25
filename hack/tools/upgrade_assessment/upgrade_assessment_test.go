@@ -432,6 +432,22 @@ func TestFindings(t *testing.T) {
 			"[review] bootstrap: team/bao: Self-init is enabled, but"},
 		"other owner": {set("metadata", "annotations", object{"openbao.org/owner-uid": otherUID}),
 			"[blocker] ownership: team/bao (statefulset):"},
+		"owner with another API version": {func(i installation) {
+			i.at(sets, "metadata")["ownerReferences"].(list)[0].(object)["apiVersion"] = "kubebao.org/v1beta1"
+		}, "[blocker] ownership: team/bao (statefulset): The controller is not this kubebao.org/v1alpha1"},
+		"owner of another kind": {func(i installation) {
+			i.at(sets, "metadata")["ownerReferences"].(list)[0].(object)["kind"] = "OpenBaoTenant"
+		}, "[blocker] ownership: team/bao (statefulset): The controller is not this kubebao.org/v1alpha1"},
+		"owner is not the controller": {func(i installation) {
+			delete(i.at(sets, "metadata")["ownerReferences"].(list)[0].(object), "controller")
+		}, "[blocker] ownership: team/bao (statefulset): The controller reference is missing."},
+		"unknown cluster UID": {func(i installation) { delete(i.at(clusters, "metadata"), "uid") },
+			"[unknown] ownership: team/bao (statefulset): The cluster UID is not known"},
+		"deleted StatefulSet": {set("metadata", "deletionTimestamp", "2026-01-01T00:00:00Z"),
+			"[blocker] operations: team/bao: The StatefulSet is being deleted."},
+		"deleted Deployment": {func(i installation) {
+			i.at(deployments, "metadata")["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+		}, "[blocker] version: openbao-operator-controller: The Deployment is being deleted."},
 		"no annotation": {set("metadata", "annotations", nil),
 			"[review] ownership: team/bao (statefulset): The openbao.org/owner-uid"},
 		"no controller": {set("metadata", "ownerReferences", list{}),
@@ -468,8 +484,56 @@ func TestFindings(t *testing.T) {
 	}
 }
 
+// One missing ownership record must not hide the other.
+func TestOwnershipReportsEachRecord(t *testing.T) {
+	t.Parallel()
+	const blocked = "[blocker] ownership: team/bao (statefulset): "
+	const reviewed = "[review] ownership: team/bao (statefulset): "
+	i := healthy()
+	delete(i.at(sets, "metadata"), "annotations")
+	delete(i.at(sets, "metadata"), "ownerReferences")
+	report := collect(t, i, nil).assess()
+	require.Contains(t, report, blocked+"The controller reference is missing.")
+	require.Contains(t, report, reviewed+"The openbao.org/owner-uid annotation is missing.")
+
+	i = healthy()
+	i.at(sets, "metadata", "annotations")["openbao.org/owner-uid"] = otherUID
+	i.at(sets, "metadata")["ownerReferences"].(list)[0].(object)["uid"] = otherUID
+	report = collect(t, i, nil).assess()
+	require.Contains(t, report, blocked+"The controller is not this kubebao.org/v1alpha1 OpenBaoCluster.")
+	require.Contains(t, report, blocked+"The openbao.org/owner-uid annotation names a different cluster.")
+
+	// Claims have no controller, so only their annotation is required.
+	i = healthy()
+	delete(i.at(claims, "metadata"), "annotations")
+	report = collect(t, i, nil).assess()
+	require.Equal(t, []string{
+		"[review] ownership: team/data-bao-0 (claim): The openbao.org/owner-uid annotation is missing.",
+	}, findings(report, "blocker", "review", "unknown"), "%s", report)
+}
+
+// A read that succeeds but returns no operator proves nothing about the operator.
+func TestMissingControllerStaysUnknown(t *testing.T) {
+	t.Parallel()
+	for found, remaining := range map[string]func(list) list{
+		"0": func(list) list { return list{} },
+		// Only the provisioner is left.
+		"0. Check the operator namespace.": func(all list) list { return all[1:] },
+		"2":                                func(all list) list { return append(all, all[0]) },
+	} {
+		i := healthy()
+		i[deployments] = remaining(i[deployments])
+		report := collect(t, i, nil).assess()
+		for _, check := range []string{"version", "install method", "images"} {
+			require.Contains(t, report, "[unknown] "+check+": controller: Expected one controller Deployment and found "+found)
+			require.NotContains(t, report, "[no issue found] "+check)
+		}
+	}
+}
+
 // Each generation must be a number, because jq sorts null before every number.
-func TestMissingGenerationStaysUnknown(t *testing.T) {
+// A status ahead of its object is as inconsistent as one behind it.
+func TestUnmatchedGenerationStaysUnknown(t *testing.T) {
 	t.Parallel()
 	for resource, want := range map[string]string{
 		clusters:    "[unknown] operations: team/bao: The status does not match the current generation.",
@@ -480,6 +544,15 @@ func TestMissingGenerationStaysUnknown(t *testing.T) {
 			i := healthy()
 			delete(i.at(resource, field.section), field.key)
 			require.Contains(t, collect(t, i, nil).assess(), want, "%s", field.key)
+		}
+		i := healthy()
+		delete(i.at(resource, "metadata"), "generation")
+		delete(i.at(resource, "status"), "observedGeneration")
+		require.Contains(t, collect(t, i, nil).assess(), want, "both generations")
+		for _, observed := range []int{0, 9} {
+			i := healthy()
+			i.at(resource, "status")["observedGeneration"] = observed
+			require.Contains(t, collect(t, i, nil).assess(), want, "%d", observed)
 		}
 	}
 }

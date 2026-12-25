@@ -16,24 +16,26 @@ def version:
 def image_version: split("@")[0] | [capture(":(?<tag>[^:/]+)\\z").tag][0] | version;
 def condition($type): [.status.conditions[]? | select(.type == $type) | .status][0] | known(["True", "False", "Unknown"]);
 def audit_path: type == "string" and test("\\A/openbao/audit(/[^/]+)*\\z") and (test("/\\.\\.?(/|\\z)") | not);
-# jq sorts null before numbers, so require both.
+# Require both numbers. A status that is behind or ahead of the object does not describe it.
 def current:
   (.status.observedGeneration | count) as $seen | (.metadata.generation | count) as $wanted
-  | $seen != null and $wanted != null and $seen >= $wanted;
+  | $seen != null and $seen == $wanted;
 
-# Compare both ownership records with the cluster that the label names. Keep only the result.
+# Compare both ownership records with the cluster that the label names, as HasExactControllerOwnerReference does.
+# Keep only the result.
 def owner($clusters):
   . as $o
   | .metadata.labels["openbao.org/cluster"] as $label
   | [$clusters[] | select(.namespace == $o.metadata.namespace and .name == $label)][0] as $c
   | [.metadata.ownerReferences[]? | select(.controller == true)][0] as $ref
   | .metadata.annotations["openbao.org/owner-uid"] as $uid
+  | ($c == null or $c.uid == "unrecognized") as $unverified
   | {
       cluster: (if $c then $c.name else null end),
-      controller: (if $ref == null then "missing" elif $c == null then "unverified"
-        elif $ref.kind == "OpenBaoCluster" and ($ref.apiVersion // "" | startswith("kubebao.org/"))
+      controller: (if $ref == null then "missing" elif $unverified then "unverified"
+        elif $ref.kind == "OpenBaoCluster" and $ref.apiVersion == "kubebao.org/v1alpha1"
           and $ref.name == $c.name and $ref.uid == $c.uid then "match" else "mismatch" end),
-      ownerUID: (if $uid == null then "missing" elif $c == null then "unverified"
+      ownerUID: (if $uid == null then "missing" elif $unverified then "unverified"
         elif $uid == $c.uid then "match" else "mismatch" end)
     };
 
@@ -77,6 +79,7 @@ def deployment:
       imageVersion: ($manager.image // "" | image_version),
       version: ($env.OPERATOR_VERSION | version),
       current: current,
+      deleting: (.metadata.deletionTimestamp != null),
       replicas: (.spec.replicas | count),
       ready: (.status.readyReplicas // 0 | count),
       updated: (.status.updatedReplicas // 0 | count),
@@ -138,6 +141,7 @@ def statefulset($clusters):
     namespace: (.metadata.namespace | name),
     name: (.metadata.name | name),
     current: current,
+    deleting: (.metadata.deletionTimestamp != null),
     replicas: (.spec.replicas | count),
     ready: (.status.readyReplicas // 0 | count),
     updated: (.status.updatedReplicas // 0 | count),

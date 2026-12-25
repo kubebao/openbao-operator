@@ -46,11 +46,14 @@ def old_crds($i):
   $i.crds[] | select(.group == "openbao.org")
   | review(.name; "A CRD of the 0.6 API group remains. Confirm that the API group migration is complete.");
 
+# A check of the operator needs its controller. Without one, the namespace is probably wrong.
+def missing_controller($i):
+  select($i.complete.deployments)
+  | [$i.deployments[] | select(.component == "controller")] | select(length != 1)
+  | unknown("controller"; "Expected one controller Deployment and found \(length). Check the operator namespace.");
+
 def operator_version($i):
-  [$i.deployments[] | select(.component == "controller")] as $controllers
-  | (if $i.complete.deployments and ($controllers | length) != 1
-      then unknown("controller"; "Expected one controller Deployment and found \($controllers | length). Check the operator namespace.")
-      else empty end),
+  missing_controller($i),
     ($i.deployments[] | select(.component == null or .component == "unrecognized")
       | unknown(.name; "The Deployment has no known component label.")),
     ($i.deployments[]
@@ -63,6 +66,7 @@ def operator_version($i):
         else review(.name; "Version \(.version) is not a 0.7 release. This assessment covers 0.7 to 0.8.") end),
     ([$i.deployments[].version] | unique | select(length > 1)
       | review("controller and provisioner"; "The Deployments report different versions.")),
+    ($i.deployments[] | select(.deleting) | blocker(.name; "The Deployment is being deleted.")),
     ($i.deployments[]
       | if .current | not then unknown(.name; "The Deployment status is not current.")
         elif .ready != .replicas or .updated != .replicas or .replicas == 0
@@ -70,11 +74,12 @@ def operator_version($i):
         else empty end);
 
 def install_method($i):
-  $i.deployments[]
-  | if .managedBy == "Helm" then empty
-    elif .managedBy == "kustomize"
-    then review(.name; "Installed from manifests or Kustomize. 0.8 has no overlays, so plan the move to a rendered chart.")
-    else unknown(.name; "The labels do not show the installation method.") end;
+  missing_controller($i),
+  ($i.deployments[]
+    | if .managedBy == "Helm" then empty
+      elif .managedBy == "kustomize"
+      then review(.name; "Installed from manifests or Kustomize. 0.8 has no overlays, so plan the move to a rendered chart.")
+      else unknown(.name; "The labels do not show the installation method.") end);
 
 def admission($i):
   ($i.deployments[] | select(.admissionDisabled) | review(.name; "Admission policy checks are disabled.")),
@@ -123,6 +128,7 @@ def operations($i):
         | review(id; "The restore finished, but its target cleanup did not.")
       elif .phase == null or .phase == "unrecognized" then unknown(id; "The restore phase is not known.")
       else blocker(id; "The restore is in phase \(.phase).") end),
+  ($i.statefulsets[] | select(.deleting) | blocker(id; "The StatefulSet is being deleted.")),
   ($i.statefulsets[]
     | if .current | not then unknown(id; "The StatefulSet status is not current.")
       elif .replicas == null or .ready != .replicas
@@ -147,15 +153,20 @@ def ownership($i):
   (select($i.complete.clusters)
   | ("statefulsets", "claims") as $kind
   | $i[$kind][] | ("\(id) (\($kind | rtrimstr("s")))") as $subject
-  | if .cluster == null then review($subject; "The cluster label matches no cluster in this inventory.")
-    elif .controller == "mismatch" or .ownerUID == "mismatch"
-    then blocker($subject; "An ownership record names a different cluster.")
-    elif .ownerUID == "missing" then review($subject; "The openbao.org/owner-uid annotation is missing.")
-    elif $kind == "statefulsets" and .controller == "missing"
-    then blocker($subject; "The controller reference is missing.")
-    else empty end);
+  | (if .cluster == null then review($subject; "The cluster label matches no cluster in this inventory.")
+      elif .controller == "unverified" or .ownerUID == "unverified"
+      then unknown($subject; "The cluster UID is not known, so the owner cannot be checked.")
+      elif .controller == "mismatch" then blocker($subject; "The controller is not this kubebao.org/v1alpha1 OpenBaoCluster.")
+      else empty end),
+    (if .ownerUID == "mismatch" then blocker($subject; "The openbao.org/owner-uid annotation names a different cluster.")
+      elif .ownerUID == "missing" then review($subject; "The openbao.org/owner-uid annotation is missing.")
+      else empty end),
+    # Claims outlive their StatefulSet and have no controller.
+    (if $kind == "statefulsets" and .controller == "missing"
+      then blocker($subject; "The controller reference is missing.") else empty end));
 
 def images($i):
+  missing_controller($i),
   ($i.deployments[] | select(.overrides != []) | review(.name; "Helper image settings: \(.overrides | list).")),
   ($i.clusters[] | select(.overrides != []) | review(id; "Image overrides: \(.overrides | list).")),
   ($i.restores[] | select(.imageOverride) | review(id; "The restore overrides its image."));

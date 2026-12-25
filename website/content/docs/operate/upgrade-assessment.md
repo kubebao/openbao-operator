@@ -61,8 +61,9 @@ file private and delete it when you finish.
 | `unknown` | The evidence is missing, incomplete, or cannot answer the question | Check by hand, or accept the risk explicitly |
 | `no issue found` | The check found nothing in this inventory | Read the limit that follows it |
 
-A denied or failed read, a damaged file, or a limit to some namespaces gives `unknown`. So does an inventory that is
-more than one hour old. That age is only advice for this assessment. The state can change sooner, so collect again
+A denied or failed read, a damaged file, or a limit to some namespaces gives `unknown`. So does a successful read that
+does not return the operator controller, a cluster, or an expected StatefulSet, and an inventory that is more than one
+hour old. That age is only advice for this assessment. The state can change sooner, so collect again
 immediately before the upgrade.
 
 The command exits with 2 if it finds a blocker and with 3 otherwise. It exits with 1 if it cannot run. It never exits
@@ -81,7 +82,7 @@ result as unknown, not as a pass. An empty list of restores or Jobs is normal if
 kubectl get crd openbaoclusters.kubebao.org openbaorestores.kubebao.org openbaotenants.kubebao.org \
   -o custom-columns='NAME:.metadata.name,STORED:.status.storedVersions,ESTABLISHED:.status.conditions[?(@.type=="Established")].status'
 kubectl -n openbao-operator-system get deployments \
-  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image,VERSION:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_VERSION")].value,READY:.status.readyReplicas,WANTED:.spec.replicas,MANAGED-BY:.metadata.labels.app\.kubernetes\.io/managed-by'
+  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image,VERSION:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_VERSION")].value,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,WANTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,MANAGED-BY:.metadata.labels.app\.kubernetes\.io/managed-by'
 kubectl get validatingadmissionpolicies \
   -o custom-columns='POLICY:.metadata.name,FAILURE:.spec.failurePolicy'
 kubectl get validatingadmissionpolicybindings \
@@ -93,7 +94,9 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
 - **CRDs:** All three exist, store only `v1alpha1`, and are established. Compare any local schema changes with the
   release. If only `openbao.org` CRDs exist, use [the API group migration](../api-group-migration/).
 - **Version:** The image tag and `OPERATOR_VERSION` name the same 0.7 release. If the image has only a digest, find its
-  release in your deployment records. From 0.7.0, also follow the upgrade notes for 0.7.1.
+  release in your deployment records. From 0.7.0, also follow the upgrade notes for 0.7.1. The controller Deployment is
+  present, both generations are equal, all replicas are ready and updated, and no Deployment is being deleted. An empty
+  list means that you checked the wrong namespace, not that the operator passes.
 - **Installation method:** Run `helm list --namespace openbao-operator-system`. A rendered chart has the same `Helm`
   label but no release. For an installation from manifests or Kustomize, see
   [Compare a manifest installation](#compare-a-manifest-installation).
@@ -108,20 +111,21 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
 
 ```bash
 kubectl get openbaoclusters.kubebao.org --all-namespaces \
-  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,PHASE:.status.phase,INITIALIZED:.status.initialized,SELF-INIT:.status.selfInitialized,LOCK:.status.operationLock.operation,UPGRADE-TO:.status.upgrade.targetVersion,BLUE-GREEN:.status.blueGreen.phase,VERSION:.status.currentVersion,WANTED:.spec.version,PAUSED:.spec.paused'
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,PHASE:.status.phase,INITIALIZED:.status.initialized,SELF-INIT:.status.selfInitialized,LOCK:.status.operationLock.operation,UPGRADE-TO:.status.upgrade.targetVersion,BLUE-GREEN:.status.blueGreen.phase,VERSION:.status.currentVersion,WANTED:.spec.version,PAUSED:.spec.paused'
 kubectl get openbaoclusters.kubebao.org --all-namespaces \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,VOTERS:.spec.replicas,READERS:.spec.readReplicas.replicas,TLS:.spec.tls.mode,BREAK-GLASS:.status.breakGlass.active,RESTORE-TEST:.status.backup.restoreTest.active.startedAt,RETENTION:.status.backup.retention.active.startedAt,IMAGE:.spec.image,INIT-IMAGE:.spec.initContainer.image,BACKUP-IMAGE:.spec.backup.image,UPGRADE-IMAGE:.spec.upgrade.image,AUDIT-MOUNT:.spec.auditFileStorage.mountPath,AUDIT-FILES:.spec.audit[*].fileOptions.filePath'
 kubectl get openbaorestores.kubebao.org --all-namespaces \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,CLEANUP:.status.target.cleanup,IMAGE:.spec.image'
 kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator \
-  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,WANTED:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,PARTITION:.spec.updateStrategy.rollingUpdate.partition,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision,AUDIT-MOUNT:.spec.template.spec.containers[*].volumeMounts[?(@.name=="audit-file-storage")].mountPath'
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,WANTED:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,PARTITION:.spec.updateStrategy.rollingUpdate.partition,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision,AUDIT-MOUNT:.spec.template.spec.containers[*].volumeMounts[?(@.name=="audit-file-storage")].mountPath'
 kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator
 ```
 
 - **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, blue-green phase
-  other than `Idle`, restore test, retention run, restore, or Job is active. Every StatefulSet has finished its rollout,
-  and its partition is 0 or empty. [Recover an uncertain restore](../restore/recover-uncertain/) first. Keep a pause in
-  place until its owner approves resuming.
+  other than `Idle`, restore test, retention run, restore, or Job is active. Every StatefulSet has equal generations and
+  a finished rollout, its partition is 0 or empty, and it is not being deleted.
+  [Recover an uncertain restore](../restore/recover-uncertain/) first. Keep a pause in place until its owner approves
+  resuming.
 - **Bootstrap:** `status.initialized` is `true` on every cluster. For self-init,
   [check the requests](../../configure/initialize/#check-self-init-before-an-operator-upgrade). Status does not show
   which requests ran.
@@ -137,15 +141,18 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
 
 ```bash
 kubectl get statefulsets,persistentvolumeclaims --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator \
-  -o custom-columns='NAMESPACE:.metadata.namespace,KIND:.kind,NAME:.metadata.name,CLUSTER:.metadata.labels.openbao\.org/cluster,CONTROLLER-UID:.metadata.ownerReferences[?(@.controller==true)].uid,OWNER-UID:.metadata.annotations.openbao\.org/owner-uid,PHASE:.status.phase,CONDITIONS:.status.conditions[*].type,VOLUME:.spec.volumeName,CLASS:.spec.storageClassName'
+  -o custom-columns='NAMESPACE:.metadata.namespace,KIND:.kind,NAME:.metadata.name,CLUSTER:.metadata.labels.openbao\.org/cluster,CONTROLLER-API:.metadata.ownerReferences[?(@.controller==true)].apiVersion,CONTROLLER-KIND:.metadata.ownerReferences[?(@.controller==true)].kind,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].name,CONTROLLER-UID:.metadata.ownerReferences[?(@.controller==true)].uid,OWNER-UID:.metadata.annotations.openbao\.org/owner-uid,DELETING:.metadata.deletionTimestamp,PHASE:.status.phase,CONDITIONS:.status.conditions[*].type,VOLUME:.spec.volumeName,CLASS:.spec.storageClassName'
 kubectl get openbaoclusters.kubebao.org --all-namespaces \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid'
 ```
 
-- **Ownership:** Each StatefulSet has a controller UID and an owner UID that equal its cluster's UID. Claims have only
-  the owner UID. An earlier release can leave out the owner UID, so review those objects before you continue.
-- **Storage:** Every replica has a bound claim, and no resize is pending. Record the volumes and classes to compare
-  after the upgrade. Audit mounts and file paths must be under `/openbao/audit`. Otherwise,
+- **Ownership:** The controller of each StatefulSet has the API version `kubebao.org/v1alpha1`, the kind
+  `OpenBaoCluster`, and the name and UID of its cluster. Any other or missing controller is a blocker. The owner UID
+  also equals the cluster's UID. Claims have only the owner UID. An earlier release can leave out the owner UID, so
+  review those objects before you continue. Check both records, because a missing owner UID does not excuse a missing
+  controller.
+- **Storage:** Every replica has a bound claim that is not being deleted, and no resize is pending. Record the volumes
+  and classes to compare after the upgrade. Audit mounts and file paths must be under `/openbao/audit`. Otherwise,
   [migrate the audit mount](../../configure/storage/#migrate-a-custom-audit-mount).
 - **Secrets:** The script never reads them. Check the owners of the
   [generated Secrets](../../security/secrets/#know-the-generated-secrets) and keep the original seal key available. Even
