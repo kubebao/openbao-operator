@@ -31,8 +31,12 @@ verifiedBy:
   - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
+  - internal/service/workload/voter_restart_inputs.go
   - test/integration/scale_down_restore_test.go
+  - test/integration/voter_removal_confirmation_test.go
   - test/integration/voter_rollout_inputs_test.go
+  - test/integration/voter_removal_inputs_test.go
+  - test/integration/voter_removal_resume_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -87,15 +91,32 @@ against the current StatefulSet template and its mounted configuration.
 - If changing `spec.unseal.credentialsSecretRef` removed the operator's access to the old Secret, restore
   the previous unseal configuration. The provisioner reconciles read access from the current reference.
   Restoring the Secret alone cannot restore access.
-- Restore any missing Secret or file. For a KMS plugin, include the files that the published seal
-  configuration references under `/etc/bao/seal-creds`.
-- For a static seal, restore the original key material. The operator checks only the Secret metadata
-  and does not generate a replacement key during this wait.
+- Restore any missing Secret or file, including the TLS Secret. For a KMS plugin, include the files that the
+  published seal configuration references under `/etc/bao/seal-creds`.
+- For a static seal, restore the original key material. The operator checks only the metadata of the static
+  key and TLS Secrets, not their contents. It does not generate a replacement key during this wait.
 
-The operator checks the published inputs again before it replaces another voter. If every voter in an
-`OnDelete` repair is already Ready on the corrected template, the operator can finish the repair without
-reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you restored
-the previous reference, reapply the change after the rollout and reduction finish.
+Even without a rollout, the operator checks the configuration, self-initialization marker, unseal Secret, and
+TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
+count and does not remove a voter. The reduction continues after you restore the input.
+
+After Raft confirms removal, a missing startup input no longer blocks the lower replica count. The operator
+plans to write only the count when it reduces a settled cluster from two voters to one or when the voter
+configuration changes during the reduction. In these cases, it skips the second input check.
+
+For other settled voter reductions on initialized clusters, the operator checks the inputs again to decide
+which change to write first. If an input is unavailable, it writes the lower count before other changes. During
+this check, it can restore a missing configuration or the marker of a completed self-initialization. It does not
+recreate an unseal Secret. It cannot repair inputs while a restore holds the operation lock.
+
+If the operator stopped after a voter left Raft and at least two voters should remain, a later attempt reads
+the Raft membership. It finishes the reduction only if every remaining voter Pod is a Raft voter and any other
+members are nonvoting read replicas. Otherwise, it keeps the voter count and tries again.
+
+During a rollout, the operator checks the published inputs again before it replaces another voter. If every
+voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair
+without reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you
+restored the previous reference, reapply the change after the rollout and reduction finish.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
 copy after it confirms completion. It checks the restored ConfigMap again before releasing a voter.
@@ -109,7 +130,7 @@ When scaling from two voters to one, the controller can finish writing the new c
 peer removal. If the lock was free or a backup held it, the write can finish even if another backup
 starts or a restore reserves the cluster. The cluster must still request the same reduction, even if an
 unrelated setting changes. A pause or restore hold blocks the write. A later reconciliation cannot use
-the same confirmation.
+the same confirmation. An absent peer does not confirm the removal, even if both Pods are Ready.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
@@ -170,11 +191,22 @@ change that is reverted between reads.
 time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160). Interrupted voter recovery
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
 from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
-recovery. Read-replica recovery retains every voter and requires all voters to be healthy.
+recovery. If the second voter is a Raft member again, the operator can remove it and finish the reduction.
+Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A
 changed operation, active restore hold, or break-glass state blocks recovery.
+
+You can disable maintenance during a two-to-one hold. If you enable it, the grant can stay pending, for example
+while the second voter is not Ready. Before you rely on direct access, verify that `openbao.org/maintenance` is
+`true` on the StatefulSet and on each Pod that you will change:
+
+{{< command label="inspect" title="Check the maintenance grant" >}}
+kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
+  jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
+    (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
+{{< /command >}}
 
 {{< command label="apply" title="Set the voter count" >}}
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
