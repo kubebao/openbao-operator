@@ -81,6 +81,8 @@ primary:
             url: docs/operate/upgrades/
           - title: Upgrade the operator
             url: docs/operate/upgrade-operator/
+          - title: Assess an upgrade to 0.8
+            url: docs/operate/upgrade-assessment/
           - title: Run planned maintenance
             url: docs/operate/maintenance/
           - title: Reconcile approved operator policies
