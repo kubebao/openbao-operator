@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -658,43 +657,62 @@ exec "`+sort+`" "$@"
 	}
 }
 
-// A directory at the report path must fail the target and stay unchanged, also when it appears during the scans.
+// The report must never end up inside a directory at its path, whenever the directory or a link to one appears.
 func TestLicenseReportRejectsDirectory(t *testing.T) {
 	t.Parallel()
 	for name, create := range map[string]string{
 		"directory": `mkdir -p "$REPORT" && echo kept > "$REPORT/kept"`,
 		"link":      `mkdir -p "$TARGET" "${REPORT%/*}" && echo kept > "$TARGET/kept" && ln -s "$TARGET" "$REPORT"`,
 	} {
-		for _, during := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s during scans %t", name, during), func(t *testing.T) {
+		for _, when := range []string{"before", "scan", "replace"} {
+			t.Run(name+" "+when, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
+				target := filepath.Join(dir, "target")
 				tool, report := filepath.Join(dir, "go-licenses"), filepath.Join(dir, "license report", "go-licenses-report.csv")
-				writeFile(t, tool, fmt.Sprintf(`#!/bin/sh
-echo row,url,MIT
-if %t && [ "$GOOS" = darwin ]; then %s; fi
-`, during, create))
-				if err := os.Chmod(tool, 0755); err != nil {
+				python, err := exec.LookPath("python3")
+				if err != nil {
 					t.Fatal(err)
+				}
+				// The stand-ins create the directory during the last scan, or after the last check in the recipe.
+				for path, script := range map[string]string{
+					tool:                          `echo row,url,MIT; [ "$WHEN $GOOS" != "scan darwin" ] || eval "$CREATE"`,
+					filepath.Join(dir, "python3"): `[ "$WHEN" != replace ] || eval "$CREATE"; exec "$PYTHON" "$@"`,
+				} {
+					writeFile(t, path, "#!/bin/sh\n"+script+"\n")
+					if err := os.Chmod(path, 0755); err != nil {
+						t.Fatal(err)
+					}
 				}
 				run := func(name string, args ...string) (string, error) {
 					cmd := exec.Command(name, args...)
 					cmd.Dir = repoRoot
-					cmd.Env = append(os.Environ(), "GOPROXY=off", "REPORT="+report, "TARGET="+filepath.Join(dir, "target"))
+					cmd.Env = append(os.Environ(), "GOPROXY=off", "REPORT="+report, "TARGET="+target, "WHEN="+when,
+						"CREATE="+create, "PYTHON="+python, "PATH="+dir+":"+os.Getenv("PATH"))
 					output, err := cmd.CombinedOutput()
 					return string(output), err
 				}
-				if !during {
+				if when == "before" {
 					if output, err := run("sh", "-c", create); err != nil {
 						t.Fatalf("%v\n%s", err, output)
 					}
 				}
 				output, err := run("make", "-o", "go-licenses", "-o", "verify-vendor", "license-report",
 					"GO_LICENSES="+tool, "LICENSE_REPORT_DIR="+filepath.Dir(report))
-				if err == nil || !strings.Contains(output, report+" is a directory") {
+				kept := report
+				if name == "link" {
+					kept = target
+				}
+				if name == "link" && when == "replace" {
+					// Replacing the link itself is correct. Its target must not change.
+					if data, readErr := os.ReadFile(report); err != nil || readErr != nil || string(data) != "row,url,MIT\n" {
+						t.Errorf("report = %q, %v; license-report: %v\n%s", data, readErr, err, output)
+					}
+				} else if err == nil || !strings.Contains(output, report) ||
+					!strings.Contains(strings.ToLower(output), "is a directory") {
 					t.Errorf("license-report: %v\n%s", err, output)
 				}
-				if got := readFiles(t, report); !maps.Equal(got, map[string]string{"kept": "kept\n"}) {
+				if got := readFiles(t, kept); !maps.Equal(got, map[string]string{"kept": "kept\n"}) {
 					t.Errorf("the directory contains %q", got)
 				}
 				if left, err := filepath.Glob(report + ".*"); err != nil || len(left) != 0 {

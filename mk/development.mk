@@ -1038,7 +1038,7 @@ license-check: verify-vendor go-licenses ## Verify shipped Go dependencies use a
 	@$(call go-licenses-for,darwin,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_DARWIN_PACKAGES))
 
 # Replace the report only after every platform and the sort succeed. mktemp creates a private file, so chmod gives it
-# the default permissions.
+# the default permissions. Unlike mv, os.replace never puts the file inside a directory at the report path.
 .PHONY: license-report
 license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped Go dependency licenses to dist/licenses/.
 	@mkdir -p "$(LICENSE_REPORT_DIR)"
@@ -1057,7 +1057,7 @@ license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped G
 	sort -u -o "$${tmp}" "$${tmp}"; \
 	chmod =rw "$${tmp}"; \
 	if [ -d "$${report}" ]; then echo "Cannot write the license report: $${report} is a directory" >&2; exit 1; fi; \
-	mv -f -- "$${tmp}" "$${report}"
+	python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$${tmp}" "$${report}"
 	@echo "License report written to $(LICENSE_REPORT_DIR)/go-licenses-report.csv"
 
 .PHONY: security-ci
