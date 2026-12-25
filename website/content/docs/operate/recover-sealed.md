@@ -88,7 +88,7 @@ StatefulSet. If they differ, or if only one ownership record on the generated Se
 before changing that StatefulSet.
 
 Without the reference, the operator requires the generated Secret and both ownership records, but does not compare
-mounts. Removing the reference therefore does not resolve a mismatch. Compare the mounts yourself with the command below.
+mounts. Compare the mounts yourself with the command below.
 
 Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
 
