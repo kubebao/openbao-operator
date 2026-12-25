@@ -125,6 +125,8 @@ def deployment:
       replicas: (.spec.replicas | count),
       ready: (.status.readyReplicas // 0 | count),
       updated: (.status.updatedReplicas // 0 | count),
+      # This count includes old Pods that are not terminating. A missing count is not known, not 0.
+      total: (.status.replicas | count),
       admissionDisabled: admission_disabled($env; $manager.envFrom),
       policyPrefixes: policy_prefixes($env; $manager.envFrom),
       overrides: [helper_images[] | select($env[.] | isset)],

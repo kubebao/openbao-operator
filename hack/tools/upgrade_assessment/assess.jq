@@ -20,7 +20,7 @@ def fields:
     bindings: {name: "string", policyName: "string", deny: "boolean"},
     deployments: {name: "string", component: known(["controller", "provisioner"]), managedBy: known(["Helm", "kustomize"]),
       imageVersion: "text", version: "text", current: "boolean", deleting: "boolean", replicas: "count", ready: "count",
-      updated: "count", admissionDisabled: [true, false, null], policyPrefixes: {each: "string"},
+      updated: "count", admissionDisabled: [true, false, null], policyPrefixes: "prefixes", total: "count",
       overrides: {each: "string"}, hiddenOverrides: {each: "string"}},
     clusters: {auditMount: ["none", "valid", "outside"], auditFiles: {each: ["valid", "outside", "padded", "unknown"]},
       mapsPath: "boolean", namespace: "string", name: "string", uid: "string", current: "boolean", deleting: "boolean",
@@ -49,15 +49,20 @@ def fits($want):
   if ($want | type) == "array" then . as $value | any($want[]; . == $value)
   elif ($want | type) == "object" then type == "array" and all(.[]; fits($want.each))
   elif $want == "text" then . == null or type == "string"
-  elif $want == "count" then . == null or type == "number"
+  elif $want == "count" then . == null or (type == "number" and . >= 0 and . == floor)
+  # The projection keeps no prefix, one prefix of at most 252 characters, or both default prefixes in this order. A part
+  # of a list can mislead.
+  elif $want == "prefixes" then . == [] or . == ["openbao-operator-", ""]
+    or (type == "array" and length == 1 and all(.[]; type == "string" and test("\\A([a-z0-9][-a-z0-9.]{0,251})?\\z")))
   else type == $want end;
-# Remove only the invalid values of an item. The checks treat null and "unrecognized" as not known.
+# Remove only the invalid values of an item. The checks treat null, "unrecognized", and no prefixes as not known.
 def checked($fields):
   . as $item
   | reduce ($fields | to_entries[]) as {$key, value: $want} ({$item, valid: true};
       if ($item | has($key)) and ($item[$key] | fits($want)) then .
       else .valid = false
         | .item[$key] = (if ($want | type) == "object" then [$item[$key] | arrays[] | select(fits($want.each))]
+            elif $want == "prefixes" then []
             elif $want == "boolean" or $want == "count" then null else "unrecognized" end) end);
 # Return whether two known counts differ.
 def differs($a; $b): $a != null and $b != null and $a != $b;
@@ -126,9 +131,10 @@ def operator_version($i):
     ($i.deployments[] | select(.deleting) | blocker(.name; "The Deployment is being deleted.")),
     ($i.deployments[]
       | if .current | not then unknown(.name; "The Deployment status is not current.")
-        elif differs(.ready; .replicas) or differs(.updated; .replicas) or .replicas == 0
-        then blocker(.name; "The Deployment is not fully rolled out: \(.ready // "?") of \(.replicas) replicas are ready.")
-        elif any(.ready, .updated, .replicas; . == null) then unknown(.name; "The replica counts are not known.")
+        elif .replicas == 0 or any(differs(.ready, .updated, .total; .replicas); .)
+        then blocker(.name; "The Deployment is not fully rolled out: \(.ready // "?") of \(.replicas) replicas are ready, "
+          + "\(.updated // "?") are updated, and \(.total // "?") exist.")
+        elif any(.ready, .updated, .total, .replicas; . == null) then unknown(.name; "The replica counts are not known.")
         else empty end);
 
 def install_method($i):
@@ -148,7 +154,8 @@ def admission($i):
   ($i.deployments[] | select(.policyPrefixes == [])
     | unknown(.name; "The policy name prefix is not known, so its policies cannot be matched.")),
   # Compare only the names that this installation uses. Like the manager, prefer the first prefix that has a binding.
-  (select($i.complete.policies and $i.complete.bindings and $i.complete.deployments)
+  # Each Deployment shows its own prefixes, so another damaged Deployment does not matter.
+  (select($i.complete.policies and $i.complete.bindings)
     | ([$i.deployments[].policyPrefixes | select(. != [])] | unique[]) as $prefixes
     | one_per_policy[] as $p
     | [$prefixes[] + "openbao-" + $p] as $names
@@ -339,7 +346,7 @@ def valid_record:
 
 [inputs | (fromjson? // "malformed") | if type == "object" then . else "malformed" end] as $lines
 | [$lines[] | objects] as $records
-| ($records[0] | if any(.assessment; . == 1 or . == 2 or . == 3 or . == 4) and (.started | type) == "number"
+| ($records[0] | if any(.assessment == (1, 2, 3, 4, 5); .) and (.started | type) == "number"
       and (.namespaces | type) == "array" then . else null end) as $header
 | (if $header then now - $header.started else null end) as $age
 | ($header != null and $header.namespaces != []) as $limited
@@ -366,7 +373,7 @@ def valid_record:
          and ({read, scope} as $source | any($reads[]; {read, scope} == $source) | not))
        then "The inventory has a malformed line." else empty end),
      (if $header == null then "The inventory has no valid header."
-       elif $header.assessment != 4
+       elif $header.assessment != 5
        then "An earlier version of this script created the inventory. Collect it again." else empty end),
      (if $lines[-1] != {complete: true} then "The inventory is cut short." else empty end),
      (if $age == null then empty elif $age < -60 then "The collection time is in the future."

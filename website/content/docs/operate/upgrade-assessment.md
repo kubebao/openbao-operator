@@ -72,9 +72,9 @@ you finish.
 A denied or failed read, a damaged file, or a limit to some namespaces gives `unknown`. So does a successful read that
 does not return the operator controller, a cluster, or an expected StatefulSet, and an inventory that is more than one
 hour old. That age is only advice for this assessment. The state can change sooner, so collect again
-immediately before the upgrade. If an earlier version of the script created the inventory, collect it again. It does not
-contain the evidence for every check, or it can show an operator setting as unknown although `ENV-FROM` cannot supply
-it.
+immediately before the upgrade. If an earlier version of the script created the inventory, every check
+includes an `unknown` result, because that inventory does not contain all the evidence. Collect it again with the
+current version.
 
 An `unknown` result does not cancel the other findings of a check. If one namespace or record cannot be used, the report
 still shows the blockers from the others. Resolve those blockers, and collect again to replace the missing evidence.
@@ -86,9 +86,15 @@ with 0, so automation cannot use it as an approval.
 
 Use these commands without the script, or to follow up on a finding. They print names, states, paths, image references,
 and the operator settings for admission. The names include the ConfigMaps and Secrets that the operator settings
-refer to, but the commands print no Secret data. Add `--context <context>` to each command. If you cannot list all
-namespaces, replace `--all-namespaces` with `-n <namespace>` and record which namespaces you checked. Treat an error or
-an empty result as unknown, not as a pass. An empty list of restores or Jobs is normal if the command succeeds.
+refer to, but the commands print no Secret data. Treat an error or an empty result as unknown, not as a pass. An empty
+list of restores or Jobs is normal if the command succeeds.
+
+Before you run the commands, adapt them to your installation:
+
+- Add `--context <context>` to each `kubectl` command. For `helm`, the same option is `--kube-context <context>`.
+- If the operator does not run in `openbao-operator-system`, replace that namespace.
+- If you cannot list all namespaces, replace `--all-namespaces` with `-n <namespace>` and record which namespaces you
+  checked.
 
 ### Installation
 
@@ -96,7 +102,7 @@ an empty result as unknown, not as a pass. An empty list of restores or Jobs is 
 kubectl get crd openbaoclusters.kubebao.org openbaorestores.kubebao.org openbaotenants.kubebao.org \
   -o custom-columns='NAME:.metadata.name,STORED:.status.storedVersions,ESTABLISHED:.status.conditions[?(@.type=="Established")].status'
 kubectl -n openbao-operator-system get deployments \
-  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image,VERSION:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_VERSION")].value,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,WANTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,MANAGED-BY:.metadata.labels.app\.kubernetes\.io/managed-by'
+  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image,VERSION:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_VERSION")].value,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,TOTAL:.status.replicas,WANTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,DELETING:.metadata.deletionTimestamp,MANAGED-BY:.metadata.labels.app\.kubernetes\.io/managed-by'
 kubectl -n openbao-operator-system get deployments \
   -o custom-columns='NAME:.metadata.name,PREFIX:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_NAME_PREFIX")],SERVICE-ACCOUNT:.spec.template.spec.containers[*].env[?(@.name=="OPERATOR_SERVICE_ACCOUNT_NAME")],UNSAFE-ADMISSION:.spec.template.spec.containers[*].env[?(@.name=="OPENBAO_UNSAFE_ADMISSION_DISABLED")],ENV-FROM:.spec.template.spec.containers[*].envFrom'
 kubectl get validatingadmissionpolicies \
@@ -111,10 +117,12 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
   release. If only `openbao.org` CRDs exist, use [the API group migration](../api-group-migration/).
 - **Version:** The image tag and `OPERATOR_VERSION` name the same 0.7 release. If the image has only a digest, find its
   release in your deployment records. From 0.7.0, also follow the upgrade notes for 0.7.1. The controller Deployment is
-  present, both generations are equal, all replicas are ready and updated, and no Deployment is being deleted. An empty
-  list means that you checked the wrong namespace, not that the operator passes.
-- **Installation method:** Run `helm list --namespace openbao-operator-system`. A rendered chart has the same `Helm`
-  label but no release. For an installation from manifests or Kustomize, see
+  present, both generations are equal, and no Deployment is being deleted. `READY`, `UPDATED`, `TOTAL`, and `WANTED`
+  show the same number, and it is greater than zero. These counts do not include Pods that are terminating. If `TOTAL`
+  is greater than `UPDATED`, old Pods remain. If only `WANTED` is lower, extra updated Pods remain. An empty list means
+  that you checked the wrong namespace, not that the operator passes.
+- **Installation method:** Run `helm list --kube-context <context> --namespace <operator-namespace>`. A rendered chart
+  has the same `Helm` label but no release. For an installation from manifests or Kustomize, see
   [Compare a manifest installation](#compare-a-manifest-installation).
 - **Admission:** Check the policies of this installation, as described in
   [Match the admission policies](#match-the-admission-policies). Before 0.8, list the
@@ -150,7 +158,7 @@ the name prefix of each operator Deployment from the first setting that has a va
 | --- | --- |
 | `OPERATOR_NAME_PREFIX` | The value, with one `-` at the end |
 | `OPERATOR_SERVICE_ACCOUNT_NAME`, if it ends with `controller` | The value without `controller` |
-| Neither | `openbao-operator-`, or no prefix |
+| Neither | First `openbao-operator-`, then no prefix |
 
 The operator adds no `-` to a prefix from the ServiceAccount. For example, `bankcontroller` gives `bankopenbao-<policy>`,
 and `bank-controller` gives `bank-openbao-<policy>`.
@@ -158,6 +166,11 @@ and `bank-controller` gives `bank-openbao-<policy>`.
 Only a visible `OPERATOR_NAME_PREFIX` that is not empty takes precedence. If it is empty or contains only spaces in
 `env`, `ENV-FROM` cannot supply it, and the operator uses `OPERATOR_SERVICE_ACCOUNT_NAME`. If a value that the operator
 needs for this choice is [not visible](#find-settings-from-other-sources), treat the prefix as unknown.
+
+If neither setting gives a prefix, the operator looks for the binding of each policy separately. It tries
+`openbao-operator-openbao-<policy>-binding` first, and then `openbao-<policy>-binding`. It uses the first binding that
+exists, even if that binding is wrong. A correct binding without a prefix does not help in that case. Check the binding
+that the operator uses, and the policy with the same prefix.
 
 For each policy in the [release policy set](../../security/admission/#keep-the-release-policy-set-intact):
 

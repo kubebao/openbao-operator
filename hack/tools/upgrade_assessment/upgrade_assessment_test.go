@@ -108,7 +108,7 @@ func healthy() installation {
 					object{"name": "OPERATOR_NAME_PREFIX", "value": "openbao-operator-"},
 					object{"name": "OPERATOR_SERVICE_ACCOUNT_NAME", "value": "openbao-operator-controller"}},
 			}}}}},
-			"status": object{"observedGeneration": 1, "readyReplicas": 1, "updatedReplicas": 1},
+			"status": object{"observedGeneration": 1, "replicas": 1, "readyReplicas": 1, "updatedReplicas": 1},
 		})
 	}
 	for _, kind := range []string{"openbaoclusters", "openbaorestores", "openbaotenants"} {
@@ -244,6 +244,9 @@ func (f *fixture) item(read, text string, change func(item object)) {
 		return lines
 	})
 }
+
+// ignoreFailures makes the first policy wrong.
+func ignoreFailures(i installation) { i.at(policies, "spec")["failurePolicy"] = "Ignore" }
 
 // missing removes a field instead of changing its value.
 const missing = "remove this field"
@@ -726,13 +729,13 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 	t.Parallel()
 	age := func(d time.Duration) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = fmt.Sprintf(`{"assessment":4,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
+			lines[0] = fmt.Sprintf(`{"assessment":5,"started":%d,"namespaces":[]}`, time.Now().Add(d).Unix())
 			return lines
 		}
 	}
 	format := func(version int) func([]string) []string {
 		return func(lines []string) []string {
-			lines[0] = strings.Replace(lines[0], `"assessment":4`, fmt.Sprintf(`"assessment":%d`, version), 1)
+			lines[0] = strings.Replace(lines[0], `"assessment":5`, fmt.Sprintf(`"assessment":%d`, version), 1)
 			return lines
 		}
 	}
@@ -764,7 +767,8 @@ func TestDamagedInventoryStaysUnknown(t *testing.T) {
 		"format 1": {format(1), "An earlier version of this script created the inventory. Collect it again."},
 		"format 2": {format(2), "An earlier version of this script created the inventory. Collect it again."},
 		"format 3": {format(3), "An earlier version of this script created the inventory. Collect it again."},
-		"format 5": {format(5), "The inventory has no valid header."},
+		"format 4": {format(4), "An earlier version of this script created the inventory. Collect it again."},
+		"format 6": {format(6), "The inventory has no valid header."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1062,7 +1066,7 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 		"binding of another policy": {[]func(installation){other("bank-", "Deny"),
 			func(i installation) { i.at(bindings, "spec")["policyName"] = "bank-" + policy }},
 			[]string{expected + "The binding names another policy."}},
-		"failure policy": {[]func(installation){func(i installation) { i.at(policies, "spec")["failurePolicy"] = "Ignore" }},
+		"failure policy": {[]func(installation){ignoreFailures},
 			[]string{expected + "The failure policy is not Fail."}},
 		"prefix with spaces and no dash": {[]func(installation){env("OPERATOR_NAME_PREFIX", " openbao-operator ")}, nil},
 		"prefix from the ServiceAccount": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil)}, nil},
@@ -1072,9 +1076,18 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 		"default prefix": {[]func(installation){env("OPERATOR_NAME_PREFIX", nil),
 			env("OPERATOR_SERVICE_ACCOUNT_NAME", "custom")}, nil},
 		"no prefix": {[]func(installation){unprefixed, env("OPERATOR_SERVICE_ACCOUNT_NAME", nil)}, nil},
+		"no prefix in the ServiceAccount": {[]func(installation){unprefixed,
+			env("OPERATOR_SERVICE_ACCOUNT_NAME", "controller"), other("openbao-operator-", "Audit")}, nil},
 		// The manager reads the binding of the first prefix that has one.
 		"default prefix comes first": {[]func(installation){unprefixed, env("OPERATOR_SERVICE_ACCOUNT_NAME", nil),
 			other("openbao-operator-", "Audit")}, []string{expected + "The binding does not deny requests."}},
+		// It looks for each binding separately, and a correct binding without a prefix does not replace a wrong one.
+		"default prefix for one policy": {[]func(installation){unprefixed, env("OPERATOR_SERVICE_ACCOUNT_NAME", nil),
+			other("openbao-operator-", "Deny")}, nil},
+		"default prefix names the other policy": {[]func(installation){unprefixed,
+			env("OPERATOR_SERVICE_ACCOUNT_NAME", nil), other("openbao-operator-", "Deny"), func(i installation) {
+				i[bindings][len(i[bindings])-1].(object)["spec"].(object)["policyName"] = policy
+			}}, []string{expected + "The binding names another policy."}},
 		"policy without a binding does not count": {[]func(installation){unprefixed,
 			env("OPERATOR_SERVICE_ACCOUNT_NAME", nil), other("openbao-operator-", "Deny"),
 			func(i installation) { i[bindings] = i[bindings][:len(i[bindings])-1] }}, nil},
@@ -1114,6 +1127,147 @@ func TestAdmissionChecksTheSelectedInstallation(t *testing.T) {
 			require.Contains(t, report, "[unknown] admission: policy contents:")
 			require.NotContains(t, report, canary)
 		})
+	}
+}
+
+// Each Deployment shows its own policy prefix. A damaged prefix must not give findings about other names.
+func TestAdmissionWithDamagedRecords(t *testing.T) {
+	t.Parallel()
+	const failure = "[review] admission: openbao-operator-openbao-enforce-managed-image-digests: " +
+		"The failure policy is not Fail."
+	incomplete := func(read string) string {
+		return "[unknown] admission: " + read + ": The read did not succeed: incomplete."
+	}
+	lost := func(component string) string {
+		return "[unknown] admission: openbao-operator-" + component +
+			": The policy name prefix is not known, so its policies cannot be matched."
+	}
+	// admission returns the admission findings after a change to records of an installation with one wrong policy.
+	admission := func(t *testing.T, change func(*fixture)) []string {
+		t.Helper()
+		i := healthy()
+		ignoreFailures(i)
+		f := collect(t, i, nil)
+		change(f)
+		return slices.DeleteFunc(findings(f.assess(), "blocker", "review", "unknown"), func(line string) bool {
+			return !strings.Contains(line, "] admission: ")
+		})
+	}
+	const controller, provisioner = "openbao-operator-controller", "openbao-operator-provisioner"
+	for _, name := range []string{controller, provisioner} {
+		for _, field := range []string{"managedBy", "component", "total", "overrides"} {
+			t.Run(name+" "+field, func(t *testing.T) {
+				t.Parallel()
+				found := admission(t, func(f *fixture) { f.item("deployments", name, change(field, 7.5)) })
+				require.Contains(t, found, failure)
+				require.Contains(t, found, incomplete("deployments (operator)"))
+			})
+		}
+	}
+	for name, value := range map[string]any{
+		"missing": missing, "null": nil, "text": "openbao-operator-", "number": list{7}, "null item": list{nil},
+		"part of the defaults": list{"openbao-operator-", 7}, "wrong order": list{"", "openbao-operator-"},
+		"three": list{"openbao-operator-", "", "bank-"}, "two others": list{"openbao-operator-", "bank-"},
+		"no name": list{"Not a prefix"}, "nested": list{list{"openbao-operator-"}},
+	} {
+		t.Run("prefixes "+name, func(t *testing.T) {
+			t.Parallel()
+			one := func(f *fixture) { f.item("deployments", provisioner, change("policyPrefixes", value)) }
+			require.Equal(t, []string{lost("provisioner"), failure, incomplete("deployments (operator)")}, admission(t, one))
+			both := func(f *fixture) {
+				one(f)
+				f.item("deployments", controller, change("policyPrefixes", value))
+			}
+			require.Equal(t, []string{lost("controller"), lost("provisioner"), incomplete("deployments (operator)")},
+				admission(t, both))
+		})
+	}
+
+	// The collector and the assessment accept the same length.
+	for length, known := range map[int]bool{252: true, 253: false} {
+		prefix := strings.Repeat("a", length-1) + "-"
+		i := healthy()
+		setEnv(i[deployments][1], "OPERATOR_NAME_PREFIX", prefix)
+		collected := findings(collect(t, i, nil).assess(), "unknown")
+		damaged := admission(t, func(f *fixture) {
+			f.item("deployments", provisioner, change("policyPrefixes", list{prefix}))
+		})
+		if known {
+			require.Empty(t, collected)
+			require.NotContains(t, damaged, lost("provisioner"))
+			require.NotContains(t, damaged, incomplete("deployments (operator)"))
+		} else {
+			require.Equal(t, []string{lost("provisioner")}, collected)
+			require.Equal(t, []string{lost("provisioner"), failure, incomplete("deployments (operator)")}, damaged)
+		}
+	}
+
+	// Without all policies and bindings, a comparison can be wrong.
+	require.Equal(t, []string{incomplete("policies (cluster)")}, admission(t, func(f *fixture) {
+		f.item("policies", "validate-openbaorestore", change("failurePolicy", 7))
+	}))
+	require.Equal(t, []string{incomplete("bindings (cluster)")}, admission(t, func(f *fixture) {
+		f.item("bindings", "validate-openbaorestore", change("deny", "true"))
+	}))
+}
+
+// The total includes old Pods, which can remain after all new Pods are ready.
+func TestDeploymentRollout(t *testing.T) {
+	t.Parallel()
+	for n, name := range []string{"openbao-operator-controller", "openbao-operator-provisioner"} {
+		unfinished := func(counts string) []string {
+			return []string{"[blocker] version: " + name + ": The Deployment is not fully rolled out: " + counts + " exist."}
+		}
+		unclear := []string{"[unknown] version: " + name + ": The replica counts are not known."}
+		for title, test := range map[string]struct {
+			wanted int
+			status object
+			want   []string
+		}{
+			"settled":       {1, object{}, nil},
+			"three settled": {3, object{"replicas": 3, "readyReplicas": 3, "updatedReplicas": 3}, nil},
+			"old Pod":       {1, object{"replicas": 2}, unfinished("1 of 1 replicas are ready, 1 are updated, and 2")},
+			"old Pod of three": {3, object{"replicas": 4, "readyReplicas": 3, "updatedReplicas": 3},
+				unfinished("3 of 3 replicas are ready, 3 are updated, and 4")},
+			"surplus updated Pod": {1, object{"replicas": 2, "readyReplicas": 2, "updatedReplicas": 2},
+				unfinished("2 of 1 replicas are ready, 2 are updated, and 2")},
+			"no replicas wanted": {0, object{"replicas": 0, "readyReplicas": 0, "updatedReplicas": 0},
+				unfinished("0 of 0 replicas are ready, 0 are updated, and 0")},
+			"no Pod":        {1, object{"replicas": 0}, unfinished("1 of 1 replicas are ready, 1 are updated, and 0")},
+			"no total":      {1, object{"replicas": nil}, unclear},
+			"invalid total": {1, object{"replicas": "1"}, unclear},
+			"no total, old revision": {1, object{"replicas": nil, "updatedReplicas": 0},
+				unfinished("1 of 1 replicas are ready, 0 are updated, and ?")},
+			"old Pod, old status": {1, object{"replicas": 2, "observedGeneration": 0},
+				[]string{"[unknown] version: " + name + ": The Deployment status is not current."}},
+		} {
+			t.Run(name+" "+title, func(t *testing.T) {
+				t.Parallel()
+				i := healthy()
+				d := i[deployments][n].(object)
+				d["spec"].(object)["replicas"] = test.wanted
+				maps.Copy(d["status"].(object), test.status)
+				require.Equal(t, test.want, findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+			})
+		}
+
+		// A damaged total does not hide the other counts.
+		for kind, value := range map[string]any{
+			"missing": missing, "text": "1", "list": list{1}, "boolean": true, "negative": -1, "fraction": 1.5,
+		} {
+			t.Run(name+" damaged "+kind, func(t *testing.T) {
+				t.Parallel()
+				f := collect(t, healthy(), nil)
+				f.item("deployments", name, change("total", value))
+				report := f.assess()
+				require.Empty(t, findings(report, "blocker", "review"))
+				require.Contains(t, report, unclear[0])
+				require.Contains(t, report, "[unknown] version: deployments (operator): The read did not succeed: incomplete.")
+				f.item("deployments", name, change("ready", 0))
+				require.Equal(t, unfinished("0 of 1 replicas are ready, 1 are updated, and ?"),
+					findings(f.assess(), "blocker", "review"))
+			})
+		}
 	}
 }
 
@@ -1171,7 +1325,7 @@ func TestUnsafeAdmissionSetting(t *testing.T) {
 				d["envFrom"] = test.envFrom
 			}
 			// The policies are compared in each case.
-			i.at(policies, "spec")["failurePolicy"] = "Ignore"
+			ignoreFailures(i)
 			f := collect(t, i, nil)
 			report := f.assess()
 			found := slices.DeleteFunc(findings(report, "blocker", "review", "unknown"), func(line string) bool {
