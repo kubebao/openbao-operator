@@ -27,8 +27,8 @@ defaulting, subresources, watches, cache wiring, `Generation`, or `ResourceVersi
 
 ## Run focused tests
 
-Run one package or test directly. Integration tests need the `integration` build tag and the EnvTest binaries that
-`make test-integration` installs:
+Run one package or test directly. Add `-count=1` to run it again instead of using a cached result. Integration tests
+need the `integration` build tag and the EnvTest binaries that `make test-integration` installs:
 
 ```sh
 go test ./internal/service/backup/... -run TestSchedule
