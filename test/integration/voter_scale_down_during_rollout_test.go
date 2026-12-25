@@ -107,6 +107,7 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
+	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = cluster.Spec.Version

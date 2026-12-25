@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -9,8 +10,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // SubReconciler is the shared contract for OpenBaoCluster app orchestration steps.
@@ -38,6 +42,10 @@ func ReconcileErrorReason(err error) string {
 	}
 	if reason, ok := operatorerrors.Reason(err); ok {
 		return reason
+	}
+	// AdminOps publishes Green without the infrastructure error mapping.
+	if errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified) || errors.Is(err, workloadsvc.ErrStatefulSetPrerequisitesMissing) {
+		return constants.ReasonPrerequisitesMissing
 	}
 	return "Error"
 }

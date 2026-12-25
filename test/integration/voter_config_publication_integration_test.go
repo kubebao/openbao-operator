@@ -29,6 +29,7 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	cluster.Spec.Image = "openbao/openbao:" + oldVersion
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
+	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = oldVersion

@@ -21,6 +21,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -108,8 +109,9 @@ func (r *infraReconciler) planScaleDown(
 }
 
 // writeCountFirst reports whether the count must precede other changes. Raft
-// no longer has the peer, so this check only orders the writes. A missing input
-// or lost authority selects the count patch, which checks authority again.
+// no longer has the peer, so this check only orders the writes. A missing input,
+// an unverified static key, or lost authority selects the count patch, which
+// checks authority again.
 // If an input disappears after this check, the next pass repeats it.
 func (r *infraReconciler) writeCountFirst(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, step scaleDownStep, voters *appsv1.StatefulSet,
@@ -118,6 +120,9 @@ func (r *infraReconciler) writeCountFirst(
 		return step.replicaOnly
 	}
 	err := r.checkVoterStartupInputs(ctx, cluster, voters)
+	if err == nil {
+		err = r.checkStaticUnsealSource(ctx, cluster, step.target.sts)
+	}
 	if err != nil {
 		logger.Info("Writing the replica count before other changes", "statefulset", step.target.sts.Name, "reason", err.Error())
 	}
@@ -162,6 +167,11 @@ func (r *infraReconciler) waitForScaleDown(
 		if err := r.grantScaleDownMaintenance(ctx, cluster); err != nil {
 			return recon.Result{}, err
 		}
+	}
+	// Report an unverified key as the publication check does. The caller keeps
+	// maintenance current for this error.
+	if errors.Is(reason, portopenbao.ErrStaticUnsealSourceUnverified) {
+		return recon.Result{}, r.mapManagerReconcileError(reason)
 	}
 	return scaleDownWait(logger, reason, readReplica)
 }
@@ -408,8 +418,11 @@ func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *
 	return nil
 }
 
-// checkRemovalTarget confirms the live pool, then checks restore authority last.
+// checkRemovalTarget verifies the static key and the live pool, then checks restore authority last.
 func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	if err := r.checkStaticUnsealSource(ctx, cluster, target); err != nil {
+		return err
+	}
 	live := &appsv1.StatefulSet{}
 	if err := r.infraReader().Get(ctx, client.ObjectKeyFromObject(target), live); err != nil {
 		return fmt.Errorf("read StatefulSet before peer removal: %w", err)
@@ -423,6 +436,18 @@ func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openb
 		return err
 	}
 	return r.checkScaleDown(ctx, cluster)
+}
+
+// checkStaticUnsealSource applies the publication check to a pool that loses a
+// peer. Publication would otherwise stop only after the removal.
+func (r *infraReconciler) checkStaticUnsealSource(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	existing := target
+	if reads := r.computeReadReplicaStatefulSetSpec(cluster, "", ""); reads.SkipReconciliation && reads.Name == target.Name {
+		// A draining read pool never applies a template, so its own mount does
+		// not matter. The voters still publish theirs before the drain ends.
+		existing = nil
+	}
+	return r.newWorkloadManager().CheckStaticUnsealSource(ctx, cluster, target.Name, existing)
 }
 
 // recordLegacyReadOwner makes a read pool from an earlier release eligible for

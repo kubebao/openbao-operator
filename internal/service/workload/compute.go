@@ -102,6 +102,8 @@ func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr
 		InitContainerImage: verifiedInitContainerDigest,
 		Replicas:           cluster.Spec.Replicas,
 		DisableSelfInit:    disableSelfInit,
+
+		verifyGeneratedUnsealKey: true,
 	}
 	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
 }
@@ -129,7 +131,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		}
 	}
 
-	staticUnsealSecret, err := m.staticUnsealSecretName(ctx, logger, cluster)
+	staticUnsealSecret, err := m.resolveStaticUnsealSource(ctx, logger, cluster, existingSTS, spec)
 	if err != nil {
 		return err
 	}

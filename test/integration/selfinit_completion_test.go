@@ -188,7 +188,9 @@ func TestSelfInitCompletionDuringPublication(t *testing.T) {
 				_, err := bootstrap.NewManager(c, k8sScheme, "operator").PrepareWorkload(ctx, discardLogger(), obj)
 				return err
 			}
-			if !tt.absent {
+			if tt.absent {
+				createUnsealKey(t, cluster)
+			} else {
 				require.NoError(t, prepare(base, cluster))
 			}
 			if tt.disabled {
