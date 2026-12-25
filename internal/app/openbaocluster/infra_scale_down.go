@@ -319,6 +319,12 @@ func (r *infraReconciler) handleScaleDownSafety(
 	if err != nil {
 		return currentReplicas, false, err
 	}
+	// One retained voter is not a majority of two. An absent peer cannot show
+	// that an earlier pass committed the removal.
+	if !removed && currentReplicas == 2 && nextReplicas == 1 {
+		return currentReplicas, false, fmt.Errorf(
+			"cannot confirm the removal of voter %s from the original two-voter majority; manual recovery is required", victimPodName)
+	}
 
 	logger.Info("Safe scale down step prepared")
 	return nextReplicas, removed, nil

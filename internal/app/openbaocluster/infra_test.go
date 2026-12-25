@@ -218,6 +218,37 @@ func TestHandleScaleDownSafety(t *testing.T) {
 	}
 }
 
+func TestHandleScaleDownSafetyWithAbsentVoter(t *testing.T) {
+	for _, tc := range []struct {
+		current, want int32
+		err           string
+	}{
+		{current: 2, want: 2, err: "cannot confirm the removal of voter voters-1"},
+		{current: 3, want: 2},
+	} {
+		t.Run(fmt.Sprintf("%d voters", tc.current), func(t *testing.T) {
+			sts := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "voters", Namespace: "default"},
+				Spec:       appsv1.StatefulSetSpec{Replicas: &tc.current},
+				Status: appsv1.StatefulSetStatus{
+					Replicas: tc.current, ReadyReplicas: tc.current, CurrentReplicas: tc.current,
+				},
+			}
+			r := &infraReconciler{}
+			// The stub reports success without a removal in this call.
+			r.deps.ScaleDown.Runtime = scaleDownRuntimeStub{}
+			next, removed, err := r.handleScaleDownSafety(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, 1, sts)
+			assert.Equal(t, tc.want, next)
+			assert.False(t, removed)
+			if tc.err == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.err)
+			}
+		})
+	}
+}
+
 func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 	clusterName := "test-cluster-read"
 	namespace := "default"

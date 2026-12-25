@@ -32,6 +32,7 @@ verifiedBy:
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
   - test/integration/scale_down_restore_test.go
+  - test/integration/voter_removal_confirmation_test.go
   - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
@@ -109,7 +110,7 @@ When scaling from two voters to one, the controller can finish writing the new c
 peer removal. If the lock was free or a backup held it, the write can finish even if another backup
 starts or a restore reserves the cluster. The cluster must still request the same reduction, even if an
 unrelated setting changes. A pause or restore hold blocks the write. A later reconciliation cannot use
-the same confirmation.
+the same confirmation. An absent peer does not confirm the removal, even if both Pods are Ready.
 
 During a voter scale-down, the operator removes the highest ordinal one step at a time, steps it down if it is the
 leader, removes its Raft peer, and waits for the StatefulSet to settle before the next decrement.
@@ -170,7 +171,8 @@ change that is reverted between reads.
 time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160). Interrupted voter recovery
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
 from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
-recovery. Read-replica recovery retains every voter and requires all voters to be healthy.
+recovery. If the second voter is a Raft member again, the operator can remove it and finish the reduction.
+Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A
