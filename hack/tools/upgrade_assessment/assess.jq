@@ -1,0 +1,273 @@
+# Assess an inventory from project.jq. Report what the inventory shows, and "unknown" for everything it cannot show.
+
+# A failed read cannot show that an object is missing. Findings about absence use $i.complete.
+def finding($result; $subject; $text): {$result, $subject, $text};
+def blocker($subject; $text): finding("blocker"; $subject; $text);
+def review($subject; $text): finding("review"; $subject; $text);
+def unknown($subject; $text): finding("unknown"; $subject; $text);
+def id: "\(.namespace)/\(.name)";
+def list: join(", ");
+
+def namespaced: ["clusters", "restores", "tenants", "statefulsets", "claims", "jobs"];
+def one_per_policy: [
+    "enforce-managed-image-digests", "lock-controller-statefulset-mutations", "lock-managed-resource-mutations",
+    "lock-managed-statefulset-scale", "protect-restore-execution", "restrict-controller-rbac",
+    "restrict-controller-secret-writes", "restrict-controller-serviceaccounts",
+    "restrict-provisioner-namespace-mutations", "restrict-provisioner-rbac",
+    "restrict-provisioner-tenant-governance", "restrict-workload-pod-registration", "validate-openbao-tenant",
+    "validate-openbaocluster", "validate-openbaorestore"
+  ];
+
+# Return the StatefulSets of one cluster pool. Their owner must match, and the operator fixes the read pool name.
+def pool($i; $c; $read):
+  [$i.statefulsets[] | select(.namespace == $c.namespace and .cluster == $c.name and .controller == "match"
+    and (.name == $c.name + "-read") == $read)];
+
+# A check of the workloads needs every pool that the cluster asks for.
+def missing_pools($i):
+  select($i.complete.clusters and $i.complete.statefulsets)
+  | $i.clusters[] | . as $c
+  | (if .replicas == null then unknown(id; "The voter count is not known.") else empty end),
+    (pool($i; $c; false) | select(length != 1)
+      | unknown($c | id; "Expected one voter StatefulSet owned by this cluster and found \(length).")),
+    (pool($i; $c; true) | select($c.readReplicas != 0 and length != 1)
+      | unknown($c | id; "Expected one read-replica StatefulSet owned by this cluster and found \(length)."));
+
+def crds($i):
+  select($i.complete.crds)
+  | (["openbaoclusters", "openbaorestores", "openbaotenants"][] | . + ".kubebao.org") as $name
+  | [$i.crds[] | select(.name == $name)][0] as $crd
+  | if $crd == null then blocker($name; "The CRD is missing. Do not use the Helm upgrade for a 0.6 installation.")
+    elif $crd.deleting then blocker($name; "The CRD is being deleted.")
+    elif $crd.established != "True" then blocker($name; "The CRD is not established.")
+    elif $crd.stored != ["v1alpha1"] then unknown($name; "The stored versions are not only v1alpha1.")
+    else empty end;
+def old_crds($i):
+  $i.crds[] | select(.group == "openbao.org")
+  | review(.name; "A CRD of the 0.6 API group remains. Confirm that the API group migration is complete.");
+
+def operator_version($i):
+  [$i.deployments[] | select(.component == "controller")] as $controllers
+  | (if $i.complete.deployments and ($controllers | length) != 1
+      then unknown("controller"; "Expected one controller Deployment and found \($controllers | length). Check the operator namespace.")
+      else empty end),
+    ($i.deployments[] | select(.component == null or .component == "unrecognized")
+      | unknown(.name; "The Deployment has no known component label.")),
+    ($i.deployments[]
+      | if .version == null or .version == "unrecognized" or .version != .imageVersion or (.version | startswith("0.0.0"))
+        then unknown(.name; "The image tag and OPERATOR_VERSION do not confirm one release version.")
+        elif .version | contains(" ") then review(.name; "This is not a stable release: \(.version).")
+        elif .version == "0.7.0" then review(.name; "Version 0.7.0. Also follow the 0.7.1 upgrade notes.")
+        elif .version | startswith("0.7.") then empty
+        elif .version | test("\\A0\\.[0-6]\\.") then blocker(.name; "Version \(.version). Upgrade to 0.7 first.")
+        else review(.name; "Version \(.version) is not a 0.7 release. This assessment covers 0.7 to 0.8.") end),
+    ([$i.deployments[].version] | unique | select(length > 1)
+      | review("controller and provisioner"; "The Deployments report different versions.")),
+    ($i.deployments[]
+      | if .current | not then unknown(.name; "The Deployment status is not current.")
+        elif .ready != .replicas or .updated != .replicas or .replicas == 0
+        then blocker(.name; "The Deployment is not fully rolled out: \(.ready) of \(.replicas) replicas are ready.")
+        else empty end);
+
+def install_method($i):
+  $i.deployments[]
+  | if .managedBy == "Helm" then empty
+    elif .managedBy == "kustomize"
+    then review(.name; "Installed from manifests or Kustomize. 0.8 has no overlays, so plan the move to a rendered chart.")
+    else unknown(.name; "The labels do not show the installation method.") end;
+
+def admission($i):
+  ($i.deployments[] | select(.admissionDisabled) | review(.name; "Admission policy checks are disabled.")),
+  (select($i.complete.policies and $i.complete.bindings)
+    | one_per_policy[] as $p
+    | [$i.policies[] | select(.policy == $p)] as $found
+    | if $found == [] then review("openbao-" + $p; "The 0.7.1 admission policy is missing.")
+      else $found[]
+        | . as $policy
+        | [$i.bindings[] | select(.name == $policy.name)] as $bindings
+        | if any($bindings[]; .deny) | not then review(.name; "No binding enforces this policy with Deny.")
+          elif .failurePolicy != "Fail" then review(.name; "The failure policy is not Fail.")
+          else empty end
+      end),
+  review("CSI provisioners"; "List each CSI ServiceAccount that updates managed claims. 0.8 trusts none by default.");
+
+def rbac($i):
+  ($i.tenants[] | select(.provisioned | not) | review(id; "The tenant is not provisioned.")),
+  unknown("permissions"; "Effective permissions are not checked. Compare custom Roles and bindings with the release.");
+
+def operations($i):
+  missing_pools($i),
+  ($i.clusters[] | . as $c
+    | (pool($i; $c; false)[] | select(.replicas != $c.replicas)), (pool($i; $c; true)[] | select(.replicas != $c.readReplicas))
+    | blocker(id; "The replica count differs from the cluster. A scaling operation is not finished.")),
+  ($i.clusters[] | id as $id
+    | (if .current | not then unknown($id; "The status does not match the current generation.") else empty end),
+      (if .deleting then review($id; "The cluster is being deleted.") else empty end),
+      (if .paused then review($id; "Reconciliation is paused. Keep the pause until its owner approves.") else empty end),
+      (if .phase == null or .phase == "unrecognized" then unknown($id; "The phase is not known.")
+        elif .phase != "Running" then blocker($id; "The cluster phase is \(.phase).") else empty end),
+      (if .lock == "unrecognized" then unknown($id; "The operation lock is not known.")
+        elif .lock then blocker($id; "A \(.lock) operation holds the lock.") else empty end),
+      (if .upgrade then blocker($id; "status.upgrade is set. Wait for it to clear.") else empty end),
+      (if .versionPending then blocker($id; "The current version differs from spec.version.") else empty end),
+      (if .blueGreen == "unrecognized" then unknown($id; "The blue-green phase is not known.")
+        elif .blueGreen and .blueGreen != "Idle" then blocker($id; "A blue-green upgrade is in phase \(.blueGreen).")
+        else empty end),
+      (if .breakGlass then blocker($id; "Break glass is active.") else empty end),
+      (if .restoreTest then blocker($id; "A restore test is active.") else empty end),
+      (if .retention then blocker($id; "Backup retention is active.") else empty end)),
+  ($i.restores[]
+    | if .phase == "Unknown" then blocker(id; "The restore outcome is uncertain. Recover it first.")
+      elif .phase == "Completed" or .phase == "Failed"
+      then select(.cleanup == "Pending" or .cleanup == "Failed" or .cleanup == "unrecognized")
+        | review(id; "The restore finished, but its target cleanup did not.")
+      elif .phase == null or .phase == "unrecognized" then unknown(id; "The restore phase is not known.")
+      else blocker(id; "The restore is in phase \(.phase).") end),
+  ($i.statefulsets[]
+    | if .current | not then unknown(id; "The StatefulSet status is not current.")
+      elif .replicas == null or .ready != .replicas
+      then blocker(id; "\(.ready) of \(.replicas) replicas are ready.")
+      elif .partition != 0 then blocker(id; "The rollout is held at partition \(.partition).")
+      elif .updated != .replicas or (.sameRevision | not)
+      then if .strategy == "RollingUpdate" then blocker(id; "The rollout is not finished.")
+        else review(id; "The revisions differ. Confirm that no rollout is pending.") end
+      else empty end),
+  ($i.jobs[] | select(.finished | not) | blocker(id; "The Job is not finished."));
+
+def bootstrap($i):
+  $i.clusters[]
+  | if .initialized | not then blocker(id; "status.initialized is not true. Finish bootstrap on the current operator.")
+    elif .selfInit and (.selfInitialized | not)
+    then review(id; "Self-init is enabled, but status.selfInitialized is not true.")
+    elif .selfInit then review(id; "Self-init is enabled. Check its requests against the 0.8 validation.")
+    else empty end;
+
+def ownership($i):
+  missing_pools($i),
+  (select($i.complete.clusters)
+  | ("statefulsets", "claims") as $kind
+  | $i[$kind][] | ("\(id) (\($kind | rtrimstr("s")))") as $subject
+  | if .cluster == null then review($subject; "The cluster label matches no cluster in this inventory.")
+    elif .controller == "mismatch" or .ownerUID == "mismatch"
+    then blocker($subject; "An ownership record names a different cluster.")
+    elif .ownerUID == "missing" then review($subject; "The openbao.org/owner-uid annotation is missing.")
+    elif $kind == "statefulsets" and .controller == "missing"
+    then blocker($subject; "The controller reference is missing.")
+    else empty end);
+
+def images($i):
+  ($i.deployments[] | select(.overrides != []) | review(.name; "Helper image settings: \(.overrides | list).")),
+  ($i.clusters[] | select(.overrides != []) | review(id; "Image overrides: \(.overrides | list).")),
+  ($i.restores[] | select(.imageOverride) | review(id; "The restore overrides its image."));
+
+def tls($i):
+  $i.clusters[]
+  | if .tls == "External"
+    then review(id; "Check ca.crt, the serving chain, and expiry in \(.name)-tls-ca and \(.name)-tls-server.")
+    elif .tls == "unrecognized" then unknown(id; "The TLS mode is not known.")
+    elif .tls == "disabled" then review(id; "TLS is disabled.")
+    else empty end;
+
+def storage($i):
+  ($i.claims[]
+    | if .phase != "Bound" then blocker(id; "The claim is not bound.")
+      elif .deleting then blocker(id; "The claim is being deleted.")
+      elif .resizing then blocker(id; "A resize is pending.")
+      else empty end),
+  missing_pools($i),
+  (select($i.complete.claims)
+    | $i.clusters[] | . as $c
+    | pool($i; $c; false, true)[] | . as $set
+    | range(.replicas // 0) | "data-\($set.name)-\(.)" as $name
+    | select(any($i.claims[]; .namespace == $c.namespace and .cluster == $c.name and .name == $name) | not)
+    | unknown("\($c.namespace)/\($name)"; "The inventory has no claim with this name for \($c.name).")),
+  ($i.clusters[] | select(.auditPathOutside)
+    | blocker(id; "An audit path is outside /openbao/audit. Migrate it before the upgrade.")),
+  ($i.statefulsets[] | select(.auditMountOutside)
+    | blocker(id; "The audit mount is outside /openbao/audit. Migrate it before the upgrade."));
+
+def restarts($i):
+  unknown("all clusters"; "The inventory cannot show whether 0.8 replaces Pods. Plan for a restart of every cluster."),
+  ($i.clusters[]
+    | if .replicas == 1 then review(id; "The only voter is unavailable during a restart.")
+      elif .replicas == 2 then review(id; "The cluster loses quorum while either voter restarts.")
+      else empty end);
+
+# "limits" states what a check without findings does not show.
+def checks: [
+  {name: "crds", reads: ["crds"], limits: "Local schema changes are not compared."},
+  {name: "version", reads: ["deployments"], limits: "Image contents are not verified."},
+  {name: "install method", reads: ["deployments"], limits: "A rendered chart has the same labels as a Helm release."},
+  {name: "admission", reads: ["policies", "bindings", "deployments"], limits: ""},
+  {name: "rbac", reads: ["tenants"], limits: ""},
+  {name: "operations", reads: ["clusters", "restores", "statefulsets", "jobs"], limits: "Work can start after collection."},
+  {name: "bootstrap", reads: ["clusters"], limits: "Status does not show which requests ran."},
+  {name: "ownership", reads: ["clusters", "statefulsets", "claims"], limits: "Generated Secrets are not checked."},
+  {name: "images", reads: ["clusters", "restores", "deployments"], limits: "Mirrors and registries are not checked."},
+  {name: "tls", reads: ["clusters"], limits: "Certificates are not read."},
+  {name: "storage", reads: ["clusters", "claims", "statefulsets"], limits: "Volumes and CSI behavior are not checked."},
+  {name: "restarts", reads: ["clusters"], limits: ""}
+];
+def run($name; $i):
+  if $name == "crds" then crds($i), old_crds($i)
+  elif $name == "version" then operator_version($i)
+  elif $name == "install method" then install_method($i)
+  elif $name == "admission" then admission($i)
+  elif $name == "rbac" then rbac($i)
+  elif $name == "operations" then operations($i)
+  elif $name == "bootstrap" then bootstrap($i)
+  elif $name == "ownership" then ownership($i)
+  elif $name == "images" then images($i)
+  elif $name == "tls" then tls($i)
+  elif $name == "storage" then storage($i)
+  else restarts($i) end;
+
+[inputs | (fromjson? // "malformed") | if type == "object" then . else "malformed" end] as $lines
+| [$lines[] | objects] as $records
+| ($records[0] | if .assessment == 1 and (.started | type) == "number" and (.namespaces | type) == "array"
+    then . else null end) as $header
+| (if $header then now - $header.started else null end) as $age
+| ($header != null and $header.namespaces != []) as $limited
+| (if $limited then $header.namespaces else ["*"] end) as $scopes
+# Every expected list must have one successful result and the number of items that the projection counted.
+| [ ({read: ("crds", "policies", "bindings"), scope: "cluster"}, {read: "deployments", scope: "operator"},
+      {read: namespaced[], scope: $scopes[]}) as $want
+    | [$records[] | select(.read == $want.read and .scope == $want.scope)] as $found
+    | [$found[] | .result | strings] as $results
+    | [$found[] | .count | numbers] as $counts
+    | $want + {
+        items: [$found[] | .item | objects],
+        problem: (if ($results | length) != 1 then "incomplete" elif $results != ["ok"] then $results[0]
+          elif $counts != [$found | map(select(.item)) | length] then "incomplete" else null end)
+      }
+  ] as $reads
+| (reduce $reads[] as $r ({}; .[$r.read] += (if $r.problem then [] else $r.items end)
+    | .complete[$r.read] = (.complete[$r.read] != false and $r.problem == null))) as $i
+| ([ (if any($lines[]; . == "malformed") then "The inventory has a malformed line." else empty end),
+     (if $header == null then "The inventory has no valid header." else empty end),
+     (if $lines[-1] != {complete: true} then "The inventory is cut short." else empty end),
+     (if $age == null then empty elif $age < -60 then "The collection time is in the future."
+       elif $age > 3600 then "The inventory is more than one hour old." else empty end)
+   ]) as $problems
+| [ checks[] as $check
+    | [ (run($check.name; $i) // empty),
+        ($reads[] | select(.problem) | select(.read as $r | any($check.reads[]; . == $r))
+          | unknown("\(.read) (\(if .scope == "*" then "all namespaces" else .scope end))"; "The read did not succeed: \(.problem).")),
+        (if any($check.reads[]; . == "clusters") and $i.complete.clusters and ($i.clusters | length) == 0
+          then unknown("clusters"; "The inventory has no cluster. Check the context and the namespaces.") else empty end),
+        (if $limited and any($check.reads[]; . as $r | any(namespaced[]; . == $r))
+          then unknown("other namespaces"; "Only these namespaces were read: \($scopes | map(tostring) | list).") else empty end),
+        ($problems[] | unknown("inventory"; .)) ] as $findings
+    | if $findings == [] then finding("no issue found"; "limits"; $check.limits) else $findings[] end
+    | {check: $check.name} + .
+  ] as $report
+| "Operator upgrade assessment, 0.7 to 0.8",
+  "Collected: \(if $header then ($header.started | todate) else "unknown" end). Clusters: \($i.clusters | length).",
+  "",
+  ($report[] | "[\(.result)] \(.check): \(.subject): \(.text)"),
+  "",
+  "Not checked: Secret ownership and contents, static keys, certificates, backup recovery, and custom schema changes.",
+  "Blockers: \([$report[] | select(.result == "blocker")] | length). "
+    + "Review: \([$report[] | select(.result == "review")] | length). "
+    + "Unknown: \([$report[] | select(.result == "unknown")] | length).",
+  "This report does not qualify the upgrade. Complete the manual checks and rehearse the upgrade in staging."

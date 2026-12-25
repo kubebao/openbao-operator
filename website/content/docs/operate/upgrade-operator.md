@@ -34,6 +34,8 @@ operator installation. Changes to the OpenBao workload version use `spec.version
 | Skip multiple minor releases | Not recommended | Apply intermediate migrations in order |
 | Routine operator downgrade | Unsupported | Prefer a forward fix; treat any rollback as recovery |
 
+Before upgrading from 0.7 to 0.8, [assess the installation](../upgrade-assessment/).
+
 {{< callout type="warning" title="0.6 to 0.7 moves the API group" >}}
 The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Move a 0.6 installation with
 [the API group migration](../api-group-migration/), not with the Helm upgrade on this page.
