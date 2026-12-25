@@ -198,7 +198,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 			target.spec.Replicas, voterRemoved, err = r.handleScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
 		}
 		if err != nil {
-			return scaleDownWait(logger, err, target == &reads)
+			return r.waitForScaleDown(ctx, logger, cluster, err, target == &reads)
 		}
 		if r.writeCountFirst(ctx, logger, cluster, step, voters.sts) {
 			action := requireSameOperation

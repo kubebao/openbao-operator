@@ -140,7 +140,7 @@ func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 				{"absent peer of two", 2, 1}, // cannot prove the original majority
 			} {
 				if state == "current Autopilot" && tc.voters == 2 {
-					continue // no Raft change reaches the input check
+					continue // see TestUnconfirmedRemovalWithMissingInput
 				}
 				t.Run(state+"/"+in.name+"/"+tc.name, func(t *testing.T) {
 					f := newRestoreScaleDown(t, tc.voters, false)
@@ -188,6 +188,42 @@ func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 					f.checkCount(t, 2)
 				})
 			}
+		}
+	}
+}
+
+// An unconfirmed two-to-one removal permits a maintenance grant. A refused
+// Autopilot change must report the missing input before that hold applies.
+func TestUnconfirmedRemovalWithMissingInput(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	for _, in := range voterStartupInputs() {
+		if in.recover {
+			continue
+		}
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/changed Autopilot %t", in.name, changed), func(t *testing.T) {
+				f := newRestoreScaleDown(t, 2, false)
+				r := f.useRaftAdapter(t, 1)
+				if changed {
+					r.autopilot.MaxTrailingLogs++
+				}
+				f.cluster.Spec.Maintenance = &api.MaintenanceConfig{Enabled: true}
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+				restore := in.remove(t, f)
+				err := f.pass(t)
+				if changed {
+					reason, _ := operatorerrors.Reason(err)
+					require.Equal(t, constants.ReasonVoterStartupInputsMissing, reason, "%v", err)
+					require.NotContains(t, f.liveTarget(t).Annotations, constants.AnnotationMaintenance)
+					require.Zero(t, r.configured)
+					restore()
+					err = f.pass(t)
+				}
+				require.NoError(t, err)
+				require.Equal(t, "true", f.liveTarget(t).Annotations[constants.AnnotationMaintenance])
+				require.Zero(t, r.removed)
+				f.checkCount(t, 2)
+			})
 		}
 	}
 }

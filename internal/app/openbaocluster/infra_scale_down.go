@@ -29,6 +29,8 @@ func (s guardedStatefulSet) shrinking() bool {
 	return s.sts != nil && s.sts.Spec.Replicas != nil && s.spec.Replicas < *s.sts.Spec.Replicas
 }
 
+var errRemovalUnconfirmed = errors.New("cannot confirm voter removal")
+
 type readPoolAction uint8
 
 const (
@@ -130,16 +132,38 @@ func (r *infraReconciler) applyReplicaOnlyDecrement(
 	if err := r.patchPreparedDecrement(ctx, cluster, target, action); err != nil {
 		return recon.Result{}, err
 	}
-	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-		// An acknowledged removal authorizes only the replica patch.
-		if err := r.checkScaleDown(ctx, cluster); err != nil {
-			return recon.Result{}, err
-		}
-		if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("reconcile maintenance after replica decrement: %w", err)
-		}
+	if err := r.grantScaleDownMaintenance(ctx, cluster); err != nil {
+		return recon.Result{}, err
 	}
 	return recon.Result{RequeueAfter: infraRequeueShort}, nil
+}
+
+// grantScaleDownMaintenance needs its own decision check. An acknowledged
+// removal authorizes only the replica patch, and a hold authorizes nothing.
+func (r *infraReconciler) grantScaleDownMaintenance(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled {
+		return nil
+	}
+	if err := r.checkScaleDown(ctx, cluster); err != nil {
+		return err
+	}
+	if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
+		return fmt.Errorf("reconcile maintenance during scale down: %w", err)
+	}
+	return nil
+}
+
+// An unconfirmed removal can wait for an administrator, who may need a
+// maintenance grant. Other waits clear without direct changes.
+func (r *infraReconciler) waitForScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason error, readReplica bool,
+) (recon.Result, error) {
+	if errors.Is(reason, errRemovalUnconfirmed) {
+		if err := r.grantScaleDownMaintenance(ctx, cluster); err != nil {
+			return recon.Result{}, err
+		}
+	}
+	return scaleDownWait(logger, reason, readReplica)
 }
 
 func (r *infraReconciler) patchPreparedDecrement(
@@ -339,6 +363,13 @@ func (r *infraReconciler) handleScaleDownSafety(
 	)
 	if err != nil {
 		return currentReplicas, false, err
+	}
+	// One retained voter is not a majority of two. An absent peer cannot show
+	// that an earlier pass committed the removal.
+	if !removed && currentReplicas == 2 && nextReplicas == 1 {
+		return currentReplicas, false, fmt.Errorf(
+			"%w: voter %s is absent, but the original two-voter majority is not confirmed; manual recovery is required",
+			errRemovalUnconfirmed, victimPodName)
 	}
 
 	logger.Info("Safe scale down step prepared")
