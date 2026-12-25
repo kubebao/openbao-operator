@@ -4,6 +4,7 @@ package tlskeyexchange
 
 import (
 	"bytes"
+	"context"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
@@ -71,7 +72,9 @@ func TestExternalMLDSALifecycle(t *testing.T) {
 	bootstrap, err := openbao.NewClient(config)
 	require.NoError(t, err)
 	waitForHealth(t, bootstrap, false)
-	initialized, err := bootstrap.Init(t.Context(), openbao.InitRequest{})
+	initCtx, cancelInit := context.WithTimeout(t.Context(), 30*time.Second)
+	initialized, err := bootstrap.Init(initCtx, openbao.InitRequest{})
+	cancelInit()
 	require.NoError(t, err)
 	require.NotEmpty(t, initialized.RootToken)
 	config.Token = initialized.RootToken
