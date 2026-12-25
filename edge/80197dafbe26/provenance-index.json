@@ -1,0 +1,109 @@
+{
+  "api_migration": {
+    "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-channel-hardening.yml",
+    "files": [
+      {
+        "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:f145b6280a38c3ed742831568164a4f11fc5bc2681e16840a75ac51d2cd88858",
+        "digest": "sha256:f145b6280a38c3ed742831568164a4f11fc5bc2681e16840a75ac51d2cd88858",
+        "path": "api-migration-linux-amd64",
+        "platform": "linux-amd64"
+      },
+      {
+        "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:9ea9262218a7300d1031c655e4d190994716e3c59706621c992fbb278a36d674",
+        "digest": "sha256:9ea9262218a7300d1031c655e4d190994716e3c59706621c992fbb278a36d674",
+        "path": "api-migration-linux-arm64",
+        "platform": "linux-arm64"
+      },
+      {
+        "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:53062cf2c48d3c5651f8da95f2d04f2befe32e3db39a2c07f5a456819ba5f5a3",
+        "digest": "sha256:53062cf2c48d3c5651f8da95f2d04f2befe32e3db39a2c07f5a456819ba5f5a3",
+        "path": "api-migration-darwin-arm64",
+        "platform": "darwin-arm64"
+      }
+    ],
+    "source_digest": "80197dafbe26aaa1fcc3e5bed8bf3d4a07bf72a1",
+    "version": "edge-80197dafbe26"
+  },
+  "channel": "edge",
+  "chart": {
+    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:4a923f74bbe9065237f63d82dea6484b27380d0ba10ddc14ea6b91ac2136c498",
+    "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/publish-edge.yml",
+    "digest": "sha256:4a923f74bbe9065237f63d82dea6484b27380d0ba10ddc14ea6b91ac2136c498",
+    "oci_subject": "ghcr.io/kubebao/charts-edge/openbao-operator@sha256:4a923f74bbe9065237f63d82dea6484b27380d0ba10ddc14ea6b91ac2136c498",
+    "ref": "ghcr.io/kubebao/charts-edge/openbao-operator",
+    "signing_identity": "https://github.com/kubebao/openbao-operator/.github/workflows/publish-edge.yml@refs/heads/main",
+    "version": "0.0.0-edge.51832199262.1.g80197dafbe26"
+  },
+  "checksums": {
+    "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:8efde858946ffdc2dbbe62dda23157f15a66327db8741aa48955b1666b5b8fff",
+    "digest": "sha256:8efde858946ffdc2dbbe62dda23157f15a66327db8741aa48955b1666b5b8fff",
+    "path": "../dist/checksums.txt",
+    "signature_bundle_digest": "sha256:229a85877e14ef66510d5d1baa620ae7b3b024276b7db81ffd829d830ea7080e",
+    "signature_bundle_path": "../dist/checksums.txt.bundle"
+  },
+  "commit": "80197dafbe26aaa1fcc3e5bed8bf3d4a07bf72a1",
+  "generated_at_utc": "2026-12-25T18:52:34+00:00",
+  "identity_constraints": {
+    "checksums_signer_workflow": "kubebao/openbao-operator/.github/workflows/publish-edge.yml",
+    "deny_self_hosted_runners": true,
+    "image_attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
+    "oidc_issuer": "https://token.actions.githubusercontent.com"
+  },
+  "images": [
+    {
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:385df458bcb275a73f7c1cc66af5b119f72d229eacd4525acc7961d71b44a47a",
+      "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
+      "digest": "sha256:385df458bcb275a73f7c1cc66af5b119f72d229eacd4525acc7961d71b44a47a",
+      "name": "openbao-operator",
+      "oci_subject": "ghcr.io/kubebao/openbao-operator@sha256:385df458bcb275a73f7c1cc66af5b119f72d229eacd4525acc7961d71b44a47a",
+      "ref": "ghcr.io/kubebao/openbao-operator",
+      "source_ref": "refs/heads/main"
+    },
+    {
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:fbe9047132f728f3c9034c18144a49aa1d1dc1d9e53bdeb2d3b65a6ebec6041f",
+      "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
+      "digest": "sha256:fbe9047132f728f3c9034c18144a49aa1d1dc1d9e53bdeb2d3b65a6ebec6041f",
+      "name": "openbao-init",
+      "oci_subject": "ghcr.io/kubebao/openbao-init@sha256:fbe9047132f728f3c9034c18144a49aa1d1dc1d9e53bdeb2d3b65a6ebec6041f",
+      "ref": "ghcr.io/kubebao/openbao-init",
+      "source_ref": "refs/heads/main"
+    },
+    {
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:5d0eda73829420531ebcc3a596dc690aed31618b27da2576a220d296eae92dad",
+      "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
+      "digest": "sha256:5d0eda73829420531ebcc3a596dc690aed31618b27da2576a220d296eae92dad",
+      "name": "openbao-backup",
+      "oci_subject": "ghcr.io/kubebao/openbao-backup@sha256:5d0eda73829420531ebcc3a596dc690aed31618b27da2576a220d296eae92dad",
+      "ref": "ghcr.io/kubebao/openbao-backup",
+      "source_ref": "refs/heads/main"
+    },
+    {
+      "attestation_api": "https://api.github.com/repos/kubebao/openbao-operator/attestations/sha256:33d1521da56d7287b888fa61b80aeff4dc0af627d22d3d2aa872d4871823268e",
+      "attestation_signer_workflow": "kubebao/openbao-operator/.github/workflows/reusable-build.yml",
+      "digest": "sha256:33d1521da56d7287b888fa61b80aeff4dc0af627d22d3d2aa872d4871823268e",
+      "name": "openbao-upgrade",
+      "oci_subject": "ghcr.io/kubebao/openbao-upgrade@sha256:33d1521da56d7287b888fa61b80aeff4dc0af627d22d3d2aa872d4871823268e",
+      "ref": "ghcr.io/kubebao/openbao-upgrade",
+      "source_ref": "refs/heads/main"
+    }
+  ],
+  "manifests": {
+    "crds_yaml": {
+      "digest": "sha256:4f7a4e95b7ecd256c56a98646db9130ef2901cd3f01831de686cefe47fd13c9e",
+      "path": "../dist/crds.yaml"
+    },
+    "install_yaml": {
+      "digest": "sha256:79c0dec37036a9774757b75e194ac68838a00ae0b85494f0579152cb79d55787",
+      "path": "../dist/install.yaml"
+    }
+  },
+  "owner": "kubebao",
+  "repository": "kubebao/openbao-operator",
+  "run": {
+    "attempt": "1",
+    "id": "51838947406"
+  },
+  "schema_version": "v1alpha1",
+  "source_ref": "refs/heads/main",
+  "version": "edge-80197dafbe26"
+}
