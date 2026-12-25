@@ -13,6 +13,7 @@ from a trusted checkout and read the group only as Git objects:
 """
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -31,6 +32,7 @@ GATE = "Gate Release PR Merge"
 ACTIONS_APP = 15368
 GROUP_WORKFLOW = ".github/workflows/release-group.yml"
 PR_GATE_WORKFLOW = ".github/workflows/release-pr-gate.yml"
+TOKENS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 
 class Held(Exception):
@@ -73,7 +75,17 @@ def read_pull(number):
 
 
 def changed_paths(base, head):
-    return set(git("diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
+    """Return the changed paths. Git does not require UTF-8, so other bytes become surrogates and stay distinct."""
+    found = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", base, head], cwd=CHECKOUT, check=True, capture_output=True)
+    return set(found.stdout.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
+def queue_entry(refs, commit, parent):
+    """Return the only queue branch that names this commit."""
+    entries = [name for name, sha in refs.items() if sha == commit and name.startswith("refs/heads/gh-readonly-queue/")]
+    entry = QUEUE.fullmatch(entries[0]) if len(entries) == 1 else None
+    require(entry and entry["parent"] == parent, f"no single queue entry identifies commit {commit}")
+    return entry
 
 
 def verify(event):
@@ -92,9 +104,7 @@ def verify(event):
     for commit in git("rev-list", "--first-parent", "--reverse", f"{target}..{head}").split():
         tree, *parents = git("show", "-s", "--format=%T %P", commit).split()
         require(parents == [parent], f"commit {commit} is not one squash commit on {parent}")
-        entries = [name for name, sha in refs.items() if sha == commit and name.startswith("refs/heads/gh-readonly-queue/")]
-        entry = QUEUE.fullmatch(entries[0]) if len(entries) == 1 else None
-        require(entry and entry["parent"] == parent, f"no single queue entry identifies commit {commit}")
+        entry = queue_entry(refs, commit, parent)
         pull = read_pull(entry["number"])
         number = int(entry["number"])
         require((pull["number"], pull["state"], pull["base_ref"]) == (number, "open", TARGET),
@@ -103,7 +113,7 @@ def verify(event):
         git("fetch", "--quiet", "--no-tags", "origin", pull["head"])
         merged = subprocess.run(["git", "merge-tree", "--write-tree", parent, pull["head"]], cwd=CHECKOUT, capture_output=True, text=True)
         require(merged.returncode == 0 and merged.stdout.strip() == tree, f"commit {commit} does not contain PR {number} at {pull['head']}")
-        members.append({**pull, "commit": commit, "parent": parent, "tree": tree, "branch": entries[0]})
+        members.append({**pull, "commit": commit, "parent": parent, "tree": tree, "branch": entry[0]})
         parent = commit
     require(members and members[-1]["commit"] == head, f"{TARGET} already contains the group or does not precede it")
     require(len({member["number"] for member in members}) == len(members), "the group repeats a PR")
@@ -119,7 +129,8 @@ def confirm(group):
     require(refs.get(f"refs/heads/{TARGET}") == group["target"], f"{TARGET} moved during the check")
     for member in group["members"]:
         number = member["number"]
-        require(refs.get(member["branch"]) == member["commit"] and refs.get(f"refs/pull/{number}/head") == member["head"]
+        require(queue_entry(refs, member["commit"], member["parent"])[0] == member["branch"]
+                and refs.get(f"refs/pull/{number}/head") == member["head"]
                 and read_pull(number).items() <= member.items(), f"PR {number} or its queue entry changed during the check")
 
 
@@ -172,6 +183,18 @@ def write_members(event, path):
     write_output(target=group["target"])
 
 
+def qualification(readiness, head):
+    """Return the run that the release procedure uses for this head, its attempt and the merge commit that it qualified."""
+    run_id = readiness.selected_run(head)
+    require(run_id, f"no qualification run for {head}")
+    run = readiness.read_run(get(f"actions/runs/{run_id}"))
+    require(tuple(run[name] for name in ("id", "path", "event", "head_sha", "head_repository", "status", "conclusion")) == (
+        run_id, readiness.WORKFLOW, "pull_request", head, REPOSITORY, "completed", "success"),
+        f"run {run_id} is not a completed and successful qualification of {head}")
+    require(len(run["merge_commits"]) == 1, f"run {run_id} does not name one qualified merge commit")
+    return {"run": run_id, "attempt": run["attempt"], "merge": run["merge_commits"][0]}
+
+
 def inspect(event, directory):
     group = verify(event)
     record = release_record(group, attempt_start())
@@ -186,27 +209,25 @@ def inspect(event, directory):
     member = group["members"][0]
     require(member["head_repository"] == REPOSITORY, f"release PR {member['number']} comes from {member['head_repository']}")
     require(git("rev-parse", "HEAD").strip() == group["target"], f"the trusted checkout is not the current {TARGET}")
+    # The path check reads lines of text. A line break or bytes that are not UTF-8 could hide a path from it.
+    unreadable = [path for path in member["listed"] if not path.isprintable()]
+    require(not unreadable, f"release PR {member['number']} changes paths that are not plain text: {', '.join(map(ascii, unreadable))}")
     subprocess.run(["bash", str(ROOT / "hack/ci/check-release-pr-files.sh")], check=True, text=True,
                    input="".join(f"{path}\n" for path in member["listed"]))
-    readiness = load("release-readiness")
-    run_id = readiness.selected_run(member["head"])
-    require(run_id, f"no qualification run for {member['head']}")
-    run = readiness.read_run(get(f"actions/runs/{run_id}"))
-    require(len(run["merge_commits"]) == 1, f"run {run_id} does not name one qualified merge commit")
-    merge = run["merge_commits"][0]
+    qualified = qualification(load("release-readiness"), member["head"])
+    merge = qualified["merge"]
     git("fetch", "--quiet", "--no-tags", "origin", merge)
-    require(git("rev-parse", f"{merge}^{{tree}}").strip() == member["tree"], f"run {run_id} qualified another tree")
+    require(git("rev-parse", f"{merge}^{{tree}}").strip() == member["tree"], f"run {qualified['run']} qualified another tree")
     directory.mkdir(parents=True)
     (directory / "candidate.json").write_text(json.dumps({
-        "number": member["number"], "head": member["head"], "base": group["target"], "tree": member["tree"], "merge": merge,
-        "version": json.loads(git("show", f"{merge}:{load('release-group').MANIFEST}"))["."],
-        "run": run_id, "attempt": run["attempt"]}) + "\n")
+        "number": member["number"], "head": member["head"], "base": group["target"], "tree": member["tree"],
+        "version": json.loads(git("show", f"{merge}:{load('release-group').MANIFEST}"))["."], **qualified}) + "\n")
     write_output(release="true")
 
 
 def prepare(directory):
     """Run the trusted planner and site generator. The site reads the Markdown of the qualified commit, not its tools."""
-    require(not {"GH_TOKEN", "GITHUB_TOKEN"} & os.environ.keys(), "this step must not receive a token")
+    require(not os.environ.keys() & TOKENS, "this step must not receive a token")
     candidate = json.loads((directory / "candidate.json").read_text())
     require(git("rev-parse", "HEAD").strip() == candidate["base"], "the trusted checkout changed")
     matrix = subprocess.run(["make", "--silent", f"E2E_SOURCE_SHA={candidate['base']}", "e2e-release-matrix"],
@@ -217,18 +238,48 @@ def prepare(directory):
                     "--evidence-ref", f"https://github.com/{REPOSITORY}/actions/runs/{candidate['run']}"], check=True)
 
 
-def pr_gate(head):
-    """Require the result of the trusted PR gate. A check with the same name from another workflow does not count."""
-    checks = get(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all&per_page=100")["check_runs"]
-    require(checks, f"the PR gate has no result for {head}")
+@contextlib.contextmanager
+def without_token():
+    """Hide the token from the commands that run in this block."""
+    saved = {name: os.environ.pop(name) for name in TOKENS if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def pr_gate(number, head):
+    """Require the current result of the trusted PR gate for this PR. Any other or incomplete history holds."""
+    def complete(path, key):
+        found = get(f"{path}&per_page=100")
+        require(found[key] and found["total_count"] == len(found[key]), f"the PR gate history of {head} is empty or incomplete")
+        return found[key]
+
+    def trusted(run):
+        pulls = [(pull["url"], pull["base"]["ref"], pull["head"]["sha"]) for pull in run["pull_requests"]]
+        require((run["path"], run["head_sha"]) == (PR_GATE_WORKFLOW, head)
+                and run["event"] in ("pull_request_target", "pull_request_review"), f"run {run['id']} does not come from the PR gate")
+        require(pulls == [(f"https://api.github.com/repos/{REPOSITORY}/pulls/{number}", TARGET, head)],
+                f"PR gate run {run['id']} does not belong only to PR {number}")
+        require(run["status"] == "completed", f"PR gate run {run['id']} is not complete")
+        return run
+
+    checks = complete(f"commits/{head}/check-runs?check_name={GATE.replace(' ', '%20')}&filter=all", "check_runs")
+    # A run that waits for an earlier one has no check yet.
+    for run in complete(f"actions/workflows/{Path(PR_GATE_WORKFLOW).name}/runs?head_sha={head}", "workflow_runs"):
+        trusted(run)
+    runs = {}
     for check in checks:
         run_id = re.search(r"/actions/runs/(\d+)/", check["details_url"] or "")
-        run = get(f"actions/runs/{run_id[1]}") if check["app"]["id"] == ACTIONS_APP and run_id else {}
-        require((run.get("path"), run.get("head_sha")) == (PR_GATE_WORKFLOW, head)
-                and run.get("event") in ("pull_request_target", "pull_request_review"),
-                f"check {check['id']} does not come from the PR gate")
-    last = max(checks, key=lambda check: (check["started_at"] or "9", check["id"]))
-    require(last["conclusion"] == "success", f"the last PR gate result is {last['conclusion']}")
+        require(check["app"]["id"] == ACTIONS_APP and run_id, f"check {check['id']} does not come from the PR gate")
+        runs[check["id"]] = trusted(get(f"actions/runs/{run_id[1]}"))
+        require(check["status"] == "completed", f"PR gate check {check['id']} is not complete")
+    last = max(checks, key=lambda check: (check["started_at"], check["id"]))
+    run, job = runs[last["id"]], get(f"actions/jobs/{last['id']}")
+    require((last["conclusion"], run["conclusion"]) == ("success", "success"), f"the last PR gate result is {last['conclusion']}")
+    require(tuple(job[name] for name in ("id", "name", "head_sha", "run_id", "run_attempt", "status", "conclusion")) == (
+        last["id"], GATE, head, run["id"], run["run_attempt"], "completed", "success"),
+        f"PR gate check {last['id']} does not belong to the current attempt of run {run['id']}")
 
 
 def decide(event, directory):
@@ -245,17 +296,19 @@ def decide(event, directory):
         nightly = get(f"actions/workflows/nightly.yml/runs?head_sha={candidate['merge']}&per_page=1")["workflow_runs"]
         collect += ["--migration-run", str(nightly[0]["id"])] if nightly else []
     require(readiness.main(collect) == 0, "the release evidence could not be collected")
-    status = readiness.main([
-        "report", "--evidence", str(directory / "evidence.json"), "--version", candidate["version"], "--base-ref", TARGET,
-        "--base", candidate["base"], "--head", candidate["head"], "--tree", candidate["tree"], "--run", str(candidate["run"]),
-        "--attempt", str(candidate["attempt"]), "--matrix", str(directory / "matrix.json"),
-        "--preview", str(directory / "preview/result.json"), "--docs-base", candidate["base"], "--output", str(report)])
+    with without_token():  # The report renders the trusted documentation base again.
+        status = readiness.main([
+            "report", "--evidence", str(directory / "evidence.json"), "--version", candidate["version"], "--base-ref", TARGET,
+            "--base", candidate["base"], "--head", candidate["head"], "--tree", candidate["tree"], "--run", str(candidate["run"]),
+            "--attempt", str(candidate["attempt"]), "--matrix", str(directory / "matrix.json"),
+            "--preview", str(directory / "preview/result.json"), "--docs-base", candidate["base"], "--output", str(report)])
     require(status in (0, 1), "the readiness report could not be created")
     decision = load("release-group").decide(record, json.loads((report / "readiness.json").read_text()))
     print(json.dumps(decision, indent=2))
     require(status == 0 and decision["releases"] and decision["active"]["allowed"]
             and decision["procedure"] == {"clear_to_merge": True, "next": "merge"}, "the release PR is not ready to merge")
-    pr_gate(candidate["head"])
+    pr_gate(candidate["number"], candidate["head"])
+    require(qualification(readiness, candidate["head"]).items() <= candidate.items(), "the qualification changed during the check")
     confirm(group)
 
 

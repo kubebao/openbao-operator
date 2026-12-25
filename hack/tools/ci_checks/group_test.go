@@ -150,6 +150,54 @@ func TestGroupPlanBroadensUnknownImpact(t *testing.T) {
 	}
 }
 
+// Git does not require UTF-8. Only the JSON preview must reject such a path, also if a later member removes it.
+func TestGroupPlanKeepsTheBytesOfEachPath(t *testing.T) {
+	const path = "config/rbac/\xff.yaml"
+	dir := previewRepo(t)
+	target := commitFixture(t, dir)
+	// Not every file system can hold this name, so only the first commit contains it.
+	blob := gitCommand(t, dir, "rev-parse", "HEAD:Makefile")
+	gitCommand(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+	gitCommand(t, dir, "commit", "--quiet", "--message", "add")
+	first := gitCommand(t, dir, "rev-parse", "HEAD")
+	gitCommand(t, dir, "rm", "--quiet", "--cached", path)
+	writeFile(t, filepath.Join(dir, "website/docs.md"), "head\n")
+	second := commitFixture(t, dir)
+	t.Chdir(dir)
+	fork := false
+	group := mergeGroup{target, first, second, []groupMember{
+		{21, first, first, &fork, []string{}}, {22, second, second, &fork, []string{}},
+	}}
+	for _, matcher := range []string{shellMatcher, goMatcher} {
+		if _, err := planGroup(t, target, group, matcher); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+			t.Errorf("%s: the preview does not reject the path: %v", matcher, err)
+		}
+	}
+	artifacts := t.TempDir()
+	file := func(name string) string { return filepath.Join(artifacts, name) }
+	event := map[string]any{"merge_group": map[string]string{"base_sha": first, "head_sha": second}}
+	if err := errors.Join(writeJSON(file("group.json"), group), writeJSON(file("event.json"), event)); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"plan", "--event", file("event.json"), "--event-name", eventMergeGroup,
+		"--repository", "owner/repo", "--sha", second, "--routing", file("routing.json"),
+		"--changed-paths", file("changed-paths"), "--plan", file("plan.json"),
+		"--group", file("group.json"), "--target", target}); err != nil {
+		t.Fatal(err)
+	}
+	var routing map[string]string
+	if err := readJSON(file("routing.json"), &routing); err != nil {
+		t.Fatal(err)
+	}
+	if routing["chart"] != routingTrue || routing["docs"] != routingTrue || routing["fuzz"] != routingFalse {
+		t.Errorf("incorrect routing: %v", routing)
+	}
+	paths, err := os.ReadFile(file("changed-paths"))
+	if want := path + "\x00website/docs.md\x00"; err != nil || string(paths) != want {
+		t.Errorf("changed paths %q, want %q: %v", paths, want, err)
+	}
+}
+
 func TestGroupPlanRejectsIncompleteMembership(t *testing.T) {
 	dir, valid := queueFixture(t)
 	t.Chdir(dir)

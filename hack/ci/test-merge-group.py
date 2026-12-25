@@ -49,9 +49,8 @@ class Queue:
         self.push("refs/heads/main", self.target)
         git(root, "clone", "--quiet", str(self.origin), str(self.checkout))
         self.pulls, self.members, self.tip = {}, [], self.target
-        self.gate = {"id": 5, "app": {"id": 15368}, "details_url": "https://github.com/o/r/actions/runs/2/job/5",
-                     "started_at": START, "conclusion": "success"}
-        self.gate_run = {"path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target"}
+        self.gates, self.gate_runs, self.jobs, self.unlisted = [], {}, {}, 0
+        self.candidates, self.selected = {}, 101  # The runs that qualify PR 7.
         self.nightly, self.attempt = [], 1
         self.on_read = lambda path: None
 
@@ -70,10 +69,11 @@ class Queue:
     def delete(self, name):
         git(self.origin, "update-ref", "-d", name)
 
-    def add(self, number, files, fork=False, labels=(), start=None):
+    def add(self, number, files, fork=False, labels=(), start=None, head=None):
         """Open a PR and append the squash commit that the queue creates for it."""
-        git(self.work, "checkout", "--quiet", "--detach", start or self.target)
-        head = self.commit(files, f"pr {number}")
+        if not head:
+            git(self.work, "checkout", "--quiet", "--detach", start or self.target)
+            head = self.commit(files, f"pr {number}")
         self.push(f"refs/pull/{number}/head", head)
         self.pulls[number] = {"number": number, "state": "open", "base": {"ref": "main"}, "labels": [{"name": label} for label in labels],
                               "head": {"sha": head, "repo": {"full_name": "fork/repo" if fork else merge_group.REPOSITORY}}}
@@ -86,6 +86,19 @@ class Queue:
         self.push(branch, commit)
         self.members.append({"number": number, "commit": commit, "parent": parent, "branch": branch})
         self.tip = commit
+
+    def add_gate(self, check, run, attempt=1, conclusion="success", status="completed", started=START, job=True):
+        """Record one attempt of the PR gate for PR 7 as GitHub shows it. A waiting run has no job."""
+        head = self.pulls[7]["head"]["sha"]
+        result = {"status": status, "conclusion": conclusion, "head_sha": head}
+        self.gate_runs[run] = result | {
+            "id": run, "path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target", "run_attempt": attempt,
+            "pull_requests": [{"url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/7",
+                               "base": {"ref": "main"}, "head": {"sha": head}}]}
+        if job:
+            self.gates.append(result | {"id": check, "app": {"id": 15368}, "started_at": started,
+                                        "details_url": f"https://github.com/o/r/actions/runs/{run}/job/{check}"})
+            self.jobs[check] = result | {"id": check, "name": merge_group.GATE, "run_id": run, "run_attempt": attempt}
 
     def event(self):
         last = self.members[-1]
@@ -104,9 +117,13 @@ class Queue:
         if path == f"actions/runs/1/attempts/{self.attempt}/jobs?per_page=100":
             return {"jobs": [{"name": merge_group.GATE, "run_attempt": self.attempt, "started_at": START}]}
         if path.startswith("commits/"):
-            return {"check_runs": [self.gate]}
-        if path == "actions/runs/2":
-            return {"head_sha": self.pulls[7]["head"]["sha"]} | self.gate_run
+            return {"total_count": len(self.gates) + self.unlisted, "check_runs": copy.deepcopy(self.gates)}
+        if path.startswith("actions/workflows/release-pr-gate.yml/"):
+            return {"total_count": len(self.gate_runs), "workflow_runs": copy.deepcopy(list(self.gate_runs.values()))}
+        if path.startswith("actions/jobs/"):
+            return copy.deepcopy(self.jobs[int(path[13:])])
+        if path.startswith("actions/runs/") and path[13:].isdigit():
+            return copy.deepcopy((self.gate_runs | self.candidates)[int(path[13:])])
         if path.startswith("actions/workflows/nightly.yml/"):
             return {"workflow_runs": self.nightly}
         raise ValueError(f"unexpected request {path}")
@@ -242,14 +259,64 @@ class MergeGroup(unittest.TestCase):
             ("label", "PR 3", lambda queue: queue.pulls[3]["labels"].append({"name": "ci:full-e2e"})),
             ("head", "PR 3", lambda queue: queue.push("refs/pull/3/head", queue.target)),
             ("target", "main moved", lambda queue: queue.push("refs/heads/main", queue.members[0]["commit"])),
-            ("queue entry", "PR 3", lambda queue: queue.delete(queue.members[0]["branch"])),
+            ("queue entry", "no single queue entry", lambda queue: queue.delete(queue.members[0]["branch"])),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 self.queue = queue = Queue(Path(directory))
                 self.two()
                 # PR 4 is the last one that the first check reads.
                 queue.on_read = lambda path: (change(queue), setattr(queue, "on_read", lambda path: None)) if path == "pulls/4" else None
-                self.held(f"{reason}")
+                self.held(reason)
+
+    def test_a_second_entry_during_the_check_holds_the_group(self):
+        for position in (0, 1):
+            with self.subTest(position):
+                self.reset()
+                self.two()
+                queue, member = self.queue, self.queue.members[position]
+                branch = member["branch"].replace(f"pr-{member['number']}-", "pr-9-")
+                queue.on_read = lambda path: queue.push(branch, member["commit"]) if path == "pulls/4" else None
+                self.held(f"no single queue entry identifies commit {member['commit']}")
+
+    def commit_paths(self, names, parent):
+        """Commit a file for each name. Not every file system can hold these names."""
+        blob = git(self.queue.work, "rev-parse", f"{self.queue.target}:docs/a.md")
+        git(self.queue.work, "read-tree", parent)
+        for name in names:
+            git(self.queue.work, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        commit = git(self.queue.work, "commit-tree", git(self.queue.work, "write-tree"), "-p", parent, "-m", "paths")
+        git(self.queue.work, "read-tree", "HEAD")
+        return commit
+
+    def test_paths_need_not_be_utf_8(self):
+        names = [os.fsdecode(name) for name in (b"docs/\xff.md", b"docs/\xfe.md", b"docs/\xc3\xa9.md")]
+        self.queue.add(3, {}, head=self.commit_paths(names, self.queue.target))
+        self.queue.add(4, {"docs/b.md": "b4\n"})
+        self.assertEqual(self.queue.run("inspect")[::2], (0, "release=false\n"))
+        with mock.patch.object(merge_group, "CHECKOUT", self.queue.checkout):
+            paths = merge_group.changed_paths(self.queue.target, self.queue.members[0]["commit"])
+        self.assertEqual({os.fsencode(path) for path in paths}, {os.fsencode(name) for name in names})
+
+    def test_other_paths_do_not_hide_a_release(self):
+        self.add_release()
+        self.queue.pulls[7]["labels"].clear()
+        reverted = self.queue.commit({MANIFEST: '{".": "0.7.1"}\n', "CHANGELOG.md": None})
+        self.queue.add(8, {}, head=self.commit_paths([os.fsdecode(b"docs/\xff.md")], reverted))
+        status, errors, output = self.queue.run("inspect")
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("must be alone", errors)
+
+    def test_a_release_changes_only_plain_paths(self):
+        # The path check reads lines, so each line of the second name looks like an approved path.
+        for name in (b"website/content/\xff.md", b"CHANGELOG.md\nCHANGELOG.md"):
+            with self.subTest(name):
+                self.reset()
+                release = self.queue.commit({MANIFEST: '{".": "0.8.0"}\n', "CHANGELOG.md": "0.8.0\n"})
+                self.queue.add(7, {}, head=self.commit_paths([os.fsdecode(name)], release))
+                status, errors, output = self.queue.run("inspect")
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn("not plain text", errors)
+                self.assertTrue(errors.isascii())
 
     def test_ordinary_groups_need_no_release_evidence(self):
         self.two()
@@ -276,6 +343,7 @@ class MergeGroup(unittest.TestCase):
 
         def main(arguments):
             calls.append(arguments)
+            tokens.append(os.environ.get("GH_TOKEN"))
             output = Path(arguments[arguments.index("--output") + 1])
             if arguments[0] == "collect":
                 self.assertFalse(output.exists(), "an earlier report must not count")
@@ -286,11 +354,18 @@ class MergeGroup(unittest.TestCase):
                                        merge_tree=tree or git(queue.work, "rev-parse", f"{member['commit']}^{{tree}}"))
             output.mkdir()
             (output / "readiness.json").write_text(json.dumps(report))
+            self.late(queue)
             return 0 if report["ready"] else 1
 
-        script = types.SimpleNamespace(MIGRATION_LINE="0.7.", main=main, selected_run=lambda head: 101, calls=calls,
-                                       read_run=lambda run: {"merge_commits": [self.merge], "attempt": 2})
-        load = merge_group.load
+        load, tokens = merge_group.load, []
+
+        def selected_run(head):
+            tokens.append(os.environ.get("GH_TOKEN"))
+            return queue.selected
+
+        real = load("release-readiness")
+        script = types.SimpleNamespace(MIGRATION_LINE="0.7.", WORKFLOW=real.WORKFLOW, read_run=real.read_run, main=main,
+                                       selected_run=selected_run, calls=calls, tokens=tokens)
         patch = mock.patch.object(merge_group, "load", lambda name: script if name == "release-readiness" else load(name))
         patch.start()
         self.addCleanup(patch.stop)
@@ -301,14 +376,17 @@ class MergeGroup(unittest.TestCase):
         head, commit = self.queue.pulls[7]["head"]["sha"], self.queue.members[0]["commit"]
         self.merge = git(self.queue.work, "commit-tree", f"{commit}^{{tree}}", "-p", self.queue.target, "-p", head, "-m", "merge")
         self.queue.push("refs/pull/7/merge", self.merge)
+        self.queue.candidates[101] = {
+            "id": 101, "path": ".github/workflows/release-candidate.yml", "event": "pull_request", "status": "completed",
+            "conclusion": "success", "head_sha": head, "created_at": START, "run_attempt": 2,
+            "head_repository": {"full_name": merge_group.REPOSITORY}, "referenced_workflows": [{"sha": self.merge}, {"sha": self.merge}]}
+        self.queue.add_gate(5, 2)
         script = self.readiness(**options)
-        real, original = subprocess.run, self.queue.get
-        self.queue.get = lambda path: {} if path == "actions/runs/101" else original(path)
-        status = self.queue.run("inspect")
-        self.assertIs(subprocess.run, real)
-        return status, script
+        return self.queue.run("inspect"), script
 
-    def decide(self, change=None, **options):
+    def decide(self, change=None, late=lambda queue: None, **options):
+        """Decide about a qualified release. The changes happen before this step or directly after its report."""
+        self.late = late
         self.add_release()
         (status, errors, output), script = self.inspect_release(**options)
         self.assertEqual((status, output), (0, "release=true\n"), errors)
@@ -316,7 +394,7 @@ class MergeGroup(unittest.TestCase):
         self.assertEqual((candidate["version"], candidate["run"], candidate["attempt"], candidate["merge"]), ("0.8.0", 101, 2, self.merge))
         if change:
             change(self.queue)
-        return self.queue.run("decide"), script
+        return self.queue.run("decide", GH_TOKEN="token", GITHUB_TOKEN="token"), script
 
     def reset(self):
         directory = tempfile.TemporaryDirectory()
@@ -331,6 +409,8 @@ class MergeGroup(unittest.TestCase):
                 (status, errors, _), script = self.decide(observed=observed)
                 self.assertEqual(status, 0, errors)
                 collect, report = script.calls
+                # Only the report runs without the token. The inspection was the first caller.
+                self.assertEqual(script.tokens, [None, "token", None, "token"])
                 self.assertNotIn("--migration-run", collect)
                 self.assertEqual(report[report.index("--base") + 1], self.queue.target)
                 self.assertEqual(report[report.index("--docs-base") + 1], self.queue.target)
@@ -342,9 +422,6 @@ class MergeGroup(unittest.TestCase):
                 self.assertEqual(self.decide(name=name)[0][0], 1)
 
     def test_stale_or_foreign_release_evidence_is_held(self):
-        def other_gate(queue):
-            queue.gate_run = queue.gate_run | {"path": ".github/workflows/ci.yml", "event": "pull_request"}
-
         def replaced(queue):
             queue.members.clear()
             queue.tip = queue.target
@@ -353,9 +430,6 @@ class MergeGroup(unittest.TestCase):
         for name, reason, change, options in (
             ("older than the job", "not ready", None, {"observed": "2026-12-20T14:14:59Z"}),
             ("other tree", "not ready", None, {"tree": "1" * 40}),
-            ("gate of another workflow", "does not come from the PR gate", other_gate, {}),
-            ("gate of another app", "does not come from the PR gate", lambda queue: queue.gate.update(app={"id": 1}), {}),
-            ("failed gate", "last PR gate result", lambda queue: queue.gate.update(conclusion="failure"), {}),
             ("another candidate", "changed since its inspection", replaced, {}),
             ("target moved", "not one squash commit", lambda queue: queue.push("refs/heads/main", queue.pulls[7]["head"]["sha"]), {}),
         ):
@@ -364,6 +438,76 @@ class MergeGroup(unittest.TestCase):
                 (status, errors, _), _ = self.decide(change, **options)
                 self.assertEqual(status, 1)
                 self.assertIn(reason, errors)
+
+    def test_a_qualification_that_changes_during_the_report_is_held(self):
+        def update(**values):
+            return lambda queue: queue.candidates[101].update(values)
+
+        def superseded(queue):
+            queue.candidates[102], queue.selected = queue.candidates[101] | {"id": 102}, 102
+
+        incomplete, changed = "not a completed and successful qualification", "the qualification changed"
+        for name, reason, late in (
+            ("new attempt", changed, update(run_attempt=3)),
+            ("rerun in progress", incomplete, update(run_attempt=3, status="in_progress", conclusion=None)),
+            ("failed rerun", incomplete, update(run_attempt=3, conclusion="failure")),
+            ("superseded", changed, superseded),
+            ("no selected run", "no qualification run", lambda queue: setattr(queue, "selected", None)),
+            ("other merge", changed, update(referenced_workflows=[{"sha": "1" * 40}])),
+            ("two merges", "does not name one", update(referenced_workflows=[{"sha": "1" * 40}, {"sha": "2" * 40}])),
+            ("other workflow", incomplete, update(path=".github/workflows/ci.yml")),
+            ("other head", incomplete, update(head_sha="1" * 40)),
+            ("other repository", incomplete, update(head_repository={"full_name": "fork/repo"})),
+        ):
+            with self.subTest(name):
+                self.reset()
+                (status, errors, _), _ = self.decide(late=late)
+                self.assertEqual(status, 1)
+                self.assertIn(reason, errors)
+
+    def test_the_pr_gate_must_be_current_and_belong_to_the_pr(self):
+        later = "2026-12-20T14:20:00Z"
+
+        def run(**values):
+            return lambda queue: queue.gate_runs[2].update(values)
+
+        def other_pull(queue, *more):
+            pulls = queue.gate_runs[2]["pull_requests"]
+            pulls[:] = [*more, pulls[0] | {"url": pulls[0]["url"].replace("/7", "/8")}]
+
+        for name, reason, change in (
+            ("other workflow", "does not come from the PR gate", run(path=".github/workflows/ci.yml")),
+            ("other event", "does not come from the PR gate", run(event="pull_request")),
+            ("other app", "does not come from the PR gate", lambda queue: queue.gates[0].update(app={"id": 1})),
+            ("no PR", "does not belong only to PR 7", run(pull_requests=[])),
+            ("other PR", "does not belong only to PR 7", other_pull),
+            ("two PRs", "does not belong only to PR 7", lambda queue: other_pull(queue, *queue.gate_runs[2]["pull_requests"])),
+            ("failed", "last PR gate result is failure", lambda queue: queue.add_gate(6, 3, conclusion="failure", started=later)),
+            ("failed rerun", "last PR gate result", lambda queue: queue.add_gate(6, 2, 2, conclusion="failure", started=later)),
+            ("queued rerun", "is not complete", lambda queue: queue.add_gate(6, 2, 2, None, "queued", later)),
+            ("rerun without a job", "is not complete", lambda queue: queue.add_gate(6, 2, 2, None, "queued", job=False)),
+            ("waiting run", "is not complete", lambda queue: queue.add_gate(6, 3, 1, None, "pending", job=False)),
+            ("running check", "is not complete", lambda queue: queue.gates[0].update(status="in_progress", conclusion=None)),
+            ("job of an earlier attempt", "current attempt", run(run_attempt=2)),
+            ("job of another run", "current attempt", lambda queue: queue.jobs[5].update(run_id=9)),
+            ("unlisted check", "incomplete", lambda queue: setattr(queue, "unlisted", 1)),
+            ("no check", "empty", lambda queue: queue.gates.clear()),
+        ):
+            with self.subTest(name):
+                self.reset()
+                (status, errors, _), _ = self.decide(late=change)
+                self.assertEqual(status, 1)
+                self.assertIn(reason, errors)
+        # A later success replaces an earlier failure.
+        self.reset()
+        self.assertEqual(self.decide(lambda queue: (queue.gates[0].update(conclusion="failure"), queue.gate_runs[2].update(
+            conclusion="failure"), queue.add_gate(6, 3, started=later)))[0][0], 0)
+
+    def test_a_second_entry_for_the_release_is_held(self):
+        (status, errors, _), _ = self.decide(late=lambda queue: queue.push(
+            queue.members[0]["branch"].replace("pr-7-", "pr-9-"), queue.members[0]["commit"]))
+        self.assertEqual(status, 1)
+        self.assertIn("no single queue entry", errors)
 
     def test_each_attempt_collects_its_own_evidence(self):
         self.assertEqual(self.decide()[0][0], 0)

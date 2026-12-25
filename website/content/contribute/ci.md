@@ -151,6 +151,7 @@ Before you enable a queue, prove these assumptions with a rehearsal:
 
 - GitHub documents only the `gh-readonly-queue/main` prefix. The rest of the branch name comes from earlier rehearsals.
 - The workflow token can read pull requests, checks and approvals with the current read permissions.
+- GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
 - The branches of all entries still exist when the jobs start.
 - GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
   own group, so their review stays essential.

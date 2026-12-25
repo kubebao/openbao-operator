@@ -99,6 +99,10 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	if err != nil {
 		return err
 	}
+	// The preview is JSON, which cannot hold other bytes. The plan of a CI run keeps them.
+	if !utf8.ValidString(joinPaths(p.Paths)) {
+		return errors.New("expected UTF-8 paths")
+	}
 	if p.Mode == committed {
 		if err := p.recordSource(sha); err != nil {
 			return err
@@ -277,10 +281,6 @@ func (p *changePlan) addPaths(args ...string) error {
 	raw, err := gitOutput(args...)
 	if err != nil {
 		return err
-	}
-	// The preview is JSON, which cannot hold other bytes.
-	if !utf8.ValidString(raw) {
-		return errors.New("expected UTF-8 paths")
 	}
 	paths, err := splitPaths(raw)
 	p.Paths = append(p.Paths, paths...)
