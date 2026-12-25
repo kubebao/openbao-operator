@@ -64,7 +64,7 @@ If a cluster uses a static seal, check its key source before upgrading:
   [recover the Secret](../recover-sealed/#recover-the-static-seal-secret).
 - **Referenced key:** With `credentialsSecretRef`, verify that all StatefulSets
   [mount the original unseal Secret](../recover-sealed/#resolve-a-static-key-mismatch). The operator stops changes to a
-  StatefulSet that mounts a different Secret than the one it selects. A cluster that has only ever used the
+  StatefulSet if the mounted Secret differs from the one it selects. A cluster that has only ever used the
   referenced Secret does not need a generated one.
 
 ## Upgrade a Helm installation

@@ -1,6 +1,8 @@
 package openbaocluster
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -20,6 +22,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // An administrator needs a maintenance grant to recreate a pool with the wrong
@@ -96,4 +99,15 @@ func TestInfraReconcileKeepsMaintenanceCurrentDuringStaticUnsealHold(t *testing.
 			}
 		})
 	}
+}
+
+// Green publication returns its error through AdminOps, not infrastructure.
+func TestGreenPrerequisiteErrorsHaveReason(t *testing.T) {
+	for _, cause := range []error{portopenbao.ErrStaticUnsealSourceUnverified, workloadsvc.ErrStatefulSetPrerequisitesMissing} {
+		status := controllerErrorStatus(fmt.Errorf("failed to create Green StatefulSet: %w", fmt.Errorf("%w: details", cause)))
+		require.Equal(t, constants.ReasonPrerequisitesMissing, status.Reason)
+		require.Contains(t, status.Message, "failed to create Green StatefulSet")
+		require.Contains(t, status.Message, "details")
+	}
+	require.Equal(t, "Error", controllerErrorStatus(errors.New("other")).Reason)
 }

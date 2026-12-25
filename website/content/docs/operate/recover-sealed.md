@@ -82,10 +82,13 @@ unseal material. If the key is lost, a Raft snapshot alone does not recreate it.
 ## Resolve a static key mismatch
 
 A static seal can also use the Secret named in `spec.unseal.credentialsSecretRef`. A generated `<cluster>-unseal-key`
-Secret that belongs to the current cluster takes precedence over that reference. Before the operator publishes a
-voter, read-replica, or Green StatefulSet, it compares the selected Secret with the Secret that the existing
-StatefulSets mount. If they differ, or if only one ownership record on the generated Secret matches the cluster, it
-stops before changing that StatefulSet.
+Secret that belongs to the current cluster takes precedence over that reference. If the cluster sets the reference,
+the operator compares the selected Secret with existing mounts before it publishes a voter, read-replica, or Green
+StatefulSet. If they differ, or if only one ownership record on the generated Secret matches the cluster, it stops
+before changing that StatefulSet.
+
+Without the reference, the operator requires the generated Secret and both ownership records, but does not compare
+mounts. Removing the reference therefore does not resolve a mismatch. Compare the mounts yourself with the command below.
 
 Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
 
@@ -137,8 +140,8 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
 - Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
   operator keeps maintenance annotations current while it waits.
 
-The operator does not recreate a missing voter StatefulSet while an owned read-replica or Green StatefulSet mounts a
-different Secret. If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before
+With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while an owned
+read-replica or Green StatefulSet mounts a different Secret. If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before
 you allow the operator to recreate the voters. If you cannot meet these conditions,
 [restore a snapshot into a new cluster](../restore/) with the confirmed original key.
 
