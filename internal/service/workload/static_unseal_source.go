@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -31,7 +32,7 @@ func (m *Manager) resolveStaticUnsealSource(
 	}
 	if cluster.Spec.Unseal == nil || cluster.Spec.Unseal.CredentialsSecretRef == nil {
 		if spec.verifyGeneratedUnsealKey {
-			return "", m.requireGeneratedUnsealKey(ctx, cluster)
+			return "", m.requireGeneratedUnsealKey(ctx, cluster, "publish Green StatefulSet with")
 		}
 		return "", nil
 	}
@@ -44,6 +45,27 @@ func (m *Manager) resolveStaticUnsealSource(
 		selected = cluster.Spec.Unseal.CredentialsSecretRef.Name
 	}
 	return generated, m.checkStaticUnsealMounts(ctx, cluster, existing, statefulSetNameForSpec(cluster, spec), selected)
+}
+
+// CheckStaticUnsealSource returns an error before a scale down if publishing
+// the named StatefulSet could mount a different static key than the cluster
+// already uses. A nil existing set omits that pool's own mount. It reads no key
+// data.
+func (m *Manager) CheckStaticUnsealSource(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string, existing *appsv1.StatefulSet,
+) error {
+	if usesStaticSeal(cluster) && (cluster.Spec.Unseal == nil || cluster.Spec.Unseal.CredentialsSecretRef == nil) {
+		err := m.requireGeneratedUnsealKey(ctx, cluster, "scale down with unseal")
+		if errors.Is(err, ErrStatefulSetPrerequisitesMissing) {
+			return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+		}
+		return err
+	}
+	if existing == nil {
+		existing = &appsv1.StatefulSet{}
+	}
+	_, err := m.resolveStaticUnsealSource(ctx, logr.Discard(), cluster, existing, StatefulSetSpec{Name: name})
+	return err
 }
 
 // staticUnsealSecretName returns the operator-generated static key Secret when
@@ -73,9 +95,9 @@ func (m *Manager) staticUnsealSecretName(ctx context.Context, logger logr.Logger
 	return name, nil
 }
 
-// requireGeneratedUnsealKey covers Green, which AdminOps publishes without the
-// Bootstrap check that precedes the voter and reader pools.
-func (m *Manager) requireGeneratedUnsealKey(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// requireGeneratedUnsealKey covers publication and peer removal that do not
+// follow the Bootstrap check: Green, which AdminOps publishes, and scale down.
+func (m *Manager) requireGeneratedUnsealKey(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, action string) error {
 	name := resourceidentity.UnsealSecretName(cluster)
 	metadata, err := m.secretMetadata(ctx, cluster.Namespace, name)
 	if apierrors.IsNotFound(err) {
@@ -84,7 +106,7 @@ func (m *Manager) requireGeneratedUnsealKey(ctx context.Context, cluster *openba
 	if err != nil {
 		return fmt.Errorf("failed to check generated unseal Secret %s/%s: %w", cluster.Namespace, name, err)
 	}
-	return requireGeneratedKeyOwner("publish Green StatefulSet with", metadata, cluster)
+	return requireGeneratedKeyOwner(action, metadata, cluster)
 }
 
 func (m *Manager) secretMetadata(ctx context.Context, namespace, name string) (*metav1.PartialObjectMetadata, error) {

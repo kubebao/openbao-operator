@@ -143,15 +143,53 @@ func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, clu
 		logger.Info("Waiting for a fresh scale-down decision")
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	if maintenanceEnabled && (errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary) ||
-		errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate) ||
-		errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified)) {
+	if maintenanceEnabled {
 		// Allow maintenance on existing workloads without applying the rejected template.
-		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
+		var syncErr error
+		switch {
+		case errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified):
+			syncErr = r.grantStaticUnsealHoldMaintenance(ctx, logger, cluster)
+		case errors.Is(err, portopenbao.ErrAuditFileStorageMountBoundary),
+			errors.Is(err, workloadsvc.ErrAuditFileStorageStatefulSetRequiresRecreate):
+			syncErr = r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster)
+		}
+		if syncErr != nil {
 			return result, errors.Join(err, fmt.Errorf("failed to reconcile maintenance while the workload is blocked: %w", syncErr))
 		}
 	}
 	return result, err
+}
+
+// grantStaticUnsealHoldMaintenance replaces the grant that a publication would
+// have made. A pool from an earlier release first needs its owner UID recorded,
+// because a grant requires it. Both writes need current authority.
+func (r *infraReconciler) grantStaticUnsealHoldMaintenance(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	manager := r.newWorkloadManager()
+	for _, spec := range []workloadsvc.StatefulSetSpec{
+		r.computeStatefulSetSpec(logger, cluster, "", ""), r.computeReadReplicaStatefulSetSpec(cluster, "", ""),
+	} {
+		pool, err := r.observeStatefulSet(ctx, cluster.Namespace, spec)
+		if err != nil {
+			return err
+		}
+		if pool.sts == nil {
+			continue
+		}
+		if _, recorded := pool.sts.Annotations[constants.AnnotationOpenBaoOwnerUID]; recorded {
+			continue
+		}
+		// An ineligible pool gets no grant. The hold retries any other failure.
+		if err := manager.RecordLegacyOwner(ctx, cluster, pool.sts); err != nil {
+			logger.Info("Did not record the owner UID for maintenance", "statefulset", pool.sts.Name, "reason", err.Error())
+		}
+	}
+	// This checks the cluster again and lists the pools again before it grants.
+	err := r.grantScaleDownMaintenance(ctx, cluster)
+	if errors.Is(err, errScaleDownChanged) {
+		logger.Info("Waiting for current authority before granting maintenance")
+		return nil
+	}
+	return err
 }
 
 func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {

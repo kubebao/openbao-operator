@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -209,6 +210,9 @@ func TestStaticUnsealGreenRequiresGeneratedKeyOwnership(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tt.want)
+			if errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified) {
+				require.ErrorContains(t, err, "publish Green StatefulSet with")
+			}
 			require.Empty(t, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-green"))
 		})
 	}

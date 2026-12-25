@@ -81,6 +81,8 @@ func TestInfraReconcileKeepsMaintenanceCurrentDuringStaticUnsealHold(t *testing.
 
 			for _, enabled := range []bool{true, false} {
 				cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: enabled}
+				cluster.Generation++
+				require.NoError(t, c.Update(t.Context(), cluster))
 				_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
 				require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
 				reason, _ := operatorerrors.Reason(err)

@@ -113,8 +113,8 @@ StatefulSet:
 | --- | --- |
 | Exact controller reference and matching `openbao.org/owner-uid` annotation | Used as evidence of the original key |
 | Exact controller reference, no annotation, and both the `app.kubernetes.io/managed-by` and `openbao.org/cluster` labels of this cluster | Used as evidence. Earlier releases did not write the annotation |
-| Conflicting or incomplete: only some records identify this cluster, such as a matching annotation with a controller reference to another cluster | The operator waits, even if the mounted Secret matches |
-| No record of this cluster's UID, or a controller reference without the annotation and both labels | Ignored |
+| Conflicting or incomplete: only some records identify this cluster. Examples are a matching annotation with a controller reference to another cluster, or an exact controller reference with the `app.kubernetes.io/managed-by` label and another `openbao.org/*` label, but without this cluster's `openbao.org/cluster` label | The operator waits, even if the mounted Secret matches |
+| No record of this cluster's UID, or a controller reference without the annotation and without the labels that admission protects: `app.kubernetes.io/managed-by: openbao-operator` together with any `openbao.org/*` label | Ignored |
 
 Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
 
@@ -124,6 +124,12 @@ Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green St
 
 With `credentialsSecretRef` set, an existing read-replica or Green StatefulSet also waits while the active voter
 StatefulSet is missing. It keeps its current template until the voter returns.
+
+The operator makes the same checks before a scale down removes a Raft peer, so a problem also stops the scale down and
+keeps every peer. After a confirmed removal, the operator still lowers the replica count unless the cluster has been
+paused, held for a restore, or changed in the meantime. When a pool of two voters shrinks to one, an absent second voter
+does not confirm the removal, so the operator waits for manual recovery. You can remove `spec.readReplicas` while only
+the read replicas mount a different Secret, because that never applies their template.
 
 The operator retries after you correct the problem. It never changes the mounted Secret of an existing StatefulSet.
 
@@ -135,12 +141,20 @@ you cannot confirm the original key, stop and use your authorized recovery proce
 
 First, collect the evidence without changing the cluster:
 
-1. List the Secret that each StatefulSet and each running Pod mounts. A Pod can predate the current template.
+1. List the unseal Secret that each StatefulSet and Pod in the namespace mounts, with its ownership records. The command
+   does not filter by label, because a StatefulSet that lost its cluster label can still hold the operator. Use the
+   names, controllers, and labels to find the workloads of this cluster. An empty `mounted` list on one of them means
+   that it mounts no unseal Secret, which is also a mismatch. A Pod can predate the current template.
 
    {{< command label="inspect" title="Compare the mounted unseal Secrets" >}}
-   kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
-     jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
-       ((.spec.template.spec // .spec).volumes[]? | select(.name == "unseal") | .secret.secretName)'
+   kubectl -n <namespace> get statefulsets,pods -o json | \
+     jq '.items[] |
+       {resource: (.kind + "/" + .metadata.name),
+        mounted: [(.spec.template.spec // .spec).volumes[]? | select(.name == "unseal") | .secret.secretName // empty],
+        controller: ([.metadata.ownerReferences[]? | select(.controller) | {kind, name, uid}] | first),
+        ownerUID: .metadata.annotations["openbao.org/owner-uid"],
+        labels: ((.metadata.labels // {}) | with_entries(select(.key == "app.kubernetes.io/managed-by" or
+          (.key | startswith("openbao.org/")))))}'
    {{< /command >}}
 
 2. Confirm the original key independently. Use your protected recovery records to verify which Secret held the key when
