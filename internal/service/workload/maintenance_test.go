@@ -3,6 +3,8 @@ package workload
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -279,8 +281,8 @@ func (f *maintenanceFixture) mark() {
 	}
 }
 
-func (f *maintenanceFixture) manager(funcs interceptor.Funcs) *Manager {
-	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(f.cluster, f.set, f.pod).
+func (f *maintenanceFixture) manager(funcs interceptor.Funcs, others ...client.Object) *Manager {
+	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(f.cluster, f.set, f.pod).WithObjects(others...).
 		WithInterceptorFuncs(funcs).Build()
 	return NewManager(c, testScheme, "")
 }
@@ -480,5 +482,79 @@ func TestPublicationMaintenanceReachesUnlabelledPod(t *testing.T) {
 		spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
 		require.NoError(t, mgr.reconcileMaintenanceAnnotationsForPods(t.Context(), logr.Discard(), f.cluster, spec, f.set))
 		f.requireMarked(mgr, false, proven)
+	}
+}
+
+// A failed lookup says nothing about the other Pods, so they must still gain or lose their grant.
+func TestPodMaintenanceContinuesAfterFailedLookup(t *testing.T) {
+	lookupErr, patchErr := errors.New("lookup failed"), errors.New("patch failed")
+	for _, tt := range []struct {
+		name string
+		// The ordinals of the Pods. The label selector finds only the first one.
+		lookupFails, patchFails int
+		changed                 []int
+	}{
+		{name: "first lookup", lookupFails: 1, patchFails: -1, changed: []int{0, 2}},
+		{name: "last lookup", lookupFails: 2, patchFails: -1, changed: []int{0, 1}},
+		{name: "lookup and patch of a fetched Pod", lookupFails: 1, patchFails: 2, changed: []int{0}},
+		{name: "lookup and patch of the listed Pod", lookupFails: 1, patchFails: 0},
+		{name: "patch only", lookupFails: -1, patchFails: 1, changed: []int{0}},
+	} {
+		for _, enabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/enabled=%t", tt.name, enabled), func(t *testing.T) {
+				f := newMaintenanceFixture(t, maintenancePool)
+				f.cluster.Spec.Maintenance.Enabled = enabled
+				if !enabled {
+					f.mark()
+				}
+				f.set.Spec.Replicas = ptr.To[int32](3)
+				spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+				f.pod.Labels = resourceidentity.PodSelectorLabelsForPoolWithRevision(f.cluster, spec.Pool, spec.Revision)
+				name := func(ordinal int) string { return fmt.Sprintf("%s-%d", maintenancePool, ordinal) }
+				others := make([]client.Object, 0, 4)
+				for _, ordinal := range []int{1, 2} {
+					pod := f.pod.DeepCopy()
+					pod.Name, pod.Labels = name(ordinal), nil
+					others = append(others, pod)
+				}
+				// The selector also finds these Pods, but they must not change.
+				foreign, terminating := f.pod.DeepCopy(), f.pod.DeepCopy()
+				foreign.Name, foreign.OwnerReferences[0].UID = "other-set-pod", maintenanceOtherUID
+				terminating.Name, terminating.Finalizers = "terminating", []string{"example.com/hold"}
+				terminating.DeletionTimestamp = ptr.To(metav1.Now())
+				others = append(others, foreign, terminating)
+
+				mgr := f.manager(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if key.Name == name(tt.lookupFails) {
+							return lookupErr
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if obj.GetName() == name(tt.patchFails) {
+							return patchErr
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					},
+				}, others...)
+				err := mgr.reconcileMaintenanceAnnotationsForPods(t.Context(), logr.Discard(), f.cluster, spec, f.set)
+				require.Equal(t, tt.lookupFails >= 0, errors.Is(err, lookupErr), "%v", err)
+				require.Equal(t, tt.patchFails >= 0, errors.Is(err, patchErr), "%v", err)
+
+				var pods corev1.PodList
+				require.NoError(t, mgr.client.List(t.Context(), &pods))
+				require.Len(t, pods.Items, 5)
+				var changed []int
+				for _, pod := range pods.Items {
+					if _, marked := pod.Annotations[constants.AnnotationMaintenance]; marked != enabled {
+						continue
+					}
+					ordinal := slices.IndexFunc([]int{0, 1, 2}, func(i int) bool { return pod.Name == name(i) })
+					changed = append(changed, ordinal)
+				}
+				require.Equal(t, tt.changed, changed)
+			})
+		}
 	}
 }

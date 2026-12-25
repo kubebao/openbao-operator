@@ -252,7 +252,8 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
 - Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
   operator keeps maintenance annotations current while it waits, even if the StatefulSet or its Pods lost an identity
   label. The StatefulSet still needs the exact controller reference and a matching `openbao.org/owner-uid` annotation,
-  and each Pod needs that StatefulSet as its controller.
+  and each Pod needs that StatefulSet as its controller. Read
+  [the limits of maintenance mode](#check-the-limits-of-maintenance-mode) first.
 
 With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while a remaining
 read-replica, Blue, or Green StatefulSet mounts a different Secret or has conflicting ownership records. The operator
@@ -261,6 +262,37 @@ never repairs those records. Establish which cluster the StatefulSet belongs to 
 If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before you allow the
 operator to recreate the voters. If you cannot meet these conditions,
 [restore a snapshot into a new cluster](../restore/) with the confirmed original key.
+
+### Check the limits of maintenance mode
+
+A maintenance annotation is not enough to authorize a change. Admission also needs the cluster name from the stored
+object. It reads the `openbao.org/cluster` label, or `app.kubernetes.io/instance` if that label is absent. If both are
+absent, maintenance mode cannot authorize a change to that object, including one that restores the labels. Use a
+separate recovery process that is authorized to restore the metadata. The operator never repairs these labels on a Pod.
+
+Disabling maintenance mode does not prove that every annotation is gone. The operator removes an annotation only while
+it can still verify the owner. The StatefulSet must have the exact controller reference to the cluster and a matching
+`openbao.org/owner-uid` annotation. A Pod, including one that was kept when its StatefulSet was deleted or replaced,
+must have that verified StatefulSet as its exact controller. If ownership changed during the repair, the annotation can
+remain.
+
+Before you close the maintenance window:
+
+1. End debug sessions, disable maintenance mode, and remove the temporary access.
+2. If reconciliation is paused, resume it when safe. After the operator reconciles the cluster, list the remaining
+   annotations. The command does not filter by label, so it can include other clusters in the namespace.
+
+   {{< command label="verify" title="Find remaining maintenance annotations" >}}
+   kubectl -n <namespace> get statefulsets,pods -o json | \
+     jq '.items[] | select(.metadata.annotations["openbao.org/maintenance"]) |
+       {resource: (.kind + "/" + .metadata.name),
+        controller: ([.metadata.ownerReferences[]? | select(.controller) | {kind, name, uid}] | first),
+        ownerUID: .metadata.annotations["openbao.org/owner-uid"],
+        cluster: (.metadata.labels["openbao.org/cluster"] // .metadata.labels["app.kubernetes.io/instance"])}'
+   {{< /command >}}
+
+3. If an object of this cluster is listed, or you cannot tell which cluster an object belongs to, the cleanup is not
+   confirmed. Escalate it. Do not remove the annotation or change the owner on an assumption.
 
 ## Verify recovery
 

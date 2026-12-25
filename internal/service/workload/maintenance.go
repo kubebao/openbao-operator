@@ -209,11 +209,8 @@ func (m *Manager) reconcileMaintenanceAnnotationsForPods(
 	); err != nil {
 		return fmt.Errorf("failed to list pods: %w", err)
 	}
-	unlisted, err := m.unlistedPods(ctx, cluster, set, pods.Items)
-	if err != nil {
-		return err
-	}
-
+	// A failed read of one Pod must not leave the grants of the others unchanged.
+	unlisted, lookupErr := m.unlistedPods(ctx, cluster, set, pods.Items)
 	candidates := append(pods.Items, unlisted...)
 	for i := range candidates {
 		pod := &candidates[i]
@@ -227,11 +224,11 @@ func (m *Manager) reconcileMaintenanceAnnotationsForPods(
 			continue
 		}
 		if err := m.patchOwnedMaintenance(ctx, pod, pod.DeepCopy(), enabled); err != nil {
-			return err
+			return errors.Join(lookupErr, err)
 		}
 	}
 
-	return nil
+	return lookupErr
 }
 
 // GuardAzureWorkloadIdentityStatefulSet holds an existing StatefulSet whose Azure workload
