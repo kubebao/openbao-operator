@@ -82,13 +82,27 @@ else
   echo "config_compat=false"
 fi
 
-if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/assets/js/|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.semgrep/|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
-  echo "security_scan=true"
-else
-  echo "security_scan=false"
+security_scan=false
+dependency_licenses=false
+if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/assets/js/|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
+  security_scan=true
+  dependency_licenses=true
 fi
+while IFS= read -r -d '' changed_path; do
+  case "${changed_path}" in
+    # The security job tests the rules against these fixtures. They cannot change a shipped dependency.
+    .semgrep/tests/*) security_scan=true ;;
+    .semgrep/*)
+      security_scan=true
+      dependency_licenses=true
+      ;;
+  esac
+done < "${changed_paths}"
+echo "security_scan=${security_scan}"
+echo "dependency_licenses=${dependency_licenses}"
 
-if changed_matches '^(internal/|cmd/|go\.(mod|sum)$|vendor/|Dockerfile(\..*)?$|\.dockerignore|hack/dev/tool-versions\.env$|Makefile|mk/|\.github/workflows/ci\.yml)'; then
+# The image scans also read their ignore file and the actions that install Trivy and configure Docker.
+if changed_matches '^(internal/|cmd/|api/.*\.go$|go\.(mod|sum)$|vendor/|Dockerfile(\..*)?$|\.dockerignore|hack/dev/tool-versions\.env$|Makefile|mk/|\.github/workflows/ci\.yml|\.github/actions/(setup-trivy/|setup-docker-mirror/action\.yml$)|\.trivyignore)'; then
   echo "security_image=true"
 else
   echo "security_image=false"
