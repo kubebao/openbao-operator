@@ -172,12 +172,21 @@ time](https://github.com/hashicorp/raft/blob/v1.7.3/configuration.go#L139-L160).
 requires enough healthy retained voters for a majority of the pre-decrement voter count. This permits recovery
 from three voters to two. Interrupted recovery from two voters to one remains blocked and requires manual
 recovery. If the second voter is a Raft member again, the operator can remove it and finish the reduction.
-You can still enable or disable maintenance during this hold.
 Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A
 changed operation, active restore hold, or break-glass state blocks recovery.
+
+You can disable maintenance during a two-to-one hold. If you enable it, the grant can stay pending, for example
+while the second voter is not Ready. Before you rely on direct access, verify that `openbao.org/maintenance` is
+`true` on the StatefulSet and on each Pod that you will change:
+
+{{< command label="inspect" title="Check the maintenance grant" >}}
+kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
+  jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
+    (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
+{{< /command >}}
 
 {{< command label="apply" title="Set the voter count" >}}
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
