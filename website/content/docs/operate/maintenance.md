@@ -96,8 +96,16 @@ against the current StatefulSet template and its mounted configuration.
 
 Even without a rollout, the operator checks the configuration, self-initialization marker, unseal Secret, and
 TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
-count. The reduction continues after you restore the input. The operator does not repeat this check after Raft
-confirms a removal.
+count and does not remove a voter. The reduction continues after you restore the input.
+
+After a voter leaves Raft, a missing input no longer blocks the lower count. The operator checks the inputs
+again only to choose which change to write first. If an input is unavailable, it writes the lower count before
+any other change. During this check, it can restore a missing configuration or the marker of a completed
+self-initialization. It does not recreate an unseal Secret. It also restores nothing while a restore holds the
+operation lock.
+
+If the operator stopped after a voter left Raft and at least two voters remain, a later attempt reads the Raft
+membership and finishes the reduction.
 
 During a rollout, the operator checks the published inputs again before it replaces another voter. If every
 voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair

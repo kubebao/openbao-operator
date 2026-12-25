@@ -465,7 +465,7 @@ func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
 		stopAfter      string
 		want           []string
 	}{
-		{"Autopilot", false, false, "read-autopilot", []string{"read-autopilot"}},
+		{"Autopilot", false, false, "read-autopilot", []string{"read-autopilot", "read"}},
 		{"step down", false, true, "read", []string{"read-autopilot", "configure", "read"}},
 		{"remove voter", false, false, "read", []string{"read-autopilot", "configure", "read"}},
 		{"remove reader", true, false, "read", []string{"read"}},
@@ -491,6 +491,39 @@ func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
 			}
 			require.ErrorIs(t, err, changed)
 			require.Equal(t, tc.want, c.calls)
+		})
+	}
+}
+
+func TestScaleDownReadsMembershipAfterRefusedAutopilotChange(t *testing.T) {
+	refused := errors.New("startup input is missing")
+	for _, tc := range []struct {
+		name    string
+		voters  int32
+		victim  bool
+		readErr error
+		want    error
+		calls   []string
+	}{
+		{"absent peer", 3, false, nil, nil, []string{"read-autopilot", "read"}},
+		{"present peer", 3, true, nil, refused, []string{"read-autopilot", "read"}},
+		{"unreadable membership", 3, false, errors.New("unavailable"), refused, []string{"read-autopilot", "read"}},
+		{"absent peer of two", 2, false, nil, refused, []string{"read-autopilot"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers := []portopenbao.RaftServer{{NodeID: "cluster-0", Voter: true, Leader: true}}
+			if tc.victim {
+				servers = append(servers, portopenbao.RaftServer{NodeID: fmt.Sprintf("cluster-%d", tc.voters-1), Voter: true})
+			}
+			c := &fakeScaleDownClient{readErr: tc.readErr, raftConfig: &portopenbao.RaftConfigurationResponse{
+				Config: portopenbao.RaftConfiguration{Servers: servers},
+			}}
+			mgr, cluster := newMaintenanceTestManager(c)
+			removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", tc.voters, tc.voters-1,
+				func(context.Context) error { return refused })
+			require.False(t, removed)
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, tc.calls, c.calls)
 		})
 	}
 }

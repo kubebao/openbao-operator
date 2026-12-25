@@ -508,7 +508,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	for _, scenario := range []string{
 		"activate", "missing input", resolvedImage, "mixed image references", "stale image", "foreign voter", "pending version", "pending image",
 		"mixed revisions", "unready voter", "different config", "wrong published version",
-		"matching ready", "matching missing input", "matching unobserved", "matching interrupted",
+		"matching ready", "matching unobserved", "matching interrupted",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			cluster := newMinimalCluster("bao", "ns")
@@ -589,19 +589,27 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				checked = true
 				require.False(t, finishing)
 				require.Equal(t, published, content)
-				return scenario != "missing input" && scenario != "matching missing input", nil
+				return scenario != "missing input", nil
 			}
 			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
 			require.NoError(t, err)
-			if scenario == "matching ready" || scenario == "matching interrupted" {
+			if matching && scenario != "matching unobserved" {
 				require.Equal(t, VoterScaleDownCheckSafety, result)
+				if scenario == "matching ready" {
+					// An absent peer cannot prove a majority of two voters.
+					two := sts.DeepCopy()
+					*two.Spec.Replicas = 2
+					two.Status.Replicas, two.Status.ReadyReplicas = 2, 2
+					two.Status.CurrentReplicas, two.Status.UpdatedReplicas = 2, 2
+					require.Equal(t, checkDeferredVoterInputs, planVoterScaleDown(cluster, spec, two))
+				}
 			} else {
 				require.Equal(t, VoterScaleDownWaitForRollout, result)
 			}
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 3, *sts.Spec.Replicas)
 			activate := scenario == "activate" || scenario == resolvedImage || scenario == "pending version" || scenario == "pending image"
-			require.Equal(t, activate || scenario == "missing input" || scenario == "matching ready" || scenario == "matching missing input", checked)
+			require.Equal(t, activate || scenario == "missing input", checked)
 			if activate {
 				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 				require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])

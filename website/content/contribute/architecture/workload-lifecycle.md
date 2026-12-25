@@ -49,6 +49,7 @@ verifiedBy:
   - internal/service/bootstrap/voter_inputs.go
   - internal/service/workload/voter_restart_inputs.go
   - test/integration/voter_removal_inputs_test.go
+  - test/integration/voter_removal_resume_test.go
   - internal/adapter/cluster/rbac.go
   - internal/service/provisioner/manager_secret_rbac.go
   - internal/service/bootstrap/manager.go
@@ -208,6 +209,13 @@ peer, infrastructure applies the prepared replica decrement to the existing temp
 other changes. A missing input or an oversized ConfigMap therefore cannot block the decrement after Raft
 removes the peer. If a StatefulSet status update causes a conflict, infrastructure checks the workload
 identity, metadata and spec again before retrying only the replica write.
+
+`writeCountFirst` checks the startup inputs a second time, after the Raft adapter returns. Its result is not a
+condition for the decrement. It only selects between the replica-only patch and the full apply, which publishes
+other changes together with the count. Both startup checks can restore a missing configuration or completed
+self-initialization marker, so each first confirms that the operator may still scale down the cluster. If a
+restore holds the operation lock, neither check restores an input. The replica-only patch then makes its own
+authority check.
 
 The services share three contracts:
 
@@ -493,8 +501,9 @@ During a failed upgrade retry, infrastructure publishes the requested generation
 controls Pod resets and releases the retry hold after the Raft checks pass.
 
 If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
-Workload verifies the published startup inputs before a new reduction. Matching revisions need no repair.
-An interrupted decrement can still finish when the departing peer is already absent.
+Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
+Raft membership, so an interrupted decrement can finish when the departing peer is already absent. With two
+voters, Workload verifies the inputs first because an absent peer does not confirm the removal.
 
 Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
 before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. AdminOps
@@ -551,6 +560,10 @@ or removing a peer. For both pools, this check also reads the live StatefulSet a
 readiness, and revisions must still match the observation that started the removal. For voters, it also
 verifies the inputs that a remaining voter needs to restart. If a full partition holds the pool on its
 current revision, those inputs come from the first voter Pod, not from the published template.
+
+If this check refuses a voter Autopilot change, the adapter makes no change and reads the Raft membership. If the
+departing peer is already absent, the replica decrement can finish and a later reconciliation applies the
+Autopilot settings. Otherwise the adapter returns the refusal. A two-to-one reduction always returns it.
 
 The workload writer checks again after it verifies StatefulSet ownership. Draining disabled readers and
 deferring a voter configuration change use the same replica-only patch. Each retry checks the cluster,

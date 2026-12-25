@@ -106,7 +106,8 @@ func (r *infraReconciler) planScaleDown(
 }
 
 // writeCountFirst reports whether the count must precede other changes. Raft
-// no longer has the peer, so a missing startup input must not block the count.
+// no longer has the peer, so this check only orders the writes. A missing input
+// or lost authority selects the count patch, which checks authority again.
 // If an input disappears after this check, the next pass repeats it.
 func (r *infraReconciler) writeCountFirst(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, step scaleDownStep, voters *appsv1.StatefulSet,
@@ -352,8 +353,12 @@ func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openba
 	return r.checkRemovalTarget(ctx, cluster, target)
 }
 
-// A retained voter must be able to restart with its own inputs.
+// A retained voter must be able to restart with its own inputs. This check can
+// restore a missing configuration or completed marker, so it needs authority first.
 func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	if err := r.checkScaleDown(ctx, cluster); err != nil {
+		return err
+	}
 	pod, content, ready, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, target, func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	})

@@ -213,15 +213,18 @@ func planVoterScaleDown(
 		if needsVoterOwnerUID(spec, sts) {
 			return backfillVoterOwnerUID
 		}
-		// The partition and deferred marker can precede the template.
-		// Check inputs before a new removal, but leave an interrupted
-		// decrement recoverable when the departing peer is already gone.
+		// The partition and deferred marker can precede the template. The
+		// removal check covers the inputs after Raft shows whether the peer
+		// is already gone. That cannot prove a majority of two voters, so
+		// check their inputs first.
 		if rolling && template.deferred && sts.Spec.Replicas != nil &&
 			sts.Status.Replicas == *sts.Spec.Replicas && allReplicasCurrentAndReady(sts) {
 			if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" {
 				return waitForVoterPublication
 			}
-			return checkDeferredVoterInputs
+			if *sts.Spec.Replicas == 2 {
+				return checkDeferredVoterInputs
+			}
 		}
 		return checkScaleDownSafety
 	}

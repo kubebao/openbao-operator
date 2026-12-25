@@ -188,7 +188,15 @@ func (m *Manager) PrepareScaleDown(
 
 	scaleStepCluster := cluster.DeepCopy()
 	scaleStepCluster.Spec.Replicas = desiredReplicas
-	if err := m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, check); err != nil {
+	var refused error
+	err = m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, func(checkCtx context.Context) error {
+		refused = check(checkCtx)
+		return refused
+	})
+	// An earlier pass may have removed the peer. Read the membership before
+	// returning a refused Autopilot change. An absent peer cannot prove the
+	// original majority of two voters.
+	if err != nil && (refused == nil || desiredReplicas < 2) {
 		return false, err
 	}
 
@@ -197,6 +205,9 @@ func (m *Manager) PrepareScaleDown(
 
 	raftConfig, err := client.ReadRaftConfiguration(configCtx)
 	if err != nil {
+		if refused != nil {
+			return false, refused
+		}
 		return false, m.wrapScaleDownPermissionError(
 			cluster,
 			fmt.Errorf("failed to read Raft configuration before scale down: %w", err),
@@ -208,6 +219,9 @@ func (m *Manager) PrepareScaleDown(
 	if decision.Action == portopenbao.RaftPeerAbsent {
 		logger.Info("Victim pod already absent from Raft configuration; continuing with scale down", "victim", victimPodName)
 		return false, nil
+	}
+	if refused != nil {
+		return false, refused
 	}
 
 	if err := check(configCtx); err != nil {
