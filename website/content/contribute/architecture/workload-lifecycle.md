@@ -210,12 +210,16 @@ other changes. A missing input or an oversized ConfigMap therefore cannot block 
 removes the peer. If a StatefulSet status update causes a conflict, infrastructure checks the workload
 identity, metadata and spec again before retrying only the replica write.
 
-`writeCountFirst` checks the startup inputs a second time, after the Raft adapter returns. Its result is not a
-condition for the decrement. It only selects between the replica-only patch and the full apply, which publishes
-other changes together with the count. Both startup checks can restore a missing configuration or completed
-self-initialization marker, so each first confirms that the operator may still scale down the cluster. If a
-restore holds the operation lock, neither check restores an input. The replica-only patch then makes its own
-authority check.
+When the pool is settled and the cluster is initialized, `planScaleDown` sets `replicaOnly` for a two-to-one
+voter reduction or a change to the voter HCL. In either case, `writeCountFirst` returns immediately. It skips
+the second startup check and any associated input repair. The replica patch still checks authority before it
+writes the lower count.
+
+Otherwise, if the cluster is initialized and the voter StatefulSet exists, `writeCountFirst` checks startup
+inputs after the Raft adapter returns. This check selects the replica-only patch if an input is unavailable.
+A successful check allows the full apply to publish other changes with the count. Both the pre-removal check
+and the optional second check verify scale-down authority before they can restore a missing configuration or
+completed self-initialization marker. Neither repairs inputs while a restore holds the operation lock.
 
 The services share three contracts:
 

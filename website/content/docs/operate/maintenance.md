@@ -35,6 +35,7 @@ verifiedBy:
   - test/integration/scale_down_restore_test.go
   - test/integration/voter_rollout_inputs_test.go
   - test/integration/voter_removal_inputs_test.go
+  - test/integration/voter_removal_resume_test.go
   - test/integration/voter_upgrade_scale_down_recovery_test.go
   - cmd/bao-wrapper/process_runner.go
 ---
@@ -98,11 +99,14 @@ Even without a rollout, the operator checks the configuration, self-initializati
 TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
 count and does not remove a voter. The reduction continues after you restore the input.
 
-After a voter leaves Raft, a missing input no longer blocks the lower count. The operator checks the inputs
-again only to choose which change to write first. If an input is unavailable, it writes the lower count before
-any other change. During this check, it can restore a missing configuration or the marker of a completed
-self-initialization. It does not recreate an unseal Secret. It also restores nothing while a restore holds the
-operation lock.
+After Raft confirms removal, a missing startup input no longer blocks the lower replica count. The operator
+plans to write only the count when it reduces a settled cluster from two voters to one or when the voter
+configuration changes during the reduction. In these cases, it skips the second input check.
+
+For other settled voter reductions on initialized clusters, the operator checks the inputs again to decide
+which change to write first. If an input is unavailable, it writes the lower count before other changes. During
+this check, it can restore a missing configuration or the marker of a completed self-initialization. It does not
+recreate an unseal Secret. It cannot repair inputs while a restore holds the operation lock.
 
 If the operator stopped after a voter left Raft and at least two voters remain, a later attempt reads the Raft
 membership and finishes the reduction.
