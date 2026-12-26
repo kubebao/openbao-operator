@@ -67,9 +67,11 @@ func (j job) run(out io.Writer) bool {
 		return false
 	}
 	cmd := exec.Command("make", "-s", j.target, image, "COMPONENT_TEST_FLAGS=-json")
+	start := time.Now()
 	stream, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
-		_, _ = fmt.Fprintln(out, "Cannot start make")
+		_, _ = fmt.Fprintf(out, "%s Cannot start make phase=\"setup\" last=\"job started\"\n",
+			time.Since(start).Round(time.Millisecond))
 		return false
 	}
 	complete := j.check(stream, out)
@@ -91,10 +93,13 @@ type event struct {
 	Package, Action, Test, Key, Value, Output string
 }
 
+type checkpoint struct {
+	phase, last string
+}
+
 type progress struct {
-	phase, last           string
-	firstPhase, firstLast string
-	result                string
+	current, first checkpoint
+	result         string
 }
 
 // Emit checkpoints as Go reports them. A failure during cleanup must not replace
@@ -103,13 +108,22 @@ func (j job) check(stream io.Reader, out io.Writer) bool {
 	start := time.Now()
 	states := map[string]*progress{}
 	for _, name := range j.cases {
-		states[name] = &progress{phase: "setup", last: "make started"}
+		states[name] = &progress{current: checkpoint{"setup", "make started"}}
 	}
 	failed := false
+	seenTest := false
+	setup := "no named test observed"
 	scan := bufio.NewScanner(stream)
 	for scan.Scan() {
 		var e event
-		if json.Unmarshal(scan.Bytes(), &e) != nil || e.Package != "github.com/kubebao/openbao-operator/test/"+j.pkg {
+		if json.Unmarshal(scan.Bytes(), &e) != nil {
+			continue
+		}
+		if e.Action == "build-fail" {
+			setup = "Go build failed"
+			failed = true
+		}
+		if e.Package != "github.com/kubebao/openbao-operator/test/"+j.pkg {
 			continue
 		}
 		name, _, _ := strings.Cut(e.Test, "/")
@@ -117,13 +131,14 @@ func (j job) check(stream io.Reader, out io.Writer) bool {
 		if state == nil {
 			continue
 		}
-		detail := state.observe(e)
+		seenTest = true
+		detail, at := state.observe(e)
 		if detail != "" {
 			_, err := fmt.Fprintf(out, "%s %s %s phase=%q last=%q\n",
-				time.Since(start).Round(time.Millisecond), name, detail, state.phase, state.last)
+				time.Since(start).Round(time.Millisecond), name, detail, at.phase, at.last)
 			failed = failed || err != nil
 		}
-		if e.Action == fail || e.Action == skip || state.firstPhase != "" {
+		if e.Action == fail || e.Action == skip || state.first.phase != "" {
 			failed = true
 		}
 	}
@@ -131,6 +146,10 @@ func (j job) check(stream io.Reader, out io.Writer) bool {
 		_, _ = io.Copy(io.Discard, stream)
 		_, _ = fmt.Fprintln(out, "Incomplete test stream")
 		failed = true
+	}
+	if !seenTest {
+		_, _ = fmt.Fprintf(out, "%s %s phase=\"setup\" last=\"make started\"\n",
+			time.Since(start).Round(time.Millisecond), setup)
 	}
 	for _, name := range j.cases {
 		if states[name].result == "" {
@@ -141,34 +160,39 @@ func (j job) check(stream io.Reader, out io.Writer) bool {
 	return !failed
 }
 
-func (p *progress) observe(e event) string {
+func (p *progress) observe(e event) (string, checkpoint) {
+	parent := !strings.Contains(e.Test, "/")
+	beforeCleanup := e.Action == attr && e.Key == "failure" && e.Value == "before cleanup"
+	if p.first.phase == "" && (e.Action == fail || beforeCleanup || (e.Action == attr && e.Key == "exit")) {
+		p.first = p.current
+	}
 	switch e.Action {
 	case "run":
-		if !strings.Contains(e.Test, "/") {
-			p.last = "test started"
+		if parent {
+			p.current.last = "test started"
 		}
 	case attr:
-		if p.firstPhase == "" && (e.Key == "exit" || (e.Key == "failure" && e.Value == "before cleanup")) {
-			p.firstPhase, p.firstLast = p.phase, p.last
+		if beforeCleanup {
+			return "failed before cleanup", p.first
 		}
 		if operation(e.Value) {
 			switch e.Key {
 			case "phase":
-				p.phase = e.Value
-				return "start"
+				p.current.phase = e.Value
+				return "start", p.current
 			case "completed":
-				p.last = e.Value
+				p.current.last = e.Value
 			}
 		}
 	case pass, fail, skip:
-		if !strings.Contains(e.Test, "/") {
+		if parent {
 			p.result = e.Action
-			if e.Action == fail && p.firstPhase != "" {
-				p.phase, p.last = p.firstPhase, p.firstLast
+			if e.Action == fail {
+				return fail, p.first
 			}
 		}
 	}
-	return e.observation()
+	return e.observation(), p.current
 }
 
 func operation(value string) bool {
@@ -182,7 +206,7 @@ func operation(value string) bool {
 
 var (
 	exitCode = regexp.MustCompile("^(?:-1|[0-9]{1,3})$")
-	location = regexp.MustCompile(`\b(?:policies|tls|external|controller_jwt` +
+	location = regexp.MustCompile(`\b(?:policies|tls|external|kube_apply|controller_jwt` +
 		`(?:_issuance|_rollover|_dynamic_jwks|_creation|_defaulting)?)_test\.go:[1-9][0-9]{0,4}\b`)
 )
 
@@ -195,9 +219,6 @@ func (e event) observation() string {
 			return e.Action
 		}
 	case attr:
-		if e.Key == "failure" && e.Value == "before cleanup" {
-			return "failed before cleanup"
-		}
 		if e.Key == "exit" && exitCode.MatchString(e.Value) {
 			return "exit=" + e.Value
 		}
@@ -205,12 +226,22 @@ func (e event) observation() string {
 			return "symptom=" + e.Value
 		}
 	case "output":
-		if strings.Contains(e.Output, "Error Trace:") {
-			return "assertion=" + location.FindString(e.Output)
+		if strings.Contains(e.Output, "kustomize binary not found at ") {
+			return "symptom=kustomize unavailable"
+		}
+		if strings.Contains(e.Output, "kustomize build ") && strings.Contains(e.Output, " failed:") {
+			return "symptom=kustomize build failed"
+		}
+		loc := location.FindString(e.Output)
+		if loc != "" && strings.Contains(e.Output, "Error Trace:") {
+			return "assertion=" + loc
 		}
 		if strings.Contains(e.Output, "context deadline exceeded") || strings.Contains(e.Output, "Client.Timeout") ||
 			strings.Contains(e.Output, "Condition never satisfied") || strings.Contains(e.Output, "test timed out after") {
 			return "timeout"
+		}
+		if loc != "" && strings.HasPrefix(strings.TrimSpace(e.Output), loc+":") {
+			return "location=" + loc
 		}
 	}
 	return ""

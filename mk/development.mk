@@ -1157,7 +1157,7 @@ test-tls-key-exchange-openbao: ## Test hybrid TLS, operator-issued certificates,
 
 .PHONY: test-controller-jwt-openbao
 OPENBAO_JWT_TEST_IMAGE ?= openbao/openbao:2.6.5
-test-controller-jwt-openbao: setup-envtest ## Test target JWT issuance and cross-target replay against disposable OpenBao containers.
+test-controller-jwt-openbao: kustomize setup-envtest ## Test target JWT issuance and cross-target replay against disposable OpenBao containers.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		OPENBAO_JWT_TEST_IMAGE="$(OPENBAO_JWT_TEST_IMAGE)" GOFLAGS="$(GOFLAGS_VENDOR)" \
 		go test $(COMPONENT_TEST_FLAGS) -tags=integration ./test/integration -run '^TestControllerJWT' -count=1 -v

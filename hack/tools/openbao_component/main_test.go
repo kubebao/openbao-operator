@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // Exercise the actual Make recipes and test2json stream with tiny packages.
 // No Docker daemon, Envtest installation or downloaded modules are needed.
-func TestMakeComponentSelection(t *testing.T) {
+func componentFixture(t *testing.T, setup string) func(string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	recipes, err := os.ReadFile("../../../mk/development.mk")
 	if err != nil {
@@ -28,10 +30,17 @@ func TestMakeComponentSelection(t *testing.T) {
 		}
 	}
 	write("go.mod", "module github.com/kubebao/openbao-operator\n\ngo 1.27.5\n")
-	write("Makefile", "GOFLAGS_VENDOR=-mod=mod\nENVTEST=true\nsetup-envtest: ;\n"+string(recipes))
+	write("Makefile", `GOFLAGS_VENDOR=-mod=mod
+ENVTEST=true
+kustomize: ; mkdir -p bin && touch bin/kustomize
+setup-envtest: ; `+setup+"\n"+string(recipes))
 	t.Chdir(dir)
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOWORK", "off")
+	return write
+}
+
+func TestMakeComponentSelection(t *testing.T) {
 	for name, expected := range map[string]string{
 		"openbao-policy-26": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.6.5",
 		"openbao-policy-27": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
@@ -39,29 +48,68 @@ func TestMakeComponentSelection(t *testing.T) {
 		"openbao-jwt-26":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
 		"openbao-jwt-27":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
 	} {
-		j := jobs[name]
-		tag := "e2e"
-		if j.pkg == "integration" {
-			tag = "integration"
-		}
-		target, image, _ := strings.Cut(expected, " ")
-		key, value, _ := strings.Cut(image, "=")
-		var src strings.Builder
-		fmt.Fprintf(&src, "//go:build %s\n\npackage fixture\nimport (\"testing\"; \"os\")\n", tag)
-		for _, test := range j.cases {
-			fmt.Fprintf(&src, `func %s(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			write := componentFixture(t, "true")
+			j := jobs[name]
+			tag := "e2e"
+			if j.pkg == "integration" {
+				tag = "integration"
+			}
+			target, image, _ := strings.Cut(expected, " ")
+			key, value, _ := strings.Cut(image, "=")
+			var src strings.Builder
+			fmt.Fprintf(&src, "//go:build %s\n\npackage fixture\nimport (\"testing\"; \"os\")\n", tag)
+			for _, test := range j.cases {
+				// Only the admission cases need Kustomize. Require the fixture's
+				// local marker even when a developer has kustomize on PATH.
+				var prerequisite string
+				switch test {
+				case "TestControllerJWTMode_CreateContract", "TestControllerJWTMode_MigrationContract",
+					"TestControllerJWTMode_RequiresJWTBootstrap":
+					prerequisite = `if _, err := os.Stat("../../bin/kustomize"); err != nil {
+        t.Fatal("kustomize binary not found at do-not-copy")
+    }`
+				}
+				fmt.Fprintf(&src, `func %s(t *testing.T) {
     if os.Getenv(%q)!=%q { t.Fatal("wrong image") }
+    %s
     t.Attr("phase","docker run")
     t.Log("do-not-copy")
    }
-`, test, key, value)
-		}
-		write("test/"+j.pkg+"/component_test.go", src.String())
-		var log bytes.Buffer
-		if !j.run(&log) || j.target != target || !strings.Contains(log.String(), expected) ||
-			!strings.Contains(log.String(), `phase="docker run"`) || strings.Contains(log.String(), "do-not-copy") {
-			t.Errorf("%s: %s", name, log.String())
-		}
+`, test, key, value, prerequisite)
+			}
+			write("test/"+j.pkg+"/component_test.go", src.String())
+			var log bytes.Buffer
+			if !j.run(&log) || j.target != target || !strings.Contains(log.String(), expected) ||
+				!strings.Contains(log.String(), `phase="docker run"`) || strings.Contains(log.String(), "do-not-copy") {
+				t.Errorf("%s: %s", name, log.String())
+			}
+		})
+	}
+}
+
+func TestMakeSetupFailure(t *testing.T) {
+	componentFixture(t, "echo do-not-copy && exit 1")
+	var log bytes.Buffer
+	if jobs["openbao-jwt-26"].run(&log) {
+		t.Fatal("setup failure passed")
+	}
+	got := log.String()
+	if !regexp.MustCompile(`(?m)^[0-9.]+[a-z]+ .*phase="setup" last="make started"$`).MatchString(got) ||
+		strings.Count(got, "missing result") != len(jwt.cases) || !strings.Contains(got, "make exit=") ||
+		strings.Contains(got, "do-not-copy") {
+		t.Fatal(got)
+	}
+}
+
+func TestMakeBuildFailure(t *testing.T) {
+	write := componentFixture(t, "true")
+	write("test/integration/controller_jwt_test.go", "package fixture\nvar _ = privateBuildError\n")
+	var log bytes.Buffer
+	if jobs["openbao-jwt-27"].run(&log) ||
+		!strings.Contains(log.String(), `Go build failed phase="setup" last="make started"`) ||
+		strings.Contains(log.String(), "privateBuildError") {
+		t.Fatal(log.String())
 	}
 }
 
@@ -134,6 +182,48 @@ func TestTLSFailureBeforeCleanup(t *testing.T) {
 		!strings.Contains(got, `fail phase="PUT /v1/sys/init" last="health"`) ||
 		strings.Contains(got, "secret") {
 		t.Fatal(got)
+	}
+}
+
+func TestTLSSubtestFailureSurvivesLaterHealthCheck(t *testing.T) {
+	var input, log bytes.Buffer
+	for _, e := range []event{
+		{Action: attr, Key: "completed", Value: "PUT /v1/sys/init"},
+		{Action: attr, Key: "phase", Value: "assertions"},
+		{Action: fail, Test: "/private"},
+		{Action: attr, Key: "phase", Value: "health", Test: "/another"},
+		{Action: attr, Key: "completed", Value: "health", Test: "/another"},
+		{Action: pass, Test: "/another"},
+		{Action: attr, Key: "failure", Value: "before cleanup"},
+		{Action: attr, Key: "phase", Value: "docker rm"},
+		{Action: attr, Key: "completed", Value: "docker rm"},
+		{Action: fail},
+	} {
+		e.Test = "TestExternalMLDSALifecycle" + e.Test
+		e.Package = "github.com/kubebao/openbao-operator/test/e2e/tlskeyexchange"
+		send(t, &input, e)
+	}
+	if jobs["openbao-tls-27"].check(&input, &log) {
+		t.Fatal("failed subtest passed")
+	}
+	got := log.String()
+	const first = ` phase="assertions" last="PUT /v1/sys/init"`
+	if strings.Count(got, " fail"+first) != 2 || !strings.Contains(got, "failed before cleanup"+first) ||
+		!strings.Contains(got, `start phase="docker rm" last="health"`) || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+}
+
+func TestSetupDiagnostics(t *testing.T) {
+	for output, want := range map[string]string{
+		"    controller_jwt_creation_test.go:37: kustomize binary not found at private": "symptom=kustomize unavailable",
+		"    kube_apply_test.go:35: kustomize build \"private\" failed: private":        "symptom=kustomize build failed",
+		"    controller_jwt_test.go:53: private":                                        "location=controller_jwt_test.go:53",
+		"    private_test.go:123: private":                                              "",
+	} {
+		if got := (event{Action: "output", Output: output}).observation(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }
 
