@@ -55,6 +55,9 @@ def wait(phase):
 def value(key):
     return args[args.index(key)+1]
 
+def connection(name):
+    return f"kind-{name}\nserver: https://127.0.0.1:4141\nca: test-ca\ncert: test-cert\nkey: private-canary\n"
+
 if tool == "git" and args[0] == "ls-files":
     if "late" in faults:
         (root / "staging-started").touch()
@@ -79,8 +82,25 @@ elif tool == "kind" and args == ["get", "clusters"]:
         print(cluster)
     sys.exit(9 if "discover" in faults else 0)
 elif tool == "kind" and args[:2] == ["get", "kubeconfig"]:
-    log("prepared")
-    print("kind-" + value("--name"))
+    live = connection(value("--name"))
+    if config.name == "creating.kubeconfig":
+        log("confirm")
+        assert env["KIND_EXPERIMENTAL_PROVIDER"] == "docker"
+        assert env["KIND_EXPERIMENTAL_DOCKER_NETWORK"] == cluster + "-network"
+        assert args == ["get", "kubeconfig", "--name", cluster]
+        wait("block-confirm")
+        print("using docker due to KIND_EXPERIMENTAL_PROVIDER", file=sys.stderr)
+        if "live-error" in faults:
+            print(live, file=sys.stderr)
+            sys.exit(15)
+        for fault, field in (("endpoint", "4141"), ("ca", "test-ca"), ("cert", "test-cert"), ("key", "private-canary")):
+            if fault in faults:
+                live = live.replace(field, "different")
+        if "empty-live" in faults:
+            live = ""
+    else:
+        log("prepared")
+    print(live)  # The CLI adds a newline to the encoded config.
 elif tool == "kind" and args[:2] == ["create", "cluster"]:
     log("create")
     assert "--retain" in args and value("--kubeconfig") == str(config) and value("--name") == cluster
@@ -88,19 +108,52 @@ elif tool == "kind" and args[:2] == ["create", "cluster"]:
     if "create-empty" in faults:
         sys.exit(14)
     info = json.loads(network.read_text())
-    info["Containers"] = {node: {}}
+    info["Containers"] = {node: {"Name": cluster + "-control-plane"}}
+    if env.get("E2E_NETWORK_PROFILE"):
+        info["Containers"]["c"*64] = {"Name": cluster + "-worker"}
+        if "missing-worker" not in faults:
+            info["Containers"]["d"*64] = {"Name": cluster + "-worker2"}
+    if "extra" in faults:
+        info["Containers"]["e"*64] = {"Name": cluster + "-worker3"}
+    if "wrong-name" in faults:
+        info["Containers"][node]["Name"] = cluster + "-other"
+    if "replacement" in faults:
+        info["Containers"]["f"*64] = info["Containers"].pop(node)
     if "many-nodes" in faults:
         info["Containers"] = {str(i) * 64: {} for i in range(1, 9)}
     network.write_text(json.dumps(info))
     if "competing" in faults:
         sys.exit(14)  # Another Kind invocation created this node on the reserved network.
-    config.write_text("kind-" + cluster)
+    config.write_text(connection(cluster))
     wait("block-create")
     sys.exit(14 if "create" in faults else 0)
 elif tool == "kubectl":
     log("kubectl")
     if "current-context" in args:
-        print("wrong" if "context" in faults else Path(value("--kubeconfig")).read_text().strip())
+        if "context-error" in faults:
+            print(config.read_text(), file=sys.stderr)
+            sys.exit(16)
+        print("wrong" if "context" in faults else Path(value("--kubeconfig")).read_text().splitlines()[0])
+    elif "--raw=/readyz" in args:
+        assert value("--kubeconfig") == str(config) and config.name == "creating.kubeconfig"
+        assert value("--context") == "kind-" + cluster and "--request-timeout=10s" in args
+        if "api-error" in faults:
+            print(config.read_text(), file=sys.stderr)
+            sys.exit(18)
+        if "change-staged" in faults:
+            config.write_text("changed")
+        if "change-ids" in faults:
+            info = json.loads(network.read_text())
+            info["Containers"]["f"*64] = info["Containers"].pop(node)
+            network.write_text(json.dumps(info))
+        if "switch-roles" in faults:
+            info = json.loads(network.read_text())
+            members = info["Containers"]
+            members[node], members["c"*64] = members["c"*64], members[node]
+            network.write_text(json.dumps(info))
+        if "interrupt-final" in faults or "lost-final" in faults:
+            (root / "final-read").touch()
+        print("failed" if "unready" in faults else "ok")
     elif "view" in args:
         print(value("--context"))
     elif "namespace/openbao-operator-system" in args:
@@ -140,6 +193,12 @@ elif tool == "docker" and args[:2] == ["network", "inspect"]:
     print(json.dumps([info]))
 elif tool == "docker" and args[0] == "ps":
     log("nodes")
+    if (root / "final-read").exists():
+        (root / "final-read").unlink()
+        if "interrupt-final" in faults:
+            os.kill(os.getppid(), signal.SIGTERM)
+        if "lost-final" in faults:
+            sys.exit(19)
     if "nodes-unavailable" in faults:
         sys.exit(13)
     print(node if "detached" in faults else "\n".join(json.loads(network.read_text())["Containers"]))
@@ -148,7 +207,7 @@ elif tool == "docker" and args[0] == "inspect":
     print("fd00::2" if "GlobalIPv6Address" in args[-1] else "172.18.0.2")
 elif tool == "docker" and args[0] == "rm":
     log("remove")
-    assert args[1:] == ["-f", "-v", node]
+    assert args[1:] in (["-f", "-v", node], ["-f", "-v", node, "c"*64, "d"*64])
     if "remove" in faults:
         sys.exit(21)
     info = json.loads(network.read_text())
@@ -171,7 +230,7 @@ elif tool == "ginkgo":
     output = Path(next(a.split("=", 1)[1] for a in args if a.startswith("--output-dir=")))
     log("run", temp=env["TMPDIR"], output=str(output), existing=env["E2E_USE_EXISTING_CLUSTER"],
         disposable=env["E2E_DISPOSABLE"],
-        context=config.read_text().strip(), images=[env.get("E2E_" + n + "_IMAGE") for n in
+        context=config.read_text().splitlines()[0], images=[env.get("E2E_" + n + "_IMAGE") for n in
         ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR")])
     if "replace" in faults:
         info = json.loads(network.read_text())
@@ -278,11 +337,11 @@ class RunnerTests(RunFixture):
         self.assertEqual(self.events(), [])
 
     def test_lost_create_confirmation_and_partial_setup(self):
-        for fault in ("lost", "create-empty", "context"):
+        for fault in ("lost", "create-empty"):
             with self.subTest(fault=fault):
                 self.execute(success=False, FAULTS=fault, E2E_SKIP_CLEANUP="true")
                 self.assertNotIn("run", self.events())
-                self.assertEqual(self.events().count("remove"), int(fault == "context"))
+                self.assertNotIn("remove", self.events())
                 self.assertEqual(self.events().count("release"), 1)
                 self.assertFalse(list(self.root.glob("openbao-e2e-*")))
 
@@ -299,7 +358,40 @@ class RunnerTests(RunFixture):
                 self.assertFalse(any(p.is_dir() for p in self.root.glob("openbao-e2e-*")))
                 created, = [c["name"] for c in self.calls() if c["event"] == "create"]
                 network = json.loads((self.root / (created + ".json")).read_text())
-                self.assertEqual(network["Containers"], {"a" * 64: {}})
+                self.assertEqual(list(network["Containers"]), ["a" * 64])
+
+    def test_creation_must_confirm_live_identity_before_cleanup_or_handoff(self):
+        for target in ("test-e2e", "setup-test-e2e"):
+            for fault in ("replacement cert", "endpoint", "ca", "key", "empty-live", "live-error",
+                          "context", "context-error", "api-error", "unready", "change-staged",
+                          "change-ids", "lost-final", "interrupt-final", "extra", "wrong-name"):
+                with self.subTest(target=target, fault=fault):
+                    config = self.root / ("private-" + fault.split()[0])
+                    options = {} if target == "test-e2e" else {
+                        **self.split, "KIND_CLUSTER": "lab-" + fault.split()[0], "KUBECONFIG": str(config)}
+                    out = self.execute(target, FAULTS=fault, success=False, **options)
+                    self.assertIn("create", self.events())
+                    self.assertFalse({"remove", "release", "run"} & set(self.events()))
+                    self.assertNotIn("private-canary", out)
+                    self.assertIn("Inspect Docker network", out)
+                    self.assertFalse(config.exists())
+                    self.assertFalse(config.with_suffix(".owner").exists())
+                    created, = [c for c in self.calls() if c["event"] == "create"]
+                    self.assertFalse(Path(created["config"]).exists())
+                    nodes = json.loads((self.root / (created["name"] + ".json")).read_text())["Containers"]
+                    self.assertIn(("f" if fault in ("replacement cert", "change-ids") else "a") * 64, nodes)
+
+    def test_network_setup_refuses_unsupported_topology(self):
+        for fault in ("extra", "wrong-name", "change-ids", "missing-worker", "switch-roles"):
+            with self.subTest(fault=fault):
+                config = self.root / ("private-" + fault)
+                options = {**self.split, "KIND_CLUSTER": "lab-" + fault, "KUBECONFIG": str(config)}
+                self.execute("setup-test-e2e", FAULTS=fault, E2E_NETWORK_PROFILE="dual-ipv4",
+                             E2E_KIND_CONFIG="kind.yaml", success=False, **options)
+                self.assertIn("create", self.events())
+                self.assertFalse({"remove", "release", "run"} & set(self.events()))
+                self.assertFalse(config.exists())
+                self.assertFalse(config.with_suffix(".owner").exists())
 
     def test_partial_split_setup_reports_bounded_inspection_details(self):
         out = self.execute("setup-test-e2e", FAULTS="create many-nodes", success=False, **self.split)
@@ -410,6 +502,8 @@ class RunnerTests(RunFixture):
 
     def test_receipt_handoff_and_replay(self):
         self.execute("setup-test-e2e", **self.split)
+        self.assertEqual(self.events()[-7:], ["inspect", "nodes", "confirm", "kubectl", "kubectl", "inspect", "nodes"])
+        self.assertEqual(Path(self.split["KUBECONFIG"]).stat().st_mode & 0o777, 0o600)
         for fault in ("installed", "query"):
             self.execute("test-e2e-ci", FAULTS=fault, success=False, **self.split)
             self.assertFalse({"run", "remove", "release"} & set(self.events()))
@@ -453,10 +547,10 @@ class RunnerTests(RunFixture):
         self.assertFalse(any(path.exists() for path in original))
 
     def test_cleanup_refuses_partial_or_replaced_inventory(self):
-        self.execute("setup-test-e2e", FAULTS="many-nodes", **self.split)
+        self.execute("setup-test-e2e", E2E_NETWORK_PROFILE="ipv4", E2E_KIND_CONFIG="kind.yaml", **self.split)
         network = self.root / "lab.json"
         info = json.loads(network.read_text())
-        for node in ("1" * 64, "f" * 64):
+        for node in ("a" * 64, "f" * 64):
             with self.subTest(node=node):
                 info["Containers"] = {node: {}}
                 network.write_text(json.dumps(info))
@@ -528,11 +622,13 @@ class RunnerTests(RunFixture):
         for target, phase, sig in (("test-e2e", "block-run", signal.SIGINT),
                                    ("test-e2e", "block-create", signal.SIGTERM),
                                    ("setup-test-e2e", "block-create", signal.SIGTERM),
+                                   ("test-e2e", "block-confirm", signal.SIGINT),
+                                   ("setup-test-e2e", "block-confirm", signal.SIGTERM),
                                    ("test-e2e-existing", "block-run", signal.SIGINT),
                                    ("test-e2e-ci", "block-run", signal.SIGTERM)):
             with self.subTest(target=target, phase=phase, sig=sig):
                 (self.root / "trace").unlink(missing_ok=True)
-                env = self.split if target == "setup-test-e2e" else {
+                env = {**self.split, "KIND_CLUSTER": phase} if target == "setup-test-e2e" else {
                     "KIND_CLUSTER": "" if target == "test-e2e" else "prepared"}
                 process = self.start(target, FAULTS=phase, E2E_SKIP_IMAGE_BUILD="true", **env)
                 for _ in range(400):
@@ -547,7 +643,7 @@ class RunnerTests(RunFixture):
                 output = self.finish(process, success=False)
                 events = self.events()
                 self.assertIn("child-stopped", events, output)
-                if phase == "block-create":
+                if phase in ("block-create", "block-confirm"):
                     self.assertFalse({"remove", "release"} & set(events))
                     self.assertIn("a" * 64, output)
                     self.assertIn("b" * 64, output)

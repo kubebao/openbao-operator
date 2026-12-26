@@ -83,9 +83,13 @@ Set `E2E_PARALLEL_NODES` for suites that support parallel workers. To preview th
 running tools, creating files or contacting a cluster, add `E2E_DRY_RUN=true`. A preview does not validate
 the selector or count cases. Use `make ci-plan` to see the cases CI selects for a change.
 
-The runner checks resource identities before cleanup, including after a failure or interrupt. A cleanup error
-fails the command. If Kind creation fails before the runner records the node IDs, it leaves unconfirmed
-nodes and their volumes in place. Inspect the reported network and node IDs before removing any resources.
+Before recording node IDs, the runner compares the new kubeconfig with the live Kind configuration, checks
+API server readiness and verifies that the network and nodes have not changed. If creation or verification
+fails, it leaves unconfirmed nodes and their volumes in place. Inspect the reported network and node IDs
+before removing any resources.
+
+The runner checks resource identities again before cleanup, including after a failure or interrupt.
+A cleanup error fails the command.
 Do not delete a cluster based on its name alone. To keep a successfully created cluster for debugging,
 set `E2E_SKIP_CLEANUP=true`. Save the printed `make cleanup-test-e2e` command and run it when you finish.
 Keep the kubeconfig and its adjacent `.owner` file private and together until cleanup completes.

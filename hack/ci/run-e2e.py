@@ -34,24 +34,24 @@ def interrupt(signum, _frame):
     interrupted = interrupted or signum
 
 
-def command(*args, capture=False, cwd=None):
+def command(*args, capture=False, cwd=None, private=False):
     """Stop the entire foreground job before teardown, including Ginkgo workers."""
     if interrupted and not cleaning:
         raise InterruptedError("run interrupted")
-    deadline = time.monotonic() + 60 if cleaning else None
+    deadline = time.monotonic() + 60 if cleaning or private else None
+    # Kubeconfig readers can include credentials in either output stream.
     with subprocess.Popen(args, cwd=cwd, start_new_session=True, text=True,
-                          stdout=subprocess.PIPE if capture else None) as proc:
+                          stdout=subprocess.PIPE if capture or private else None,
+                          stderr=subprocess.DEVNULL if private else None) as proc:
         while True:
             try:
                 output, _ = proc.communicate(timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
-                if cleaning:
-                    if time.monotonic() < deadline:
-                        continue
+                if deadline and time.monotonic() >= deadline:
                     os.killpg(proc.pid, signal.SIGKILL)
-                    raise TimeoutError(f"{args[0]} cleanup timeout") from None
-                if not interrupted:
+                    raise TimeoutError(f"{args[0]} timed out") from None
+                if cleaning or not interrupted:
                     continue
                 try:
                     os.killpg(proc.pid, interrupted)
@@ -96,14 +96,18 @@ def kubeconfig():
     return Path(value).absolute()
 
 
-def config_digest(path):
+def config_bytes(path):
     if path.is_symlink() or not path.is_file():
         raise ValueError("missing or replaced kubeconfig")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return path.read_bytes()
+
+
+def config_digest(path):
+    return hashlib.sha256(config_bytes(path)).hexdigest()
 
 
 def context(path):
-    name = command(KUBECTL, "--kubeconfig", path, "config", "current-context", capture=True).strip()
+    name = command(KUBECTL, "--kubeconfig", path, "config", "current-context", private=True).strip()
     if not name:
         raise ValueError("no selected kubeconfig context")
     return name
@@ -150,13 +154,47 @@ class Cluster:
         nodes = sorted(check_id(node) for node in ids)
         if nodes != members:
             raise self.node_mismatch(sorted(set(nodes + members)))
-        return nodes
+        return info["Containers"]
+
+    def creation_nodes(self):
+        members = self.inventory()
+        names = {node: member["Name"] for node, member in members.items()}
+        expected = [self.name + "-control-plane"]
+        if ENV.get("E2E_NETWORK_PROFILE"):
+            expected.extend([self.name + "-worker", self.name + "-worker2"])
+        if sorted(names.values()) != expected:
+            raise self.node_mismatch(sorted(names))
+        return names
 
     def inspect(self, *, allow_empty=False):
-        nodes = self.inventory()
+        nodes = sorted(self.inventory())
         if nodes != self.nodes and not (allow_empty and not nodes):
             raise self.node_mismatch(nodes)
         return nodes
+
+    def confirm(self, staging):
+        # A same-name cluster can replace ours before the first inventory.
+        # Kind exports the external config at creation. Its get command
+        # encodes that same config from the current control plane and adds a newline.
+        staged = config_bytes(staging)
+        candidates = self.creation_nodes()
+        live = command(KIND, "get", "kubeconfig", "--name", self.name, private=True)
+        if not staged.strip() or live.encode().rstrip(b"\n") != staged.rstrip(b"\n"):
+            raise ValueError("live Kind connection does not match the created cluster")
+        expected = "kind-" + self.name
+        if context(staging) != expected:
+            raise ValueError("Kind did not confirm the requested context")
+        # The network profiles install CNI only after handoff.
+        ready = command(KUBECTL, "--kubeconfig", staging, "--context", expected,
+                        "--request-timeout=10s", "get", "--raw=/readyz", private=True)
+        if ready.strip() != "ok":
+            raise ValueError("Kind API server is not ready")
+        if self.creation_nodes() != candidates or config_bytes(staging) != staged:
+            raise ValueError("Kind nodes or kubeconfig changed during confirmation")
+        if interrupted:
+            raise InterruptedError("interrupted during Kind confirmation")
+        self.nodes = sorted(candidates)
+        return staged
 
     def create(self):
         if self.name in command(KIND, "get", "clusters", capture=True).splitlines():
@@ -187,14 +225,11 @@ class Cluster:
         if ENV.get("E2E_NETWORK_PROFILE"):
             args.extend(["--config", required("E2E_KIND_CONFIG")])
         command(*args)
-        self.nodes = self.inventory()
-        if not self.nodes or context(staging) != "kind-" + self.name:
-            raise ValueError("Kind did not confirm the requested cluster and context")
-        digest = config_digest(staging)
+        staged = self.confirm(staging)
         self.config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.config.open("xb") as dest:
-            dest.write(staging.read_bytes())
-        self.digest = digest
+            dest.write(staged)
+        self.digest = hashlib.sha256(staged).hexdigest()
         ENV["KUBECONFIG"] = str(self.config)
         if config_digest(self.config) != self.digest:
             raise ValueError("Kind kubeconfig changed during setup")
@@ -287,7 +322,7 @@ def supplied_config(work):
         raise ValueError("KUBECONFIG must name a readable file")
     selected = ENV.get("KUBECONFIG_CONTEXT") or context(original)
     data = command(KUBECTL, "--kubeconfig", original, "--context", selected, "config", "view",
-                   "--minify", "--flatten", "--raw", capture=True)
+                   "--minify", "--flatten", "--raw", private=True)
     path = work / "existing.kubeconfig"
     path.write_text(data)
     if context(path) != selected:
@@ -304,7 +339,7 @@ def prepared_config(work, handoff):
         handoff.verify(path)
     else:
         # Select a caller-managed Kind cluster by name. Do not acquire cleanup rights.
-        path.write_text(command(KIND, "get", "kubeconfig", "--name", name, capture=True))
+        path.write_text(command(KIND, "get", "kubeconfig", "--name", name, private=True))
     if context(path) != "kind-" + name:
         raise ValueError("prepared Kind context does not match KIND_CLUSTER")
     return path
