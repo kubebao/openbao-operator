@@ -1,0 +1,49 @@
+{
+  "api_migration": {
+    "artifact_name": "manifests-edge",
+    "artifact_url": "https://github.com/kubebao/openbao-operator/actions/runs/51934181549/artifacts/17905774658",
+    "platforms": [
+      "linux-amd64",
+      "linux-arm64",
+      "darwin-arm64"
+    ],
+    "retention_days": 7,
+    "run_id": "51934181549",
+    "version": "edge-a1e3eb2b43bc"
+  },
+  "artifacts": {
+    "checksums_bundle": "checksums.txt.bundle",
+    "checksums_txt": "checksums.txt",
+    "crds_yaml": "crds.yaml",
+    "install_yaml": "install.yaml",
+    "provenance_index": "provenance-index.json"
+  },
+  "channel": "edge",
+  "chart": {
+    "digest": "sha256:863922de034815ccbca7c735d623a44dd2f4e7df6e51468f87df230564fc39f3",
+    "ref": "ghcr.io/kubebao/charts-edge/openbao-operator",
+    "version": "0.0.0-edge.51928070818.1.ga1e3eb2b43bc"
+  },
+  "generated_at": "2026-12-26T10:26:55Z",
+  "images": {
+    "backup_executor": {
+      "digest": "sha256:11b78c74559edc612a5f6a50518e2bd461230d26bc2c32fe1536db877fb9f478",
+      "ref": "ghcr.io/kubebao/openbao-backup"
+    },
+    "config_init": {
+      "digest": "sha256:4934e5f9ca6533defa92c87eb65d57a5c32a0ef9bb71b5e43672e173f04ac68a",
+      "ref": "ghcr.io/kubebao/openbao-init"
+    },
+    "manager": {
+      "digest": "sha256:95e04ab23604a6238ef8f8384a04f9050a719ed4849c7e5f53bccbdd963b7a75",
+      "ref": "ghcr.io/kubebao/openbao-operator"
+    },
+    "upgrade_executor": {
+      "digest": "sha256:c9912154cf54b76f128627c584e00a64987c9c07c91cc4ba312f35d520b60e7a",
+      "ref": "ghcr.io/kubebao/openbao-upgrade"
+    }
+  },
+  "sha": "a1e3eb2b43bc0d39cbd9b62063445a92b1142a4b",
+  "short_sha": "a1e3eb2b43bc",
+  "version": "edge-a1e3eb2b43bc"
+}
