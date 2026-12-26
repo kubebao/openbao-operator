@@ -162,8 +162,13 @@ func (j job) check(stream io.Reader, out io.Writer) bool {
 
 func (p *progress) observe(e event) (string, checkpoint) {
 	parent := !strings.Contains(e.Test, "/")
-	beforeCleanup := e.Action == attr && e.Key == "failure" && e.Value == "before cleanup"
-	if p.first.phase == "" && (e.Action == fail || beforeCleanup || (e.Action == attr && e.Key == "exit")) {
+	// A delayed child result still fails the job. Do not attribute it to
+	// the current phase when the failure was already recorded.
+	if !parent && e.Action == fail && p.first.phase != "" {
+		return "", p.first
+	}
+	marker := e.Action == attr && e.Key == "failure" && (e.Value == "subtest" || e.Value == "before cleanup")
+	if p.first.phase == "" && (e.Action == fail || marker || (e.Action == attr && e.Key == "exit")) {
 		p.first = p.current
 	}
 	switch e.Action {
@@ -172,7 +177,10 @@ func (p *progress) observe(e event) (string, checkpoint) {
 			p.current.last = "test started"
 		}
 	case attr:
-		if beforeCleanup {
+		if marker {
+			if e.Value == "subtest" {
+				return "subtest failed", p.current
+			}
 			return "failed before cleanup", p.first
 		}
 		if operation(e.Value) {

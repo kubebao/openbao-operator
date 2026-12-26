@@ -99,6 +99,7 @@ func TestExternalMLDSALifecycle(t *testing.T) {
 			obsoleteTrust: pqCA, algorithm: x509.ECDSA},
 	} {
 		t.Run(step.name, func(t *testing.T) {
+			defer reportSubtestFailure(t)
 			caSecret.Data["ca.crt"] = step.trust
 			serverSecret.Data["ca.crt"] = step.trust
 			serverSecret.Data["tls.crt"], serverSecret.Data["tls.key"] = step.cert, step.key

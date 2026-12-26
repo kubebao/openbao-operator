@@ -214,6 +214,83 @@ func TestTLSSubtestFailureSurvivesLaterHealthCheck(t *testing.T) {
 	}
 }
 
+// Use real subtests: test2json can emit a child's fail action after parent cleanup.
+func TestTLSSubtestFailureSurvivesLaterActivity(t *testing.T) {
+	const dir = "test/e2e/tlskeyexchange/"
+	helper, err := os.ReadFile("../../../" + dir + "subtest_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := componentFixture(t, "true")
+	write(dir+"subtest_test.go", string(helper))
+	write(dir+"external_test.go", `package tlskeyexchange
+import "testing"
+
+func cleanup(t *testing.T) {
+	if t.Failed() { t.Attr("failure", "before cleanup") }
+	t.Attr("phase", "docker rm")
+	t.Attr("completed", "docker rm")
+}
+
+func TestExternalMLDSALifecycle(t *testing.T) {
+	t.Cleanup(func() { cleanup(t) })
+	t.Attr("completed", "PUT /v1/sys/init")
+	t.Attr("phase", "assertions")
+	t.Run("private-first", func(t *testing.T) {
+		defer reportSubtestFailure(t)
+		t.Attr("phase", "health")
+		t.Error("private-error")
+	})
+	t.Run("private-later", func(t *testing.T) {
+		defer reportSubtestFailure(t)
+		t.Attr("phase", "health")
+		t.Attr("completed", "health")
+		t.Attr("phase", "assertions")
+	})
+}
+
+func TestHybridPQKeyExchange(t *testing.T) {
+	t.Cleanup(func() { cleanup(t) })
+	t.Attr("completed", "health")
+	t.Attr("phase", "assertions")
+	t.Run("private-group", func(t *testing.T) {
+		defer reportSubtestFailure(t)
+		t.Fatal("private-fatal")
+	})
+	t.Attr("phase", "docker restart")
+	t.Attr("completed", "docker restart")
+}
+`)
+	var log bytes.Buffer
+	if jobs["openbao-tls-27"].run(&log) {
+		t.Fatal("failed subtests passed")
+	}
+	got := log.String()
+	if strings.Contains(got, "private") || strings.Count(got, "subtest failed") != 2 ||
+		strings.Count(got, " fail phase=") != 2 {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct{ name, first, later, last string }{
+		{"TestExternalMLDSALifecycle", `phase="health" last="PUT /v1/sys/init"`, "health", "health"},
+		{"TestHybridPQKeyExchange", `phase="assertions" last="health"`, "docker restart", "docker restart"},
+	} {
+		rest := got
+		for _, want := range []string{
+			"subtest failed " + tc.first,
+			`start phase="` + tc.later + `"`,
+			"failed before cleanup " + tc.first,
+			`start phase="docker rm" last="` + tc.last + `"`,
+			"fail " + tc.first,
+		} {
+			var found bool
+			_, rest, found = strings.Cut(rest, tc.name+" "+want)
+			if !found {
+				t.Fatalf("missing or out of order: %s %s\n%s", tc.name, want, got)
+			}
+		}
+	}
+}
+
 func TestSetupDiagnostics(t *testing.T) {
 	for output, want := range map[string]string{
 		"    controller_jwt_creation_test.go:37: kustomize binary not found at private": "symptom=kustomize unavailable",

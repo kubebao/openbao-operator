@@ -84,6 +84,7 @@ func TestHybridPQKeyExchange(t *testing.T) {
 	require.True(t, roots.AppendCertsFromPEM(ca))
 	for _, group := range []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024} {
 		t.Run(group.String(), func(t *testing.T) {
+			defer reportSubtestFailure(t)
 			for _, address := range []string{nodes[0].address, nodes[0].metricsAddress} {
 				conn := connect(t, address, &tls.Config{
 					RootCAs: roots, ServerName: clientConfig.TLSServerName, MinVersion: tls.VersionTLS13,
