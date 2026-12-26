@@ -106,6 +106,7 @@ func TestGroupPlanIncludesEveryMember(t *testing.T) {
 	if !slices.Equal(got.Paths, []string{upgradePath, "website/docs.md", "website/other.md"}) {
 		t.Errorf("incomplete paths: %q", got.Paths)
 	}
+	checkComponentJobs(t, got.Expected)
 	checks := got.Expected.Checks
 	if got.Expected.Event != eventMergeGroup || got.Expected.SHA != group.Head || got.Base != group.Target ||
 		!checks["docs"] || !checks["test-unit"] || !checks["fork-e2e"] || checks["build-e2e-images"] {

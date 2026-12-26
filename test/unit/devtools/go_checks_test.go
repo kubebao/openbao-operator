@@ -96,3 +96,27 @@ func TestMakeGoChecksRejectSourceErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestGoChecksWithoutDocker(t *testing.T) {
+	root := goCheckFixture(t)
+	t.Setenv("OPENBAO_JWT_TEST_IMAGE", "unexpected")
+	write(t, filepath.Join(root, "test/integration/jwt_test.go"), `//go:build integration
+
+package fixture
+
+import ("os"; "testing")
+
+func TestControllerJWT(t *testing.T) {
+ if os.Getenv("OPENBAO_JWT_TEST_IMAGE")!="" {t.Fatal("Docker enabled")}
+}
+`, 0644)
+	for _, dir := range []string{"policyreconciliation", "tlskeyexchange"} {
+		write(t, filepath.Join(root, "test/e2e", dir, "component_test.go"),
+			"//go:build e2e\n\npackage fixture\nvar _ = unexpectedDockerTest\n", 0644)
+	}
+	for _, target := range []string{"test", "test-ci"} {
+		if log, err := runGoCheck(root, target); err != nil {
+			t.Fatalf("%s: %v\n%s", target, err, log)
+		}
+	}
+}

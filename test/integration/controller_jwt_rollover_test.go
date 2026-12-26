@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
 
+	"github.com/kubebao/openbao-operator/hack/tools/openbao_component/openbaotest"
 	adapterauth "github.com/kubebao/openbao-operator/internal/adapter/auth"
 	adapteropenbao "github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -60,7 +61,7 @@ func TestControllerJWT_OpenBaoStaticSigningKeyRollover(t *testing.T) {
 	}
 
 	root := uuid.NewString()
-	address := startControllerJWTTestServer(t, image, root)
+	address := openbaotest.StartDev(t, image, root)
 	writeJWTTestAPI(t, address, root, "sys/auth/jwt-operator", map[string]any{"type": "jwt"})
 	writeJWTTestAPI(t, address, root, "sys/policies/acl/jwt-test", map[string]any{
 		"policy": `path "sys/policies/acl/jwt-test" { capabilities = ["read"] }`,

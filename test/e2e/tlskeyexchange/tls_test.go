@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/hack/tools/openbao_component/openbaotest"
 	configbuilder "github.com/kubebao/openbao-operator/internal/adapter/config"
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	"github.com/kubebao/openbao-operator/internal/adapter/probe"
@@ -57,10 +57,13 @@ func TestHybridPQKeyExchange(t *testing.T) {
 	require.NoError(t, err)
 	waitForHealth(t, bootstrap, false)
 	initCtx, cancelInit := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Attr("phase", "PUT /v1/sys/init")
 	initialized, err := bootstrap.Init(initCtx, openbao.InitRequest{})
 	cancelInit()
 	require.NoError(t, err)
 	require.NotEmpty(t, initialized.RootToken)
+	t.Attr("completed", "PUT /v1/sys/init")
+	t.Attr("phase", "assertions")
 	clientConfig.Token = initialized.RootToken
 	admin, err := openbao.NewClient(clientConfig)
 	require.NoError(t, err)
@@ -81,6 +84,7 @@ func TestHybridPQKeyExchange(t *testing.T) {
 	require.True(t, roots.AppendCertsFromPEM(ca))
 	for _, group := range []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024} {
 		t.Run(group.String(), func(t *testing.T) {
+			defer reportSubtestFailure(t)
 			for _, address := range []string{nodes[0].address, nodes[0].metricsAddress} {
 				conn := connect(t, address, &tls.Config{
 					RootCAs: roots, ServerName: clientConfig.TLSServerName, MinVersion: tls.VersionTLS13,
@@ -229,9 +233,6 @@ func startNode(t *testing.T, cluster *api.OpenBaoCluster, files, network string,
 		"-v", files+":/etc/bao:ro", "-v", dataPath+":/bao/data",
 		image, "server", "-config=/etc/bao/"+name+".hcl")
 	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("OpenBao %s logs:\n%s", name, docker(t, "logs", "--tail", "80", id))
-		}
 		docker(t, "rm", "-f", id)
 	})
 	return node{id: id, address: "https://" + docker(t, "port", id, "8200/tcp"),
@@ -242,17 +243,18 @@ func docker(t *testing.T, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-	require.NoError(t, err, "docker %v: %s", args, output)
-	return strings.TrimSpace(string(output))
+	return openbaotest.Docker(t, ctx, "", args...)
 }
 
 func waitForHealth(t *testing.T, client *openbao.Client, initialized bool) {
 	t.Helper()
+	t.Attr("phase", "health")
 	require.Eventually(t, func() bool {
 		health, err := client.Health(t.Context())
 		return err == nil && (!initialized || (health.Initialized && !health.Sealed))
 	}, time.Minute, 200*time.Millisecond)
+	t.Attr("completed", "health")
+	t.Attr("phase", "assertions")
 }
 
 func connect(t *testing.T, address string, config *tls.Config) *tls.Conn {
