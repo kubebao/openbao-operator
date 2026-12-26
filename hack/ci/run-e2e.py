@@ -432,9 +432,12 @@ def run(target, work):
         if not local:
             pinned_digest = config_digest(kubeconfig())
         if not local and not handoff:
+            # An operator in another namespace may still serve the legacy API group.
             installed = command(KUBECTL, "--kubeconfig", kubeconfig(), "get", "--ignore-not-found", "-o", "name",
                                 "namespace/openbao-operator-system", "crd/openbaoclusters.kubebao.org",
-                                "crd/openbaotenants.kubebao.org", "crd/openbaorestores.kubebao.org", capture=True)
+                                "crd/openbaotenants.kubebao.org", "crd/openbaorestores.kubebao.org",
+                                "crd/openbaoclusters.openbao.org", "crd/openbaotenants.openbao.org",
+                                "crd/openbaorestores.openbao.org", capture=True)
             if installed.strip():
                 raise ValueError("use an isolated test cluster without an existing OpenBao installation")
         if not existing:

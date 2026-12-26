@@ -98,6 +98,8 @@ elif tool == "kubectl":
     elif "namespace/openbao-operator-system" in args:
         if "installed" in faults:
             print("namespace/openbao-operator-system")
+        if env.get("INSTALLED_CRD") in args:
+            print(env["INSTALLED_CRD"])
         sys.exit(12 if "query" in faults else 0)
     elif "rollout" in args and "dns" in faults:
         sys.exit(9)
@@ -334,6 +336,17 @@ class RunnerTests(RunFixture):
         self.execute("test-e2e-existing", success=False, KUBECONFIG="")
         self.execute("test-e2e-existing", success=False, E2E_OPERATOR_IMAGE="")
         self.assertNotIn("run", self.events())
+
+    def test_caller_clusters_refuse_each_current_and_legacy_crd_without_operator_namespace(self):
+        for target in ("test-e2e-existing", "test-e2e-ci"):
+            for group in ("kubebao.org", "openbao.org"):
+                for resource in ("openbaoclusters", "openbaotenants", "openbaorestores"):
+                    crd = f"crd/{resource}.{group}"
+                    with self.subTest(target=target, crd=crd):
+                        output = self.execute(target, KIND_CLUSTER="prepared", INSTALLED_CRD=crd, success=False)
+                        self.assertIn("existing OpenBao installation", output)
+                        self.assertFalse({"prerequisites", "run", "remove", "release"} & set(self.events()))
+                        self.assertFalse(list(self.root.glob("openbao-e2e-*")))
 
     def test_receipt_handoff_and_replay(self):
         self.execute("setup-test-e2e", **self.split)
