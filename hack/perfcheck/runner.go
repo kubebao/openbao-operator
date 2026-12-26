@@ -562,13 +562,14 @@ func runTool(
 		}
 	}
 
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return output.String(), fmt.Errorf("%s failed: %w\n%s", strings.Join(cmd.Args, " "), err, output.String())
+		output := stdout.String() + stderr.String()
+		return output, fmt.Errorf("%s failed: %w\n%s", strings.Join(cmd.Args, " "), err, output)
 	}
-	return output.String(), nil
+	return stdout.String(), nil
 }
 
 func emptySnapshot() metricsSnapshot {

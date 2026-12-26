@@ -40,6 +40,7 @@ import (
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	"github.com/kubebao/openbao-operator/test/e2e/helpers"
+	"github.com/kubebao/openbao-operator/test/utils"
 )
 
 // This qualification needs a disposable, single-node source Kind cluster with
@@ -71,8 +72,10 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			configFile, err := clientcmd.LoadFromFile(path)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(configFile.CurrentContext).To(Equal("kind-" + sourceKind))
-			Expect(crossClusterCommand("docker", "inspect", sourceKind+"-control-plane", "--format", `{{index .Config.Labels "io.x-k8s.kind.cluster"}}`)).To(Equal(sourceKind))
-			Expect(strings.Fields(crossClusterCommand("kind", "get", "nodes", "--name", sourceKind))).To(Equal([]string{sourceKind + "-control-plane"}))
+			Expect(crossClusterDocker("inspect", sourceKind+"-control-plane", "--format", `{{index .Config.Labels "io.x-k8s.kind.cluster"}}`)).To(Equal(sourceKind))
+			nodes, err := utils.KindNodes("kind", sourceKind)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(nodes).To(Equal([]string{sourceKind + "-control-plane"}))
 
 			sourceConfig, err = clientcmd.BuildConfigFromFlags("", path)
 			Expect(err).NotTo(HaveOccurred())
@@ -213,9 +216,9 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			AddReportEntry("pinned-source-snapshot", snapshot)
 
 			By("stopping the disposable source control plane and its workloads after backup")
-			crossClusterCommand("docker", "stop", sourceKind+"-control-plane")
+			crossClusterDocker("stop", sourceKind+"-control-plane")
 			stopped = true
-			Expect(crossClusterCommand("docker", "inspect", sourceKind+"-control-plane", "--format", "{{.State.Running}}")).To(Equal("false"))
+			Expect(crossClusterDocker("inspect", sourceKind+"-control-plane", "--format", "{{.State.Running}}")).To(Equal("false"))
 			Expect(sourceClient.Get(ctx, client.ObjectKey{Name: "kube-system"}, &corev1.Namespace{})).NotTo(Succeed())
 		})
 
@@ -347,13 +350,13 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			Expect(err).NotTo(HaveOccurred())
 			Expect(data["value"]).To(Equal("from-source-snapshot"))
 			Expect(destinationClient.Get(ctx, client.ObjectKey{Namespace: target.Namespace, Name: "data-" + target.Name + "-0"}, &corev1.PersistentVolumeClaim{})).To(Succeed())
-			Expect(crossClusterCommand("docker", "inspect", sourceKind+"-control-plane", "--format", "{{.State.Running}}")).To(Equal("false"))
+			Expect(crossClusterDocker("inspect", sourceKind+"-control-plane", "--format", "{{.State.Running}}")).To(Equal("false"))
 			Expect(deleteMinimalFixtureObject(ctx, destinationClient, request)).To(Succeed())
 		})
 
 		AfterAll(func() {
 			if stopped {
-				crossClusterCommand("docker", "start", sourceKind+"-control-plane")
+				crossClusterDocker("start", sourceKind+"-control-plane")
 			}
 			if CurrentSpecReport().Failed() {
 				skipCleanup = true
@@ -371,9 +374,9 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 		})
 	})
 
-func crossClusterCommand(name string, args ...string) string {
-	out, err := exec.Command(name, args...).CombinedOutput() // #nosec G204 -- explicit local disposable Kind fixture
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "%s: %s", name, out)
+func crossClusterDocker(args ...string) string {
+	out, err := exec.Command("docker", args...).CombinedOutput() // #nosec G204 -- explicit local disposable Kind fixture
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "docker: %s", out)
 	return strings.TrimSpace(string(out))
 }
 

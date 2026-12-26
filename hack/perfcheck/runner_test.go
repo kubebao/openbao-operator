@@ -39,6 +39,26 @@ esac
 	return opts, filepath.Join(root, "trace")
 }
 
+func TestKindVersionExcludesProviderDiagnostics(t *testing.T) {
+	opts := defaultOptions("capture")
+	opts.KindBin = filepath.Join(t.TempDir(), "kind")
+	t.Setenv("KIND_EXPERIMENTAL_PROVIDER", "docker")
+	require.NoError(t, os.WriteFile(opts.KindBin, []byte(`#!/bin/sh
+[ "$*" = version ] || exit 91
+echo "using $KIND_EXPERIMENTAL_PROVIDER due to KIND_EXPERIMENTAL_PROVIDER" >&2
+echo "kind v0.33.0"
+exit "$TEST_KIND_EXIT"
+`), 0o700))
+	t.Setenv("TEST_KIND_EXIT", "0")
+	require.Equal(t, "kind v0.33.0", collectRunEnvironment(opts, "sample").KindVersion)
+
+	t.Setenv("TEST_KIND_EXIT", "42")
+	_, err := runCommand(t.Context(), nil, opts.KindBin, "version")
+	require.ErrorContains(t, err, "exit status 42")
+	require.ErrorContains(t, err, "using docker due to KIND_EXPERIMENTAL_PROVIDER")
+	require.ErrorContains(t, err, "kind v0.33.0")
+}
+
 func TestKindHandoff(t *testing.T) {
 	opts, trace := fakeLifecycle(t)
 	cluster := clusterNameForScenario("lifecycle", 1)
