@@ -312,9 +312,10 @@ func (a *attemptRecord) compareJobs(c *comparison, jobs []actionJob) {
 	a.compareLanes(c)
 }
 
+type laneKey struct{ id, kubernetes string }
+
 func (a *attemptRecord) compareLanes(c *comparison) {
 	a.Cases = map[string]int{}
-	type laneKey struct{ id, kubernetes string }
 	seen := map[laneKey]bool{}
 	for _, lane := range c.Lanes {
 		key := laneKey{lane.ID, lane.Kubernetes}

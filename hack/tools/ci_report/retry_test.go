@@ -151,13 +151,15 @@ func retryHistory(t *testing.T, attempts ...attemptInput) []attemptRecord {
 	return report.Merges[0].Attempts
 }
 
+const comparisonFailed = "failed"
+
 func TestRetryPlanInventory(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*attemptInput)
 	}{
 		{"failed", func(a *attemptInput) {
-			a.Results.Status = "failed"
+			a.Results.Status = comparisonFailed
 			a.Results.Problems = []string{"recorded job outside plan"}
 		}},
 		{"problems", func(a *attemptInput) { a.Results.Problems = []string{"plan mismatch"} }},
@@ -221,7 +223,7 @@ func TestRetryPlanAcrossAttempts(t *testing.T) {
 }
 
 func TestRetryOmissionDoesNotReplaceInventory(t *testing.T) {
-	for _, status := range []string{passed, "failed"} {
+	for _, status := range []string{passed, comparisonFailed} {
 		first, middle, last := planAttempt(t, 1), planAttempt(t, 2), planAttempt(t, 3)
 		middle.Results.Status = status
 		middle.Results.Jobs = middle.Results.Jobs[1:]
@@ -231,5 +233,74 @@ func TestRetryOmissionDoesNotReplaceInventory(t *testing.T) {
 			rows[2].Coverage == passed || !slices.Contains(rows[2].Issues, "retry omits jobs from the same plan") {
 			t.Fatalf("middle %s, final %s %v", rows[1].Coverage, rows[2].Coverage, rows[2].Issues)
 		}
+	}
+}
+
+func TestRetryCaseInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*comparison)
+		wantPass bool
+	}{
+		{"dropped case", func(c *comparison) { c.Lanes[0].Cases = c.Lanes[0].Cases[1:] }, false},
+		{"extra case", func(c *comparison) {
+			extra := c.Lanes[0].Cases[0]
+			extra.ID = "additional-case"
+			c.Lanes[0].Cases = append(c.Lanes[0].Cases, extra)
+		}, false},
+		{"substituted case", func(c *comparison) { c.Lanes[0].Cases[0].ID = "substitute" }, false},
+		{"swapped cases between lanes", func(c *comparison) {
+			left, right := c.Lanes[0].Cases, c.Lanes[1].Cases
+			left[0], right[0] = right[0], left[0]
+		}, false},
+		{"changed lane", func(c *comparison) { c.Lanes[0].ID = "another-lane" }, false},
+		{"changed version", func(c *comparison) { c.Lanes[0].Kubernetes = "1.38.0" }, false},
+		{"reordered", func(c *comparison) {
+			slices.Reverse(c.Lanes)
+			slices.Reverse(c.Lanes[0].Cases)
+		}, true},
+		{"missing digest", func(c *comparison) {
+			c.Plan.SHA256 = ""
+			c.Lanes[0].Cases = c.Lanes[0].Cases[1:]
+		}, true},
+		{"different plan", func(c *comparison) {
+			c.Plan.SHA256 = strings.Repeat("e", 64)
+			c.Lanes[0].Cases = c.Lanes[0].Cases[1:]
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, retry := planAttempt(t, 1), planAttempt(t, 2)
+			// Give each Kubernetes version a distinct case alongside a shared one.
+			first.Results.Lanes[1].Cases[0].ID = "version-specific"
+			retry.Results.Lanes[1].Cases[0].ID = first.Results.Lanes[1].Cases[0].ID
+			tc.change(retry.Results)
+			row := retryHistory(t, first, retry)[1]
+			if row.Comparison != passed || (row.Coverage == passed) != tc.wantPass {
+				t.Fatalf("comparison %s, coverage %s, issues %v", row.Comparison, row.Coverage, row.Issues)
+			}
+		})
+	}
+}
+
+func TestRetryCaseMismatchPreservesInventory(t *testing.T) {
+	var attempts []attemptInput
+	for i := 1; i <= 6; i++ {
+		attempts = append(attempts, planAttempt(t, i))
+	}
+	attempts[1].Results = nil
+	attempts[2].Results.Status = comparisonFailed
+	for _, in := range attempts[3:5] {
+		in.Results.Lanes[0].Cases = in.Results.Lanes[0].Cases[1:]
+	}
+	attempts[4].Results.Jobs = attempts[4].Results.Jobs[1:]
+	rows := retryHistory(t, attempts...)
+	for _, row := range rows[3:5] {
+		if row.Comparison != passed || row.Coverage == passed || row.Cases[passed] != 3 ||
+			!slices.Contains(row.Issues, "retry changes lanes or cases from the same plan") {
+			t.Fatalf("attempt %d lost prior case evidence: %v", row.Run.Attempt, row.Issues)
+		}
+	}
+	if !slices.Contains(rows[4].Issues, "retry omits jobs from the same plan") || rows[5].Coverage != passed {
+		t.Fatalf("job omission %v, corrected retry %s", rows[4].Issues, rows[5].Coverage)
 	}
 }

@@ -231,7 +231,10 @@ Cancellation, duplicate lanes and missing case evidence invalidate passing cover
 jobs mark the attempt as partial without changing required coverage.
 
 The importer checks retries against the last attempt with passing coverage for the same pull request, run,
-event, tested commit and plan digest. A failed or missing comparison does not replace that job list.
+event, tested commit and plan digest. A retry must retain the recorded jobs and the same set of lanes and
+case IDs per lane. The importer identifies a lane by its ID and Kubernetes version. Order does not matter.
+A missing, failed or inconsistent comparison does not replace the previous evidence.
+
 An extra validation job alone cannot establish that a required job is missing. Excluded jobs can succeed too.
 The importer flags these rows for inspection and excludes the gate, Edge and advisory work from validation
 counts. It cannot reconstruct missing plan inputs or prove completeness from job rows. Use the original plan

@@ -77,7 +77,7 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 			return cmp.Or(cmp.Compare(x.Run.ID, y.Run.ID), cmp.Compare(x.Run.Attempt, y.Run.Attempt))
 		})
 		groups := map[string]bool{}
-		inventories := map[retryPlan]map[string]bool{}
+		inventories := map[retryPlan]retryInventory{}
 		for _, in := range m.Attempts {
 			a, err := recordAttempt(in)
 			if err != nil {
@@ -108,25 +108,49 @@ type retryPlan struct {
 	event, testedSHA, digest string
 }
 
-// The digest identifies the preview, but job names come from recorded checks.
-// Only a consistent required comparison can supply an inventory. Keep it
-// across missing or failed attempts and check omissions before replacing it.
-func (a *attemptRecord) checkRetryPlan(inventories map[retryPlan]map[string]bool, c *comparison) {
+type retryInventory struct {
+	jobs  map[string]bool
+	lanes map[laneKey]map[string]bool
+}
+
+// The digest covers the expected checks and lanes. Compare case IDs within
+// each lane because the same case can run on multiple Kubernetes versions.
+func (c *comparison) inventory() retryInventory {
+	inv := retryInventory{jobs: map[string]bool{}, lanes: map[laneKey]map[string]bool{}}
+	for _, job := range c.Jobs {
+		inv.jobs[job.Name] = true
+	}
+	for _, lane := range c.Lanes {
+		cases := map[string]bool{}
+		for _, item := range lane.Cases {
+			cases[item.ID] = true
+		}
+		inv.lanes[laneKey{lane.ID, lane.Kubernetes}] = cases
+	}
+	return inv
+}
+
+// Only a consistent required comparison can replace a prior inventory.
+func (a *attemptRecord) checkRetryPlan(inventories map[retryPlan]retryInventory, c *comparison) {
 	if c == nil || c.Plan.SHA256 == "" || a.Coverage != passed {
 		return
 	}
 	key := retryPlan{a.Run.ID, a.Run.Event, a.TestedSHA, c.Plan.SHA256}
-	names := map[string]bool{}
-	for _, job := range c.Jobs {
-		names[job.Name] = true
-	}
-	for name := range inventories[key] {
-		if !names[name] {
-			a.issue("retry omits jobs from the same plan")
-			return
+	next := c.inventory()
+	if prior, ok := inventories[key]; ok {
+		for name := range prior.jobs {
+			if !next.jobs[name] {
+				a.issue("retry omits jobs from the same plan")
+				break
+			}
+		}
+		if !maps.EqualFunc(prior.lanes, next.lanes, maps.Equal) {
+			a.issue("retry changes lanes or cases from the same plan")
 		}
 	}
-	inventories[key] = names
+	if a.Coverage == passed {
+		inventories[key] = next
+	}
 }
 
 func (a *attemptRecord) checkHistory(prior attemptInput, mergeSHA string, seen map[int64]bool) error {
