@@ -82,7 +82,11 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 			if err != nil {
 				return report, fmt.Errorf("PR %d run %d attempt %d: %w", m.PR, in.Run.ID, in.Run.Attempt, err)
 			}
+			if c := in.Results; c != nil && c.Source.PullRequest != 0 && c.Source.PullRequest != m.PR {
+				return report, fmt.Errorf("PR %d run %d: comparison belongs to another pull request", m.PR, in.Run.ID)
+			}
 			prior := seenRuns[in.Run.ID]
+			a.checkRetryPlan(prior.Results, in.Results)
 			if err := a.checkHistory(prior, m.MergeSHA, seenJobs); err != nil {
 				return report, fmt.Errorf("run %d: %w", in.Run.ID, err)
 			}
@@ -96,6 +100,24 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 		report.Merges = append(report.Merges, out)
 	}
 	return report, nil
+}
+
+// A matching plan digest gives us an independent job inventory on a retry.
+// Compare displayed names as matrix jobs can share the same job ID.
+func (a *attemptRecord) checkRetryPlan(prior, next *comparison) {
+	if prior == nil || next == nil || prior.Plan.SHA256 == "" || prior.Plan.SHA256 != next.Plan.SHA256 {
+		return
+	}
+	names := map[string]bool{}
+	for _, job := range next.Jobs {
+		names[job.Name] = true
+	}
+	for _, job := range prior.Jobs {
+		if !names[job.Name] {
+			a.issue("retry omits jobs from the same plan")
+			return
+		}
+	}
 }
 
 func (a *attemptRecord) checkHistory(prior attemptInput, mergeSHA string, seen map[int64]bool) error {
@@ -154,6 +176,9 @@ func show(o *observation) string {
 }
 
 func (a attemptRecord) describe(b *strings.Builder) {
+	if a.Comparison != "" && a.Comparison != a.Coverage {
+		fmt.Fprintf(b, "Reported plan comparison %s. Check the evidence limits below.\n\n", escape(a.Comparison))
+	}
 	fmt.Fprintf(b, "First relevant result %s. First observed failure %s.\n\n", show(a.FirstRelevant), show(a.FirstFailure))
 	fmt.Fprintf(b, "Measured execution %s. Inherited %d, skipped %d, unknown origin %d, unknown execution time %d.\n\n",
 		seconds(a.Measured), a.Inherited, a.Skipped, a.Unverified, a.UnknownTimes)

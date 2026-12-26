@@ -206,6 +206,7 @@ func TestImportPlanComparison(t *testing.T) {
 		in.TestedSHA = c.Source.Commit
 		in.Phase = phasePR
 		in.Run.Event = "pull_request"
+		in.Run.HeadSHA = c.Source.Head
 		for i, j := range c.Jobs {
 			in.Jobs = append(in.Jobs, testJob(int64(i)+2, j.Name, success, 101, 110))
 		}

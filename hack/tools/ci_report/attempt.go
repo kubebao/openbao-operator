@@ -29,12 +29,17 @@ type comparison struct {
 	Run                             struct {
 		ID      int64
 		Attempt int
+		Event   string
 	}
-	Source struct{ Commit string }
-	Jobs   []struct{ Job, Name, Result string }
-	Lanes  []struct {
-		Result string
-		Cases  []struct{ ID, Result string }
+	Source struct {
+		Commit, Head string
+		PullRequest  int
+	}
+	Plan  struct{ SHA256 string }
+	Jobs  []struct{ Job, Name, Result string }
+	Lanes []struct {
+		ID, Kubernetes, Result string
+		Cases                  []struct{ ID, Result string }
 	}
 }
 
@@ -69,6 +74,7 @@ type attemptRecord struct {
 	FirstFailure    *observation   `json:"firstFailure"`
 	Jobs            []execution    `json:"jobs"`
 	Gate            string         `json:"gate,omitempty"`
+	Comparison      string         `json:"comparison,omitempty"`
 	Coverage        string         `json:"coverage"`
 	Cases           map[string]int `json:"cases,omitempty"`
 	Inherited       int            `json:"inherited"`
@@ -122,12 +128,17 @@ func origin(run workflowRun, j actionJob) string {
 	}
 }
 
-func (a *attemptRecord) issue(message string) {
+func (a *attemptRecord) note(message string) {
 	if !slices.Contains(a.Issues, message) {
 		a.Issues = append(a.Issues, message)
-		if a.Coverage == passed {
-			a.Coverage = "inconsistent"
-		}
+	}
+}
+
+// Only contradictions in required evidence invalidate a passing comparison.
+func (a *attemptRecord) issue(message string) {
+	a.note(message)
+	if a.Coverage == passed {
+		a.Coverage = "inconsistent"
 	}
 }
 
@@ -140,7 +151,7 @@ func (a *attemptRecord) observe(first **observation, job actionJob, step string,
 	if *first != nil {
 		previous := (*first).At
 		if previous == nil || at == nil {
-			a.issue("event order uncertain")
+			a.note("event order uncertain")
 		}
 		if at == nil || previous != nil && !at.Before(*previous) {
 			return
@@ -181,14 +192,14 @@ func (a *attemptRecord) addJob(j actionJob, relevant bool) error {
 		}
 		a.Gate = j.Conclusion
 		if j.Conclusion != success {
-			a.issue("gate did not succeed")
+			a.note("gate did not succeed")
 		}
 	}
 	if a.Run.Conclusion == success && j.Conclusion == cancelled && class != advisory {
-		a.issue("success with cancelled work")
+		a.note("success with cancelled work")
 	}
 	if j.Status != completed || j.Conclusion == "" {
-		a.issue("incomplete job snapshot")
+		a.note("incomplete job snapshot")
 	}
 	row := execution{ID: j.ID, Name: j.Name, Class: class, Conclusion: j.Conclusion, Origin: origin(a.Run, j)}
 	switch row.Origin {
@@ -218,7 +229,7 @@ func (a *attemptRecord) addJob(j actionJob, relevant bool) error {
 		}
 	}
 	a.Jobs = append(a.Jobs, row)
-	if row.Origin != inherited && row.Origin != conclusionSkipped {
+	if row.Origin == current {
 		first := &a.FirstFailure
 		if row.Class == advisory {
 			first = &a.AdvisoryFailure
@@ -235,50 +246,86 @@ func (a *attemptRecord) addJob(j actionJob, relevant bool) error {
 	return nil
 }
 
-func (a *attemptRecord) compare(c *comparison) error {
+func (a *attemptRecord) compare(c *comparison, jobs []actionJob) error {
 	if c == nil {
 		return nil
 	}
 	if c.Version != 1 || c.Run.ID != a.Run.ID || c.Run.Attempt != a.Run.Attempt ||
+		c.Run.Event != "" && c.Run.Event != a.Run.Event ||
+		c.Source.Head != "" && c.Source.Head != a.Run.HeadSHA ||
 		c.Source.Commit == "" || c.Source.Commit != a.TestedSHA || a.Workflow != "CI" {
 		return errors.New("comparison does not match tested input")
 	}
-	a.Coverage = c.Status
+	a.Comparison, a.Coverage = c.Status, c.Status
 	if len(c.Problems)+len(c.Inherited)+len(c.Unverified) > 0 || c.Scope != "required" {
 		a.issue("comparison has gaps or supplementary scope")
 	}
 	if c.Status != passed || len(c.Jobs) == 0 || c.Gate != success || a.Gate != c.Gate {
 		a.issue("check plan and gate evidence")
 	}
-	a.compareJobs(c)
-	if a.Coverage == passed && len(a.Issues) > 0 {
-		a.Coverage = "inconsistent"
-	}
+	a.compareJobs(c, jobs)
 	return nil
 }
 
-func (a *attemptRecord) compareJobs(c *comparison) {
+func (a *attemptRecord) compareJobs(c *comparison, jobs []actionJob) {
 	lanes := 0
-	observed := map[string]int{}
-	for _, row := range a.Jobs {
-		if row.Origin == current && row.Conclusion == success {
-			observed[row.Name]++
+	observed := map[string]bool{}
+	for _, j := range jobs {
+		if j.Conclusion == conclusionSkipped {
+			continue
 		}
+		_, duplicate := observed[j.Name]
+		observed[j.Name] = !duplicate && origin(a.Run, j) == current && j.Status == completed &&
+			j.Conclusion == success && !slices.ContainsFunc(j.Steps, func(s actionStep) bool { return failed(s.Conclusion) })
 	}
+	if !observed["CI Required"] {
+		a.issue("required gate missing, reused or unsuccessful")
+	}
+	delete(observed, "CI Required")
+	changes := false
 	for _, j := range c.Jobs {
 		if j.Job == "e2e" || j.Job == "fork-e2e" {
 			lanes++
 		}
-		if j.Result != success || observed[j.Name] != 1 {
+		if j.Job == "changes" {
+			changes = true
+		}
+		if j.Result != success || !observed[j.Name] {
 			a.issue("planned job missing, reused or unsuccessful")
 		}
 		delete(observed, j.Name)
 	}
+	if !changes {
+		a.issue("missing change detection in comparison")
+	}
+	// Excluded checks can also run successfully. Their presence alone
+	// cannot tell us whether the comparison omitted a required check.
+	for name := range observed {
+		if jobClass(a.Workflow, name) == validation {
+			a.note("verify validation jobs outside the comparison")
+			break
+		}
+	}
 	if lanes != len(c.Lanes) {
 		a.issue("lane count differs from job plan")
 	}
+	a.compareLanes(c)
+}
+
+func (a *attemptRecord) compareLanes(c *comparison) {
 	a.Cases = map[string]int{}
+	type laneKey struct{ id, kubernetes string }
+	seen := map[laneKey]bool{}
 	for _, lane := range c.Lanes {
+		key := laneKey{lane.ID, lane.Kubernetes}
+		if seen[key] {
+			a.issue("duplicate lane")
+			continue
+		}
+		seen[key] = true
+		if key.id == "" || key.kubernetes == "" {
+			a.issue("missing lane identity")
+		}
 		if len(lane.Cases) == 0 || lane.Result != passed {
 			a.issue("missing case evidence")
 		}
@@ -317,19 +364,19 @@ func recordAttempt(in attemptInput) (attemptRecord, error) {
 		}
 	}
 	if len(a.Jobs) == 0 {
-		a.issue("no jobs")
+		a.note("no jobs")
+	}
+	if err := a.compare(in.Results, in.Jobs); err != nil {
+		return a, err
 	}
 	if r.Conclusion == cancelled {
 		a.issue("workflow cancelled")
 	}
 	if r.Conclusion == success && a.FirstFailure != nil {
-		a.issue("success with a recorded failure")
+		a.note("success with a recorded failure")
 	}
 	if a.Unverified > 0 || a.Inherited > 0 {
-		a.issue("partial attempt")
-	}
-	if err := a.compare(in.Results); err != nil {
-		return a, err
+		a.note("partial attempt")
 	}
 	return a, nil
 }

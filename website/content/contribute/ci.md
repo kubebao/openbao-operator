@@ -214,15 +214,27 @@ The gate and coverage are unknown. Use these fields to complete the report.
   `name`, `conclusion` and `completedAt` for the reviewed revision. The report cannot infer required checks.
 - Set `phase` to `pr`, `group` or `post-merge`. Group rebuilds count distinct group head SHAs after the first.
   Include `run_started_at` on retries. GitHub can assign new IDs to earlier executions. The reporter excludes
-  inherited jobs and jobs of unknown origin from measured execution. A missing duration is null. A measured
-  zero is 0. Job waits run from job creation to start. Concurrent execution times add up.
+  inherited jobs and jobs of unknown origin from measured execution and first failures. Job rows retain their
+  conclusions. A missing duration is null. A measured zero is 0. Job waits run from job creation to start.
+  Concurrent execution times add up.
 - List the jobs that test the changed behavior in `relevantJobIDs`. Otherwise the first relevant result stays
   unknown. Include job `steps` to preserve failures before cancellation. Feedback times start at workflow
   creation for attempt 1 and at the attempt start for retries. Use `diagnosis` only for a verified
   `operation-lock-timeout`. This records a symptom and leaves the cause open.
 - Supply `testedSHA` separately from the event head. For CI, include the matching `results.json` object as
-  `results` to show the recorded plan comparison and case counts. The validation count excludes the gate,
-  Edge qualification and advisory jobs. Use the comparison to verify the exact planned set.
+  `results`. The reporter checks the run, attempt and tested commit. It also checks the event, head and
+  pull request number when the comparison supplies them.
+
+`comparison` preserves the status from `results.json`. For `coverage` to pass, the current attempt must have
+a successful `CI Required` gate and successful results for all listed jobs, including change detection.
+Cancellation, duplicate lanes and missing case evidence invalidate passing coverage. Reused Edge or advisory
+jobs mark the attempt as partial without changing required coverage.
+
+The importer checks for omitted jobs when consecutive attempts have the same plan digest. An extra validation
+job alone cannot establish that a required job is missing. Excluded jobs can succeed too. The importer flags
+these rows for inspection and excludes the gate, Edge and advisory work from validation counts. It cannot
+reconstruct missing plan inputs or prove completeness from job rows. Use the original plan and the
+plan comparison to verify the selected jobs and cases.
 
 ### Merge groups
 
