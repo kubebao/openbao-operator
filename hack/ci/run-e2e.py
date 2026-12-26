@@ -19,10 +19,10 @@ ENV = os.environ
 KIND = ENV.get("KIND") or "kind"
 KUBECTL = ENV.get("KUBECTL") or "kubectl"
 IMAGES = {
-    "E2E_OPERATOR_IMAGE": "example.com/openbao-operator",
-    "E2E_CONFIG_INIT_IMAGE": "openbao-init",
-    "E2E_BACKUP_EXECUTOR_IMAGE": "openbao-backup",
-    "E2E_UPGRADE_EXECUTOR_IMAGE": "openbao-upgrade",
+    "E2E_OPERATOR_IMAGE": ("example.com/openbao-operator", "manager"),
+    "E2E_CONFIG_INIT_IMAGE": ("openbao-init", "init"),
+    "E2E_BACKUP_EXECUTOR_IMAGE": ("openbao-backup", "backup"),
+    "E2E_UPGRADE_EXECUTOR_IMAGE": ("openbao-upgrade", "upgrade"),
 }
 REPORTS = {"JUNIT": "junit.xml", "JSON": "ginkgo.json", "GOJSON": "go.json"}
 interrupted = 0
@@ -110,7 +110,7 @@ def context(path):
 
 
 class Cluster:
-    """Only a successful network reservation can confer ownership of Kind nodes."""
+    """Track network ownership separately from the nodes confirmed after Kind succeeds."""
 
     def __init__(self):
         self.name = cluster_name()
@@ -122,10 +122,16 @@ class Cluster:
         self.nodes = []
         self.digest = ""
         self.marker = ""
-        self.started_kind = False
         self.record = None
 
-    def inspect(self):
+    def node_mismatch(self, nodes):
+        sample = ", ".join(nodes[:3]) or "none"
+        if len(nodes) > 3:
+            sample += f" (+{len(nodes) - 3} more)"
+        return ValueError(f"node ownership changed for {self.name}. Inspect Docker network "
+                          f"{self.network_id} (observed node IDs: {sample})")
+
+    def inventory(self):
         # A same-name replacement must never become a cleanup target. Compare
         # the Kind label inventory with the members of our private network.
         info, = json.loads(command("docker", "network", "inspect", self.network, capture=True))
@@ -136,12 +142,20 @@ class Cluster:
                 or (self.network_id and self.network_id != info["Id"])):
             raise ValueError(f"network ownership changed for {self.name}")
         self.network_id = check_id(info["Id"])
+        if not isinstance(info["Containers"], dict):
+            raise ValueError(f"cannot verify members of Docker network {self.network_id}")
+        members = sorted(check_id(node) for node in info["Containers"])
         ids = command("docker", "ps", "-aq", "--no-trunc", "--filter",
                       f"label=io.x-k8s.kind.cluster={self.name}", capture=True).split()
         nodes = sorted(check_id(node) for node in ids)
-        if (not isinstance(info["Containers"], dict) or (not self.started_kind and nodes)
-                or nodes != sorted(info["Containers"]) or (self.nodes and nodes != self.nodes)):
-            raise ValueError(f"node ownership changed for {self.name}")
+        if nodes != members:
+            raise self.node_mismatch(sorted(set(nodes + members)))
+        return nodes
+
+    def inspect(self, *, allow_empty=False):
+        nodes = self.inventory()
+        if nodes != self.nodes and not (allow_empty and not nodes):
+            raise self.node_mismatch(nodes)
         return nodes
 
     def create(self):
@@ -161,8 +175,8 @@ class Cluster:
             self.network, capture=True).strip())
         self.inspect()
         ENV["KIND_EXPERIMENTAL_DOCKER_NETWORK"] = self.network
-        # Kind normally rolls back a failed create by name. Retain the nodes
-        # so even a partial create goes through the same ID-checked teardown.
+        # Disable rollback by name. If creation fails, even nodes on our
+        # reserved network might belong to a competing Kind invocation.
         # Never pass a caller's output path to Kind. Publish only a verified
         # configuration, and only if the destination is still unused.
         staging = Path(ENV["TMPDIR"]) / "creating.kubeconfig"
@@ -172,9 +186,8 @@ class Cluster:
             args.extend(["--image", ENV["KIND_NODE_IMAGE"]])
         if ENV.get("E2E_NETWORK_PROFILE"):
             args.extend(["--config", required("E2E_KIND_CONFIG")])
-        self.started_kind = True
         command(*args)
-        self.nodes = self.inspect()
+        self.nodes = self.inventory()
         if not self.nodes or context(staging) != "kind-" + self.name:
             raise ValueError("Kind did not confirm the requested cluster and context")
         digest = config_digest(staging)
@@ -202,9 +215,10 @@ class Cluster:
             raise ValueError("wrong cluster or run in ownership record")
         self.network_id = check_id(record["network"])
         self.marker = record["marker"]
-        self.started_kind = True
         self.record = record
-        self.nodes = record["nodes"]
+        if not isinstance(record["nodes"], list):
+            raise ValueError("invalid nodes in ownership record")
+        self.nodes = [check_id(node) for node in record["nodes"]]
         self.digest = record["kubeconfig"]
         if self.digest != config_digest(self.config):
             raise ValueError("kubeconfig changed since setup")
@@ -217,12 +231,18 @@ class Cluster:
         self.inspect()
 
     def remove(self):
-        # A failed create may have left only a network or a subset of nodes.
-        # Never pass a name to rm, even after inspecting it.
-        nodes = self.inspect()
+        # A previous cleanup may have removed all nodes before network
+        # removal failed. Both inventories must agree that none remain.
+        try:
+            remaining = self.inspect(allow_empty=self.record is not None)
+        except subprocess.CalledProcessError:
+            print(f"Inspect Docker network {self.network_id or self.network} for {self.name}", file=sys.stderr)
+            raise
+        if self.record and (self.read_record() != self.record or config_digest(self.config) != self.digest):
+            raise ValueError("ownership record or kubeconfig changed before cleanup")
         before = len(failures)
-        if nodes:
-            attempt("Kind node cleanup", command, "docker", "rm", "-f", "-v", *nodes)
+        if remaining:
+            attempt("Kind node cleanup", command, "docker", "rm", "-f", "-v", *self.nodes)
         attempt("Kind network cleanup", command, "docker", "network", "rm", self.network_id)
         if len(failures) != before:
             return
@@ -288,6 +308,17 @@ def prepared_config(work, handoff):
     if context(path) != "kind-" + name:
         raise ValueError("prepared Kind context does not match KIND_CLUSTER")
     return path
+
+
+def check_installation():
+    # An operator in another namespace may still serve the legacy API group.
+    installed = command(KUBECTL, "--kubeconfig", kubeconfig(), "get", "--ignore-not-found", "-o", "name",
+                        "namespace/openbao-operator-system", "crd/openbaoclusters.kubebao.org",
+                        "crd/openbaotenants.kubebao.org", "crd/openbaorestores.kubebao.org",
+                        "crd/openbaoclusters.openbao.org", "crd/openbaotenants.openbao.org",
+                        "crd/openbaorestores.openbao.org", capture=True)
+    if installed.strip():
+        raise ValueError("use an isolated test cluster without an existing OpenBao installation")
 
 
 def prepare_source(work, local):
@@ -363,11 +394,11 @@ def publish_report(src, dest):
 
 def tag_images(run_id):
     ENV["E2E_IMAGE_OWNER"] = run_id
-    for key, default in IMAGES.items():
+    for key, (default, role) in IMAGES.items():
         image = ENV.get(key) or default
         if ":" in image.rsplit("/", 1)[-1]:
             image = image.rsplit(":", 1)[0]
-        ENV[key] = f"{image}:e2e-{run_id}"
+        ENV[key] = f"{image}:e2e-{run_id}-{role}"
 
 
 def remove_images():
@@ -431,15 +462,7 @@ def run(target, work):
             ENV["KUBECONFIG"] = str(prepared_config(work, handoff))
         if not local:
             pinned_digest = config_digest(kubeconfig())
-        if not local and not handoff:
-            # An operator in another namespace may still serve the legacy API group.
-            installed = command(KUBECTL, "--kubeconfig", kubeconfig(), "get", "--ignore-not-found", "-o", "name",
-                                "namespace/openbao-operator-system", "crd/openbaoclusters.kubebao.org",
-                                "crd/openbaotenants.kubebao.org", "crd/openbaorestores.kubebao.org",
-                                "crd/openbaoclusters.openbao.org", "crd/openbaotenants.openbao.org",
-                                "crd/openbaorestores.openbao.org", capture=True)
-            if installed.strip():
-                raise ValueError("use an isolated test cluster without an existing OpenBao installation")
+            check_installation()
         if not existing:
             ENV["E2E_KIND_KUBECONFIG"] = ENV["KUBECONFIG"]
 
@@ -460,11 +483,13 @@ def run(target, work):
         if local:
             cluster = Cluster()
             cluster.create()
-        elif handoff:
-            # Source compilation or bundle verification can take minutes.
-            handoff.verify(kubeconfig())
-        elif config_digest(kubeconfig()) != pinned_digest:
-            raise ValueError("pinned kubeconfig changed during preparation")
+        else:
+            # Installation state can change while the source or bundle is prepared.
+            if handoff:
+                handoff.verify(kubeconfig())
+            elif config_digest(kubeconfig()) != pinned_digest:
+                raise ValueError("pinned kubeconfig changed during preparation")
+            check_installation()
         if not existing and ENV.get("E2E_SKIP_IMAGE_BUILD") != "true":
             tag_images(run_id)
         started = True

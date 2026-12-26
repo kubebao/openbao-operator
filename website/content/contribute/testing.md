@@ -84,7 +84,8 @@ running tools, creating files or contacting a cluster, add `E2E_DRY_RUN=true`. A
 the selector or count cases. Use `make ci-plan` to see the cases CI selects for a change.
 
 The runner checks resource identities before cleanup, including after a failure or interrupt. A cleanup error
-fails the command. If the runner cannot verify ownership, it stops and reports the affected resources.
+fails the command. If Kind creation fails before the runner records the node IDs, it leaves unconfirmed
+nodes and their volumes in place. Inspect the reported network and node IDs before removing any resources.
 Do not delete a cluster based on its name alone. To keep a successfully created cluster for debugging,
 set `E2E_SKIP_CLEANUP=true`. Save the printed `make cleanup-test-e2e` command and run it when you finish.
 Keep the kubeconfig and its adjacent `.owner` file private and together until cleanup completes.
@@ -102,7 +103,9 @@ or the remaining installations, including the operator, its namespace, CRDs, and
   cluster's kubeconfig and leaves the cluster in place.
 - CI uses `make setup-test-e2e`, `make test-e2e-ci`, then `make cleanup-test-e2e` after collecting evidence.
   All three steps use the same unique `KIND_CLUSTER`, `E2E_RUN_ID` and private `KUBECONFIG` path.
-  Setup requires an unused path. Cleanup requires the matching ownership record, network and nodes.
+  Setup requires an unused path. Cleanup verifies the ownership record, kubeconfig, network and node IDs.
+  If all nodes were removed but network removal failed, rerun the same cleanup command. If only some nodes
+  remain or their IDs changed, cleanup stops. Inspect the remaining resources before removing them.
 
 ```sh
 make test-e2e-existing KUBECONFIG=/path/to/test.kubeconfig \

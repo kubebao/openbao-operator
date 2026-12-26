@@ -100,6 +100,9 @@ API-server egress addresses through `E2E_API_SERVER_CIDR` and `E2E_API_SERVER_EN
 
 ## Performance scenarios
 
+If Kind cleanup fails, `perfcheck` stops capture even with `--continue-on-sample-error`. Check the cleanup
+error and inspect the remaining resources before starting another run.
+
 Inspect the scenario artifacts before changing a performance baseline. Warmup errors still fail the summary, and a
 scenario without measured samples cannot pass. The rolling-upgrade scenario writes an `availabilityProbes` JSONL
 artifact with each probe's status and, for failures, Pod readiness and EndpointSlice state; the zero-failure

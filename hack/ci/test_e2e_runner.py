@@ -56,6 +56,8 @@ def value(key):
     return args[args.index(key)+1]
 
 if tool == "git" and args[0] == "ls-files":
+    if "late" in faults:
+        (root / "staging-started").touch()
     if "swap-config" in faults:
         (root / "private").write_text("different")
     if "swap-copy" in faults:
@@ -83,9 +85,15 @@ elif tool == "kind" and args[:2] == ["create", "cluster"]:
     log("create")
     assert "--retain" in args and value("--kubeconfig") == str(config) and value("--name") == cluster
     assert env["KIND_EXPERIMENTAL_DOCKER_NETWORK"] == cluster + "-network"
+    if "create-empty" in faults:
+        sys.exit(14)
     info = json.loads(network.read_text())
     info["Containers"] = {node: {}}
+    if "many-nodes" in faults:
+        info["Containers"] = {str(i) * 64: {} for i in range(1, 9)}
     network.write_text(json.dumps(info))
+    if "competing" in faults:
+        sys.exit(14)  # Another Kind invocation created this node on the reserved network.
     config.write_text("kind-" + cluster)
     wait("block-create")
     sys.exit(14 if "create" in faults else 0)
@@ -96,6 +104,8 @@ elif tool == "kubectl":
     elif "view" in args:
         print(value("--context"))
     elif "namespace/openbao-operator-system" in args:
+        if "late" in faults and not (root / "staging-started").exists():
+            sys.exit(0)
         if "installed" in faults:
             print("namespace/openbao-operator-system")
         if env.get("INSTALLED_CRD") in args:
@@ -122,12 +132,17 @@ elif tool == "docker" and args[:2] == ["network", "create"]:
 elif tool == "docker" and args[:2] == ["network", "inspect"]:
     log("inspect")
     info = json.loads(network.read_text())
+    if "lost-inventory" in faults and info["Containers"] and not (root / "lost-inventory").exists():
+        (root / "lost-inventory").touch()
+        sys.exit(13)
     if "unavailable" in faults and info["Containers"]:
         sys.exit(13)
     print(json.dumps([info]))
 elif tool == "docker" and args[0] == "ps":
     log("nodes")
-    print("\n".join(json.loads(network.read_text())["Containers"]))
+    if "nodes-unavailable" in faults:
+        sys.exit(13)
+    print(node if "detached" in faults else "\n".join(json.loads(network.read_text())["Containers"]))
 elif tool == "docker" and args[0] == "inspect":
     log("address")
     print("fd00::2" if "GlobalIPv6Address" in args[-1] else "172.18.0.2")
@@ -253,21 +268,49 @@ class RunnerTests(RunFixture):
     def test_no_adoption_after_conflict_or_failed_discovery(self):
         for fault in ("collision", "discover", "network-exists", "networks", "conflict", "unavailable"):
             with self.subTest(fault=fault):
-                self.execute(success=False, FAULTS=fault)
+                out = self.execute(success=False, FAULTS=fault)
                 self.assertFalse({"run", "remove", "release"} & set(self.events()))
                 if fault != "unavailable":
                     self.assertNotIn("create", self.events())
+                else:
+                    self.assertIn("Inspect Docker network " + "b" * 64, out)
         self.execute(success=False, KIND_CLUSTER="developer")
         self.assertEqual(self.events(), [])
 
     def test_lost_create_confirmation_and_partial_setup(self):
-        for fault in ("lost", "create", "context"):
+        for fault in ("lost", "create-empty", "context"):
             with self.subTest(fault=fault):
                 self.execute(success=False, FAULTS=fault, E2E_SKIP_CLEANUP="true")
                 self.assertNotIn("run", self.events())
-                self.assertEqual(self.events().count("remove"), int(fault != "lost"))
+                self.assertEqual(self.events().count("remove"), int(fault == "context"))
                 self.assertEqual(self.events().count("release"), 1)
                 self.assertFalse(list(self.root.glob("openbao-e2e-*")))
+
+    def test_failed_creation_cannot_acquire_nodes_during_cleanup(self):
+        for fault in ("competing", "create", "lost-inventory"):
+            with self.subTest(fault=fault):
+                out = self.execute(success=False, FAULTS=fault, E2E_SKIP_CLEANUP="true")
+                self.assertFalse({"run", "remove", "release"} & set(self.events()))
+                self.assertIn("cluster cleanup failed", out)
+                self.assertIn("inspect", out.lower())
+                self.assertIn("b" * 64, out)
+                self.assertIn("a" * 64, out)
+                self.assertNotIn("Keeping ", out)
+                self.assertFalse(any(p.is_dir() for p in self.root.glob("openbao-e2e-*")))
+                created, = [c["name"] for c in self.calls() if c["event"] == "create"]
+                network = json.loads((self.root / (created + ".json")).read_text())
+                self.assertEqual(network["Containers"], {"a" * 64: {}})
+
+    def test_partial_split_setup_reports_bounded_inspection_details(self):
+        out = self.execute("setup-test-e2e", FAULTS="create many-nodes", success=False, **self.split)
+        self.assertIn("status 14", out)
+        self.assertIn("b" * 64, out)
+        self.assertIn("1" * 64, out)
+        self.assertIn("+5 more", out)
+        self.assertNotIn("4" * 64, out)
+        self.assertFalse({"remove", "release"} & set(self.events()))
+        self.assertFalse((self.root / "private").exists())
+        self.assertFalse((self.root / "private.owner").exists())
 
     def test_preparation_fails_before_resource_acquisition(self):
         self.execute(success=False, FAULTS="prerequisites")
@@ -315,6 +358,23 @@ class RunnerTests(RunFixture):
         self.assertEqual(self.events().count("remove"), 2)
         self.assertEqual(self.events().count("release"), 2)
 
+    def test_images_from_one_repository_remain_distinct(self):
+        repo = "registry.example.org:5000/testing/tools"
+        roles = ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR")
+        images = {f"E2E_{role}_IMAGE": f"{repo}:{role.lower()}" for role in roles}
+        for target, cluster in (("test-e2e", ""), ("test-e2e-ci", "prepared")):
+            for skip in ("false", "true"):
+                with self.subTest(target=target, skip=skip):
+                    self.execute(target, KIND_CLUSTER=cluster, E2E_SKIP_IMAGE_BUILD=skip, **images)
+                    run, = [c for c in self.calls() if c["event"] == "run"]
+                    if skip == "true":
+                        self.assertEqual(run["images"], list(images.values()))
+                        self.assertNotIn("images", self.events())
+                    else:
+                        owner, = [c["args"][-1].rsplit("=", 1)[1] for c in self.calls() if c["event"] == "images"]
+                        self.assertEqual(run["images"], [f"{repo}:e2e-{owner}-{role}" for role in
+                                                         ("manager", "init", "backup", "upgrade")])
+
     def test_supplied_and_prepared_modes_never_own_a_cluster(self):
         for target in ("test-e2e-existing", "test-e2e-ci"):
             for fault in ("", "run"):
@@ -350,6 +410,9 @@ class RunnerTests(RunFixture):
 
     def test_receipt_handoff_and_replay(self):
         self.execute("setup-test-e2e", **self.split)
+        for fault in ("installed", "query"):
+            self.execute("test-e2e-ci", FAULTS=fault, success=False, **self.split)
+            self.assertFalse({"run", "remove", "release"} & set(self.events()))
         self.execute("test-e2e-ci", **self.split)
         self.assertNotIn("remove", self.events())
         run, = [c for c in self.calls() if c["event"] == "run"]
@@ -362,6 +425,60 @@ class RunnerTests(RunFixture):
         self.assertFalse(Path(self.split["KUBECONFIG"]).exists())
         self.execute("cleanup-test-e2e", success=False, **self.split)
         self.assertNotIn("remove", self.events())
+
+    def test_retry_after_network_removal_fails(self):
+        self.execute("setup-test-e2e", **self.split)
+        config, receipt, network = (self.root / name for name in ("private", "private.owner", "lab.json"))
+        out = self.execute("cleanup-test-e2e", FAULTS="release", success=False, **self.split)
+        self.assertIn("status 22", out)
+        self.assertEqual(self.events()[-2:], ["remove", "release"])
+        self.assertEqual(json.loads(network.read_text())["Containers"], {})
+        original = {p: p.read_bytes() for p in (config, receipt, network)}
+        for target, fault in (("test-e2e-ci", ""), ("cleanup-test-e2e", "detached"),
+                              ("cleanup-test-e2e", "nodes-unavailable")):
+            with self.subTest(target=target, fault=fault):
+                self.execute(target, FAULTS=fault, success=False, **self.split)
+                self.assertFalse({"remove", "release", "run"} & set(self.events()))
+        for path, changed in ((config, b"different"), (receipt, b"{}"),
+                              (network, original[network].replace(b"b" * 64, b"c" * 64)),
+                              (network, original[network].replace(b"openbao.test.reservation", b"replaced"))):
+            with self.subTest(path=path):
+                path.write_bytes(changed)
+                self.execute("cleanup-test-e2e", success=False, **self.split)
+                self.assertFalse({"remove", "release"} & set(self.events()))
+                self.assertEqual(path.read_bytes(), changed)
+                path.write_bytes(original[path])
+        self.execute("cleanup-test-e2e", **self.split)
+        self.assertEqual(self.events(), ["inspect", "nodes", "release"])
+        self.assertFalse(any(path.exists() for path in original))
+
+    def test_cleanup_refuses_partial_or_replaced_inventory(self):
+        self.execute("setup-test-e2e", FAULTS="many-nodes", **self.split)
+        network = self.root / "lab.json"
+        info = json.loads(network.read_text())
+        for node in ("1" * 64, "f" * 64):
+            with self.subTest(node=node):
+                info["Containers"] = {node: {}}
+                network.write_text(json.dumps(info))
+                self.execute("cleanup-test-e2e", success=False, **self.split)
+                self.assertFalse({"remove", "release"} & set(self.events()))
+                self.assertEqual(json.loads(network.read_text()), info)
+
+    def test_installation_check_follows_preparation_on_all_caller_clusters(self):
+        self.execute("setup-test-e2e", **self.split)
+        for target, env in (("test-e2e-existing", {}), ("test-e2e-ci", {"KIND_CLUSTER": "named"}),
+                            ("test-e2e-ci", self.split)):
+            for fault, crd in (("installed", ""), ("", "crd/openbaoclusters.kubebao.org"),
+                               ("", "crd/openbaotenants.openbao.org"), ("query", "")):
+                with self.subTest(target=target, cluster=env.get("KIND_CLUSTER"), fault=fault, crd=crd):
+                    marker = self.root / "staging-started"
+                    marker.unlink(missing_ok=True)
+                    out = self.execute(target, FAULTS="late " + fault, INSTALLED_CRD=crd, success=False, **env)
+                    self.assertTrue(marker.exists())
+                    self.assertIn("status 12" if fault == "query" else "existing OpenBao installation", out)
+                    self.assertFalse({"run", "remove", "release", "images"} & set(self.events()))
+                    self.assertEqual(self.events()[-1], "kubectl")
+        self.execute("cleanup-test-e2e", **self.split)
 
     def test_handoff_is_rechecked_after_preparation(self):
         self.execute("setup-test-e2e", **self.split)
@@ -430,12 +547,16 @@ class RunnerTests(RunFixture):
                 output = self.finish(process, success=False)
                 events = self.events()
                 self.assertIn("child-stopped", events, output)
-                if target in ("test-e2e", "setup-test-e2e"):
+                if phase == "block-create":
+                    self.assertFalse({"remove", "release"} & set(events))
+                    self.assertIn("a" * 64, output)
+                    self.assertIn("b" * 64, output)
+                elif target == "test-e2e":
                     self.assertLess(events.index("child-stopped"), events.index("remove"))
                     self.assertIn("release", events)
                 else:
                     self.assertNotIn("remove", events)
-                self.assertFalse(list(self.root.glob("openbao-e2e-*")))
+                self.assertFalse(any(p.is_dir() for p in self.root.glob("openbao-e2e-*")))
 
 
 if __name__ == "__main__":
