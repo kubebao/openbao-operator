@@ -241,6 +241,11 @@ func buildPlan(
 		"workflow-lint": "workflow", "verify-fmt": "go_quality", "tidy-check": "go_quality",
 		"go-toolchain-sync": "go_toolchain", "verify-vendor": "go_quality", "verify-generated": "go_quality",
 		"test-unit": "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",
+		"openbao-policy-26":     "go_tests",
+		"openbao-policy-27":     "go_tests",
+		"openbao-tls-27":        "go_tests",
+		"openbao-jwt-26":        "go_tests",
+		"openbao-jwt-27":        "go_tests",
 		"openbao-config-compat": "config_compat", "docs": "docs", "helm": "chart",
 	} {
 		checks[job] = mainPush || routes[route]

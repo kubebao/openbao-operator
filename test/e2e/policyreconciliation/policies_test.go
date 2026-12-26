@@ -10,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/hack/tools/openbao_component/openbaotest"
 	configbuilder "github.com/kubebao/openbao-operator/internal/adapter/config"
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -154,35 +153,7 @@ func startOpenBao(t *testing.T) (string, string) {
 		image = "openbao/openbao:2.6.5"
 	}
 	root := uuid.NewString()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-d", "-p", "127.0.0.1::8200",
-		"-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true", image,
-		"server", "-dev", "-dev-listen-address=0.0.0.0:8200")
-	cmd.Env = append(os.Environ(), "BAO_DEV_ROOT_TOKEN_ID="+root)
-	output, err := cmd.Output()
-	require.NoError(t, err)
-	id := strings.TrimSpace(string(output))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := exec.CommandContext(ctx, "docker", "rm", "-f", id).Run(); err != nil {
-			t.Errorf("remove test container: %v", err)
-		}
-	})
-	output, err = exec.CommandContext(ctx, "docker", "port", id, "8200/tcp").Output()
-	require.NoError(t, err)
-	address := "http://" + strings.TrimSpace(string(output))
-	client := &http.Client{Timeout: time.Second}
-	require.Eventually(t, func() bool {
-		response, err := client.Get(address + "/v1/sys/health")
-		if err != nil {
-			return false
-		}
-		defer func() { _ = response.Body.Close() }()
-		return response.StatusCode == http.StatusOK
-	}, 30*time.Second, 200*time.Millisecond)
-	return address, root
+	return openbaotest.StartDev(t, image, root), root
 }
 
 func request(t *testing.T, address, token, method, path string, data any) (int, []byte) {

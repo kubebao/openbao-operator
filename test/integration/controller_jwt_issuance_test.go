@@ -4,15 +4,11 @@ package integration
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +24,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/hack/tools/openbao_component/openbaotest"
 	adapterauth "github.com/kubebao/openbao-operator/internal/adapter/auth"
 	adapteropenbao "github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -109,7 +106,7 @@ func TestControllerJWT_OpenBaoCrossTargetReplay(t *testing.T) {
 		t.Skip("run make test-controller-jwt-openbao to enable the Docker-backed replay test")
 	}
 	root := uuid.NewString()
-	addresses := []string{startControllerJWTTestServer(t, image, root), startControllerJWTTestServer(t, image, root)}
+	addresses := []string{openbaotest.StartDev(t, image, root), openbaotest.StartDev(t, image, root)}
 	source, _, pod := controllerJWTIssuer(t)
 	targets := []*openbaov1alpha1.OpenBaoCluster{jwtTarget(t, "target-a"), jwtTarget(t, "target-b")}
 	cert, err := os.ReadFile(filepath.Join(testEnv.ControlPlane.APIServer.CertDir, "sa-signer.crt"))
@@ -178,40 +175,4 @@ func postJWTTestAPI(t *testing.T, address, root, path string, payload map[string
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return response.StatusCode, body
-}
-
-func startControllerJWTTestServer(t *testing.T, image, root string, dockerOptions ...string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	args := slices.Concat(
-		[]string{"run", "--rm", "-d", "-p", "127.0.0.1::8200", "-e", "BAO_DEV_ROOT_TOKEN_ID", "-e", "SKIP_SETCAP=true"},
-		dockerOptions,
-		[]string{image, "server", "-dev", "-dev-listen-address=0.0.0.0:8200"},
-	)
-	command := exec.CommandContext(ctx, "docker", args...)
-	command.Env = append(os.Environ(), "BAO_DEV_ROOT_TOKEN_ID="+root)
-	output, err := command.Output()
-	require.NoError(t, err)
-	id := strings.TrimSpace(string(output))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := exec.CommandContext(ctx, "docker", "rm", "-f", id).Run(); err != nil {
-			t.Errorf("remove JWT test container: %v", err)
-		}
-	})
-	output, err = exec.CommandContext(ctx, "docker", "port", id, "8200/tcp").Output()
-	require.NoError(t, err)
-	address := "http://" + strings.TrimSpace(string(output))
-	httpClient := &http.Client{Timeout: time.Second}
-	require.Eventually(t, func() bool {
-		response, err := httpClient.Get(address + "/v1/sys/health")
-		if err != nil {
-			return false
-		}
-		defer response.Body.Close()
-		return response.StatusCode == http.StatusOK
-	}, 30*time.Second, 200*time.Millisecond)
-	return address
 }

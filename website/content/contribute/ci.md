@@ -9,6 +9,9 @@ verifiedBy:
   - .github/workflows/nightly.yml
   - .github/workflows/scorecard.yml
   - mk/ci.mk
+  - mk/development.mk
+  - hack/tools/openbao_component/main.go
+  - hack/tools/openbao_component/openbaotest/docker.go
   - hack/tools/ci_checks/main.go
   - hack/tools/ci_checks/preview.go
   - hack/tools/ci_checks/routes.go
@@ -206,8 +209,11 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Verify Formatting, go.mod/go.sum, Go Toolchain Sync, vendor/ | `make verify-fmt verify-tidy verify-go-toolchain-sync verify-vendor` |
 | Verify Generated Artifacts | `make verify-generated` |
 | API Contract | `make verify-api-contract` |
-| Unit Tests | `make test`, plus `make test-policy-reconciliation-openbao` and `make test-tls-key-exchange-openbao` |
-| Envtest Integration | `make test-ci`, plus `make test-controller-jwt-openbao` |
+| Unit Tests | `make test` |
+| Envtest Integration | `make test-ci` |
+| OpenBao Policy 2.6.5 and 2.7.4 | `make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version>` |
+| OpenBao TLS 2.7.4 | `make test-tls-key-exchange-openbao` |
+| OpenBao Controller JWT 2.6.5 and 2.7.4 | `make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>` |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
 | Security, Dependency Licenses | `make vulncheck semgrep-ci license-check` |
@@ -222,6 +228,23 @@ changes against the latest released CRDs. `make report-crd-compatibility` prints
 
 E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version values in workflow logic. Run
 `make e2e-ci-matrix` to see the full matrix, and `make test-ci-tools` after changing routing or reporting code.
+
+### Investigate an OpenBao component failure
+
+When CI selects the Go tests, it runs the five OpenBao checks in separate Docker jobs. Each job must pass
+for `CI Required` and, on pushes to `main`, for the Edge candidate build. Unit Tests and Envtest Integration
+can finish independently. To reproduce a component check, replace `<version>` with the version in the job name.
+
+1. Open the first failing attempt. Match the job, revision, run and attempt to
+   `component-<job>-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
+   before upload. A missing artifact or a skipped case leaves the check unverified.
+2. Read the first failure before the cleanup steps. Check the phase, last completed operation, elapsed time,
+   assertion location and Docker exit status when available. Docker exit 125 alone does not establish a cause.
+   The author investigates assertions and timeouts, including failures followed by cancellation or a later pass.
+3. Keep the original result. A partial rerun can inherit other jobs from an earlier attempt.
+   Only consider one authorized retry of the affected job on the same revision after confirming an
+   infrastructure interruption and checking all dependent effects, including possible Edge publication.
+   If the evidence or authorization is unclear, stop and ask a maintainer.
 
 ### Changed E2E files
 

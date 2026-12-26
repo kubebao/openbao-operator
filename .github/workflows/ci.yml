@@ -550,9 +550,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure Docker Hub cache
-        uses: ./.github/actions/setup-docker-mirror
-
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
         with:
@@ -560,17 +557,6 @@ jobs:
 
       - name: Run unit tests
         run: make test
-
-      - name: Verify policy authorization and repair against OpenBao 2.6.5
-        run: make test-policy-reconciliation-openbao
-
-      - name: Verify policy authorization and repair against OpenBao 2.7.4
-        env:
-          POLICY_TEST_OPENBAO_IMAGE: openbao/openbao:2.7.4
-        run: make test-policy-reconciliation-openbao
-
-      - name: Verify hybrid PQ TLS key exchange against OpenBao 2.7.4
-        run: make test-tls-key-exchange-openbao
 
   test-integration:
     name: Envtest Integration
@@ -585,22 +571,83 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure Docker Hub cache
-        uses: ./.github/actions/setup-docker-mirror
-
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
 
       - name: Run unit, integration, and cluster-independent E2E support tests with coverage gate
         run: make test-ci
 
-      - name: Verify controller JWT isolation against OpenBao 2.6.5
-        run: make test-controller-jwt-openbao
+  openbao-policy-26:
+    name: OpenBao Policy 2.6.5
+    needs: changes
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-26']
+    runs-on: *runner
+    env:
+      GOFLAGS: -mod=vendor
+    steps: &openbao-steps
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Verify controller JWT isolation against OpenBao 2.7.4
-        env:
-          OPENBAO_JWT_TEST_IMAGE: openbao/openbao:2.7.4
-        run: make test-controller-jwt-openbao
+      - name: Configure Docker Hub cache
+        uses: ./.github/actions/setup-docker-mirror
+
+      - name: Setup repo tools
+        uses: ./.github/actions/setup-repo-tools
+        with:
+          cache-tools: false
+
+      - name: Run OpenBao component tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./hack/tools/openbao_component | tee "$RUNNER_TEMP/component.txt"
+
+      - name: Preserve this attempt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: component-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  openbao-policy-27:
+    name: OpenBao Policy 2.7.4
+    needs: changes
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-27']
+    runs-on: *runner
+    env:
+      GOFLAGS: -mod=vendor
+    steps: *openbao-steps
+
+  openbao-tls-27:
+    name: OpenBao TLS 2.7.4
+    needs: changes
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-tls-27']
+    runs-on: *runner
+    env:
+      GOFLAGS: -mod=vendor
+    steps: *openbao-steps
+
+  openbao-jwt-26:
+    name: OpenBao Controller JWT 2.6.5
+    needs: changes
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-26']
+    runs-on: *runner
+    env:
+      GOFLAGS: -mod=vendor
+    steps: *openbao-steps
+
+  openbao-jwt-27:
+    name: OpenBao Controller JWT 2.7.4
+    needs: changes
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-27']
+    runs-on: *runner
+    env:
+      GOFLAGS: -mod=vendor
+    steps: *openbao-steps
 
   fuzz:
     name: Fuzz Smoke
@@ -1256,6 +1303,11 @@ jobs:
       - api-contract
       - test-unit
       - test-integration
+      - openbao-policy-26
+      - openbao-policy-27
+      - openbao-tls-27
+      - openbao-jwt-26
+      - openbao-jwt-27
       - fuzz
       - openbao-config-compat
       - docs
@@ -1367,6 +1419,11 @@ jobs:
       - api-contract
       - test-unit
       - test-integration
+      - openbao-policy-26
+      - openbao-policy-27
+      - openbao-tls-27
+      - openbao-jwt-26
+      - openbao-jwt-27
       - openbao-config-compat
       - docs
       - helm

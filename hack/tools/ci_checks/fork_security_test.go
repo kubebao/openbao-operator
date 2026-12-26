@@ -45,10 +45,10 @@ func TestForkWorkflowKeepsExecutionUnprivileged(t *testing.T) {
 		t.Fatal(err)
 	}
 	readOnly := map[string]string{"contents": "read"}
-	for _, name := range []string{
+	for _, name := range append([]string{
 		changesJob, "build-artifacts", "e2e-matrix", "build-e2e-image-artifacts", "fork-e2e",
 		"fork-operator-upgrade-e2e", "ci-required",
-	} {
+	}, componentJobs...) {
 		job, exists := workflow.Jobs[name]
 		if !exists {
 			t.Fatalf("missing fork dependency %s", name)

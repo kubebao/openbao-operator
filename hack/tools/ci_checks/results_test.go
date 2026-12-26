@@ -981,3 +981,27 @@ func TestResultsCommandRequiresIndependentInputs(t *testing.T) {
 		t.Errorf("the failing example must show a passing gate: %v %+v", err, record)
 	}
 }
+
+// Replay the operation-lock timeout and the following skipped case. A later
+// successful lane cannot turn either observation into a pass on this attempt.
+func TestOperationLockTimeoutAndSkip(t *testing.T) {
+	const failed = "backup-first-bluegreen-operation-order"
+	const skipped = "upgrade-backup-lock-contention"
+	e := exampleEvidence(t)
+	for _, lane := range []previewLane{e.Plan.Lanes[1], e.Matrix[1], e.Reports[1].Lane.Lane} {
+		lane["expected_case_ids"] = []any{failed, skipped}
+		lane["label_filter"] = "operation-lock"
+	}
+	report := &e.Reports[1].Reports[0]
+	report.SuiteSucceeded = false
+	report.SuiteConfig.LabelFilter = "operation-lock"
+	timeout, next := &report.SpecReports[0], &report.SpecReports[1]
+	timeout.LeafNodeLabels = []string{"operation-lock", "case:" + failed}
+	timeout.State = types.SpecStateFailed
+	timeout.RunTime = 600 * time.Second
+	timeout.Failure.Message = "replacement backup Job still active after leader discovery"
+	next.LeafNodeLabels = []string{"operation-lock", "case:" + skipped}
+	next.State, next.RunTime = types.SpecStateSkipped, 0
+	requireResult(t, compareResults(e), statusFailed, `"backup-first-bluegreen-operation-order": failed`,
+		`"upgrade-backup-lock-contention": skipped`)
+}

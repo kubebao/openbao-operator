@@ -97,7 +97,7 @@ verify-coverage: ## Verify production code under internal/ meets the coverage re
 test-ci: manifests generate vet kustomize setup-envtest gotestsum test-e2e-support ## Run unit, integration, and E2E support tests and enforce the coverage floor.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		GOFLAGS="$(GOFLAGS_VENDOR)" \
-		"$(GOTESTSUM)" --format="$(GOTESTSUM_FORMAT)" -- \
+		OPENBAO_JWT_TEST_IMAGE="" "$(GOTESTSUM)" --format="$(GOTESTSUM_FORMAT)" -- \
 		-tags=integration \
 		-count=1 \
 		-coverprofile "$(COVERAGE_PROFILE)" \
@@ -154,7 +154,7 @@ verify-workflows: actionlint verify-release-automation test-ci-tools ## Validate
 .PHONY: test-ci-tools
 test-ci-tools: ## Test CI job expectations, diff routing, timing reports, E2E plans, and PR labels.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -count=1 \
-		./hack/tools/ci_checks ./hack/tools/ci_report \
+		./hack/tools/ci_checks ./hack/tools/ci_report ./hack/tools/openbao_component/... \
 		./hack/tools/e2e_plan ./hack/tools/e2e_report ./hack/tools/e2e_catalog ./hack/tools/e2e_manifest \
 		./.github/scripts
 	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_*.py'
@@ -1149,15 +1149,15 @@ bench-compare: benchstat ## Compare benchmark result files with benchstat. Set O
 
 .PHONY: test-policy-reconciliation-openbao
 test-policy-reconciliation-openbao: ## Test policy authorization and repair against a disposable OpenBao container (requires Docker).
-	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/policyreconciliation -count=1 -v
+	@GOFLAGS="$(GOFLAGS_VENDOR)" go test $(COMPONENT_TEST_FLAGS) -tags=e2e ./test/e2e/policyreconciliation -count=1 -v
 
 .PHONY: test-tls-key-exchange-openbao
 test-tls-key-exchange-openbao: ## Test hybrid TLS, operator-issued certificates, and external ML-DSA against OpenBao 2.7.4 (requires Docker).
-	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e ./test/e2e/tlskeyexchange -count=1 -v
+	@GOFLAGS="$(GOFLAGS_VENDOR)" go test $(COMPONENT_TEST_FLAGS) -tags=e2e ./test/e2e/tlskeyexchange -count=1 -v
 
 .PHONY: test-controller-jwt-openbao
 OPENBAO_JWT_TEST_IMAGE ?= openbao/openbao:2.6.5
 test-controller-jwt-openbao: setup-envtest ## Test target JWT issuance and cross-target replay against disposable OpenBao containers.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		OPENBAO_JWT_TEST_IMAGE="$(OPENBAO_JWT_TEST_IMAGE)" GOFLAGS="$(GOFLAGS_VENDOR)" \
-		go test -tags=integration ./test/integration -run '^TestControllerJWT' -count=1 -v
+		go test $(COMPONENT_TEST_FLAGS) -tags=integration ./test/integration -run '^TestControllerJWT' -count=1 -v

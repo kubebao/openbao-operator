@@ -73,10 +73,13 @@ func TestExternalMLDSALifecycle(t *testing.T) {
 	require.NoError(t, err)
 	waitForHealth(t, bootstrap, false)
 	initCtx, cancelInit := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Attr("phase", "PUT /v1/sys/init")
 	initialized, err := bootstrap.Init(initCtx, openbao.InitRequest{})
 	cancelInit()
 	require.NoError(t, err)
 	require.NotEmpty(t, initialized.RootToken)
+	t.Attr("completed", "PUT /v1/sys/init")
+	t.Attr("phase", "assertions")
 	config.Token = initialized.RootToken
 
 	for _, step := range []struct {

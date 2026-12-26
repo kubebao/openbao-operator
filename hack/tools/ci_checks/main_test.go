@@ -71,6 +71,7 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkComponentJobs(t, plan)
 			for _, key := range test.required {
 				if !plan.Checks[key] {
 					t.Errorf("%s must run", key)
