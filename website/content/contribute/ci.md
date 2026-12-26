@@ -323,7 +323,7 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Helm Chart | `make verify-helm helm-test`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Helm E2E Smoke | `make helm-e2e-smoke` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
-| E2E lanes | `make test-e2e-ci E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+| E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
 
 Run the API enforcement tests before checking the contract against the latest release.
 

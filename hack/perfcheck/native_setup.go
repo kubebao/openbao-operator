@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	testperf "github.com/kubebao/openbao-operator/test/perf"
 )
 
 const certManagerManifestURL = "https://github.com/cert-manager/cert-manager/releases/download/" +
@@ -25,9 +25,6 @@ func prepareNativeKindCluster(opts options, cluster string, scenario scenarioSpe
 	setupCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	if err := exportKindKubeconfig(setupCtx, opts, cluster); err != nil {
-		return err
-	}
 	if err := waitForCoreDNS(setupCtx, opts, cluster); err != nil {
 		return err
 	}
@@ -145,27 +142,6 @@ func ensureLocalDockerImage(ctx context.Context, image string) error {
 	}
 	if _, err := runCommand(ctx, nil, "docker", "pull", image); err != nil {
 		return fmt.Errorf("pull image %s: %w", image, err)
-	}
-	return nil
-}
-
-func exportKindKubeconfig(ctx context.Context, opts options, cluster string) error {
-	kubeconfigPath := nativeKubeconfigPath(opts, cluster)
-	if err := os.MkdirAll(filepath.Dir(kubeconfigPath), 0o755); err != nil {
-		return fmt.Errorf("create kubeconfig directory: %w", err)
-	}
-	if _, err := runCommand(
-		ctx,
-		nil,
-		opts.KindBin,
-		"export",
-		"kubeconfig",
-		"--name",
-		cluster,
-		"--kubeconfig",
-		kubeconfigPath,
-	); err != nil {
-		return fmt.Errorf("export kind kubeconfig for %s: %w", cluster, err)
 	}
 	return nil
 }
@@ -290,11 +266,7 @@ func nativeKubectl(ctx context.Context, opts options, cluster string, args ...st
 func nativeCommandEnv(opts options, cluster string) map[string]string {
 	env := map[string]string{}
 	if opts.ExistingClusterContext == "" {
-		env["KUBECONFIG"] = nativeKubeconfigPath(opts, cluster)
+		env["KUBECONFIG"] = testperf.KindKubeconfigPath(cluster)
 	}
 	return env
-}
-
-func nativeKubeconfigPath(opts options, cluster string) string {
-	return filepath.Join(opts.ArtifactDir, "kubeconfigs", cluster+".yaml")
 }

@@ -2,7 +2,12 @@
 # Create an isolated, policy-enforcing Kind lab. KUBECONFIG must be task-owned.
 set -euo pipefail
 
+if [[ "${E2E_DRY_RUN-false}" != false ]]; then
+  exec bash hack/ci/run-e2e.sh setup-test-e2e
+fi
+
 source hack/dev/tool-versions.env
+: "${E2E_RUN_ID:?a unique run ID is required}"
 : "${KIND_CLUSTER:?cluster name is required}"
 : "${KIND_NODE_IMAGE:?Kind node image is required}"
 : "${KUBECONFIG:?use a dedicated kubeconfig}"
@@ -23,15 +28,15 @@ case "${E2E_NETWORK_PROFILE}" in
 esac
 
 report_dir="${E2E_REPORT_DIR:-dist/test/network-${KIND_CLUSTER}}"
+for output in kind.yaml cilium.yaml nodes.json api-service.json; do
+  if [[ -e "${report_dir}/${output}" || -L "${report_dir}/${output}" ]]; then
+    echo "Refusing to overwrite ${report_dir}/${output}" >&2
+    exit 1
+  fi
+done
+set -o noclobber
 mkdir -p "${report_dir}" "$(dirname "${KUBECONFIG}")"
 network="${KIND_CLUSTER}-network"
-if kind get clusters | grep -qx "${KIND_CLUSTER}" || docker network inspect "${network}" >/dev/null 2>&1; then
-  echo "Refusing to reuse an existing cluster or Docker network" >&2
-  exit 1
-fi
-owner="${E2E_NETWORK_OWNER:-$(python3 -c 'import uuid; print(uuid.uuid4())')}"
-printf '%s\n' "${owner}" > "${KUBECONFIG}.owner"
-
 # Kind orders both node IPs and the API advertise address from the first Service
 # subnet. Retain Kind's node-ip configuration so dual-stack nodes keep both IPs.
 cat > "${report_dir}/kind.yaml" <<EOF
@@ -50,10 +55,7 @@ nodes:
   - role: worker
 EOF
 
-docker network create --ipv6 --label "openbao.test.cluster=${KIND_CLUSTER}" --label "openbao.test.owner=${owner}" "${network}"
-KIND_EXPERIMENTAL_DOCKER_NETWORK="${network}" kind create cluster \
-  --name "${KIND_CLUSTER}" --image "${KIND_NODE_IMAGE}" \
-  --config "${report_dir}/kind.yaml" --kubeconfig "${KUBECONFIG}"
+E2E_KIND_CONFIG="${report_dir}/kind.yaml" bash hack/ci/run-e2e.sh setup-test-e2e
 
 address_key=IPAddress
 [[ "${E2E_NETWORK_PROFILE}" == ipv6 || "${E2E_NETWORK_PROFILE}" == dual-ipv6 ]] && address_key=GlobalIPv6Address

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -202,7 +203,7 @@ func newNativeScenarioContext(
 func nativeKubernetesClient(opts Config, cluster string) (*rest.Config, client.Client, error) {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if opts.ExistingClusterContext == "" {
-		loadingRules.ExplicitPath = nativeKubeconfigPath(opts, cluster)
+		loadingRules.ExplicitPath = KindKubeconfigPath(cluster)
 	}
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: kubeContext(opts, cluster)}
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
@@ -239,8 +240,9 @@ func kubeContext(opts Config, cluster string) string {
 	return fmt.Sprintf("kind-%s", cluster)
 }
 
-func nativeKubeconfigPath(opts Config, cluster string) string {
-	return filepath.Join(opts.ArtifactDir, "kubeconfigs", cluster+".yaml")
+// KindKubeconfigPath keeps the per-sample client configuration outside uploaded artifacts.
+func KindKubeconfigPath(cluster string) string {
+	return filepath.Join(os.TempDir(), "openbao-"+cluster+".kubeconfig")
 }
 
 func (n *nativeScenarioContext) ensureNamespace(ctx context.Context) error {

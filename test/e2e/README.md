@@ -50,7 +50,7 @@ ten-minute token lifetime, requires OpenBao to reject the expired credential wit
 Autopilot and policy repair continue with fresh tokens from the same controller process. Allow about 35 minutes:
 
 ```sh
-make test-e2e-ci E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true
+make test-e2e E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true
 ```
 
 The operator-upgrade harness (`make test-e2e-operator-upgrade`) covers migrating an existing Shared cluster to Target

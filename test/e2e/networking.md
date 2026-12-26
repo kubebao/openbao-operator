@@ -13,25 +13,34 @@ the generated request, target, and Service, then retains the existing applicatio
 runs. These restore journeys also run on IPv6-only clusters. Matrices record `network_profile` so repeated
 cases in different network environments remain distinct. Scenario ownership and expected-case validation still apply.
 
-Use an isolated cluster and kubeconfig for a local run:
+Run the lab in a subshell. Keep the private kubeconfig and its ownership record outside the reports directory.
 
 ```sh
-export KIND_CLUSTER=bao-network-test
-export KIND_NODE_IMAGE=kindest/node:v1.37.0
-export KUBECONFIG="$PWD/dist/test/network/kubeconfig"
-export E2E_NETWORK_PROFILE=ipv6
-export E2E_REPORT_DIR="$PWD/dist/test/network"
-bash hack/ci/create-network-kind.sh
-make test-e2e-ci E2E_LABEL_FILTER=networking E2E_INSTALL_CSI_HOSTPATH=false \
-  E2E_PRELOAD_HARDENED_ASSETS=false E2E_FAIL_ON_EMPTY=true E2E_SKIP_CLEANUP=true \
-  E2E_JSON_REPORT="$E2E_REPORT_DIR/ginkgo.json" E2E_JUNIT_REPORT="$E2E_REPORT_DIR/junit.xml"
-bash hack/ci/delete-network-kind.sh
+(
+  set -eu
+  private="$(mktemp -d)"
+  E2E_RUN_ID="$(python3 -c 'import secrets; print(secrets.token_hex(10))')"
+  export E2E_RUN_ID KIND_CLUSTER="bao-network-$E2E_RUN_ID"
+  export KIND_NODE_IMAGE=kindest/node:v1.37.0
+  export KUBECONFIG="$private/kubeconfig"
+  export E2E_NETWORK_PROFILE=ipv6
+  export E2E_REPORT_DIR="$PWD/dist/test/network-$E2E_RUN_ID"
+  trap 'if [ -f "$KUBECONFIG.owner" ]; then bash hack/ci/delete-network-kind.sh; fi' EXIT
+  bash hack/ci/create-network-kind.sh
+  make test-e2e-ci E2E_LABEL_FILTER=networking E2E_INSTALL_CSI_HOSTPATH=false \
+    E2E_PRELOAD_HARDENED_ASSETS=false E2E_FAIL_ON_EMPTY=true E2E_SKIP_CLEANUP=true \
+    E2E_JSON_REPORT="$E2E_REPORT_DIR/ginkgo.json" E2E_JUNIT_REPORT="$E2E_REPORT_DIR/junit.xml"
+)
 ```
 
-The profiles are `ipv4`, `ipv6`, `dual-ipv4`, and `dual-ipv6`. The setup script refuses to reuse an existing cluster or
-Docker network. It records the Kind and Cilium configuration and the actual Node and API Service addresses. Cleanup
-requires the network's cluster label and a matching per-run ownership token. The lab uses the Cilium version in `hack/dev/tool-versions.env` and an
-operator-owned namespaced API-server entity policy. Test fixtures opt in through `spec.network.apiServerEgress` when a network profile is set. The lab does not install an administrator API-server exception; the tests reject cluster-wide policies that could mask missing egress. Standard Kubernetes NetworkPolicies remain in force.
+The profiles are `ipv4`, `ipv6`, `dual-ipv4`, and `dual-ipv6`. Setup refuses to reuse a cluster, Docker network,
+kubeconfig or report. It records the Kind and Cilium configuration and the Node and API Service addresses.
+Cleanup checks the run ID, kubeconfig, network reservation and node IDs before removing resources.
+
+The lab uses the Cilium version in `hack/dev/tool-versions.env` and an operator-owned namespaced API-server entity
+policy. Test fixtures opt in through `spec.network.apiServerEgress` when you set a network profile. The lab installs
+no administrator API-server exception. Tests reject cluster-wide policies that could mask missing egress.
+Standard Kubernetes NetworkPolicies remain in force.
 
 Network qualification gives the provisioner a 500m CPU limit and 256 MiB memory limit for cache warmup. Production
 resource configuration remains independent of this test fixture. These tests do not qualify cloud load balancers,

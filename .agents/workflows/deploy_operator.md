@@ -5,13 +5,8 @@ This workflow sets up a local development environment and deploys the OpenBao Op
 
 # Setup Cluster
 
-Ensure you have a Kind cluster running. This command will create one if it doesn't exist:
-
-// turbo
-
-```bash
-make setup-test-e2e
-```
+Follow [Run the controller in Kind](../../website/content/contribute/setup.md#run-the-controller-in-kind)
+to create a development cluster. Check that `kubectl config current-context` selects that cluster before you deploy.
 
 # Preferred: Tilt local cluster loop
 

@@ -4,6 +4,15 @@ set -euo pipefail
 ARTIFACT_DIR="${ARTIFACT_DIR:-artifacts}"
 KIND_LOGS_DIR="${KIND_LOGS_DIR:-${ARTIFACT_DIR}/kind-logs}"
 
+# A failed setup may have encountered a different cluster with this name.
+if [[ "${E2E_DRY_RUN-false}" != false ]]; then
+  exec bash hack/ci/run-e2e.sh verify-test-e2e
+fi
+if [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}.owner" ]]; then
+  echo "No Kind ownership record. Skipping cluster diagnostics."
+  exit 0
+fi
+bash hack/ci/run-e2e.sh verify-test-e2e
 mkdir -p "${KIND_LOGS_DIR}"
 
 sanitize_name() {
@@ -74,20 +83,9 @@ collect_namespace_snapshot() {
   done <<<"${pods}"
 }
 
-if ! command -v kind >/dev/null 2>&1; then
-  echo "kind not found; skipping artifact collection"
-  exit 0
-fi
-
-clusters="$(kind get clusters 2>/dev/null || true)"
-if [[ -z "${clusters}" ]]; then
-  echo "No kind clusters found; skipping kind log export"
-  exit 0
-fi
-
 echo "Exporting kind logs into ${KIND_LOGS_DIR}..."
-while IFS= read -r cluster; do
-  [[ -z "${cluster}" ]] && continue
+collect_cluster() {
+  local cluster="$1"
   echo "- kind cluster: ${cluster}"
 
   mkdir -p "${KIND_LOGS_DIR}/${cluster}"
@@ -113,6 +111,7 @@ while IFS= read -r cluster; do
         ;;
     esac
   done <<<"${namespaces}"
-done <<<"${clusters}"
+}
 
+collect_cluster "${KIND_CLUSTER}"
 echo "Artifact collection complete."

@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,15 +145,11 @@ var (
 	// When enabled, the suite:
 	// - does NOT create kind clusters
 	// - does NOT build/load local images into kind
-	// - uses the current kubectl context (or KUBECONFIG) to install CRDs and deploy the operator
+	// - uses the supplied kubeconfig to install CRDs and deploy the operator
 	useExistingCluster = os.Getenv("E2E_USE_EXISTING_CLUSTER") == e2eStringTrue
 
 	// existingClusterName is used only when E2E_USE_EXISTING_CLUSTER=true.
 	existingClusterName = envOrDefault("E2E_CLUSTER_NAME", "existing")
-
-	// existingClusterFullCleanup controls whether we uninstall CRDs and cert-manager in existing-cluster mode.
-	// Default is false to reduce blast radius on shared clusters.
-	existingClusterFullCleanup = os.Getenv("E2E_EXISTING_CLUSTER_FULL_CLEANUP") == e2eStringTrue
 )
 
 func patchOperatorKubeAPITokenAudience(ctx context.Context, namespace string) error {
@@ -501,14 +496,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 
 	if useExistingCluster {
 		kubeconfigPath := strings.TrimSpace(os.Getenv("KUBECONFIG"))
-		if kubeconfigPath == "" {
-			By("KUBECONFIG not set; exporting current kubectl context to a temporary kubeconfig")
-			cmd = exec.Command("kubectl", "config", "view", "--raw") // #nosec G204 -- test harness command
-			out, err := utils.Run(cmd)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to export kubeconfig from current kubectl context")
-			kubeconfigPath = filepath.Join(os.TempDir(), "openbao-operator-e2e-existing.kubeconfig")
-			ExpectWithOffset(1, os.WriteFile(kubeconfigPath, []byte(out), 0o600)).To(Succeed(), "Failed to write exported kubeconfig")
-		}
+		Expect(kubeconfigPath).NotTo(BeEmpty(), "existing-cluster tests require KUBECONFIG")
 
 		if strings.TrimSpace(projectImage) == "" || projectImage == defaultProjectImage {
 			Fail("E2E_USE_EXISTING_CLUSTER requires E2E_OPERATOR_IMAGE to be set to a pullable image reference")
@@ -542,9 +530,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 			By("creating operator namespace")
 			cmd = exec.Command("kubectl", "create", "ns", operatorNamespace) // #nosec G204 -- test harness command
 			_, err = utils.Run(cmd)
-			if err != nil {
-				Expect(err.Error()).To(ContainSubstring("AlreadyExists"))
-			}
+			ExpectWithOffset(1, err).NotTo(HaveOccurred(), "refusing to reuse the operator namespace")
 
 			By("labeling the operator namespace to enforce the restricted security policy (best-effort)")
 			cmd = exec.Command("kubectl", "label", "--overwrite", "ns", operatorNamespace,
@@ -583,15 +569,12 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		return data
 	}
 
-	baseCluster := strings.TrimSpace(os.Getenv("KIND_CLUSTER"))
-	if baseCluster == "" {
-		baseCluster = "kind"
-	}
-
-	kindBinary := strings.TrimSpace(os.Getenv("KIND"))
-	if kindBinary == "" {
-		kindBinary = "kind"
-	}
+	// The runner pins the kubeconfig before any builds. Exporting it here by
+	// name could switch to a replacement cluster while the images are built.
+	clusterName := strings.TrimSpace(os.Getenv("KIND_CLUSTER"))
+	kubeconfigPath := strings.TrimSpace(os.Getenv("E2E_KIND_KUBECONFIG"))
+	Expect(clusterName).NotTo(BeEmpty(), "run Kind tests with make test-e2e or make test-e2e-ci")
+	Expect(kubeconfigPath).NotTo(BeEmpty(), "the runner must supply a verified Kind kubeconfig")
 
 	if skipImageBuild {
 		By("skipping build of the manager(Operator) image")
@@ -636,10 +619,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the upgrade executor image")
 	}
 
-	// Single cluster setup for all parallel nodes
-	clusterName := baseCluster
-	kubeconfigPath := filepath.Join(os.TempDir(), fmt.Sprintf("openbao-operator-e2e-%s.kubeconfig", clusterName))
-
 	bootstrap := suiteBootstrap{
 		CleanupStatePath:        cleanupState.Name(),
 		Clusters:                []string{clusterName},
@@ -647,11 +626,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		CertManagerPreinstalled: []bool{},
 		StorageClass:            "",
 	}
-
-	By(fmt.Sprintf("exporting kubeconfig for Kind cluster %q", clusterName))
-	cmd = exec.Command(kindBinary, "export", "kubeconfig", "--name", clusterName, "--kubeconfig", kubeconfigPath)
-	_, err = utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Failed to export kubeconfig for Kind cluster %q", clusterName))
 
 	withEnv("KUBECONFIG", kubeconfigPath, func() {
 		withEnv("KIND_CLUSTER", clusterName, func() {
@@ -780,10 +754,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 			By(fmt.Sprintf("creating operator namespace (cluster=%s)", clusterName))
 			cmd = exec.Command("kubectl", "create", "ns", operatorNamespace)
 			_, err = utils.Run(cmd)
-			if err != nil {
-				// Namespace may already exist if tests are re-run without cleanup.
-				Expect(err.Error()).To(ContainSubstring("AlreadyExists"))
-			}
+			ExpectWithOffset(1, err).NotTo(HaveOccurred(), "refusing to reuse the operator namespace")
 
 			By(fmt.Sprintf("labeling the operator namespace to enforce the restricted security policy (cluster=%s)", clusterName))
 			cmd = exec.Command("kubectl", "label", "--overwrite", "ns", operatorNamespace,
@@ -873,7 +844,24 @@ var _ = SynchronizedAfterSuite(func() {
 		return
 	}
 
-	// Single cluster cleanup
+	// Per-spec cleanup still runs on supplied clusters. Never sweep a caller's
+	// OpenBao resources, namespace, CRDs or cert-manager installation.
+	Expect(cleanupDisposableCluster(utils.Run, cleanupSharedResources)).To(Succeed())
+})
+
+func cleanupDisposableCluster(run func(*exec.Cmd) (string, error), cleanup func()) error {
+	if useExistingCluster || os.Getenv("E2E_DISPOSABLE") != e2eStringTrue {
+		_, _ = fmt.Fprintln(GinkgoWriter, "Leaving shared resources on the caller-managed cluster")
+		return nil
+	}
+	if _, err := run(exec.Command("bash", "hack/ci/run-e2e.sh", "verify-test-e2e")); err != nil {
+		return fmt.Errorf("verify disposable cluster before shared cleanup: %w", err)
+	}
+	cleanup()
+	return nil
+}
+
+func cleanupSharedResources() {
 	if len(suiteBootstrapState.Clusters) > 0 {
 		clusterName := suiteBootstrapState.Clusters[0]
 		kubeconfigPath := suiteBootstrapState.Kubeconfigs[0]
@@ -898,15 +886,11 @@ var _ = SynchronizedAfterSuite(func() {
 				_, _ = utils.Run(cmd)
 				cancel()
 
-				if !useExistingCluster || existingClusterFullCleanup {
-					By(fmt.Sprintf("uninstalling CRDs (cluster=%s)", clusterName))
-					ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
-					cmd = exec.CommandContext(ctx, "make", "uninstall", "ignore-not-found=true", "wait=false")
-					_, _ = utils.Run(cmd)
-					cancel()
-				} else {
-					_, _ = fmt.Fprintf(GinkgoWriter, "E2E_USE_EXISTING_CLUSTER: skipping CRD uninstall (set E2E_EXISTING_CLUSTER_FULL_CLEANUP=true to enable)\n")
-				}
+				By(fmt.Sprintf("uninstalling CRDs (cluster=%s)", clusterName))
+				ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+				cmd = exec.CommandContext(ctx, "make", "uninstall", "ignore-not-found=true", "wait=false")
+				_, _ = utils.Run(cmd)
+				cancel()
 
 				By(fmt.Sprintf("removing operator namespace (cluster=%s)", clusterName))
 				ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
@@ -915,14 +899,9 @@ var _ = SynchronizedAfterSuite(func() {
 				cancel()
 
 				// Teardown CertManager after the suite if not skipped and if it was not already installed.
-				// In existing-cluster mode, keep cert-manager by default.
 				if !skipCertManagerInstall && !suiteBootstrapState.CertManagerPreinstalled[0] {
-					if !useExistingCluster || existingClusterFullCleanup {
-						_, _ = fmt.Fprintf(GinkgoWriter, "Uninstalling CertManager (cluster=%s)...\n", clusterName)
-						utils.UninstallCertManager()
-					} else {
-						_, _ = fmt.Fprintf(GinkgoWriter, "E2E_USE_EXISTING_CLUSTER: skipping CertManager uninstall (set E2E_EXISTING_CLUSTER_FULL_CLEANUP=true to enable)\n")
-					}
+					_, _ = fmt.Fprintf(GinkgoWriter, "Uninstalling CertManager (cluster=%s)...\n", clusterName)
+					utils.UninstallCertManager()
 				}
 			})
 		})
@@ -930,7 +909,7 @@ var _ = SynchronizedAfterSuite(func() {
 
 	// Gateway API CRDs are managed per-test, not in AfterSuite.
 	// Individual tests that install Gateway API should clean up using UninstallGatewayAPI.
-})
+}
 
 func cleanupOpenBaoCustomResources(ctx context.Context) error {
 	cfg, scheme, err := buildSuiteClientConfig()
