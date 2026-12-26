@@ -11,7 +11,8 @@ import (
 )
 
 func testRun() workflowRun {
-	return workflowRun{ID: 1, Attempt: 2, HeadSHA: "head", Event: "push", CreatedAt: time.Unix(100, 0).UTC()}
+	return workflowRun{ID: 1, Attempt: 2, StartedAt: time.Unix(100, 0).UTC(),
+		HeadSHA: "head", Event: "push", CreatedAt: time.Unix(100, 0).UTC()}
 }
 
 func testJob(id int64, name, conclusion string, start, end int64) actionJob {

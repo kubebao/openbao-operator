@@ -558,6 +558,26 @@ jobs:
       - name: Run unit tests
         run: make test
 
+      - &diagnose-failure
+        name: Explain failed validation
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push) owner='Integration must check the landed revision before proceeding.' ;;
+            merge_group) owner='Integration must check the combined revision and member plans.' ;;
+            *) owner='The author must inspect the first failed step on this revision.' ;;
+          esac
+          case "$GITHUB_JOB" in
+            test-unit) action='Reproduce with make test.' ;;
+            test-integration) action='Reproduce with make test-ci. Check setup and coverage separately.' ;;
+            e2e|fork-e2e) action='Compare the lane report with expected-cases.json. Check selected skips.' ;;
+            *) action='Compare the recorded plan with required job results. Missing evidence blocks validation.' ;;
+          esac
+          echo "::warning title=CI validation failed::$owner $action"
+          echo "$owner $action Preserve the original attempt." >> "$GITHUB_STEP_SUMMARY"
+
   test-integration:
     name: Envtest Integration
     needs: changes
@@ -576,6 +596,8 @@ jobs:
 
       - name: Run unit, integration, and cluster-independent E2E support tests with coverage gate
         run: make test-ci
+
+      - *diagnose-failure
 
   openbao-policy-26:
     name: OpenBao Policy 2.6.5
@@ -1250,6 +1272,8 @@ jobs:
           artifact-name: e2e-artifacts-ci-${{ matrix.id }}-${{ github.run_attempt }}
           registry-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - *diagnose-failure
+
   fork-e2e:
     needs: [changes, e2e-matrix, build-e2e-image-artifacts]
     if: fromJSON(needs.changes.outputs.expected_checks)['fork-e2e']
@@ -1283,6 +1307,8 @@ jobs:
           image-transport: artifact
           image-artifact: ${{ needs.build-e2e-image-artifacts.outputs.artifact_name }}
           image-build-attempt: ${{ needs.build-e2e-image-artifacts.outputs.build_attempt }}
+
+      - *diagnose-failure
 
   ci-required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
@@ -1348,6 +1374,8 @@ jobs:
             --event-name "${GITHUB_EVENT_NAME}" \
             --plan artifacts/ci-routing/expected-checks.json \
             --needs artifacts/ci-routing/needs.json --sha "${GITHUB_SHA}"
+
+      - *diagnose-failure
 
   prepare-edge-candidate:
     name: Prepare Edge Candidate
@@ -1657,7 +1685,7 @@ jobs:
             --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
             --parents "${parents}" --merge-base "${merge_base}" \
             --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
-            --out ../artifacts/change-plan/results.json | tee -a "${GITHUB_STEP_SUMMARY}"
+            --out ../artifacts/change-plan/results.json >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload advisory change plan
         if: always()

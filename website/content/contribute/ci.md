@@ -14,6 +14,10 @@ verifiedBy:
   - hack/tools/openbao_component/openbaotest/docker.go
   - hack/tools/ci_checks/main.go
   - hack/tools/ci_checks/preview.go
+  - hack/tools/ci_checks/text.go
+  - hack/tools/ci_report/attempt.go
+  - hack/tools/ci_report/history.go
+  - hack/tools/ci_report/main.go
   - hack/tools/ci_checks/routes.go
   - hack/tools/ci_checks/group.go
   - hack/tools/ci_checks/results.go
@@ -37,6 +41,15 @@ Run `make ci-plan` from the repository root with Go, Bash, Git, and a version of
 The command prints JSON. It uses the local `origin/main` ref without fetching it. The preview combines the
 paths changed between the base and HEAD with staged, unstaged, deleted, and nonignored untracked paths.
 It includes both sides of renames and keeps a staged path even if a later edit cancels the change.
+
+Run `make ci-plan CI_PLAN_FORMAT=text` for a list of selected checks, reasons, local commands and omissions.
+The text view uses the same plan as the default JSON output. It reports duration estimates as unknown because
+the planner has no timing history. Local edits can change the plan without changing HEAD. Even a committed
+preview describes inputs only. Check the tested SHA and attempt in Actions before using results.
+
+The commands reproduce individual checks. Review the [E2E prerequisites](../testing/#run-e2e-tests) before
+running a lane. A label filter alone does not set up its cluster, images or network. The text view omits
+commands for filters that contain unsupported characters. Inspect the JSON instead of evaluating planner output.
 
 Read `expected.checks` for the jobs that feed the CI gate. A value of `false` means the job is excluded.
 `reasons` lists the event, routing outputs, or requests that select each job. `lanes` lists the complete
@@ -139,6 +152,94 @@ For a merge group, set `--group` to the participants recorded when the group for
 checkout. The comparison uses the commits in that plan to check the member order and that each group commit contains
 the listed pull request head.
 
+### Investigate a failed attempt
+
+Unit, integration, and E2E jobs and the CI gate add a warning and a job summary on failure.
+Inspect the first failed step before cleanup. On a group or a push to main, ask the integrator to check the
+combined or landed revision. Preserve earlier failures when a retry passes. Check the original lane report
+for selected skips after a failure. A skipped case provides no evidence that the case passed or failed.
+
+Open `summary.json` in `ci-measurements-<attempt>`. Its `attemptEvidence` record uses version 1. The snapshot
+excludes the measurement job itself. The later `results.json` compares the planned cases and artifacts.
+A successful gate, a failed comparison and a partial retry can coexist. Missing required evidence still blocks
+acceptance. The reports do not change GitHub check outcomes.
+
+### Summarize a week of CI
+
+Prepare a private JSON file with one entry per pull request for the interval. Use the GitHub REST run **attempt**
+and its complete paginated job list for each workflow. Include failed, cancelled and superseded attempts.
+Use each run and attempt pair once across the file, including shared group runs. Keep CodeQL, Edge publication
+and operator benchmarks under their own workflow names. Omit unknown optional fields. Exclude logs and credentials.
+
+This example shows the input shape with one observed job and no plan comparison.
+
+```json
+{
+  "version": 1,
+  "merges": [{
+    "pr": 42,
+    "reviewRequestedAt": "2026-01-02T10:00:00Z",
+    "reviewedAt": "2026-01-02T10:05:00Z",
+    "attempts": [{
+      "workflow": "CI",
+      "phase": "pr",
+      "run": {
+        "id": 1001, "run_attempt": 1, "event": "pull_request",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "created_at": "2026-01-02T10:00:00Z", "conclusion": "failure"
+      },
+      "relevantJobIDs": [23],
+      "jobs": [{
+        "id": 23, "name": "Unit Tests", "status": "completed", "conclusion": "failure",
+        "created_at": "2026-01-02T10:00:02Z", "started_at": "2026-01-02T10:00:04Z",
+        "completed_at": "2026-01-02T10:00:41Z"
+      }]
+    }]
+  }]
+}
+```
+
+Set `history` to the input path. Write the report outside the checkout.
+
+```sh
+out="$(mktemp -d)"
+go run ./hack/tools/ci_report --history "$history" --json-out "$out/report.json" --markdown-out "$out/report.md"
+```
+
+The example reports a two-second wait, 37 seconds of execution and a failure 41 seconds after workflow creation.
+The gate and coverage are unknown. Use these fields to complete the report.
+
+- For each pull request, supply `openedAt`, `reviewRequestedAt`, `reviewedAt`, `queuedAt`, `decisionAt`,
+  `mergedAt` and `mergeSHA` when available. Use RFC 3339 timestamps. Each entry in `checks` contains
+  `name`, `conclusion` and `completedAt` for the reviewed revision. The report cannot infer required checks.
+- Set `phase` to `pr`, `group` or `post-merge`. Group rebuilds count distinct group head SHAs after the first.
+  Include `run_started_at` on retries. GitHub can assign new IDs to earlier executions. The reporter excludes
+  inherited jobs and jobs of unknown origin from measured execution and first failures. Job rows retain their
+  conclusions. A missing duration is null. A measured zero is 0. Job waits run from job creation to start.
+  Concurrent execution times add up.
+- List the jobs that test the changed behavior in `relevantJobIDs`. Otherwise the first relevant result stays
+  unknown. Include job `steps` to preserve failures before cancellation. Feedback times start at workflow
+  creation for attempt 1 and at the attempt start for retries. Use `diagnosis` only for a verified
+  `operation-lock-timeout`. This records a symptom and leaves the cause open.
+- Supply `testedSHA` separately from the event head. For CI, include the matching `results.json` object as
+  `results`. The reporter checks the run, attempt and tested commit. It also checks the event, head and
+  pull request number when the comparison supplies them.
+
+`comparison` preserves the status from `results.json`. For `coverage` to pass, the current attempt must have
+a successful `CI Required` gate and successful results for all listed jobs, including change detection.
+Cancellation, duplicate lanes and missing case evidence invalidate passing coverage. Reused Edge or advisory
+jobs mark the attempt as partial without changing required coverage.
+
+The importer checks retries against the last attempt with passing coverage for the same pull request, run,
+event, tested commit and plan digest. A retry must retain the recorded jobs and the same set of lanes and
+case IDs per lane. The importer identifies a lane by its ID and Kubernetes version. Order does not matter.
+A missing, failed or inconsistent comparison does not replace the previous evidence.
+
+An extra validation job alone cannot establish that a required job is missing. Excluded jobs can succeed too.
+The importer flags these rows for inspection and excludes the gate, Edge and advisory work from validation
+counts. It cannot reconstruct missing plan inputs or prove completeness from job rows. Use the original plan
+and the plan comparison to verify the selected jobs and cases.
+
 ### Merge groups
 
 `main` has no merge queue. CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`, but GitHub
@@ -208,7 +309,7 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Lint | `make lint-ci` |
 | Verify Formatting, go.mod/go.sum, Go Toolchain Sync, vendor/ | `make verify-fmt verify-tidy verify-go-toolchain-sync verify-vendor` |
 | Verify Generated Artifacts | `make verify-generated` |
-| API Contract | `make verify-api-contract` |
+| API Contract | Run the enforcement tests below, then `make verify-api-contract` |
 | Unit Tests | `make test` |
 | Envtest Integration | `make test-ci` |
 | OpenBao Policy 2.6.5 and 2.7.4 | `make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version>` |
@@ -216,12 +317,20 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | OpenBao Controller JWT 2.6.5 and 2.7.4 | `make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>` |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
-| Security, Dependency Licenses | `make vulncheck semgrep-ci license-check` |
+| Security, Dependency Licenses | `make vulncheck semgrep-ci security-scan-fs license-check` |
 | Workflow Lint | `make verify-workflows` |
 | Docs Build | `make docs-build` |
-| Helm Chart, Helm E2E Smoke | `make verify-helm`, `make helm-e2e-smoke` |
+| Helm Chart | `make verify-helm helm-test`, then `bash hack/ci/verify-openshift-helm.sh` |
+| Helm E2E Smoke | `make helm-e2e-smoke` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e-ci E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+Run the API enforcement tests before checking the contract against the latest release.
+
+```sh
+go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract
+make verify-api-contract
+```
 
 `API Contract` rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
 changes against the latest released CRDs. `make report-crd-compatibility` prints a diagnostic report.

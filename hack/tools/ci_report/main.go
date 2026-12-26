@@ -17,16 +17,19 @@ import (
 const (
 	measurementJob    = "CI Measurement (advisory)"
 	conclusionSkipped = "skipped"
+	cancelled         = "cancelled"
 )
 
 type workflowRun struct {
-	ID        int64     `json:"id"`
-	Attempt   int       `json:"run_attempt"`
-	Event     string    `json:"event"`
-	HeadSHA   string    `json:"head_sha"`
-	CreatedAt time.Time `json:"created_at"`
-	StartedAt time.Time `json:"run_started_at"`
-	URL       string    `json:"html_url"`
+	Conclusion string     `json:"conclusion,omitempty"`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+	ID         int64      `json:"id"`
+	Attempt    int        `json:"run_attempt"`
+	Event      string     `json:"event"`
+	HeadSHA    string     `json:"head_sha"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  time.Time  `json:"run_started_at"`
+	URL        string     `json:"html_url"`
 }
 
 type actionStep struct {
@@ -37,8 +40,12 @@ type actionStep struct {
 }
 
 type actionJob struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	CreatedAt *time.Time `json:"created_at"`
+	RunID     int64      `json:"run_id"`
+	Attempt   int        `json:"run_attempt"`
+	HeadSHA   string     `json:"head_sha"`
+	ID        int64      `json:"id"`
+	Status    string     `json:"status"`
 	actionStep
 	Steps []actionStep `json:"steps"`
 }
@@ -87,6 +94,7 @@ type routingRecord struct {
 }
 
 type summary struct {
+	Evidence         attemptRecord      `json:"attemptEvidence"`
 	Version          int                `json:"version"`
 	Run              workflowRun        `json:"run"`
 	TestedSHA        string             `json:"testedSHA"`
@@ -111,6 +119,7 @@ func main() {
 
 func run(args []string) error {
 	flags := flag.NewFlagSet("ci_report", flag.ContinueOnError)
+	history := flags.String("history", "", "offline version 1 history JSON path")
 	runPath := flags.String("run", "", "GitHub run JSON path")
 	jobsPath := flags.String("jobs", "", "paginated jobs JSON with a jobs array")
 	planPath := flags.String("plan", "", "optional job expectation JSON path")
@@ -119,6 +128,13 @@ func run(args []string) error {
 	markdownPath := flags.String("markdown-out", "", "Markdown summary path")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *history != "" {
+		if *runPath != "" || *jobsPath != "" || *planPath != "" || *reportsDir != "" ||
+			*jsonPath == "" || *markdownPath == "" || flags.NArg() != 0 {
+			return errors.New("--history takes only --json-out and --markdown-out")
+		}
+		return reportHistory(*history, *jsonPath, *markdownPath)
 	}
 	if *runPath == "" || *jobsPath == "" || *jsonPath == "" || *markdownPath == "" || flags.NArg() != 0 {
 		return errors.New("--run, --jobs, --json-out, and --markdown-out are required")
@@ -146,14 +162,18 @@ func run(args []string) error {
 	if err := loadReports(*reportsDir, &s); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
+	return writeReport(*jsonPath, *markdownPath, s, markdown(s))
+}
+
+func writeReport(jsonPath, markdownPath string, report any, body string) error {
+	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode summary: %w", err)
 	}
-	if err := os.WriteFile(*jsonPath, append(data, '\n'), 0600); err != nil {
+	if err := os.WriteFile(jsonPath, append(data, '\n'), 0600); err != nil {
 		return err
 	}
-	return os.WriteFile(*markdownPath, []byte(markdown(s)), 0600)
+	return os.WriteFile(markdownPath, []byte(body), 0600)
 }
 
 func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, error) {
@@ -166,24 +186,25 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 	if s.TestedSHA == "" {
 		s.TestedSHA = run.HeadSHA
 	}
-	seen := map[int64]bool{}
+	evidence, err := recordAttempt(attemptInput{Workflow: "CI", Run: run, Jobs: jobs, TestedSHA: plan.SHA})
+	if err != nil {
+		return summary{}, err
+	}
+	s.Evidence = evidence
 	startedAt := run.StartedAt
 	if startedAt.IsZero() {
 		startedAt = run.CreatedAt
 	}
 	for _, job := range jobs {
-		if job.ID == 0 || seen[job.ID] {
-			return summary{}, fmt.Errorf("missing or duplicate job ID %d", job.ID)
-		}
-		seen[job.ID] = true
 		if job.Name == measurementJob {
 			continue
 		}
-		if job.Status != "completed" {
+		if job.Status != completed {
 			s.CompleteSnapshot = false
 		}
 		// compare-plan.sh treats a successful producer without a reuse flag as fresh.
-		if job.Conclusion == "success" && job.StartedAt == nil &&
+		if job.Conclusion == success &&
+			(job.StartedAt == nil || job.StartedAt.IsZero() || origin(run, job) == unknown) &&
 			(job.Name == "Detect Changes" || job.Name == "Plan E2E Matrix") {
 			return summary{}, fmt.Errorf("cannot verify freshness of %s without started_at", job.Name)
 		}
@@ -192,7 +213,7 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 			return summary{}, err
 		}
 		item := timing{Name: job.Name, Conclusion: job.Conclusion, DurationSeconds: seconds, Category: category(job.Name)}
-		item.Reused = job.StartedAt != nil && job.StartedAt.Before(startedAt)
+		item.Reused = origin(run, job) == inherited
 		for _, step := range job.Steps {
 			stepSeconds, err := duration(step)
 			if err != nil {
@@ -202,7 +223,7 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 		}
 		s.Jobs = append(s.Jobs, item)
 		// The run-attempt endpoint includes successful jobs inherited from earlier attempts.
-		if item.Reused || seconds == nil {
+		if item.Reused || origin(run, job) == unknown || seconds == nil {
 			continue
 		}
 		s.RunnerMinutes += *seconds
@@ -226,13 +247,14 @@ func summarize(run workflowRun, jobs []actionJob, plan routingRecord) (summary, 
 
 // A nil duration distinguishes unmeasured work from a measured zero.
 func duration(step actionStep) (*float64, error) {
-	if step.Conclusion == conclusionSkipped || step.StartedAt == nil || step.FinishedAt == nil {
+	if step.Conclusion == conclusionSkipped || step.StartedAt == nil || step.FinishedAt == nil ||
+		step.StartedAt.IsZero() || step.FinishedAt.IsZero() {
 		return nil, nil
 	}
 	seconds := step.FinishedAt.Sub(*step.StartedAt).Seconds()
 	if seconds < 0 {
 		// GitHub can record cancellation before the reported start time.
-		if step.Conclusion == "cancelled" {
+		if step.Conclusion == cancelled {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("negative duration for %s", step.Name)
@@ -247,7 +269,7 @@ func category(name string) string {
 		return "e2e"
 	}
 	if strings.Contains(name, "Edge") {
-		return "edge"
+		return edgeClass
 	}
 	return "other"
 }
@@ -329,30 +351,36 @@ func (t timing) minutes() string {
 
 func markdown(s summary) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## CI measurements\n\nRun [%d](%s), attempt %d, event `%s`, tested SHA `%s`.\n\n",
-		s.Run.ID, s.Run.URL, s.Run.Attempt, s.Run.Event, s.TestedSHA)
+	fmt.Fprintf(&b, "## CI measurements\n\nRun %d, attempt %d, event `%s`, revision `%s`.\n\n",
+		s.Run.ID, s.Run.Attempt, escape(s.Run.Event), escape(s.TestedSHA))
+	s.Evidence.describe(&b)
 	b.WriteString("The snapshot excludes this measurement job. " +
 		"Runner-minutes sum job execution time; concurrent jobs overlap.\n\n")
 	b.WriteString("Totals exclude reused jobs, skipped jobs (—), and jobs with unavailable timing.\n\n")
-	fmt.Fprintf(&b, "| Measure | Value |\n| --- | ---: |\n| Observed elapsed | %.2f min |\n", s.ElapsedSeconds/60)
+	b.WriteString("| Measure | Value |\n| --- | ---: |\n")
+	if s.Evidence.Measured == nil {
+		b.WriteString("| Observed elapsed | unknown |\n")
+	} else {
+		fmt.Fprintf(&b, "| Observed elapsed | %.2f min |\n", s.ElapsedSeconds/60)
+	}
 	if s.RequiredSeconds != nil {
 		fmt.Fprintf(&b, "| Time to CI Required | %.2f min |\n", *s.RequiredSeconds/60)
 	}
-	fmt.Fprintf(&b, "| Runner consumption | %.2f min |\n| E2E runner consumption | %.2f min |\n",
-		s.RunnerMinutes, s.CategoryMinutes["e2e"])
+	fmt.Fprintf(&b, "| Measured runner time | %s |\n", seconds(s.Evidence.Measured))
+	fmt.Fprintf(&b, "| E2E runner consumption | %.2f min |\n", s.CategoryMinutes["e2e"])
 	fmt.Fprintf(&b, "| Edge qualification consumption | %.2f min |\n| Complete job snapshot | %t |\n\n",
 		s.CategoryMinutes["edge"], s.CompleteSnapshot)
 	if s.E2EReason != "" {
-		fmt.Fprintf(&b, "E2E exclusion: %s\n\n", s.E2EReason)
+		fmt.Fprintf(&b, "E2E exclusion: %s\n\n", escape(s.E2EReason))
 	}
 	b.WriteString("### Job timings\n\n| Job | Result | Minutes | Reused |\n| --- | --- | ---: | --- |\n")
 	var unavailableSteps strings.Builder
 	for _, job := range s.Jobs {
-		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), job.Conclusion, job.minutes(), job.Reused)
+		fmt.Fprintf(&b, "| %s | %s | %s | %t |\n", escape(job.Name), escape(job.Conclusion), job.minutes(), job.Reused)
 		for _, step := range job.Steps {
 			if step.DurationSeconds == nil && step.Conclusion != conclusionSkipped {
 				fmt.Fprintf(&unavailableSteps, "| %s | %s | %s | %s |\n",
-					escape(job.Name), escape(step.Name), step.Conclusion, step.minutes())
+					escape(job.Name), escape(step.Name), escape(step.Conclusion), step.minutes())
 			}
 		}
 	}
@@ -370,7 +398,7 @@ func markdown(s summary) string {
 		"| --- | --- | --- | ---: | --- |\n")
 	for _, spec := range s.Specs[:min(15, len(s.Specs))] {
 		fmt.Fprintf(&b, "| %s | %s | %s | %.2f | %s |\n", escape(spec.Lane), escape(spec.CaseID),
-			spec.State, spec.DurationSeconds/60, escape(spec.Name))
+			escape(spec.State), spec.DurationSeconds/60, escape(spec.Name))
 	}
 	b.WriteString("\nThe JSON artifact contains all measured specifications and job-step timings. " +
 		"Missing reports do not prove qualification.\n")
@@ -378,7 +406,12 @@ func markdown(s summary) string {
 }
 
 func escape(value string) string {
-	return strings.NewReplacer("|", "\\|", "\n", " ", "\r", " ").Replace(value)
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(" -_()./", r) {
+			return r
+		}
+		return ' '
+	}, value)
 }
 
 func readJSON(path string, target any) error {
