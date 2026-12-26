@@ -16,7 +16,7 @@ var localChecks = map[string]string{
 	"changes": "ci-plan", "lint": "lint-ci", "api-contract": "verify-api-contract",
 	"helm-e2e-smoke": "helm-e2e-smoke", "build-artifacts": "build-linux",
 	"operator-upgrade-e2e": "test-e2e-operator-upgrade", "fork-operator-upgrade-e2e": "test-e2e-operator-upgrade",
-	"e2e-matrix": "verify-e2e-manifest", "security": "vulncheck semgrep-ci",
+	"e2e-matrix": "verify-e2e-manifest", "security": "vulncheck semgrep-ci security-scan-fs",
 	"dependency-licenses": "license-check", "security-image": "security-scan-built-images",
 	"workflow-lint": "verify-workflows", "verify-fmt": "verify-fmt", "tidy-check": "verify-tidy",
 	"go-toolchain-sync": "verify-go-toolchain-sync", "verify-vendor": "verify-vendor",
@@ -27,6 +27,36 @@ var localChecks = map[string]string{
 	"openbao-tls-27":    "test-tls-key-exchange-openbao PQ_TLS_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
 	"openbao-jwt-26":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
 	"openbao-jwt-27":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
+}
+
+// Keep these instructions static. Workflow steps and repository inputs are
+// data, never shell commands to copy into the reproduction instructions.
+func localCommand(job string) string {
+	target := localChecks[job]
+	if target == "" {
+		if strings.HasPrefix(job, "build-e2e-image") {
+			return "hosted only (image build and transport)"
+		}
+		return "see lane inputs below and the E2E setup guide"
+	}
+	command := "make " + target
+	switch job {
+	case "api-contract":
+		return "go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract" +
+			"\n    " + command
+	case "helm":
+		return command + "\n    bash hack/ci/verify-openshift-helm.sh"
+	case "docs":
+		return command + "\n    Also run the documentation fixtures:" +
+			"\n    bash hack/docs/test-publish-gh-pages.sh" +
+			"\n    bash hack/docs/test-check-published-stable.sh" +
+			"\n    python3 hack/docs/test-release-docs.py"
+	case matrixJob:
+		return command + "\n    For the selected matrix, use the JSON preview with the same inputs." +
+			"\n    From a clean checkout: make build-e2e-binaries"
+	default:
+		return command
+	}
 }
 
 func (p changePlan) text() string {
@@ -42,21 +72,15 @@ func (p changePlan) text() string {
 	if p.TestedBase != "" {
 		fmt.Fprintf(&b, "First parent of the tested merge %s\n", p.TestedBase)
 	}
-	b.WriteString("\nSelected checks, reasons and local targets (use an isolated test environment)\n")
+	b.WriteString("\nSelected checks, reasons and local commands (use an isolated test environment)\n")
+	b.WriteString("Local commands omit hosted setup, artifact transfers and credential handling.\n")
 	var omitted []string
 	for _, job := range slices.Sorted(maps.Keys(p.Expected.Checks)) {
 		if !p.Expected.Checks[job] {
 			omitted = append(omitted, job)
 			continue
 		}
-		command := "see the lane inputs below and the E2E setup guide"
-		if target := localChecks[job]; target != "" {
-			command = "make " + target
-		}
-		if strings.HasPrefix(job, "build-e2e-image") {
-			command = "hosted image transport"
-		}
-		fmt.Fprintf(&b, "  %s [%s]  %s\n", job, strings.Join(p.Reasons[job], ", "), command)
+		fmt.Fprintf(&b, "  %s [%s]  %s\n", job, strings.Join(p.Reasons[job], ", "), localCommand(job))
 	}
 	for _, lane := range p.Lanes {
 		cases, _ := lane["expected_case_ids"].([]any)

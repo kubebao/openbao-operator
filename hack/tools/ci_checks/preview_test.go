@@ -442,3 +442,36 @@ func TestOnlySafeLaneFiltersBecomeCommands(t *testing.T) {
 		t.Fatalf("unexpected commands or identity: %s", view)
 	}
 }
+
+func TestTextPreviewIncludesHostedChecks(t *testing.T) {
+	jobs := readChannelWorkflow(t, "../../../"+ciWorkflow).Jobs
+	plan := changePlan{Expected: checkPlan{Checks: map[string]bool{
+		"security": true, "api-contract": true, "helm": true, "docs": true, "e2e-matrix": true,
+	}}}
+	view := plan.text()
+	for _, want := range []string{"make vulncheck semgrep-ci security-scan-fs",
+		"bash hack/ci/verify-openshift-helm.sh", "make verify-helm helm-test",
+		"make verify-e2e-manifest", "make build-e2e-binaries", "clean checkout",
+		"hack/docs/test-publish-gh-pages.sh", "hack/docs/test-check-published-stable.sh", "hack/docs/test-release-docs.py"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	// Keep both API checks in workflow order. Never run these commands from the preview.
+	previous := -1
+	checks := 0
+	for _, step := range jobs["api-contract"].Steps {
+		if step.Run == "" {
+			continue
+		}
+		index := strings.Index(view, step.Run)
+		if index <= previous {
+			t.Errorf("missing or misplaced API check %q", step.Run)
+		}
+		previous = index
+		checks++
+	}
+	if checks != 2 {
+		t.Fatalf("expected two API checks, got %d", checks)
+	}
+}

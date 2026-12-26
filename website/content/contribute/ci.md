@@ -293,7 +293,7 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Lint | `make lint-ci` |
 | Verify Formatting, go.mod/go.sum, Go Toolchain Sync, vendor/ | `make verify-fmt verify-tidy verify-go-toolchain-sync verify-vendor` |
 | Verify Generated Artifacts | `make verify-generated` |
-| API Contract | `make verify-api-contract` |
+| API Contract | Run the enforcement tests below, then `make verify-api-contract` |
 | Unit Tests | `make test` |
 | Envtest Integration | `make test-ci` |
 | OpenBao Policy 2.6.5 and 2.7.4 | `make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version>` |
@@ -301,12 +301,20 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | OpenBao Controller JWT 2.6.5 and 2.7.4 | `make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>` |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
-| Security, Dependency Licenses | `make vulncheck semgrep-ci license-check` |
+| Security, Dependency Licenses | `make vulncheck semgrep-ci security-scan-fs license-check` |
 | Workflow Lint | `make verify-workflows` |
 | Docs Build | `make docs-build` |
-| Helm Chart, Helm E2E Smoke | `make verify-helm`, `make helm-e2e-smoke` |
+| Helm Chart | `make verify-helm helm-test`, then `bash hack/ci/verify-openshift-helm.sh` |
+| Helm E2E Smoke | `make helm-e2e-smoke` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e-ci E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+Run the API enforcement tests before checking the contract against the latest release.
+
+```sh
+go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract
+make verify-api-contract
+```
 
 `API Contract` rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
 changes against the latest released CRDs. `make report-crd-compatibility` prints a diagnostic report.
