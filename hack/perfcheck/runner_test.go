@@ -16,7 +16,7 @@ func fakeLifecycle(t *testing.T) (options, string) {
 	t.Setenv("TRACE", filepath.Join(root, "trace"))
 	t.Setenv("FAULT", "")
 	opts := defaultOptions("capture")
-	opts.MakeBin = filepath.Join(root, "make")
+	opts.MakeBin = filepath.Join(root, "custom make")
 	opts.ArtifactDir = filepath.Join(root, "dist", "perf")
 	opts.CleanupTimeout = 5 * time.Second
 	require.NoError(t, os.WriteFile(opts.MakeBin, []byte(`#!/bin/sh
@@ -25,9 +25,11 @@ printf '%s %s %s %s\n' "$1" "$KIND_CLUSTER" "$E2E_RUN_ID" "$KUBECONFIG" >> "$TRA
 case "$1" in
   setup-test-e2e)
     [ "$FAULT" != collision ] || exit 16
-    if [ "$FAULT" = deadline ]; then
+    if [ "$FAULT" = deadline ] || [ "$FAULT" = deadline-before-handoff ]; then
       trap 'echo interrupted >> "$TRACE"; exit 18' TERM
-      : > "$KUBECONFIG.owner"
+      if [ "$FAULT" = deadline ]; then
+        : > "$KUBECONFIG.owner"
+      fi
       while :; do sleep 0.02; done
     fi ;;
   cleanup-test-e2e)
@@ -56,10 +58,14 @@ func TestKindHandoff(t *testing.T) {
 }
 
 func TestKindSetupDeadlineAndConflict(t *testing.T) {
-	for _, fault := range []string{"deadline", "collision"} {
+	for _, fault := range []string{"deadline", "deadline-before-handoff", "collision"} {
 		t.Run(fault, func(t *testing.T) {
 			opts, trace := fakeLifecycle(t)
 			opts.ClusterTimeout = time.Second
+			if fault == "deadline-before-handoff" {
+				// A zero WaitDelay must still forward SIGTERM to Make.
+				opts.CleanupTimeout = 0
+			}
 			t.Setenv("FAULT", fault)
 			cluster := clusterNameForScenario("test", 1)
 			cleanup, err := prepareScenarioSample(opts, scenarioSpec{}, cluster)
@@ -67,13 +73,15 @@ func TestKindSetupDeadlineAndConflict(t *testing.T) {
 			require.False(t, cleanup)
 			data, err := os.ReadFile(trace)
 			require.NoError(t, err)
+			if fault != "collision" {
+				require.Contains(t, string(data), "interrupted\n")
+			}
 			if fault == "deadline" {
 				require.Contains(t, string(data), "interrupted\ncleanup-test-e2e "+cluster)
 			} else {
 				require.NotContains(t, string(data), "cleanup-test-e2e")
 			}
 			// Even a receipt at the requested path must not confer ownership.
-
 			receipt := kindRunEnv(opts, cluster)["KUBECONFIG"] + ".owner"
 			require.NoError(t, os.WriteFile(receipt, []byte("prior"), 0o600))
 			require.Error(t, setupKindCluster(opts, cluster))

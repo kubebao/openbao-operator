@@ -531,22 +531,25 @@ func cleanupKindCluster(opts options, cluster string) error {
 }
 
 func runE2ETarget(ctx context.Context, opts options, env map[string]string, target string) error {
-	// SIGKILL would stop Make alone. SIGTERM lets Make forward cancellation
-	// to the runner, which stops its workers and rolls back partial setup.
-	cmd := exec.CommandContext(ctx, opts.MakeBin, target)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = opts.CleanupTimeout
-	_, err := runTool(cmd, env)
+	// Let Make forward SIGTERM to the runner so it can roll back partial setup.
+	_, err := runTool(ctx, env, opts.MakeBin, []string{target}, &opts.CleanupTimeout)
 	return err
 }
 
 func runCommand(ctx context.Context, env map[string]string, name string, args ...string) (string, error) {
-	// This helper runs only repo-managed tools selected by validated perfcheck options.
-	// nosemgrep
-	return runTool(exec.CommandContext(ctx, name, args...), env)
+	return runTool(ctx, env, name, args, nil)
 }
 
-func runTool(cmd *exec.Cmd, env map[string]string) (string, error) {
+func runTool(
+	ctx context.Context, env map[string]string, name string, args []string, termGrace *time.Duration,
+) (string, error) {
+	// This helper runs only repo-managed tools selected by validated perfcheck options.
+	// nosemgrep
+	cmd := exec.CommandContext(ctx, name, args...)
+	if termGrace != nil {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = *termGrace
+	}
 	cmd.Env = os.Environ()
 	if len(env) > 0 {
 		keys := make([]string, 0, len(env))
