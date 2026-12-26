@@ -19,10 +19,17 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 type runtimeInitManagerStub struct{}
+
+func (runtimeInitManagerStub) RecoverSelfInit(
+	context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, initmanagerport.PublishedSelfInit,
+) (recon.Result, error) {
+	return recon.Result{}, nil
+}
 
 func (runtimeInitManagerStub) Reconcile(
 	context.Context,

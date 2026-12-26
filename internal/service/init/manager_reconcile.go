@@ -3,6 +3,7 @@ package init
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -16,6 +17,8 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -26,6 +29,25 @@ const (
 // Reconcile verifies the first voter before observing native self-init or running
 // legacy operator initialization. Workload persists completion before scale-out.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return m.reconcile(ctx, logger, cluster, nil)
+}
+
+// RecoverSelfInit observes only the native requests present before a failed
+// issuer refresh. It cannot start operator initialization or publish new input.
+func (m *Manager) RecoverSelfInit(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, published initmanagerport.PublishedSelfInit,
+) (recon.Result, error) {
+	if !portauth.OperatorJWTBootstrapEnabled(cluster) || cluster.Status.SelfInitialized ||
+		published.ConfigMapUID == "" || published.ConfigMapVersion == "" ||
+		published.VoterSetUID == "" || published.CheckCurrent == nil {
+		return recon.Result{}, nil
+	}
+	return m.reconcile(ctx, logger, cluster, &published)
+}
+
+func (m *Manager) reconcile(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, published *initmanagerport.PublishedSelfInit,
+) (recon.Result, error) {
 	if cluster.Status.Initialized {
 		logger.V(1).Info("OpenBao cluster is already initialized; skipping initialization")
 		return recon.Result{}, nil
@@ -42,6 +64,15 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	cm, completed, err := m.observeSelfInitConfig(ctx, cluster)
 	if err != nil {
 		return recon.Result{}, err
+	}
+	if published != nil {
+		if !completed && !ownedSelfInitRequests(cluster, cm) {
+			return recon.Result{}, nil
+		}
+		if completed || cm.UID != published.ConfigMapUID || cm.ResourceVersion != published.ConfigMapVersion {
+			// Start a fresh pass for the marker or newer publication.
+			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
 	}
 	checkSelfInit := selfInitEnabled || cluster.Status.SelfInitialized || completed
 	if !checkSelfInit && cm != nil {
@@ -70,8 +101,20 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return m.reconcileOperatorInit(ctx, logger, cluster, pod, selfInitEnabled)
 	}
 
+	if published != nil && !usesPublishedSelfInit(pod, cm.Name, published) {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
 	if !m.confirmInitialization(ctx, logger, cluster, pod, recoverStandard) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if published != nil {
+		current, err := m.currentSelfInitVoter(ctx, cluster, pod, published)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if !current {
+			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
 	}
 	if cm != nil && !completed {
 		if err := m.retireSelfInitRequests(ctx, logger, cluster, cm); err != nil {
@@ -84,6 +127,40 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		m.recordSelfInitCompletion(ctx, logger, cluster)
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+func ownedSelfInitRequests(cluster *openbaov1alpha1.OpenBaoCluster, cm *corev1.ConfigMap) bool {
+	return cm != nil && cm.DeletionTimestamp.IsZero() && cm.UID != "" && cm.ResourceVersion != "" &&
+		len(cm.Data) == 1 && len(cm.BinaryData) == 0 && strings.TrimSpace(cm.Data[constants.OpenBaoConfigFileName]) != "" &&
+		resourceownership.HasManagedControllerOwnerProof(cm, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
+}
+
+func usesPublishedSelfInit(pod *corev1.Pod, name string, published *initmanagerport.PublishedSelfInit) bool {
+	owner := metav1.GetControllerOfNoCopy(pod)
+	if owner == nil || owner.UID != published.VoterSetUID || pod.ResourceVersion == "" {
+		return false
+	}
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == constants.VolumeConfigInit {
+			return v.ConfigMap != nil && v.ConfigMap.Name == name && len(v.ConfigMap.Items) == 0
+		}
+	}
+	return false
+}
+
+func (m *Manager) currentSelfInitVoter(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.Pod, published *initmanagerport.PublishedSelfInit,
+) (bool, error) {
+	if ok, err := published.CheckCurrent(ctx); err != nil || !ok {
+		return false, err
+	}
+	// Discovery and the health check can both outlive the observed resources.
+	// The ConfigMap update below also requires its original resource version.
+	current, err := m.findBootstrapPod(ctx, cluster)
+	if err != nil {
+		return false, fmt.Errorf("recheck bootstrap voter: %w", err)
+	}
+	return current != nil && current.UID == pod.UID && current.ResourceVersion == pod.ResourceVersion, nil
 }
 
 func (m *Manager) confirmInitialization(

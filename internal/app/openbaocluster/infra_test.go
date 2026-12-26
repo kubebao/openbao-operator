@@ -579,7 +579,7 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 		},
 	}}
 
-	oidc, err := r.resolveOIDC(context.Background(), cluster)
+	oidc, _, err := r.resolveOIDC(context.Background(), cluster)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, called)
 	assert.Equal(t, "https://issuer.example", oidc.IssuerURL)
@@ -1209,7 +1209,7 @@ func TestInfraReconciler_ResolveOIDC_MissingRestConfigReturnsBootstrapReason(t *
 
 	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()}}}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1251,7 +1251,7 @@ func TestInfraReconciler_ResolveOIDC_ForbiddenDiscoveryReturnsBootstrapReason(t 
 		},
 	}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1291,7 +1291,7 @@ func TestInfraReconciler_ResolveOIDC_EmptyIssuerReturnsBootstrapReason(t *testin
 		},
 	}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	assertOIDCBootstrapConfigurationError(t, err)
 }
 
@@ -1321,7 +1321,7 @@ func TestInfraReconciler_ResolveOIDC_NoJWTValidationMaterialReturnsBootstrapReas
 		},
 	}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	assertOIDCBootstrapConfigurationError(t, err)
 }
 
@@ -1351,7 +1351,7 @@ func TestInfraReconciler_ResolveOIDC_MalformedJWKSReturnsBootstrapReason(t *test
 		},
 	}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	assertOIDCBootstrapConfigurationError(t, err)
 }
 
@@ -1381,7 +1381,7 @@ func TestInfraReconciler_ResolveOIDC_TransientJWKSFetchFailureStaysTransient(t *
 		},
 	}
 
-	_, err := r.resolveOIDC(context.Background(), cluster)
+	_, _, err := r.resolveOIDC(context.Background(), cluster)
 	if err == nil {
 		t.Fatal("expected error")
 	}

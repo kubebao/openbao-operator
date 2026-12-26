@@ -153,7 +153,16 @@ func createRegisteredBootstrapVoter(t *testing.T, c client.Client, sts *appsv1.S
 			Name: sts.Name + "-0", Namespace: sts.Namespace, Labels: sts.Spec.Template.Labels, Annotations: sts.Spec.Template.Annotations,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
 		},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: testOpenBaoImage244}}},
+		Spec: *sts.Spec.Template.Spec.DeepCopy(),
+	}
+	// envtest has no StatefulSet controller to add the claim volumes.
+	for _, claim := range sts.Spec.VolumeClaimTemplates {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: claim.Name,
+			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claim.Name + "-" + pod.Name,
+			}},
+		})
 	}
 	pod.Labels[portopenbao.LabelInitialized] = "true"
 	pod.Labels[portopenbao.LabelSealed] = "false"
