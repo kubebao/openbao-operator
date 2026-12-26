@@ -35,9 +35,12 @@ run-provisioner: manifests generate fmt vet ## Run the provisioner controller fr
 run-controller: manifests generate fmt vet ## Run the OpenBaoCluster controller from your host.
 	go run ./cmd/main.go controller
 
+# Only images built by the disposable E2E runner carry its cleanup label.
+E2E_IMAGE_LABEL = $(if $(E2E_IMAGE_OWNER),--label "openbao.test.owner=$(E2E_IMAGE_OWNER)")
+
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager (dispatcher binary for both provisioner and controller).
-	$(CONTAINER_TOOL) build -t ${IMG} .
+	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -t ${IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
@@ -45,7 +48,7 @@ docker-push: ## Push docker image with the manager.
 
 .PHONY: docker-build-init
 docker-build-init: ## Build docker image with the init helper (config rendering + wrapper).
-	$(CONTAINER_TOOL) build -f Dockerfile.init -t ${IMG} .
+	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.init -t ${IMG} .
 
 .PHONY: docker-push-init
 docker-push-init: ## Push docker image with the init helper (config rendering + wrapper).
@@ -53,7 +56,7 @@ docker-push-init: ## Push docker image with the init helper (config rendering + 
 
 .PHONY: docker-build-backup
 docker-build-backup: ## Build docker image with the backup helper.
-	$(CONTAINER_TOOL) build -f Dockerfile.backup -t ${IMG} .
+	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.backup -t ${IMG} .
 
 .PHONY: docker-push-backup
 docker-push-backup: ## Push docker image with the backup helper.
@@ -61,7 +64,7 @@ docker-push-backup: ## Push docker image with the backup helper.
 
 .PHONY: docker-build-upgrade
 docker-build-upgrade: ## Build docker image with the upgrade helper.
-	$(CONTAINER_TOOL) build -f Dockerfile.upgrade -t ${IMG} .
+	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.upgrade -t ${IMG} .
 
 .PHONY: docker-push-upgrade
 docker-push-upgrade: ## Push docker image with the upgrade helper.

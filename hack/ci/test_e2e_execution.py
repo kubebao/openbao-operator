@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_e2e_runner import RunFixture
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("e2e_binaries", ROOT / "hack/ci/e2e-binaries.py")
@@ -73,29 +75,24 @@ class BundleIdentity(unittest.TestCase):
                 binaries.record(self.bundle, "source-sha")
 
 
-class SourceArguments(unittest.TestCase):
+class SourceArguments(RunFixture):
     def test_source_runner_quotes_filters_and_report_paths(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            ginkgo = root / "ginkgo"
-            ginkgo.write_text("#!/usr/bin/env python3\nimport json,os,sys\n"
-                              "open(os.environ['ARGV_LOG'],'w').write(json.dumps(sys.argv[1:]))\n")
-            ginkgo.chmod(0o755)
-            focus = "quotes ' and $(touch unexpected)"
-            env = {"GINKGO": str(ginkgo), "ARGV_LOG": str(root / "args"), "E2E_BINARY_DIR": "",
-                   "E2E_LABEL_FILTER": "smoke && !other", "E2E_FOCUS": focus, "E2E_TIMEOUT": "13m",
-                   "E2E_PARALLEL_NODES": "2", "E2E_FAIL_ON_EMPTY": "true", "E2E_TRACE": "true",
-                   "E2E_NO_COLOR": "true", "E2E_KEEP_GOING": "true", "E2E_DRY_RUN": "true",
-                   "E2E_JSON_REPORT": "reports with spaces/ginkgo.json", "E2E_POLL_PROGRESS_AFTER": "2m"}
-            result = command(["bash", str(ROOT / "hack/ci/run-e2e.sh")], cwd=root, env=env)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            args = json.loads((root / "args").read_text())
-            for arg in ("--focus=" + focus, "--label-filter=smoke && !other", "--procs=1", "--timeout=13m",
-                        "--trace", "--no-color", "--keep-going", "--dry-run", "--fail-on-empty",
-                        "--poll-progress-after=2m", "--json-report=reports with spaces/ginkgo.json", "--output-dir=" + str(root),
-                        "--tags=e2e", "./test/e2e/"):
-                self.assertIn(arg, args)
-            self.assertFalse((root / "unexpected").exists())
+        focus = "quotes ' and $(touch unexpected)"
+        report = "reports with spaces/ginkgo.json"
+        env = {**self.env, "KIND_CLUSTER": "prepared", "E2E_SKIP_IMAGE_BUILD": "true",
+               "E2E_LABEL_FILTER": "smoke && !other", "E2E_FOCUS": focus, "E2E_TIMEOUT": "13m",
+               "E2E_PARALLEL_NODES": "2", "E2E_FAIL_ON_EMPTY": "true", "E2E_TRACE": "true",
+               "E2E_NO_COLOR": "true", "E2E_KEEP_GOING": "true", "E2E_DRY_RUN": "false",
+               "E2E_JSON_REPORT": report, "E2E_POLL_PROGRESS_AFTER": "2m"}
+        result = subprocess.run(["bash", "hack/ci/run-e2e.sh"], cwd=self.root, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run, = [c for c in self.calls() if c["event"] == "run"]
+        for arg in ("--focus=" + focus, "--label-filter=smoke && !other", "--procs=2", "--timeout=13m",
+                    "--trace", "--no-color", "--keep-going", "--fail-on-empty", "--poll-progress-after=2m",
+                    "--json-report=ginkgo.json", "--output-dir=" + run["temp"], "--tags=e2e", "./test/e2e/"):
+            self.assertIn(arg, run["args"])
+        self.assertTrue((self.root / report).is_file())
+        self.assertFalse((self.root / "unexpected").exists())
 
 
 class LaneConfiguration(unittest.TestCase):
@@ -273,22 +270,30 @@ var _ = Describe("fixture", Label("fixture"), func() {
         (root / "go.mod").write_bytes((ROOT / "go.mod").read_bytes())
         (root / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
         (root / "test/e2e/fixture_test.go").write_bytes((self.build_root / "fixture/fixture_test.go").read_bytes())
-        for name in ("run-e2e.sh", "e2e-binaries.py", "e2e_artifacts.py"):
+        for name in ("run-e2e.sh", "run-e2e.py", "e2e-binaries.py", "e2e_artifacts.py"):
             shutil.copyfile(ROOT / "hack/ci" / name, root / "hack/ci" / name)
         # Ginkgo queries go list for its version check. Any compilation or
         # Go compilation and report commands fail here, so success proves binary reuse.
         fake_bin = root / "bin"
         fake_bin.mkdir()
+        for name in ("kind", "kubectl"):
+            (fake_bin / name).write_text('#!/bin/sh\nif [ "$3" != get ]; then echo kind-fixture; fi\n')
+            (fake_bin / name).chmod(0o755)
         real_go = shutil.which("go")
         (fake_bin / "go").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$GO_CALLS"\n'
                                     'test "$1" = list || exit 1\nexec "' + real_go + '" "$@"\n')
         (fake_bin / "go").chmod(0o755)
         env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "GO_CALLS": str(root / "go-calls"),
-               "GOFLAGS": "-mod=vendor", "E2E_BINARY_DIR": str(self.bundle), "E2E_SOURCE_SHA": "fixture-source", "E2E_PARALLEL_NODES": str(nodes),
+               "KIND_CLUSTER": "fixture", "E2E_SKIP_IMAGE_BUILD": "true", "E2E_RUN_ID": "", "E2E_DRY_RUN": "false",
+               "GOFLAGS": "-mod=vendor -p=1", "E2E_BINARY_DIR": str(self.bundle), "E2E_SOURCE_SHA": "fixture-source", "E2E_PARALLEL_NODES": str(nodes),
                "E2E_TIMEOUT": "1m", "E2E_LABEL_FILTER": selector, "E2E_FAIL_ON_EMPTY": "true", "E2E_NO_COLOR": "true",
                "E2E_JSON_REPORT": "reports/ginkgo.json", "E2E_JUNIT_REPORT": "reports/junit.xml",
                "E2E_GOJSON_REPORT": "reports/go.json", "FIXTURE_LOG": str(root / "workers"), **overrides}
+        sentinel = root / "test/e2e/e2e-precompiled.test"
+        sentinel.write_text("unrelated")
         result = command(["bash", "hack/ci/run-e2e.sh"], cwd=root, env=env)
+        self.assertEqual(list((root / "test/e2e").glob("*.test")), [sentinel])
+        self.assertEqual(sentinel.read_text(), "unrelated")
         for invocation in (root / "go-calls").read_text().splitlines() if (root / "go-calls").exists() else []:
             self.assertEqual(invocation.split()[0], "list")
         self.assertFalse((root / "unexpected").exists())
@@ -314,13 +319,26 @@ var _ = Describe("fixture", Label("fixture"), func() {
                 selected = [spec for spec in reports[0]["SpecReports"] if spec["LeafNodeType"] == "It" and spec["State"] == "passed"]
                 self.assertEqual(len(selected), 3)
 
-    def test_dry_run_is_serial_and_does_not_run_hooks(self):
+    def test_preview_does_not_invoke_the_bundle(self):
         result, root = self.run_fixture(nodes=2, E2E_DRY_RUN="true")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertFalse((root / "workers").exists())
-        report = json.loads((root / "reports/ginkgo.json").read_text())[0]
+        for path in ("workers", "go-calls", "reports"):
+            self.assertFalse((root / path).exists())
+
+    def test_precompiled_ginkgo_selection_is_serial_and_does_not_run_hooks(self):
+        # Selection verification deliberately runs the fixture with Ginkgo.
+        # The Make preview must not invoke even a precompiled suite.
+        root = self.build_root
+        report_path = root / "selection.json"
+        result = command([str(self.bundle / "ginkgo"), "--dry-run", "--procs=1", "--label-filter=smoke",
+                          "--json-report=selection.json", "--output-dir=" + str(root), str(self.bundle / "e2e.test")],
+                         env={"FIXTURE_LOG": str(root / "selection-workers")})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse((root / "selection-workers").exists())
+        report = json.loads(report_path.read_text())[0]
         self.assertTrue(report["SuiteConfig"]["DryRun"])
         self.assertEqual(report["SuiteConfig"]["ParallelTotal"], 1)
+        self.assertEqual(report["PreRunStats"]["SpecsThatWillRun"], 1)
 
     def test_filters_empty_selection_skips_and_failures(self):
         result, root = self.run_fixture(nodes=2, selector="smoke", E2E_FOCUS=re.escape("accepts quotes and $(touch unexpected)"))

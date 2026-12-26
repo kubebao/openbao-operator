@@ -301,15 +301,35 @@ func loadImageToKindCluster(kindBinary, cluster, imageName string) error {
 	return err
 }
 
-func pullImageToKindNodes(kindBinary, cluster, imageName string) error {
+// KindNodes reads node names from stdout. Kind reports the selected provider on stderr.
+func KindNodes(kindBinary, cluster string) ([]string, error) {
 	// #nosec G204 -- Test utility, command and arguments are controlled
-	output, err := Run(exec.Command(kindBinary, "get", "nodes", "--name", cluster))
+	cmd := exec.Command(kindBinary, "get", "nodes", "--name", cluster)
+	if err := resolveCmdPath(cmd); err != nil {
+		return nil, err
+	}
+	dir, err := GetProjectDir()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list nodes in Kind cluster %q: %w\n%s%s", cluster, err, output, stderr.Bytes())
+	}
+	nodes := strings.Fields(string(output))
+	if len(nodes) == 0 {
+		return nil, fmt.Errorf("no nodes found in Kind cluster %q", cluster)
+	}
+	return nodes, nil
+}
+
+func pullImageToKindNodes(kindBinary, cluster, imageName string) error {
+	nodes, err := KindNodes(kindBinary, cluster)
 	if err != nil {
 		return fmt.Errorf("list Kind nodes for image %q: %w", imageName, err)
-	}
-	nodes := strings.Fields(output)
-	if len(nodes) == 0 {
-		return fmt.Errorf("no nodes found in Kind cluster %q", cluster)
 	}
 	for _, node := range nodes {
 		// Pull through CRI so containerd records the original digest reference.

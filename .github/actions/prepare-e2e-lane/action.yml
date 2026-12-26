@@ -13,8 +13,7 @@ inputs:
     required: true
   kind-cluster:
     description: Kind cluster name.
-    required: false
-    default: kind
+    required: true
   manager-image:
     description: Manager/operator image reference.
     required: true
@@ -156,13 +155,9 @@ runs:
         set -euo pipefail
 
         if [[ -n "${E2E_NETWORK_PROFILE}" ]]; then
-          export KUBECONFIG="${RUNNER_TEMP}/network-kind.kubeconfig"
-          export E2E_NETWORK_OWNER="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          echo "KUBECONFIG=${KUBECONFIG}" >> "${GITHUB_ENV}"
-          echo "E2E_NETWORK_OWNER=${E2E_NETWORK_OWNER}" >> "${GITHUB_ENV}"
           bash hack/ci/create-network-kind.sh
-        elif ! kind get clusters | grep -qx "${KIND_CLUSTER}"; then
-          kind create cluster --name "${KIND_CLUSTER}" --image "${KIND_NODE_IMAGE}"
+        else
+          make setup-test-e2e
         fi
 
     - name: Resolve storage emulator images
@@ -215,6 +210,7 @@ runs:
 
           if [[ "${PRELOAD_STORAGE_EMULATORS}" == "true" ]] && [[ "${preload}" == "true" ]]; then
             pull_image "${source_image}"
+            bash hack/ci/run-e2e.sh verify-test-e2e
             docker tag "${source_image}" "${loaded_image}"
             kind load docker-image "${loaded_image}" --name "${KIND_CLUSTER}"
             echo "${output_name}=${loaded_image}" >> "${GITHUB_OUTPUT}"
@@ -226,9 +222,9 @@ runs:
 
         # kind load imports digest-only images under synthetic import-* names. Tag aliases keep
         # the image references resolvable by containerd when the suite creates emulator Pods.
-        resolve_image "rustfs_image" "${PRELOAD_RUSTFS_IMAGE}" "${RUSTFS_IMAGE}" "docker.io/rustfs/rustfs:openbao-e2e"
-        resolve_image "fake_gcs_image" "${PRELOAD_FAKE_GCS_IMAGE}" "${FAKE_GCS_IMAGE}" "docker.io/fsouza/fake-gcs-server:openbao-e2e"
-        resolve_image "azurite_image" "${PRELOAD_AZURITE_IMAGE}" "${AZURITE_IMAGE}" "mcr.microsoft.com/azure-storage/azurite:openbao-e2e"
+        resolve_image "rustfs_image" "${PRELOAD_RUSTFS_IMAGE}" "${RUSTFS_IMAGE}" "docker.io/rustfs/rustfs:openbao-e2e-${KIND_CLUSTER}"
+        resolve_image "fake_gcs_image" "${PRELOAD_FAKE_GCS_IMAGE}" "${FAKE_GCS_IMAGE}" "docker.io/fsouza/fake-gcs-server:openbao-e2e-${KIND_CLUSTER}"
+        resolve_image "azurite_image" "${PRELOAD_AZURITE_IMAGE}" "${AZURITE_IMAGE}" "mcr.microsoft.com/azure-storage/azurite:openbao-e2e-${KIND_CLUSTER}"
 
     - name: Prepare E2E report paths
       shell: bash

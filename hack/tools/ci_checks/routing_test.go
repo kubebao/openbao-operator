@@ -295,6 +295,7 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/ci/configure-e2e-lane.py",
 		"hack/ci/e2e-binaries.py",
 		"hack/ci/run-e2e.sh",
+		"hack/ci/run-e2e.py",
 		"hack/ci/summarize-e2e.sh",
 		"hack/ci/e2e-execution-paths.txt",
 		"hack/tools/e2e_report/main.go",

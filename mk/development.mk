@@ -64,7 +64,7 @@ verify-fmt: ## Verify all Go code is gofmt'd (does not modify files).
 		exit 1; \
 	fi
 
-E2E_SUITE_PACKAGE := $(shell GOFLAGS="$(GOFLAGS_VENDOR)" go list -m)/test/e2e
+E2E_SUITE_PACKAGE = $(shell GOFLAGS="$(GOFLAGS_VENDOR)" go list -m)/test/e2e
 
 .PHONY: vet
 vet: ## Run go vet against code.
@@ -506,12 +506,6 @@ docs-serve: ## Serve the Hugo documentation locally. http://localhost:1313/
 .PHONY: docs-preview
 docs-preview: docs-serve ## Alias for the local Hugo server.
 
-# TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
-# The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
-# CertManager is installed by default; skip with:
-# - CERT_MANAGER_INSTALL_SKIP=true
-KIND_CLUSTER ?= openbao-operator-test-e2e
-KIND_NODE_IMAGE ?=
 E2E_PARALLEL_NODES ?= 1
 E2E_TIMEOUT ?= 1h
 E2E_JUNIT_REPORT ?=
@@ -531,7 +525,7 @@ E2E_DRY_RUN ?= false
 
 export E2E_PARALLEL_NODES E2E_TIMEOUT E2E_JUNIT_REPORT E2E_JSON_REPORT E2E_GOJSON_REPORT
 export E2E_POLL_PROGRESS_AFTER E2E_FAIL_ON_EMPTY E2E_KEEP_GOING E2E_TRACE E2E_NO_COLOR
-export E2E_FOCUS E2E_LABEL_FILTER E2E_BINARY_DIR E2E_SOURCE_SHA E2E_DRY_RUN
+export E2E_FOCUS E2E_LABEL_FILTER E2E_BINARY_DIR E2E_DRY_RUN E2E_SKIP_CLEANUP
 
 PERF_NODE_IMAGE ?= kindest/node:v1.34.3
 PERF_SAMPLES ?= 3
@@ -577,115 +571,21 @@ test-e2e-support: ## Run cluster-independent tests for E2E framework and helper 
 	GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e -count=1 ./test/e2e/framework ./test/e2e/helpers
 	GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e -count=1 -run '^TestE2EFixture' ./test/e2e
 
-.PHONY: setup-test-e2e
-setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
-	@command -v $(KIND) >/dev/null 2>&1 || { \
-		echo "Kind is not installed. Please install Kind manually."; \
-		exit 1; \
-	}
-	@cluster_name="$(KIND_CLUSTER)"; \
-	if $(KIND) get clusters | grep -qx "$$cluster_name"; then \
-		echo "Kind cluster '$$cluster_name' already exists. Skipping creation."; \
-	else \
-		echo "Creating Kind cluster '$$cluster_name'..."; \
-		if [ -n "$(KIND_NODE_IMAGE)" ]; then \
-			$(KIND) create cluster --name "$$cluster_name" --image "$(KIND_NODE_IMAGE)" ; \
-		else \
-			$(KIND) create cluster --name "$$cluster_name" ; \
-		fi; \
-	fi
-
-.PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ginkgo ## Run the e2e tests. Expected an isolated environment using Kind. Use E2E_PARALLEL_NODES=N to run tests in parallel (default: 1). Use E2E_FOCUS="Backup" to run only specific tests. See Makefile for additional E2E_* variables.
-	@for report in "$(E2E_JUNIT_REPORT)" "$(E2E_JSON_REPORT)" "$(E2E_GOJSON_REPORT)"; do \
-		if [ -n "$$report" ]; then \
-			mkdir -p "$$(dirname "$$report")"; \
-		fi; \
-	done; \
-	GINKGO_FLAGS="-tags=e2e -v --timeout=$(E2E_TIMEOUT)"; \
-	if [ -n "$(E2E_FOCUS)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --focus=\"$(E2E_FOCUS)\""; \
-	fi; \
-	if [ -n "$(E2E_LABEL_FILTER)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --label-filter=\"$(E2E_LABEL_FILTER)\""; \
-	fi; \
-	if [ "$(E2E_TRACE)" = "true" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --trace"; \
-	fi; \
-	if [ "$(E2E_NO_COLOR)" = "true" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --no-color"; \
-	fi; \
-	if [ -n "$(E2E_JUNIT_REPORT)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --junit-report=$(E2E_JUNIT_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_JSON_REPORT)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --json-report=$(E2E_JSON_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_GOJSON_REPORT)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --gojson-report=$(E2E_GOJSON_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_POLL_PROGRESS_AFTER)" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --poll-progress-after=$(E2E_POLL_PROGRESS_AFTER)"; \
-	fi; \
-	if [ "$(E2E_FAIL_ON_EMPTY)" = "true" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --fail-on-empty"; \
-	fi; \
-	if [ "$(E2E_KEEP_GOING)" = "true" ]; then \
-		GINKGO_FLAGS="$$GINKGO_FLAGS --keep-going"; \
-	fi; \
-	eval KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) "$(GINKGO)" $$GINKGO_FLAGS --procs=$(E2E_PARALLEL_NODES) ./test/e2e/
-	@if [ "$(E2E_SKIP_CLEANUP)" != "true" ]; then \
-		$(MAKE) cleanup-test-e2e; \
-	else \
-		echo "E2E_SKIP_CLEANUP=true: Keeping Kind cluster $(KIND_CLUSTER) for debugging"; \
-	fi
-
-.PHONY: test-e2e-existing
-test-e2e-existing: manifests generate fmt vet ginkgo ## Run the e2e tests against an existing cluster (e.g. OpenShift Local/CRC). Requires KUBECONFIG set and E2E_OPERATOR_IMAGE pointing to a pullable image. Use E2E_LABEL_FILTER to run a subset (e.g. 'openshift').
-	@for report in "$(E2E_JUNIT_REPORT)" "$(E2E_JSON_REPORT)" "$(E2E_GOJSON_REPORT)"; do \
-		if [ -n "$$report" ]; then \
-			mkdir -p "$$(dirname "$$report")"; \
-		fi; \
-	done; \
-	GO_TEST_FLAGS="-tags=e2e -timeout=$(E2E_TIMEOUT) -v -ginkgo.v -ginkgo.timeout=$(E2E_TIMEOUT)"; \
-	if [ -n "$(E2E_FOCUS)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.focus=\"$(E2E_FOCUS)\""; \
-	fi; \
-	if [ -n "$(E2E_LABEL_FILTER)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.label-filter=\"$(E2E_LABEL_FILTER)\""; \
-	fi; \
-	if [ "$(E2E_TRACE)" = "true" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.trace"; \
-	fi; \
-	if [ -n "$(E2E_JUNIT_REPORT)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.junit-report=$(E2E_JUNIT_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_JSON_REPORT)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.json-report=$(E2E_JSON_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_GOJSON_REPORT)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.gojson-report=$(E2E_GOJSON_REPORT)"; \
-	fi; \
-	if [ -n "$(E2E_POLL_PROGRESS_AFTER)" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.poll-progress-after=$(E2E_POLL_PROGRESS_AFTER)"; \
-	fi; \
-	if [ "$(E2E_FAIL_ON_EMPTY)" = "true" ]; then \
-		GO_TEST_FLAGS="$$GO_TEST_FLAGS -ginkgo.fail-on-empty"; \
-	fi; \
-	eval E2E_USE_EXISTING_CLUSTER=true go test ./test/e2e/ $$GO_TEST_FLAGS
+# The runner checks for a preview before starting any tools or prerequisites.
+# Do not use a recursive Make recipe here. GNU Make executes those even with -n.
+E2E_TARGETS := test-e2e test-e2e-existing test-e2e-ci setup-test-e2e cleanup-test-e2e
+.PHONY: $(E2E_TARGETS)
+test-e2e: ## Run E2E on a new disposable Kind cluster. Set E2E_DRY_RUN=true to preview.
+test-e2e-existing: ## Use a supplied KUBECONFIG and pullable E2E_OPERATOR_IMAGE. Never delete the cluster.
+test-e2e-ci: ## Run E2E on a prepared KIND_CLUSTER. The caller owns cleanup.
+setup-test-e2e: ## Provision a dedicated Kind cluster for a split run with KIND_CLUSTER, KUBECONFIG and E2E_RUN_ID.
+cleanup-test-e2e: ## Remove only the Kind resources recorded by setup-test-e2e for this run.
+$(E2E_TARGETS):
+	@exec bash hack/ci/run-e2e.sh "$@"
 
 .PHONY: build-e2e-binaries
 build-e2e-binaries: ## Build the E2E suite, Ginkgo runner, and reporter once for this source and platform.
 	@bash hack/ci/build-e2e-binaries.sh "$(or $(E2E_BINARY_DIR),artifacts/e2e-binaries)" "$(E2E_SOURCE_SHA)"
-
-.PHONY: test-e2e-ci
-test-e2e-ci: $(if $(E2E_BINARY_DIR),,ginkgo) ## Run E2E with source or verified precompiled binaries.
-	@KIND="$(KIND)" KIND_CLUSTER="$(KIND_CLUSTER)" GINKGO="$(GINKGO)" bash hack/ci/run-e2e.sh
-	@if [ "$(E2E_SKIP_CLEANUP)" != "true" ] && [ "$(E2E_DRY_RUN)" != "true" ]; then \
-		$(MAKE) cleanup-test-e2e; \
-	else \
-		echo "Skipping cleanup: Keeping Kind cluster $(KIND_CLUSTER) for debugging"; \
-	fi
 
 .PHONY: e2e-catalog
 e2e-catalog: ginkgo ## Generate a catalog of E2E suites, specs, labels, and By-steps under test/e2e/catalog/.
@@ -963,15 +863,6 @@ mutation-local: gomu ## Run broad local mutation testing (report-only mode).
 		--top-survivors "$(MUTATION_TOP_SURVIVORS)" \
 		--output-dir "$$out"; \
 	echo "Mutation local artifacts: $$out"
-
-.PHONY: cleanup-test-e2e
-cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	@command -v $(KIND) >/dev/null 2>&1 || { \
-		echo "Kind is not installed. Please install Kind manually."; \
-		exit 1; \
-	}; \
-	echo "Deleting Kind cluster '$(KIND_CLUSTER)'"; \
-	$(KIND) delete cluster --name "$(KIND_CLUSTER)" || true
 
 BENCH_ARTIFACT_DIR ?= dist/bench
 BENCH_PKG ?= ./...

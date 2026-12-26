@@ -5,6 +5,9 @@ weight: 4
 verifiedBy:
   - mk/development.mk
   - mk/ci.mk
+  - hack/ci/run-e2e.sh
+  - hack/ci/run-e2e.py
+  - test/e2e/e2e_suite_test.go
   - test/e2e/suites.yaml
   - test/e2e/README.md
 ---
@@ -16,7 +19,7 @@ controller wiring, or a real workload.
 | --- | --- | --- |
 | Pure Go logic, parsers, renderers, builders, manifests | Unit tests | `make test` |
 | Reconciliation, finalizers, status, admission, defaulting | EnvTest integration | `make test-integration` |
-| Networking, storage, upgrades, backup, restore, workload startup | Kind E2E | `make test-e2e-ci E2E_LABEL_FILTER=...` |
+| Networking, storage, upgrades, backup, restore, workload startup | Kind E2E | `make test-e2e E2E_LABEL_FILTER=...` |
 | Platform compatibility, disaster recovery, performance | Focused or scheduled validation | See [specialized checks](#run-specialized-checks) |
 
 `make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. It is what the
@@ -64,30 +67,65 @@ HELM_INSTALL=/path/to/helm3 OPERATOR_UPGRADE_E2E_KUBERNETES_VERSION=1.34.11 make
 
 ## Run E2E tests
 
-`make test-e2e-ci` uses the selected cluster. It deletes the named Kind cluster after a successful run
-unless you set `E2E_SKIP_CLEANUP=true`. Use a disposable cluster and a separate kubeconfig. To match
-functional CI, run these commands in a new shell and verify that the server version is `v1.37.0`.
+Run `make test-e2e` with Docker, Kind, kubectl, Python 3 and the [Go toolchain](../setup/). Leave
+`KIND_CLUSTER` unset. Each run prepares a private copy of the working source, builds images with unique tags
+and creates a Kind cluster with its own network, API port, context and kubeconfig. Use fresh report paths.
+The runner refuses to overwrite an existing report.
 
 ```sh
-KIND_CLUSTER="openbao-e2e-$(date +%s)"
-KUBECONFIG="$(mktemp -d)/kubeconfig"
-export KIND_CLUSTER KUBECONFIG
-kind create cluster --name "$KIND_CLUSTER" --image kindest/node:v1.37.0 --kubeconfig "$KUBECONFIG"
-kubectl version
+reports="$(mktemp -d)"
+make test-e2e KIND_NODE_IMAGE=kindest/node:v1.37.0 \
+  E2E_LABEL_FILTER='lifecycle && !openshift' E2E_FAIL_ON_EMPTY=true \
+  E2E_JUNIT_REPORT="$reports/junit.xml" E2E_JSON_REPORT="$reports/ginkgo.json"
 ```
 
-In the same shell, select scenarios with a Ginkgo label filter and save the reports.
+Set `E2E_PARALLEL_NODES` for suites that support parallel workers. To preview the target and filters without
+running tools, creating files or contacting a cluster, add `E2E_DRY_RUN=true`. A preview does not validate
+the selector or count cases. Use `make ci-plan` to see the cases CI selects for a change.
+
+Use a filesystem that supports hard links for the local temporary directory or the split run's
+`KUBECONFIG` directory. The runner checks this before reserving a Docker network. It compares the new
+kubeconfig with the live Kind configuration, checks API server readiness and verifies the network and node
+IDs. It then prints the confirmed IDs and publishes the verified kubeconfig followed by its `.owner` file.
+Keep both files private and in place. Cleanup rejects copies and replacements.
+
+To keep a successfully created cluster for debugging, set `E2E_SKIP_CLEANUP=true`. Save the printed
+`make cleanup-test-e2e` command and run it when you finish.
+
+### Inspect an interrupted Kind run
+
+The runner attempts cleanup after a failure or interrupt. A cleanup error fails the command.
+An abrupt exit can interrupt publication between the two files. If either file is missing or changed,
+another process cannot verify ownership. Unconfirmed nodes and their volumes stay in place.
+
+- If both files are intact and only network removal failed, rerun the same cleanup command.
+- If proof is incomplete or only some nodes remain, compare the Docker network and container IDs with
+  the setup log. Inspect any remaining volumes and private staging files before removing resources.
+  Leave resources in place if you cannot confirm ownership. Never delete a cluster by name alone.
+
+### Use a caller-managed cluster
+
+Use a fresh, isolated test cluster. The suite installs cluster-wide resources and can change storage defaults.
+It refuses to reuse the operator namespace or OpenBao CRDs. Never run these tests on a shared installation.
+Individual tests clean up their fixtures unless configured to preserve them. The caller must remove the cluster
+or the remaining installations, including the operator, its namespace, CRDs, and any installed dependencies.
+
+- For an existing cluster such as OpenShift, supply one `KUBECONFIG` file and a pullable operator image.
+  The runner pins the file's current context unless you specify `KUBECONFIG_CONTEXT`.
+- For a prepared Kind cluster, use `make test-e2e-ci KIND_CLUSTER=<name>`. The runner reads the named
+  cluster's kubeconfig and leaves the cluster in place.
+- CI uses `make setup-test-e2e`, `make test-e2e-ci`, then `make cleanup-test-e2e` after collecting evidence.
+  All three steps use the same unique `KIND_CLUSTER`, `E2E_RUN_ID` and private `KUBECONFIG` path.
+  Setup requires an unused path. Cleanup verifies the ownership record, kubeconfig, network and node IDs.
+  If cleanup fails, [inspect the interrupted run](#inspect-an-interrupted-kind-run).
 
 ```sh
-make test-e2e-ci \
-  E2E_LABEL_FILTER='lifecycle && !openshift' \
-  E2E_FAIL_ON_EMPTY=true \
-  E2E_JUNIT_REPORT=artifacts/e2e-reports/local/junit.xml \
-  E2E_JSON_REPORT=artifacts/e2e-reports/local/ginkgo.json
+make test-e2e-existing KUBECONFIG=/path/to/test.kubeconfig \
+  E2E_OPERATOR_IMAGE=registry.example.org/openbao-operator:test \
+  E2E_LABEL_FILTER=openshift E2E_FAIL_ON_EMPTY=true
 ```
 
-Add `E2E_DRY_RUN=true` to check the selection without running anything. Set `E2E_PARALLEL_NODES` for suites that
-support parallel workers.
+### Register a scenario
 
 `test/e2e/suites.yaml` declares every suite: owner, risk tier, isolation, labels, CI lane, nightly policy, and
 parallelism. When you add an E2E scenario or change its scope:
@@ -116,7 +154,7 @@ These need Docker unless noted.
 | Operator upgrade | Resources created by the previous stable operator | `make test-e2e-operator-upgrade` |
 | API migration | Released installations moved to `kubebao.org` | `make test-e2e-api-migration` |
 | Performance | Reconcile cost, convergence, and lifecycle timing | `make verify-perf` |
-| Existing cluster | OpenShift and platforms Kind cannot reproduce (needs `KUBECONFIG`) | `make test-e2e-existing` |
+| Existing cluster | An isolated test cluster with `KUBECONFIG` and `E2E_OPERATOR_IMAGE` | `make test-e2e-existing` |
 
 New generated configuration needs a golden fixture and an entry in `hack/ci/openbao-config-compat/manifest.json`.
 Run `make test-update-golden` after changing the configuration builder. Network qualification with Cilium is

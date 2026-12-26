@@ -50,7 +50,6 @@ jobs:
       matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
     env:
       GOFLAGS: -mod=vendor
-      KIND_CLUSTER: restore-compatibility
       KIND_NODE_IMAGE: kindest/node:v1.37.0
       E2E_RESTORE_OPENBAO_VERSION: ${{ matrix.version }}
       E2E_LABEL_FILTER: case:restore-minimal-scheduled || case:restore-minimal-retain
@@ -58,7 +57,6 @@ jobs:
       E2E_TIMEOUT: 45m
       E2E_JUNIT_REPORT: dist/test/restore-compatibility/junit.xml
       E2E_JSON_REPORT: dist/test/restore-compatibility/ginkgo.json
-      KUBECONFIG: ${{ github.workspace }}/.restore-compatibility.kubeconfig
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +82,10 @@ jobs:
         id: cluster
         run: |
           mkdir -p dist/test/restore-compatibility
+          export E2E_RUN_ID
+          E2E_RUN_ID="$(python3 -c 'import secrets; print(secrets.token_hex(10))')"
+          export KIND_CLUSTER="restore-${E2E_RUN_ID}" KUBECONFIG="${RUNNER_TEMP}/${E2E_RUN_ID}.kubeconfig"
+          printf '%s\n' "KIND_CLUSTER=${KIND_CLUSTER}" "KUBECONFIG=${KUBECONFIG}" "E2E_RUN_ID=${E2E_RUN_ID}" >> "${GITHUB_ENV}"
           make setup-test-e2e
 
       - name: Test scheduled restores and retained recovery
@@ -107,7 +109,7 @@ jobs:
           cat dist/test/restore-compatibility/summary.md >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Remove test cluster
-        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure' || steps.cluster.outcome == 'cancelled')
         run: make cleanup-test-e2e
 
       - name: Upload restore evidence
