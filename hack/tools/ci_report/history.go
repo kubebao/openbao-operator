@@ -77,6 +77,7 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 			return cmp.Or(cmp.Compare(x.Run.ID, y.Run.ID), cmp.Compare(x.Run.Attempt, y.Run.Attempt))
 		})
 		groups := map[string]bool{}
+		inventories := map[retryPlan]map[string]bool{}
 		for _, in := range m.Attempts {
 			a, err := recordAttempt(in)
 			if err != nil {
@@ -86,10 +87,10 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 				return report, fmt.Errorf("PR %d run %d: comparison belongs to another pull request", m.PR, in.Run.ID)
 			}
 			prior := seenRuns[in.Run.ID]
-			a.checkRetryPlan(prior.Results, in.Results)
 			if err := a.checkHistory(prior, m.MergeSHA, seenJobs); err != nil {
 				return report, fmt.Errorf("run %d: %w", in.Run.ID, err)
 			}
+			a.checkRetryPlan(inventories, in.Results)
 			seenRuns[in.Run.ID] = in
 			if a.Phase == phaseGroup && a.Run.HeadSHA != "" {
 				groups[a.Run.HeadSHA] = true
@@ -102,22 +103,30 @@ func collect(input history[attemptInput]) (history[attemptRecord], error) {
 	return report, nil
 }
 
-// A matching plan digest gives us an independent job inventory on a retry.
-// Compare displayed names as matrix jobs can share the same job ID.
-func (a *attemptRecord) checkRetryPlan(prior, next *comparison) {
-	if prior == nil || next == nil || prior.Plan.SHA256 == "" || prior.Plan.SHA256 != next.Plan.SHA256 {
+type retryPlan struct {
+	runID                    int64
+	event, testedSHA, digest string
+}
+
+// The digest identifies the preview, but job names come from recorded checks.
+// Only a consistent required comparison can supply an inventory. Keep it
+// across missing or failed attempts and check omissions before replacing it.
+func (a *attemptRecord) checkRetryPlan(inventories map[retryPlan]map[string]bool, c *comparison) {
+	if c == nil || c.Plan.SHA256 == "" || a.Coverage != passed {
 		return
 	}
+	key := retryPlan{a.Run.ID, a.Run.Event, a.TestedSHA, c.Plan.SHA256}
 	names := map[string]bool{}
-	for _, job := range next.Jobs {
+	for _, job := range c.Jobs {
 		names[job.Name] = true
 	}
-	for _, job := range prior.Jobs {
-		if !names[job.Name] {
+	for name := range inventories[key] {
+		if !names[name] {
 			a.issue("retry omits jobs from the same plan")
 			return
 		}
 	}
+	inventories[key] = names
 }
 
 func (a *attemptRecord) checkHistory(prior attemptInput, mergeSHA string, seen map[int64]bool) error {

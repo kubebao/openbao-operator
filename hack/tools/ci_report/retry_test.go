@@ -130,28 +130,106 @@ func TestComparisonIdentity(t *testing.T) {
 	}
 }
 
+func planAttempt(t *testing.T, number int) attemptInput {
+	t.Helper()
+	in := passingRetry(t)
+	in.Run.Attempt, in.Results.Run.Attempt = number, number
+	for i := range in.Jobs {
+		in.Jobs[i].ID += int64(number * 100)
+	}
+	return in
+}
+
+func retryHistory(t *testing.T, attempts ...attemptInput) []attemptRecord {
+	t.Helper()
+	report, err := collect(history[attemptInput]{Version: 1, Merges: []merge[attemptInput]{
+		{milestones: milestones{PR: 42}, Attempts: attempts},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report.Merges[0].Attempts
+}
+
 func TestRetryPlanInventory(t *testing.T) {
-	for _, samePlan := range []bool{true, false} {
-		first, retry := passingRetry(t), passingRetry(t)
-		first.Run.Attempt, first.Results.Run.Attempt = 1, 1
-		for i := range retry.Jobs {
-			retry.Jobs[i].ID += 100
-		}
-		// Drop a non-matrix job but keep its successful execution.
-		retry.Results.Jobs = retry.Results.Jobs[1:]
-		if !samePlan {
-			retry.Results.Plan.SHA256 = ""
-		}
-		report, err := collect(history[attemptInput]{Version: 1, Merges: []merge[attemptInput]{
-			{milestones: milestones{PR: 42}, Attempts: []attemptInput{first, retry}},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows := report.Merges[0].Attempts
-		if rows[0].Coverage != passed || (rows[1].Coverage == passed) == samePlan ||
-			!slices.Contains(rows[1].Issues, "verify validation jobs outside the comparison") {
-			t.Fatalf("same plan %t: %s %s %v", samePlan, rows[0].Coverage, rows[1].Coverage, rows[1].Issues)
+	for _, tc := range []struct {
+		name   string
+		change func(*attemptInput)
+	}{
+		{"failed", func(a *attemptInput) {
+			a.Results.Status = "failed"
+			a.Results.Problems = []string{"recorded job outside plan"}
+		}},
+		{"problems", func(a *attemptInput) { a.Results.Problems = []string{"plan mismatch"} }},
+		{"supplementary", func(a *attemptInput) { a.Results.Scope = "supplementary" }},
+		{"cancelled", func(a *attemptInput) { a.Run.Conclusion = cancelled }},
+		{"invalid lane", func(a *attemptInput) { a.Results.Lanes[1] = a.Results.Lanes[0] }},
+		{"unverified", func(a *attemptInput) { a.Results.Unverified = []string{"changes"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, retry := planAttempt(t, 1), planAttempt(t, 2)
+			tc.change(&first)
+			// Only the invalid first comparison lists the extra job.
+			retry.Results.Jobs = retry.Results.Jobs[1:]
+			retry.Jobs = slices.Delete(retry.Jobs, 1, 2)
+			rows := retryHistory(t, first, retry)
+			if rows[0].Coverage == passed || rows[0].Comparison != first.Results.Status ||
+				rows[1].Coverage != passed || len(rows[1].Issues) != 0 {
+				t.Fatalf("first %s, retry %s %v", rows[0].Coverage, rows[1].Coverage, rows[1].Issues)
+			}
+		})
+	}
+}
+
+func TestRetryPlanAcrossAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		change       func(*attemptInput)
+		wantOmission bool
+	}{
+		{"same plan", func(*attemptInput) {}, true},
+		{"no digest", func(a *attemptInput) { a.Results.Plan.SHA256 = "" }, false},
+		{"other digest", func(a *attemptInput) { a.Results.Plan.SHA256 = strings.Repeat("b", 64) }, false},
+		{"other revision", func(a *attemptInput) {
+			a.TestedSHA = strings.Repeat("d", 40)
+			a.Results.Source.Commit = a.TestedSHA
+		}, false},
+		{"other run", func(a *attemptInput) {
+			a.Run.ID++
+			a.Results.Run.ID++
+			a.Run.Attempt, a.Results.Run.Attempt = 1, 1
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, middle, last := planAttempt(t, 1), planAttempt(t, 2), planAttempt(t, 3)
+			middle.Results = nil
+			middle.TestedSHA = ""
+			middle.Run.Conclusion = failure
+			middle.Jobs[1].Conclusion = failure
+			// Drop a non-matrix job but keep its successful execution.
+			last.Results.Jobs = last.Results.Jobs[1:]
+			tc.change(&last)
+			rows := retryHistory(t, first, middle, last)
+			if rows[0].Coverage != passed || rows[1].FirstFailure == nil || rows[1].FirstFailure.ID != middle.Jobs[1].ID ||
+				rows[2].Comparison != passed || (rows[2].Coverage == passed) == tc.wantOmission ||
+				!slices.Contains(rows[2].Issues, "verify validation jobs outside the comparison") {
+				t.Fatalf("first %s, failure %v, retry %s %v", rows[0].Coverage, rows[1].FirstFailure,
+					rows[2].Coverage, rows[2].Issues)
+			}
+		})
+	}
+}
+
+func TestRetryOmissionDoesNotReplaceInventory(t *testing.T) {
+	for _, status := range []string{passed, "failed"} {
+		first, middle, last := planAttempt(t, 1), planAttempt(t, 2), planAttempt(t, 3)
+		middle.Results.Status = status
+		middle.Results.Jobs = middle.Results.Jobs[1:]
+		last.Results.Jobs = last.Results.Jobs[1:]
+		rows := retryHistory(t, first, middle, last)
+		if rows[1].Coverage == passed || rows[1].Comparison != status ||
+			rows[2].Coverage == passed || !slices.Contains(rows[2].Issues, "retry omits jobs from the same plan") {
+			t.Fatalf("middle %s, final %s %v", rows[1].Coverage, rows[2].Coverage, rows[2].Issues)
 		}
 	}
 }

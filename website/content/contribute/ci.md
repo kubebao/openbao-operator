@@ -230,11 +230,12 @@ a successful `CI Required` gate and successful results for all listed jobs, incl
 Cancellation, duplicate lanes and missing case evidence invalidate passing coverage. Reused Edge or advisory
 jobs mark the attempt as partial without changing required coverage.
 
-The importer checks for omitted jobs when consecutive attempts have the same plan digest. An extra validation
-job alone cannot establish that a required job is missing. Excluded jobs can succeed too. The importer flags
-these rows for inspection and excludes the gate, Edge and advisory work from validation counts. It cannot
-reconstruct missing plan inputs or prove completeness from job rows. Use the original plan and the
-plan comparison to verify the selected jobs and cases.
+The importer checks retries against the last attempt with passing coverage for the same pull request, run,
+event, tested commit and plan digest. A failed or missing comparison does not replace that job list.
+An extra validation job alone cannot establish that a required job is missing. Excluded jobs can succeed too.
+The importer flags these rows for inspection and excludes the gate, Edge and advisory work from validation
+counts. It cannot reconstruct missing plan inputs or prove completeness from job rows. Use the original plan
+and the plan comparison to verify the selected jobs and cases.
 
 ### Merge groups
 
