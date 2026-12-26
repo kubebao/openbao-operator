@@ -83,16 +83,25 @@ Set `E2E_PARALLEL_NODES` for suites that support parallel workers. To preview th
 running tools, creating files or contacting a cluster, add `E2E_DRY_RUN=true`. A preview does not validate
 the selector or count cases. Use `make ci-plan` to see the cases CI selects for a change.
 
-Before recording node IDs, the runner compares the new kubeconfig with the live Kind configuration, checks
-API server readiness and verifies that the network and nodes have not changed. If creation or verification
-fails, it leaves unconfirmed nodes and their volumes in place. Inspect the reported network and node IDs
-before removing any resources.
+Use a filesystem that supports hard links for the local temporary directory or the split run's
+`KUBECONFIG` directory. The runner checks this before reserving a Docker network. It compares the new
+kubeconfig with the live Kind configuration, checks API server readiness and verifies the network and node
+IDs. It then prints the confirmed IDs and publishes the verified kubeconfig followed by its `.owner` file.
+Keep both files private and in place. Cleanup rejects copies and replacements.
 
-The runner checks resource identities again before cleanup, including after a failure or interrupt.
-A cleanup error fails the command.
-Do not delete a cluster based on its name alone. To keep a successfully created cluster for debugging,
-set `E2E_SKIP_CLEANUP=true`. Save the printed `make cleanup-test-e2e` command and run it when you finish.
-Keep the kubeconfig and its adjacent `.owner` file private and together until cleanup completes.
+To keep a successfully created cluster for debugging, set `E2E_SKIP_CLEANUP=true`. Save the printed
+`make cleanup-test-e2e` command and run it when you finish.
+
+### Inspect an interrupted Kind run
+
+The runner attempts cleanup after a failure or interrupt. A cleanup error fails the command.
+An abrupt exit can interrupt publication between the two files. If either file is missing or changed,
+another process cannot verify ownership. Unconfirmed nodes and their volumes stay in place.
+
+- If both files are intact and only network removal failed, rerun the same cleanup command.
+- If proof is incomplete or only some nodes remain, compare the Docker network and container IDs with
+  the setup log. Inspect any remaining volumes and private staging files before removing resources.
+  Leave resources in place if you cannot confirm ownership. Never delete a cluster by name alone.
 
 ### Use a caller-managed cluster
 
@@ -108,8 +117,7 @@ or the remaining installations, including the operator, its namespace, CRDs, and
 - CI uses `make setup-test-e2e`, `make test-e2e-ci`, then `make cleanup-test-e2e` after collecting evidence.
   All three steps use the same unique `KIND_CLUSTER`, `E2E_RUN_ID` and private `KUBECONFIG` path.
   Setup requires an unused path. Cleanup verifies the ownership record, kubeconfig, network and node IDs.
-  If all nodes were removed but network removal failed, rerun the same cleanup command. If only some nodes
-  remain or their IDs changed, cleanup stops. Inspect the remaining resources before removing them.
+  If cleanup fails, [inspect the interrupted run](#inspect-an-interrupted-kind-run).
 
 ```sh
 make test-e2e-existing KUBECONFIG=/path/to/test.kubeconfig \

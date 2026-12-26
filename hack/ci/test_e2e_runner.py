@@ -312,6 +312,152 @@ class RunFixture(unittest.TestCase):
         return self.finish(self.start(target, **env), success)
 
 
+class PublicationTests(RunFixture):
+    def setUp(self):
+        super().setUp()
+        self.public = Path(self.split["KUBECONFIG"])
+        self.receipt = Path(str(self.public) + ".owner")
+        # Inject filesystem errors in the runner process. Kind and Docker still
+        # use the normal stand-ins, including when a fresh process retries cleanup.
+        python = self.root / "stubs/python3"
+        python.write_text(f"#!{sys.executable}\n" + r'''
+import contextlib, os, runpy, signal, sys
+from pathlib import Path
+
+sys.argv = sys.argv[2:]  # python3 -B script target
+fault = os.environ.get("PUBLICATION_FAULT")
+suffix = os.environ.get("PUBLICATION_SUFFIX", "")
+target = Path(os.environ["KUBECONFIG"] + suffix)
+staged_name = "receipt" if suffix else "kubeconfig"
+original_open, original_link = Path.open, os.link
+
+@contextlib.contextmanager
+def failing_writer(stream):
+    with stream:
+        if fault == "short":
+            stream.write(b"bad" if "b" in stream.mode else "{")
+            raise OSError("short write")
+        yield stream
+    if fault == "close":
+        raise OSError("close failed")
+    os.truncate(stream.name, 1)
+
+def open_file(path, mode="r", *args, **kwargs):
+    stream = original_open(path, mode, *args, **kwargs)
+    if (fault in ("short", "close", "truncate") and "x" in mode
+            and path.name in (target.name, staged_name)):
+        return failing_writer(stream)
+    return stream
+
+def link(src, dest, **kwargs):
+    if fault == "unsupported":
+        raise OSError("links unavailable")
+    if dest == target and fault == "collision":
+        target.write_text("someone else's file")
+    original_link(src, dest, **kwargs)
+    if dest == target:
+        if fault == "replace":
+            saved = target.rename(target.with_name("original"))
+            target.write_bytes(saved.read_bytes())
+        if fault == "term":
+            os.kill(os.getpid(), signal.SIGTERM)
+        if fault == "loss":
+            os._exit(79)
+
+if fault:
+    Path.open, os.link = open_file, link
+runpy.run_path(sys.argv[0], run_name="__main__")
+''')
+        python.chmod(0o700)
+
+    def fail_setup(self, fault, suffix="", **env):
+        output = self.execute("setup-test-e2e", success=False, **self.split, **env,
+                              PUBLICATION_FAULT=fault, PUBLICATION_SUFFIX=suffix)
+        self.assertNotIn("private-canary", output)
+        if "reserve" in self.events():
+            args = next(c["args"] for c in self.calls() if c["event"] == "reserve")
+            marker = next(a.split("=", 1)[1] for a in args if a.startswith("openbao.test.reservation="))
+            self.assertNotIn(marker, output)
+            self.assertIn("b" * 64, output)
+            self.assertIn("a" * 64, output)
+        return output
+
+    def test_require_links_before_resource_acquisition(self):
+        self.assertIn("hard link", self.fail_setup("unsupported"))
+        self.assertNotIn("reserve", self.events())
+        self.execute("setup-test-e2e", success=False, **{**self.split, "KUBECONFIG": str(self.config / "invalid")})
+        self.assertNotIn("reserve", self.events())
+
+    def test_failed_writes_never_publish_partial_files(self):
+        for suffix in ("", ".owner"):
+            for fault in ("short", "close", "truncate"):
+                with self.subTest(suffix=suffix, fault=fault):
+                    self.fail_setup(fault, suffix)
+                    self.assertEqual(self.events()[-2:], ["remove", "release"])
+                    self.assertFalse(self.public.exists() or self.receipt.exists())
+                    self.assertFalse(list(self.root.glob(".openbao-e2e-*")))
+
+    def test_exclusive_publication_preserves_a_racing_file(self):
+        for suffix, target in (("", self.public), (".owner", self.receipt)):
+            with self.subTest(suffix=suffix):
+                self.fail_setup("collision", suffix)
+                self.assertEqual(self.events()[-2:], ["remove", "release"])
+                self.assertEqual(target.read_text(), "someone else's file")
+                target.unlink()
+                self.assertFalse(self.public.exists() or self.receipt.exists())
+
+    def test_interrupt_after_either_link_rolls_back(self):
+        for suffix in ("", ".owner"):
+            with self.subTest(suffix=suffix):
+                self.fail_setup("term", suffix)
+                self.assertEqual(self.events()[-2:], ["remove", "release"])
+                self.assertFalse(self.public.exists() or self.receipt.exists())
+
+    def test_replacement_during_publication_survives_rollback(self):
+        self.fail_setup("replace")
+        self.assertEqual(self.public.read_bytes(), (self.root / "original").read_bytes())
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual(self.events()[-2:], ["remove", "release"])
+
+    def test_failed_publication_and_rollback_preserve_all_failures(self):
+        output = self.fail_setup("close", ".owner", FAULTS="remove release")
+        self.assertLess(output.index("close failed"), output.index("status 21"))
+        self.assertIn("status 22", output)
+        self.assertGreater(output.rindex("a" * 64), output.index("status 22"))
+        self.assertFalse(self.public.exists() or self.receipt.exists())
+        self.execute("cleanup-test-e2e", success=False, **self.split)
+        self.assertEqual(self.events(), [])
+
+    def test_loss_before_receipt_requires_manual_inspection(self):
+        self.fail_setup("loss")
+        self.assertTrue(self.public.exists())
+        self.assertFalse(self.receipt.exists())
+        output = self.execute("cleanup-test-e2e", success=False, **self.split)
+        self.assertIn("lab-network", output)
+        self.assertEqual(self.events(), [])
+        self.assertTrue(self.public.exists())
+
+    def test_loss_after_receipt_allows_verified_cleanup(self):
+        self.fail_setup("loss", ".owner")
+        for path in (self.public, self.receipt):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.execute("cleanup-test-e2e", **self.split)
+        self.assertEqual(self.events(), ["inspect", "nodes", "remove", "release"])
+        self.assertFalse(self.public.exists() or self.receipt.exists())
+
+    def test_byte_identical_replacements_are_preserved(self):
+        self.execute("setup-test-e2e", **self.split)
+        for path in (self.public, self.receipt):
+            with self.subTest(path=path):
+                saved = path.rename(self.root / "original")
+                path.write_bytes(saved.read_bytes())
+                self.execute("cleanup-test-e2e", success=False, **self.split)
+                self.assertEqual(self.events(), [])
+                self.assertEqual(path.read_bytes(), saved.read_bytes())
+                saved.replace(path)
+        self.execute("cleanup-test-e2e", **self.split)
+
+
 class RunnerTests(RunFixture):
     def test_preview_and_help_without_prerequisites(self):
         before = list(self.root.rglob("*"))

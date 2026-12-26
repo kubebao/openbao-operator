@@ -106,6 +106,11 @@ def config_digest(path):
     return hashlib.sha256(config_bytes(path)).hexdigest()
 
 
+def file_id(path):
+    info = path.lstat()
+    return [info.st_dev, info.st_ino]
+
+
 def context(path):
     name = command(KUBECTL, "--kubeconfig", path, "config", "current-context", private=True).strip()
     if not name:
@@ -125,8 +130,13 @@ class Cluster:
         self.network_id = ""
         self.nodes = []
         self.digest = ""
+        self.config_id = None
         self.marker = ""
         self.record = None
+
+    def report_nodes(self, reason):
+        print(f"{reason} Docker network {self.network_id} (confirmed node IDs: {', '.join(self.nodes[:3])})",
+              file=sys.stderr, flush=True)
 
     def node_mismatch(self, nodes):
         sample = ", ".join(nodes[:3]) or "none"
@@ -201,8 +211,27 @@ class Cluster:
             raise ValueError(f"Kind cluster already exists: {self.name}")
         if self.network in command("docker", "network", "ls", "--format", "{{.Name}}", capture=True).splitlines():
             raise ValueError(f"Docker network already exists: {self.network}")
-        if os.path.lexists(self.receipt) or os.path.lexists(self.config):
+        # Test the destination filesystem before reserving any Docker resources.
+        self.config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for path in (self.config, self.receipt):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
             raise ValueError("refusing to overwrite an existing kubeconfig or ownership record")
+        with tempfile.TemporaryDirectory(prefix=".openbao-e2e-", dir=self.config.parent) as temp:
+            directory = Path(temp)
+            probe = directory / "probe"
+            probe.touch()
+            try:
+                os.link(probe, directory / "probe.link")
+            except OSError as error:
+                raise OSError("the kubeconfig directory must support hard links") from error
+            staged = self.provision()
+            self.report_nodes("Confirmed")
+            self.publish(directory, staged)
+
+    def provision(self):
         # Fresh even when a caller repeats a run ID. If the create response is
         # lost, only this reservation can prove the network belongs to us.
         self.marker = secrets.token_hex(16)
@@ -225,26 +254,57 @@ class Cluster:
         if ENV.get("E2E_NETWORK_PROFILE"):
             args.extend(["--config", required("E2E_KIND_CONFIG")])
         command(*args)
-        staged = self.confirm(staging)
-        self.config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with self.config.open("xb") as dest:
+        return self.confirm(staging)
+
+    def publish(self, directory, staged):
+        # Close and verify both private files before exposing either path.
+        # A hard link preserves file identity and fails if a caller won the race.
+        config = directory / "kubeconfig"
+        receipt = directory / "receipt"
+        with config.open("xb") as dest:
+            config_id = file_id(config)
             dest.write(staged)
-        self.digest = hashlib.sha256(staged).hexdigest()
-        ENV["KUBECONFIG"] = str(self.config)
-        if config_digest(self.config) != self.digest:
-            raise ValueError("Kind kubeconfig changed during setup")
-        record = dict(cluster=self.name, owner=self.owner, network=self.network_id,
-                      marker=self.marker, nodes=self.nodes, kubeconfig=self.digest)
-        with self.receipt.open("x") as stream:
-            json.dump(record, stream)
+        digest = hashlib.sha256(staged).hexdigest()
+        with receipt.open("xb") as stream:
+            record = dict(cluster=self.name, owner=self.owner, network=self.network_id,
+                          marker=self.marker, nodes=self.nodes, kubeconfig=digest,
+                          config_id=config_id, receipt_id=file_id(receipt))
+            encoded = json.dumps(record, sort_keys=True).encode()
+            stream.write(encoded)
+        if (file_id(config) != config_id or config_bytes(config) != staged
+                or file_id(receipt) != record["receipt_id"] or receipt.read_bytes() != encoded):
+            raise ValueError("incomplete or replaced Kind handoff files")
+        if interrupted:
+            raise InterruptedError("setup interrupted before publishing kubeconfig")
+        os.link(config, self.config)
+        self.config_id = config_id
+        self.digest = digest
+        self.check_files()
+        if interrupted:
+            raise InterruptedError("setup interrupted before publishing ownership record")
+        os.link(receipt, self.receipt)
         self.record = record
+        self.check_files()
+        ENV["KUBECONFIG"] = str(self.config)
 
     def read_record(self):
         if self.receipt.is_symlink() or not self.receipt.is_file():
             raise ValueError("missing or linked ownership record")
-        return json.loads(self.receipt.read_text())
+        encoded = self.receipt.read_bytes()
+        record = json.loads(encoded)
+        if file_id(self.receipt) != record["receipt_id"] or json.dumps(record, sort_keys=True).encode() != encoded:
+            raise ValueError("changed or replaced ownership record")
+        return record
 
     def resume(self):
+        try:
+            self.load_record()
+        except ERRORS:
+            print(f"Cannot verify the Kind handoff. Inspect Docker network {self.network} "
+                  "against the confirmed IDs from setup before removing any resources.", file=sys.stderr)
+            raise
+
+    def load_record(self):
         record = self.read_record()
         if record["cluster"] != self.name or record["owner"] != self.owner or not record["nodes"]:
             raise ValueError("wrong cluster or run in ownership record")
@@ -255,13 +315,18 @@ class Cluster:
             raise ValueError("invalid nodes in ownership record")
         self.nodes = [check_id(node) for node in record["nodes"]]
         self.digest = record["kubeconfig"]
-        if self.digest != config_digest(self.config):
-            raise ValueError("kubeconfig changed since setup")
+        self.config_id = record["config_id"]
+        self.check_files()
+
+    def check_files(self):
+        if self.record and self.read_record() != self.record:
+            raise ValueError("ownership record changed since setup")
+        if config_digest(self.config) != self.digest or file_id(self.config) != self.config_id:
+            raise ValueError("missing or replaced kubeconfig")
 
     def verify(self, pinned):
-        if self.read_record() != self.record:
-            raise ValueError("ownership record changed during preparation")
-        if config_digest(self.config) != self.digest or config_digest(pinned) != self.digest:
+        self.check_files()
+        if config_digest(pinned) != self.digest:
             raise ValueError("kubeconfig changed during preparation")
         self.inspect()
 
@@ -273,8 +338,8 @@ class Cluster:
         except subprocess.CalledProcessError:
             print(f"Inspect Docker network {self.network_id or self.network} for {self.name}", file=sys.stderr)
             raise
-        if self.record and (self.read_record() != self.record or config_digest(self.config) != self.digest):
-            raise ValueError("ownership record or kubeconfig changed before cleanup")
+        if self.record:
+            self.check_files()
         before = len(failures)
         if remaining:
             attempt("Kind node cleanup", command, "docker", "rm", "-f", "-v", *self.nodes)
@@ -283,8 +348,7 @@ class Cluster:
             return
         if not self.digest:
             return
-        if config_digest(self.config) != self.digest:
-            raise ValueError("preserving replaced kubeconfig")
+        self.check_files()
         self.config.unlink()
         if self.record:
             if self.read_record() != self.record:
@@ -543,7 +607,10 @@ def run(target, work):
                 print(f"Keeping {cluster.name}. To clean up, run make cleanup-test-e2e "
                       f"KIND_CLUSTER={cluster.name} E2E_RUN_ID={cluster.owner} KUBECONFIG={shlex.quote(str(cluster.config))}")
             else:
+                before = len(failures)
                 attempt("cluster cleanup", cluster.remove)
+                if len(failures) != before and cluster.nodes:
+                    cluster.report_nodes("Cleanup failed. Inspect")
             if cluster.config.exists():
                 print(f"Check resources for {cluster.name} at {cluster.config}", file=sys.stderr)
         if ENV.get("E2E_IMAGE_OWNER"):
@@ -562,10 +629,11 @@ def main():
         ENV.pop(key, None)
     work = Path(tempfile.mkdtemp(prefix="openbao-e2e-")).resolve()
     attempt(sys.argv[1], run, sys.argv[1], work)
-    if (work / "kind.kubeconfig").exists():
-        # Keep only the owned Kind connection and receipt for manual recovery.
+    handoff = ("kind.kubeconfig", "kind.kubeconfig.owner")
+    if any(os.path.lexists(work / name) for name in handoff):
+        # Preserve both paths, including a replacement or a broken symlink.
         for path in work.iterdir():
-            if path.name not in ("kind.kubeconfig", "kind.kubeconfig.owner"):
+            if path.name not in handoff:
                 attempt("temporary file cleanup", shutil.rmtree if path.is_dir() else Path.unlink, path)
     else:
         attempt("temporary directory cleanup", shutil.rmtree, work)
