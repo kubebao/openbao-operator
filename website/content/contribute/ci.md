@@ -14,6 +14,10 @@ verifiedBy:
   - hack/tools/openbao_component/openbaotest/docker.go
   - hack/tools/ci_checks/main.go
   - hack/tools/ci_checks/preview.go
+  - hack/tools/ci_checks/text.go
+  - hack/tools/ci_report/attempt.go
+  - hack/tools/ci_report/history.go
+  - hack/tools/ci_report/main.go
   - hack/tools/ci_checks/routes.go
   - hack/tools/ci_checks/group.go
   - hack/tools/ci_checks/results.go
@@ -37,6 +41,15 @@ Run `make ci-plan` from the repository root with Go, Bash, Git, and a version of
 The command prints JSON. It uses the local `origin/main` ref without fetching it. The preview combines the
 paths changed between the base and HEAD with staged, unstaged, deleted, and nonignored untracked paths.
 It includes both sides of renames and keeps a staged path even if a later edit cancels the change.
+
+Run `make ci-plan CI_PLAN_FORMAT=text` for a list of selected checks, reasons, local commands and omissions.
+The text view uses the same plan as the default JSON output. It reports duration estimates as unknown because
+the planner has no timing history. Local edits can change the plan without changing HEAD. Even a committed
+preview describes inputs only. Check the tested SHA and attempt in Actions before using results.
+
+The commands reproduce individual checks. Review the [E2E prerequisites](../testing/#run-e2e-tests) before
+running a lane. A label filter alone does not set up its cluster, images or network. The text view omits
+commands for filters that contain unsupported characters. Inspect the JSON instead of evaluating planner output.
 
 Read `expected.checks` for the jobs that feed the CI gate. A value of `false` means the job is excluded.
 `reasons` lists the event, routing outputs, or requests that select each job. `lanes` lists the complete
@@ -138,6 +151,78 @@ the event base and the first parent. It must be the event base.
 For a merge group, set `--group` to the participants recorded when the group formed and generate `plan.json` from the
 checkout. The comparison uses the commits in that plan to check the member order and that each group commit contains
 the listed pull request head.
+
+### Investigate a failed attempt
+
+Unit, integration, and E2E jobs and the CI gate add a warning and a job summary on failure.
+Inspect the first failed step before cleanup. On a group or a push to main, ask the integrator to check the
+combined or landed revision. Preserve earlier failures when a retry passes. Check the original lane report
+for selected skips after a failure. A skipped case provides no evidence that the case passed or failed.
+
+Open `summary.json` in `ci-measurements-<attempt>`. Its `attemptEvidence` record uses version 1. The snapshot
+excludes the measurement job itself. The later `results.json` compares the planned cases and artifacts.
+A successful gate, a failed comparison and a partial retry can coexist. Missing required evidence still blocks
+acceptance. The reports do not change GitHub check outcomes.
+
+### Summarize a week of CI
+
+Prepare a private JSON file with one entry per pull request for the interval. Use the GitHub REST run **attempt**
+and its complete paginated job list for each workflow. Include failed, cancelled and superseded attempts.
+Use each run and attempt pair once across the file, including shared group runs. Keep CodeQL, Edge publication
+and operator benchmarks under their own workflow names. Omit unknown optional fields. Exclude logs and credentials.
+
+This example shows the input shape with one observed job and no plan comparison.
+
+```json
+{
+  "version": 1,
+  "merges": [{
+    "pr": 42,
+    "reviewRequestedAt": "2026-01-02T10:00:00Z",
+    "reviewedAt": "2026-01-02T10:05:00Z",
+    "attempts": [{
+      "workflow": "CI",
+      "phase": "pr",
+      "run": {
+        "id": 1001, "run_attempt": 1, "event": "pull_request",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "created_at": "2026-01-02T10:00:00Z", "conclusion": "failure"
+      },
+      "relevantJobIDs": [23],
+      "jobs": [{
+        "id": 23, "name": "Unit Tests", "status": "completed", "conclusion": "failure",
+        "created_at": "2026-01-02T10:00:02Z", "started_at": "2026-01-02T10:00:04Z",
+        "completed_at": "2026-01-02T10:00:41Z"
+      }]
+    }]
+  }]
+}
+```
+
+Set `history` to the input path. Write the report outside the checkout.
+
+```sh
+out="$(mktemp -d)"
+go run ./hack/tools/ci_report --history "$history" --json-out "$out/report.json" --markdown-out "$out/report.md"
+```
+
+The example reports a two-second wait, 37 seconds of execution and a failure 41 seconds after workflow creation.
+The gate and coverage are unknown. Use these fields to complete the report.
+
+- For each pull request, supply `openedAt`, `reviewRequestedAt`, `reviewedAt`, `queuedAt`, `decisionAt`,
+  `mergedAt` and `mergeSHA` when available. Use RFC 3339 timestamps. Each entry in `checks` contains
+  `name`, `conclusion` and `completedAt` for the reviewed revision. The report cannot infer required checks.
+- Set `phase` to `pr`, `group` or `post-merge`. Group rebuilds count distinct group head SHAs after the first.
+  Include `run_started_at` on retries. GitHub can assign new IDs to earlier executions. The reporter excludes
+  inherited jobs and jobs of unknown origin from measured execution. A missing duration is null. A measured
+  zero is 0. Job waits run from job creation to start. Concurrent execution times add up.
+- List the jobs that test the changed behavior in `relevantJobIDs`. Otherwise the first relevant result stays
+  unknown. Include job `steps` to preserve failures before cancellation. Feedback times start at workflow
+  creation for attempt 1 and at the attempt start for retries. Use `diagnosis` only for a verified
+  `operation-lock-timeout`. This records a symptom and leaves the cause open.
+- Supply `testedSHA` separately from the event head. For CI, include the matching `results.json` object as
+  `results` to show the recorded plan comparison and case counts. The validation count excludes the gate,
+  Edge qualification and advisory jobs. Use the comparison to verify the exact planned set.
 
 ### Merge groups
 

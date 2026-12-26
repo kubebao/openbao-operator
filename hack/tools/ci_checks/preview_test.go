@@ -377,3 +377,68 @@ func TestPreviewRejectsPathsThatJSONChanges(t *testing.T) {
 		t.Errorf("the preview does not reject the path: %v\n%s", err, output)
 	}
 }
+
+func TestTextPreviewUsesSamePlan(t *testing.T) {
+	dir := previewRepo(t)
+	writeFile(t, filepath.Join(dir, "README.md"), "base")
+	base := commitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "website/new\n::error::$(touch unsafe).md"), "docs")
+	plan := makePlan(t, dir, base)
+	cmd := exec.Command("make", "--no-print-directory", "ci-plan", "CI_PLAN_BASE="+base, "CI_PLAN_FORMAT=text")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	view := string(output)
+	for _, want := range []string{"Local input", "Duration estimates unknown",
+		"docs [docs]  make docs-build", plan.Expected.Reason} {
+		if want == "" || !strings.Contains(view, want) {
+			t.Fatalf("missing %q in %s", want, view)
+		}
+	}
+	for job, selected := range plan.Expected.Checks {
+		if strings.Contains(view, "  "+job+" [") != selected {
+			t.Errorf("wrong selection for %s", job)
+		}
+	}
+	if strings.Contains(view, "unsafe") || strings.Contains(view, "::error::") {
+		t.Fatal("untrusted path in instructions")
+	}
+	if _, err := tryPlan(dir, base, "CI_PLAN_FORMAT=bad"); err == nil {
+		t.Fatal("invalid format accepted")
+	}
+}
+
+func TestValidationAnnotations(t *testing.T) {
+	workflow := readChannelWorkflow(t, "../../../"+ciWorkflow)
+	for _, job := range []string{"test-unit", "test-integration", "e2e", "fork-e2e", "ci-required"} {
+		steps := workflow.Jobs[job].Steps
+		step := steps[len(steps)-1]
+		if step.If != "failure()" || !step.Ignore || strings.Contains(step.Run, "${{") {
+			t.Fatalf("%s diagnostics must be independent of validation and event payloads", job)
+		}
+		path := filepath.Join(t.TempDir(), "summary")
+		cmd := exec.Command("bash", "-eu", "-c", step.Run)
+		cmd.Env = []string{"GITHUB_JOB=" + job, "GITHUB_EVENT_NAME=push", "GITHUB_STEP_SUMMARY=" + path,
+			"GITHUB_REF=evil\n::error::alert"}
+		out, err := cmd.CombinedOutput()
+		md, readErr := os.ReadFile(path)
+		if err != nil || readErr != nil || !strings.HasPrefix(string(out), "::warning ") ||
+			strings.Count(string(out), "::") != 2 || !strings.Contains(string(md), "Integration must check") {
+			t.Errorf("%s annotation %q summary %q: %v %v", job, out, md, err, readErr)
+		}
+	}
+}
+
+func TestOnlySafeLaneFiltersBecomeCommands(t *testing.T) {
+	p := changePlan{Mode: committed, TestedBase: "parent", Expected: checkPlan{SHA: "merge"},
+		Lanes: []previewLane{{"label_filter": "(case:foo && !bar)"}, {"label_filter": "$(shell touch unsafe)"},
+			{"label_filter": "foo' || exit 1 #"}, {"label_filter": "foo\n::error::alert"}}}
+	view := p.text()
+	if strings.Count(view, "make test-e2e-ci") != 1 || !strings.Contains(view, "E2E_LABEL_FILTER='(case:foo && !bar)'") ||
+		!strings.Contains(view, "Committed input merge") || !strings.Contains(view, "tested merge parent") {
+		t.Fatalf("unexpected commands or identity: %s", view)
+	}
+}

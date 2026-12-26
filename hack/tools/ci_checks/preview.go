@@ -53,6 +53,7 @@ type previewLane map[string]any
 func preview(args []string) error {
 	flags := flag.NewFlagSet("preview", flag.ContinueOnError)
 	var plan changePlan
+	format := flags.String("format", "json", "json or text")
 	flags.StringVar(&plan.Mode, "mode", localPreview, "preview or committed")
 	flags.StringVar(&plan.Base, "base", "origin/main", "base commit")
 	flags.StringVar(&plan.Head, "head", "", "PR head SHA when testing a merge commit")
@@ -68,9 +69,16 @@ func preview(args []string) error {
 	if flags.NArg() != 0 || (*fork != routingTrue && *fork != routingFalse) {
 		return errors.New("expected --fork=true or false and no positional arguments")
 	}
+	if *format != "json" && *format != "text" {
+		return errors.New("expected --format=json or text")
+	}
 	plan.Version = 1
 	plan.Fork = *fork == routingTrue
 	if err := plan.build(*event, *labels, *manual, *group); err != nil {
+		return err
+	}
+	if *format == "text" {
+		_, err := fmt.Print(plan.text())
 		return err
 	}
 	encoder := json.NewEncoder(os.Stdout)

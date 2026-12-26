@@ -3,7 +3,7 @@
 .PHONY: ci-plan
 ci-plan: ## Preview CI jobs and E2E cases for local changes against origin/main.
 	@GIT_OPTIONAL_LOCKS=0 GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/ci_checks preview \
-		--mode="$${CI_PLAN_MODE-preview}" --base="$${CI_PLAN_BASE-origin/main}" \
+		--format="$${CI_PLAN_FORMAT-json}" --mode="$${CI_PLAN_MODE-preview}" --base="$${CI_PLAN_BASE-origin/main}" \
 		--head="$${CI_PLAN_HEAD-}" --event-name="$${CI_PLAN_EVENT-pull_request}" \
 		--fork="$${CI_PLAN_FORK-false}" --labels="$${CI_PLAN_LABELS-}" --manual="$${CI_PLAN_MANUAL-}" \
 		--matcher="$${CI_PLAN_MATCHER-shell}" --group="$${CI_PLAN_GROUP-}"
