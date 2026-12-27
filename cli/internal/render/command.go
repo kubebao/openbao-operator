@@ -5,6 +5,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kubebao/openbao-operator-cli/clikit"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 )
 
@@ -13,11 +15,7 @@ func Invocation(entry, target string) []string {
 	if entry == "" {
 		return []string{"kubebao-cluster"}
 	}
-	var words []string
-	if entry == "kubectl" {
-		words = append(words, "kubectl")
-	}
-	words = append(words, "kubebao")
+	words := clikit.HostArgs(entry)
 	if target != "" {
 		words = append(words, "--target", target)
 	}

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/operations"
 )
 
@@ -87,7 +89,7 @@ func finishControl(
 		err = control.WriteText(out, report, options, control.TextOptions{Width: out.Width()})
 	}
 	if err != nil {
-		return controlOutputError(err, report.Submission)
+		return term.controlOutputError(err, report.Submission)
 	}
 	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
 }
@@ -101,14 +103,19 @@ func finishRestart(cmd *cobra.Command, term *terminal, started time.Time, report
 		err = control.WriteRestartText(out, report, control.TextOptions{Width: out.Width()})
 	}
 	if err != nil {
-		return controlOutputError(err, report.Submission)
+		return term.controlOutputError(err, report.Submission)
 	}
 	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
 }
 
-func controlOutputError(err error, submission *control.Result) error {
+func (t *terminal) controlOutputError(err error, submission *control.Result) error {
 	if submission == nil || submission.DryRun || submission.Requests == 0 {
 		return err
 	}
-	return fmt.Errorf("%w. Do not resubmit. Run observe --request-file FILE with the saved request for a read-only check", err)
+	prefix := strings.Join(render.Invocation(t.entry, t.targetName()), " ")
+	flags := "--request-file REQUEST --kubeconfig FILE"
+	if t.binding == nil {
+		flags += " --context CONTEXT"
+	}
+	return fmt.Errorf("%w. Do not resubmit. Check the saved request with the original connection. Run %s observe %s", err, prefix, flags)
 }

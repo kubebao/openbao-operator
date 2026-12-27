@@ -70,8 +70,8 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
-github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227193804-215fc235179a h1:ibOCuvJuhYcnDxy6HJnCjRrHNQHGKH0N1lp1H6tmBOo=
-github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227193804-215fc235179a/go.mod h1:9oNB8fLLXQ+DMA21aO5SI+/CnkTutuA47jMa8rMp38Y=
+github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227231908-89e0cdf7d747 h1:ePX4a7Yt49Moid2Z480GGOmNi4qcf3ZCkFZ0M+lRgzI=
+github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227231908-89e0cdf7d747/go.mod h1:9oNB8fLLXQ+DMA21aO5SI+/CnkTutuA47jMa8rMp38Y=
 github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0 h1:mZkavvKxtykl8w36GE1rfSzUcbTT2SdPadiZ1ITWzrg=
 github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0/go.mod h1:XNKaMig0VdLc9PV/9RUEh3eECMhlNnXvpadrv/R94ZU=
 github.com/lucasb-eyer/go-colorful v1.4.1 h1:1EO+WB73+EH8EVbzlrG3KLAfEypQWVHIBqlTf+2hNss=

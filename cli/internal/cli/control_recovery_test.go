@@ -45,7 +45,7 @@ func testRecovery(t *testing.T, name, failure string) {
 	}))
 	defer api.Close()
 	cfg := statusConfig(t, api.URL)
-	inv := targetInvocation("kubectl", "kubebao.org")
+	inv := targetInvocation("kubectl-portable", "kubebao.org")
 	args := append(strings.Fields(name), "--kubeconfig", cfg, "--submit", "--request-file", file)
 	var out, diag bytes.Buffer
 	var writer io.Writer = failingWriter{}
@@ -66,7 +66,8 @@ func testRecovery(t *testing.T, name, failure string) {
 			t.Fatalf("lost response: exit %d %s %s", code, &out, &diag)
 		}
 	} else if code != 1 || !strings.Contains(diag.String(), "output unavailable") ||
-		!strings.Contains(diag.String(), "observe --request-file") || !strings.Contains(diag.String(), "Do not resubmit") ||
+		!strings.Contains(diag.String(), "kubectl kubebao --portable --target payments-prod cluster observe --request-file REQUEST --kubeconfig FILE") ||
+		!strings.Contains(diag.String(), "Do not resubmit") || strings.Contains(diag.String(), cfg) ||
 		strings.Contains(diag.String(), file) {
 		t.Fatalf("broken output: exit %d %s", code, &diag)
 	}

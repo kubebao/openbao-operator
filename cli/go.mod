@@ -7,7 +7,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227193804-215fc235179a
+	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227231908-89e0cdf7d747
 	github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10

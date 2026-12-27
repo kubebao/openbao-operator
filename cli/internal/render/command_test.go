@@ -19,6 +19,14 @@ func TestClusterCommandUsesLiteralContextAndBoundSelection(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	target.Selection.Entry = "kubectl-portable"
+	portable := ClusterCommand(target, "check", "app", "--require", "available")
+	if expected := strings.Replace(want, " --target ", " --portable --target ", 1); portable != expected {
+		t.Fatalf("got %q, want %q", portable, expected)
+	}
+	if got := FileCommand(target.Selection.Entry, "doctor", "--bundle", "support.tar"); got != "kubectl kubebao --portable cluster doctor --bundle support.tar" {
+		t.Fatal(got)
+	}
 	if c := ClusterCommand(target, "list"); c != "" {
 		t.Errorf("suggested a conflicting selection %q", c)
 	}
