@@ -141,6 +141,7 @@ func TestAzureRestoreRechecksReaderBeforeHold(t *testing.T) {
 	}}}
 	cluster.Spec.OperatorImageVerification = &api.ImageVerificationConfig{
 		Enabled: true, Issuer: "https://issuer.example.test", Subject: "backup",
+		FailurePolicy: constants.ImageVerificationFailurePolicyBlock,
 	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) { s.Initialized = true })
