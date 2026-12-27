@@ -2,6 +2,7 @@ package init
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"testing"
 
@@ -182,6 +183,47 @@ func TestRecoverSelfInitRechecksVoterBeforeWriting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecoverSelfInitRejectsStaleRetirement(t *testing.T) {
+	f := newPublishedInitFixture()
+	clients := kubernetesfake.NewClientset(f.sts, f.pod, f.input)
+	resource := corev1.SchemeGroupVersion.WithResource("configmaps")
+	changed := f.input.DeepCopy()
+	changed.ResourceVersion = "12"
+	changed.Data[constants.OpenBaoConfigFileName] = `initialize "replacement" {}`
+	f.observed.CheckCurrent = func(context.Context) (bool, error) {
+		// A new publication arrives after the manager reads the active requests.
+		return true, clients.Tracker().Update(resource, changed, changed.Namespace)
+	}
+
+	// The fake tracker does not enforce the API server's resourceVersion check.
+	clients.PrependReactor("update", "configmaps", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		update, ok := action.(clienttesting.UpdateAction)
+		require.True(t, ok)
+		put, ok := update.GetObject().(*corev1.ConfigMap)
+		require.True(t, ok)
+		require.Equal(t, f.observed.ConfigMapUID, put.UID)
+		require.Equal(t, f.observed.ConfigMapVersion, put.ResourceVersion)
+		require.Equal(t, constants.CompletedSelfInitConfig, put.Data[constants.OpenBaoConfigFileName])
+		stored, err := clients.Tracker().Get(action.GetResource(), action.GetNamespace(), put.Name)
+		require.NoError(t, err)
+		current, ok := stored.(*corev1.ConfigMap)
+		require.True(t, ok)
+		if put.ResourceVersion != current.ResourceVersion {
+			return true, nil, apierrors.NewConflict(resource.GroupResource(), put.Name, errors.New("publication changed"))
+		}
+		return false, nil, nil
+	})
+
+	m := newTestManager(t, &rest.Config{}, clients, nil)
+	_, err := m.RecoverSelfInit(t.Context(), logr.Discard(), f.cluster, f.observed)
+	require.True(t, apierrors.IsConflict(err), "stale retirement must conflict: %v", err)
+	require.False(t, f.cluster.Status.Initialized || f.cluster.Status.SelfInitialized)
+	got, err := clients.CoreV1().ConfigMaps(changed.Namespace).Get(t.Context(), changed.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, changed.ResourceVersion, got.ResourceVersion)
+	require.Equal(t, changed.Data, got.Data)
 }
 
 func TestRecoverSelfInitPropagatesFailures(t *testing.T) {

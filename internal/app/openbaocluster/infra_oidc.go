@@ -163,7 +163,8 @@ func (r *infraReconciler) recoverPublishedSelfInit(
 		},
 	})
 	if err != nil {
-		return recon.Result{}, fmt.Errorf("recover published self-init: %w", err)
+		// Keep both diagnostics in status, but let only the recovery failure determine the retry.
+		return recon.Result{}, fmt.Errorf("recover published self-init: %w (discovery failed: %s)", err, discoveryErr.Error())
 	}
 	if cluster.Status.Initialized {
 		return result, nil

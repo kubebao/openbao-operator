@@ -15,12 +15,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
@@ -53,7 +56,7 @@ func testSelfInitDiscoveryFailure(
 	unavailable := true
 	var duringDiscovery func()
 	calls := 0
-	apps := app.NewRuntimeApplications(app.RuntimeApplicationsConfig{
+	cfg := app.RuntimeApplicationsConfig{
 		Kubernetes: app.RuntimeKubernetesConfig{
 			Client: c, APIReader: c, Scheme: scheme, RestConfig: config, OperatorNamespace: testDefaultOperatorNS,
 		},
@@ -73,7 +76,8 @@ func testSelfInitDiscoveryFailure(
 			},
 			DiscoveryStatusCode: func(err error) (int, bool) { return status, errors.Is(err, outage) },
 		},
-	})
+	}
+	apps := app.NewRuntimeApplications(cfg)
 	reconcile := func(wantRetry bool) *api.OpenBaoCluster {
 		t.Helper()
 		live := &api.OpenBaoCluster{}
@@ -122,6 +126,12 @@ func testSelfInitDiscoveryFailure(
 	require.Equal(t, original.ResourceVersion, current.ResourceVersion)
 
 	voter := createRegisteredBootstrapVoter(t, c, &sts)
+	wantCalls := 5
+	if status == http.StatusForbidden {
+		testThrottledSelfInitRead(t, cfg, pending, &original, outage)
+		wantCalls++
+	}
+
 	// A positive registration cannot retire an input changed during discovery.
 	changed := current.DeepCopy()
 	duringDiscovery = func() {
@@ -138,7 +148,7 @@ func testSelfInitDiscoveryFailure(
 	duringDiscovery = nil
 	done := reconcile(true)
 	require.True(t, done.Status.Initialized && done.Status.SelfInitialized)
-	require.Equal(t, 5, calls)
+	require.Equal(t, wantCalls, calls)
 	require.NoError(t, c.Get(ctx, input, &current))
 	require.Equal(t, original.UID, current.UID)
 	require.Equal(t, constants.CompletedSelfInitConfig, current.Data[constants.OpenBaoConfigFileName])
@@ -148,4 +158,51 @@ func testSelfInitDiscoveryFailure(
 	var originalVoter corev1.Pod
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(voter), &originalVoter))
 	require.Equal(t, voter.UID, originalVoter.UID)
+}
+
+func testThrottledSelfInitRead(
+	t *testing.T, cfg app.RuntimeApplicationsConfig, pending *api.OpenBaoCluster, input *corev1.ConfigMap, outage error,
+) {
+	t.Helper()
+	// The initial read goes to the API server. Only the manager's second read fails.
+	typed := kubernetesfake.NewClientset()
+	throttled := apierrors.NewTooManyRequests("self-init read throttled", 0)
+	typed.PrependReactor("get", "configmaps", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		require.Equal(t, input.Namespace, action.GetNamespace())
+		get, ok := action.(clienttesting.GetAction)
+		require.True(t, ok)
+		require.Equal(t, input.Name, get.GetName())
+		return true, nil, throttled
+	})
+	manager, err := initmanager.NewManager(cfg.Kubernetes.RestConfig, typed, nil, bootstrapPodRaftRuntime{})
+	require.NoError(t, err)
+	cfg.OpenBao.InitManager = manager
+	apps := app.NewRuntimeApplications(cfg)
+	var recorded error
+	result, err := apps.ReconcileWorkload(ctx, discardLogger(), pending, pending.DeepCopy(), func(err error) {
+		recorded = err
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, recorded, throttled)
+	require.NotErrorIs(t, recorded, outage)
+	require.NotErrorIs(t, recorded, operatorerrors.ErrPermanentConfig)
+	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+	require.Len(t, typed.Actions(), 1)
+
+	stored := &api.OpenBaoCluster{}
+	c := cfg.Kubernetes.Client
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pending), stored))
+	require.False(t, stored.Status.Initialized || stored.Status.SelfInitialized)
+	require.NotNil(t, stored.Status.Workload)
+	require.NotNil(t, stored.Status.Workload.LastError)
+	last := stored.Status.Workload.LastError
+	require.Equal(t, "Error", last.Reason)
+	require.Contains(t, last.Message, throttled.Error())
+	require.Contains(t, last.Message, pending.Status.Workload.LastError.Message)
+	require.Contains(t, last.Message, "403")
+
+	var unchanged corev1.ConfigMap
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(input), &unchanged))
+	require.Equal(t, input.UID, unchanged.UID)
+	require.Equal(t, input.ResourceVersion, unchanged.ResourceVersion)
 }
