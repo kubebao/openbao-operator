@@ -148,16 +148,16 @@ func discoverStartupOIDC(ctx context.Context, config *rest.Config) *portauth.OID
 			oidcConfig = &portauth.OIDCConfig{}
 		}
 	} else {
-		setupLog.Info("Discovered Kubernetes OIDC configuration", "issuer", oidcConfig.IssuerURL)
+		setupLog.Info("Discovered Kubernetes OIDC configuration")
 		if oidcConfig.JWKSURL != "" {
-			setupLog.Info("Selected OIDC JWKS URL for operator bootstrap", "jwksURL", oidcConfig.JWKSURL)
+			setupLog.Info("Selected OIDC JWKS URL for operator bootstrap")
 		}
 		if len(oidcConfig.JWKSKeys) > 0 {
 			setupLog.Info("Fetched OIDC JWKS public keys", "count", len(oidcConfig.JWKSKeys))
 		}
 	}
 	if err != nil && oidcConfig.IssuerURL != "" {
-		setupLog.Info("Continuing with partial OIDC discovery results", "issuer", oidcConfig.IssuerURL)
+		setupLog.Info("Continuing with partial OIDC discovery results")
 	}
 	return oidcConfig
 }

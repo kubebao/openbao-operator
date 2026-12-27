@@ -28,14 +28,14 @@ func DiscoverConfig(ctx context.Context, cfg *rest.Config, baseURL string) (*por
 
 	httpClient, err := newKubernetesOIDCClient(cfg, baseURL)
 	if err != nil {
-		return nil, err
+		return nil, &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, Err: err}
 	}
-	oidcConfig, err := fetchOIDCWellKnown(ctx, httpClient, wellKnownURL)
+	oidcConfig, err := fetchOIDCWellKnown(ctx, httpClient, wellKnownURL, portauth.KubernetesIssuer)
 	if err != nil {
 		return nil, err
 	}
 	if oidcConfig.Issuer == "" {
-		return nil, fmt.Errorf("%w: OIDC config missing issuer", portauth.ErrDiscoveryContentInvalid)
+		return nil, &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, Err: portauth.ErrDiscoveryContentInvalid}
 	}
 
 	return buildDiscoveredOIDCConfig(ctx, cfg, baseURL, oidcConfig)
@@ -75,15 +75,17 @@ func buildDiscoveredOIDCConfig(
 			}
 		}
 		if err != nil {
+			// Keep the advertised key failure unless rediscovery supplies
+			// another key endpoint to try.
 			if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, issuerURL); ok {
-				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL)
+				keys, err = fetchJWKSKeysPublic(ctx, fallbackURL, portauth.RediscoveredJWKS)
 				if err == nil {
 					jwksKeys = keys
 				}
 			}
 		}
 		if err != nil && hasKubeFallback {
-			keys, err = FetchJWKSKeys(ctx, cfg, baseURL, kubeFallbackURL)
+			keys, err = fetchJWKSKeys(ctx, cfg, baseURL, kubeFallbackURL, portauth.KubernetesJWKSFallback)
 			if err == nil {
 				jwksKeys = keys
 				discoveryURL = canonicalClusterDiscoveryURL(baseURL)
@@ -114,15 +116,15 @@ func buildDiscoveredOIDCConfig(
 	}, nil
 }
 
-func fetchOIDCWellKnown(ctx context.Context, httpClient *http.Client, wellKnownURL string) (*oidcWellKnownDocument, error) {
+func fetchOIDCWellKnown(ctx context.Context, httpClient *http.Client, wellKnownURL string, endpoint portauth.DiscoveryEndpoint) (*oidcWellKnownDocument, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnownURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create OIDC discovery request: %w", err)
+		return nil, &portauth.DiscoveryError{Endpoint: endpoint, Err: err}
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch OIDC well-known endpoint: %w", err)
+		return nil, &portauth.DiscoveryError{Endpoint: endpoint, Err: err}
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -131,12 +133,12 @@ func fetchOIDCWellKnown(ctx context.Context, httpClient *http.Client, wellKnownU
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &HTTPStatusError{URL: wellKnownURL, StatusCode: resp.StatusCode}
+		return nil, &portauth.DiscoveryError{Endpoint: endpoint, StatusCode: resp.StatusCode}
 	}
 
 	var oidcConfig oidcWellKnownDocument
 	if err := json.NewDecoder(resp.Body).Decode(&oidcConfig); err != nil {
-		return nil, fmt.Errorf("%w: failed to parse OIDC discovery document: %w", portauth.ErrDiscoveryContentInvalid, err)
+		return nil, &portauth.DiscoveryError{Endpoint: endpoint, Err: fmt.Errorf("%w: %w", portauth.ErrDiscoveryContentInvalid, err)}
 	}
 
 	return &oidcConfig, nil

@@ -413,6 +413,23 @@ aligned:
 Review [operator authentication](../operator-authentication/) and
 [operator authorization](../operator-authorization/) before replacing any generated role.
 
+### Recover from an OIDC discovery denial
+
+Before the operator publishes the self-init requests and creates the first voter StatefulSet, it needs valid issuer
+and signing key information. If discovery returns HTTP 401 or 403, check `status.workload.lastError.message` for the
+failed request. The operator schedules another lookup after five seconds. An unchanged denial keeps its original
+timestamp.
+
+- For HTTP 401, check authentication at the named endpoint.
+- For HTTP 403 from the Kubernetes API, check the operator ServiceAccount's permission to read the indicated
+  issuer or JSON Web Key Set (JWKS) endpoint. This check also applies to the Kubernetes API fallback.
+- For HTTP 403 from a public JWKS publisher, check the publisher's access policy. This includes a public key
+  lookup after issuer rediscovery. Kubernetes RBAC grants do not control that request.
+
+After you restore access, the operator repeats discovery and continues initialization without a change to the
+`OpenBaoCluster`. If the endpoint returns invalid content, correct the discovery document or key set before
+reconciling again.
+
 ## Create initial recovery keys
 
 Use `spec.recoveryKeys.initial` only with self-init and a non-static unseal provider. Set `threshold` no higher than

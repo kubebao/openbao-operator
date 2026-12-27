@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/kubebao/openbao-operator/internal/platform/cryptopolicy"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
 const (
@@ -34,7 +35,7 @@ func issuerJWKSRediscoveryURL(ctx context.Context, issuerURL string) (string, bo
 	transport := cryptopolicy.NewHTTPTransport()
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout, CheckRedirect: checkPublicOIDCRedirect}
-	oidcConfig, err := fetchOIDCWellKnown(ctx, client, wellKnownURL)
+	oidcConfig, err := fetchOIDCWellKnown(ctx, client, wellKnownURL, portauth.PublicIssuer)
 	if err != nil || oidcConfig == nil || oidcConfig.Issuer != issuerURL || oidcConfig.JWKSURI == "" {
 		return "", false
 	}

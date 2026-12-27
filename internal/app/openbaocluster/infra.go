@@ -261,7 +261,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 
 	effectiveOIDC, published, err := r.resolveOIDC(ctx, cluster)
 	if err != nil {
-		return r.recoverPublishedSelfInit(ctx, logger, cluster, voters.sts, published, err)
+		return r.handleOIDCFailure(ctx, logger, cluster, voters.sts, published, err)
 	}
 
 	manager := r.newBootstrapManager(effectiveOIDC)

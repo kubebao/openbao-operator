@@ -10,6 +10,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/kubebao/openbao-operator/internal/platform/kubernetestls"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
 const oidcHTTPSScheme = "https"
@@ -37,7 +38,7 @@ type kubernetesOIDCTransport struct {
 func (t kubernetesOIDCTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Check every request, including redirects, before client-go can add credentials.
 	if oidcOrigin(req.URL) != t.origin {
-		return nil, fmt.Errorf("authenticated Kubernetes OIDC requests must stay on the API server origin")
+		return nil, portauth.ErrDiscoveryOrigin
 	}
 	return t.next.RoundTrip(req)
 }

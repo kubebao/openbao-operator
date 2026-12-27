@@ -32,7 +32,7 @@ func TestPublishedSelfInitDuringIssuerOutage(t *testing.T) {
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
-	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			testSelfInitDiscoveryFailure(t, c, scheme, config, status)
 		})
@@ -100,11 +100,18 @@ func testSelfInitDiscoveryFailure(
 	if transient {
 		reason = "Error"
 	}
-	before := reconcile(transient)
+	accessDenied := status == http.StatusUnauthorized || status == http.StatusForbidden
+	before := reconcile(transient || accessDenied)
 	require.NotNil(t, before.Status.Workload.LastError)
 	require.Equal(t, reason, before.Status.Workload.LastError.Reason)
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &appsv1.StatefulSet{})))
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, input, &corev1.ConfigMap{})))
+	if accessDenied {
+		again := reconcile(true)
+		require.Equal(t, before.ResourceVersion, again.ResourceVersion)
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &appsv1.StatefulSet{})))
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, input, &corev1.ConfigMap{})))
+	}
 
 	unavailable = false
 	reconcile(true)
@@ -127,6 +134,9 @@ func testSelfInitDiscoveryFailure(
 
 	voter := createRegisteredBootstrapVoter(t, c, &sts)
 	wantCalls := 5
+	if accessDenied {
+		wantCalls++
+	}
 	if status == http.StatusForbidden {
 		testThrottledSelfInitRead(t, cfg, pending, &original, outage)
 		wantCalls++
