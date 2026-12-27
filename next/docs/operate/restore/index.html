@@ -49,9 +49,18 @@ files again. With a role or workload identity, the Secret can contain only the C
 When the executor needs the AWS SDK credential chain, use a matching controller and executor. A Job from an
 older controller lacks the setting that permits the new executor to use that chain.</p><p>For S3, grant the restore identity read access to the snapshot and its metadata. The executor reads the object
 directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
-fails before the executor submits the snapshot to OpenBao.</p><p>For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, use an executor
-that supports <code>restore-azure-https</code>. The 0.7.0 executor rejects this mode before it reads the snapshot.
-Verify the <a href=../backups/#verify-https-for-hardened-azure-blob-jobs>image and connection settings</a> for each reader.</p><p>The restore Job uses <code>OpenBaoRestore.spec.image</code> if set. Otherwise, it inherits the target cluster&rsquo;s
+fails before the executor submits the snapshot to OpenBao.</p><p>For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, verify the
+<a href=../backups/#verify-https-for-hardened-azure-blob-jobs>reader identity, endpoint and executor image</a>.
+The operator checks the reader before placing a new hold on the target. If <code>RestoreConfigurationReady=False</code>,
+check the restore phase, reason and condition message.</p><ul><li>If the request is waiting with <code>CredentialsSecretInvalid</code>, correct the named reader Secret.
+A <code>connectionString</code> can supply a replacement endpoint for the configured account. An active restore
+can delay manual and scheduled backups.</li><li>If no reader Secret can correct the error, the request fails with <code>CredentialsSecretInvalid</code>. A Secret
+cannot change the configured account or container. A workload identity with no reader Secret must use
+the account&rsquo;s default endpoint or specify a matching Blob endpoint. Submit a corrected request after cleanup.</li><li>If a referenced Secret is missing, the operator reports <code>CredentialsSecretMissing</code>. Restore the Secret
+and submit a new request after cleanup.</li></ul><p>If preparation was interrupted after the hold took effect, that hold can remain while the operator waits for
+the repair. The original preparation deadline still applies. Before execution commitment, cancellation or
+expiry releases the hold and operation lock. Once execution is committed, changing a Secret does not start
+a replacement Job. Check the recorded outcome before requesting another restore.</p><p>The restore Job uses <code>OpenBaoRestore.spec.image</code> if set. Otherwise, it inherits the target cluster&rsquo;s
 <code>spec.backup.image</code> or falls back to the operator&rsquo;s default backup executor. S3 JWT restores still accept
 older overrides. Update those images too. In its original restore mode, the 0.7.0 executor tries to
 create the source bucket if <code>HeadBucket</code> fails, including when S3 denies access. Do not grant
@@ -89,8 +98,8 @@ A mismatch fails the restore before execution commitment or Job creation. An int
 can leave a hold from an earlier attempt. The operator retries cleanup if it cannot release the hold
 and operation lock. Wait for both to clear, correct the image and create a new <code>OpenBaoRestore</code>.</p><p>Static-token S3 Jobs request <code>EXECUTOR_MODE=restore-read-only-source</code>. Static-token GCS Jobs and Development
 Azure Jobs with static tokens request <code>EXECUTOR_MODE=restore-guarded-storage</code>. Hardened Azure restores use
-<code>EXECUTOR_MODE=restore-azure-https</code> with either authentication method. If the Deployment selects an older bundled executor
-that does not support the requested mode, it exits at startup before contacting storage.</p><h2 id=create-the-restore-request>Create the restore request</h2><div class=command-block><div class=command-head><div><span>configure</span><p>Restore an S3 snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>apiVersion: kubebao.org/v1alpha1
+<code>EXECUTOR_MODE=restore-azure-identity</code> with either authentication method. An older bundled executor that does
+not support the requested mode exits at startup before contacting storage.</p><h2 id=create-the-restore-request>Create the restore request</h2><div class=command-block><div class=command-head><div><span>configure</span><p>Restore an S3 snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoRestore
 metadata:
   name: prod-restore-001
