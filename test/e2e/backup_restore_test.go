@@ -1240,6 +1240,11 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			By("waiting for an Azure backup job to be created")
 			job := waitForBackupJobCreated(ctx, admin, observation)
+			By("keeping the Development emulator path independent of Hardened Azure identity selection")
+			env := job.Spec.Template.Spec.Containers[0].Env
+			Expect(env).NotTo(ContainElement(HaveField("Name", constants.EnvBackupAzureIdentity)))
+			Expect(env).NotTo(ContainElement(HaveField("Name", constants.EnvBackupAzureRequireHTTPS)))
+			Expect(env).To(ContainElement(corev1.EnvVar{Name: constants.EnvBackupEndpoint, Value: azuriteEndpoint}))
 
 			By("waiting for the Azure backup job to complete successfully")
 			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)

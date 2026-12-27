@@ -143,6 +143,7 @@ var backupConfigurationReadyConditionContract = newConditionContract(
 	conditionContractEntry{reason: constants.ReasonAuthenticationRequired, status: metav1.ConditionFalse},
 	conditionContractEntry{reason: constants.ReasonTokenSecretMissing, status: metav1.ConditionFalse},
 	conditionContractEntry{reason: constants.ReasonCredentialsSecretMissing, status: metav1.ConditionFalse},
+	conditionContractEntry{reason: constants.ReasonCredentialsSecretInvalid, status: metav1.ConditionFalse},
 	conditionContractEntry{reason: constants.ReasonNetworkEgressRulesRequired, status: metav1.ConditionFalse},
 	conditionContractEntry{reason: constants.ReasonSecurityViolation, status: metav1.ConditionFalse},
 	conditionContractEntry{reason: reasonPaused, status: metav1.ConditionUnknown},

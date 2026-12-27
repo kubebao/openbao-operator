@@ -126,15 +126,17 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			cluster, source := newRetentionSource(t)
 			cluster.Spec.Profile = tc.profile
 			cluster.Spec.Backup.Target.Provider = constants.StorageProviderAzure
-			cluster.Spec.Backup.Target.Endpoint = "https://blob.example.test"
+			cluster.Spec.Backup.Target.Endpoint = "https://writer.blob.core.windows.net"
+			cluster.Spec.Backup.Target.Azure = &api.AzureTargetConfig{StorageAccount: "writer"}
+			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"identity": "writer"}}
 			cluster.Spec.Backup.Target.RoleARN = ""
 			key := cluster.Status.Backup.LastBackupName
-			template, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
+			template, err := buildPreparedJob(t.Context(), nil, cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
 			require.NoError(t, err)
 			source.Spec.Template = template.Spec.Template
 			executor := &source.Spec.Template.Spec.Containers[0]
 			if tc.profile == api.ProfileHardened {
-				require.Equal(t, []string{"backup-azure-https"}, executorModes(executor.Env))
+				require.Equal(t, []string{"backup-azure-identity"}, executorModes(executor.Env))
 			} else {
 				require.Empty(t, executorModes(executor.Env))
 			}
@@ -147,7 +149,7 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 
 			reportedMode := constants.ExecutorModeRetentionGuarded
 			if tc.profile == api.ProfileHardened && tc.remove == "" && !tc.oldReport {
-				reportedMode = constants.ExecutorModeRetentionAzureHTTPS
+				reportedMode = constants.ExecutorModeRetentionAzureIdentity
 			}
 			c := newTestClient(t, cluster, source, retentionSourcePod(t, source, reportedMode))
 			now := time.Now().UTC()
@@ -177,7 +179,7 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), workerKey, worker))
 			mode := constants.ExecutorModeRetentionGuarded
 			if tc.profile == api.ProfileHardened {
-				mode = "retention-azure-https"
+				mode = "retention-azure-identity"
 			}
 			require.Equal(t, []string{mode}, executorModes(worker.Spec.Template.Spec.Containers[0].Env))
 			require.NotNil(t, status.Active)
@@ -194,6 +196,273 @@ func executorModes(env []corev1.EnvVar) []string {
 		}
 	}
 	return modes
+}
+
+func TestAzureRetentionRechecksSuccessfulWriter(t *testing.T) {
+	const connection = "AccountName=writer;AccountKey=Zmlyc3Q="
+	for _, tc := range []struct {
+		name, replacement string
+		submit            bool
+	}{
+		{"rotated", "AccountName=writer;AccountKey=c2Vjb25k", true},
+		{"changed destination", connection + ";BlobEndpoint=https://objects.example.test", false},
+		{"lost connection", "", false},
+		{"missing Secret", "", false},
+		{"legacy executor", connection, false},
+		{"changed Pod identity", connection, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, source := newRetentionSource(t)
+			cluster.Spec.Profile = api.ProfileHardened
+			target := &cluster.Spec.Backup.Target
+			target.Provider, target.RoleARN, target.Endpoint = constants.StorageProviderAzure, "", ""
+			target.Azure = &api.AzureTargetConfig{StorageAccount: "writer"}
+			target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "storage"}
+			storage := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
+				Data: map[string][]byte{"connectionString": []byte(connection), "accountKey": []byte("Zmlyc3Q=")}}
+			key := cluster.Status.Backup.LastBackupName
+			template, err := buildPreparedJob(t.Context(), newTestClient(t, storage), cluster, JobOptions{
+				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key,
+			})
+			require.NoError(t, err)
+			source.Spec.Template = template.Spec.Template
+			mode := constants.ExecutorModeRetentionAzureIdentity
+			if tc.name == "legacy executor" {
+				mode = constants.ExecutorModeRetentionAzureHTTPS
+				container := &source.Spec.Template.Spec.Containers[0]
+				container.Env = slices.DeleteFunc(container.Env, func(v corev1.EnvVar) bool {
+					return v.Name == constants.EnvBackupAzureIdentity || v.Name == constants.EnvExecutorMode
+				})
+				container.Env = append(container.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: constants.ExecutorModeBackupAzureHTTPS})
+			}
+			pod := retentionSourcePod(t, source, mode)
+			if tc.name == "changed Pod identity" {
+				pod.Spec.ServiceAccountName = "another-writer"
+			}
+			c := newTestClient(t, cluster, source, pod, storage)
+			now := time.Now().UTC()
+			require.NoError(t, newBackupManager(c).reserveRetention(t.Context(), cluster, source, now))
+			run := cluster.Status.Backup.Retention.Active
+			require.NotNil(t, run)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(storage), storage))
+			if tc.name == "missing Secret" {
+				require.NoError(t, c.Delete(t.Context(), storage))
+			} else {
+				storage.Data["connectionString"] = []byte(tc.replacement)
+				require.NoError(t, c.Update(t.Context(), storage))
+			}
+			_, err = newBackupManager(c).reconcileRetention(t.Context(), logr.Discard(), cluster, now)
+			require.NoError(t, err)
+			require.Equal(t, key, cluster.Status.Backup.LastBackupName)
+			worker := &batchv1.Job{}
+			err = c.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}, worker)
+			if tc.submit {
+				require.NoError(t, err)
+				env := worker.Spec.Template.Spec.Containers[0].Env
+				require.Equal(t, []string{constants.ExecutorModeRetentionAzureIdentity}, executorModes(env))
+				require.Equal(t, retentionStorageEnv(source.Spec.Template.Spec.Containers[0].Env), retentionStorageEnv(env))
+				return
+			}
+			require.True(t, apierrors.IsNotFound(err))
+			require.Nil(t, cluster.Status.Backup.Retention.Active)
+			require.NotNil(t, cluster.Status.Backup.Retention.Last)
+			require.Equal(t, api.BackupRetentionSkipped, cluster.Status.Backup.Retention.Last.Outcome)
+			require.Nil(t, cluster.Status.OperationLock)
+		})
+	}
+}
+
+func newAzureRetentionSource(t *testing.T) (*api.OpenBaoCluster, *batchv1.Job, *corev1.Secret) {
+	t.Helper()
+	cluster, source := newRetentionSource(t)
+	cluster.Spec.Profile = api.ProfileHardened
+	cluster.Spec.Backup.Target = api.BackupTarget{Provider: constants.StorageProviderAzure, Bucket: "snapshots",
+		PathPrefix:           cluster.Spec.Backup.Target.PathPrefix,
+		Azure:                &api.AzureTargetConfig{StorageAccount: "writer"},
+		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "storage"}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
+		Data: map[string][]byte{"accountKey": []byte("Zmlyc3Q=")}}
+	template, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+		JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
+	})
+	require.NoError(t, err)
+	source.Spec.Template = template.Spec.Template
+	return cluster, source, secret
+}
+
+const boundChildAbsent = "bound child absent"
+
+func TestAzureRetentionReadFailureObservesActiveRestoreTest(t *testing.T) {
+	for _, entry := range []string{"finalizing backup", "already reserved"} {
+		for _, state := range []string{"unbound", "terminal", boundChildAbsent, "child read error", "inactive"} {
+			t.Run(entry+"/"+state, func(t *testing.T) {
+				checkAzureRetentionReadFailure(t, entry == "already reserved", state)
+			})
+		}
+	}
+}
+
+func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
+	t.Helper()
+	ctx := t.Context()
+	cluster, source, writer := newAzureRetentionSource(t)
+	key := cluster.Status.Backup.LastBackupName
+	source.CreationTimestamp = metav1.NewTime(time.Now().UTC().Add(-time.Minute))
+	pod := retentionSourcePod(t, source, constants.ExecutorModeRetentionAzureIdentity)
+	if !reserved {
+		cluster.Status.Backup.LastBackupName = ""
+	}
+	reader := newRestoreTestSource("reader")
+	cluster.Spec.Backup.RestoreTest = reader.Spec.Backup.RestoreTest
+	cluster.Status.Backup.SuccessfulBackups = 1
+	cluster.Status.Backup.LatestSnapshot = reader.Status.Backup.LatestSnapshot
+	c := newTestClient(t, cluster, source, pod, writer)
+	m := newBackupManager(c)
+	protected := ""
+	if state != "inactive" {
+		// Record the reservation through the status owner so it can also
+		// clear the active run when the bound child is absent.
+		expected := cluster.Status.Backup.DeepCopy()
+		child := reserveAzureTestChild(cluster, state)
+		require.NoError(t, m.patchRestoreTestStatus(ctx, cluster, expected))
+		protected = child.Spec.Source.Key
+		if state != boundChildAbsent {
+			require.NoError(t, c.Create(ctx, child))
+		}
+	}
+	if reserved {
+		require.NoError(t, m.reserveRetention(ctx, cluster, source, time.Now().UTC()))
+	}
+	writerErr := errors.New("writer read unavailable")
+	childErr := errors.New("child read unavailable")
+	m.WithReader(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			switch obj.(type) {
+			case *corev1.Secret:
+				if k == client.ObjectKeyFromObject(writer) {
+					return writerErr
+				}
+			case *api.OpenBaoRestore:
+				if state == "child read error" {
+					return childErr
+				}
+			}
+			return c.Get(ctx, k, obj, opts...)
+		},
+	}))
+	_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorIs(t, err, writerErr)
+	stored := &api.OpenBaoCluster{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
+	status := stored.Status.Backup
+	require.Equal(t, key, status.LastBackupName)
+	require.NotNil(t, status.Retention)
+	run := status.Retention.Active
+	require.NotNil(t, run)
+	require.Equal(t, protected, run.RestoreTestKey)
+	require.Nil(t, run.SubmittedAt)
+	require.True(t, backupJobReserved(stored.Status.OperationLock, source.Name))
+	worker := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, worker, &batchv1.Job{})))
+	switch state {
+	case "unbound":
+		require.NotNil(t, status.RestoreTest.Active)
+		require.Equal(t, types.UID("child-uid"), status.RestoreTest.Active.UID)
+	case "terminal":
+		require.NotNil(t, status.RestoreTest.Last)
+		require.Equal(t, api.RestoreTestFailed, status.RestoreTest.Last.Outcome)
+	case boundChildAbsent:
+		require.Nil(t, status.RestoreTest.Active)
+		require.NotNil(t, status.RestoreTest.Last)
+		require.Equal(t, reasonRestoreTestRequestMissing, status.RestoreTest.Last.Reason)
+	case "child read error":
+		require.ErrorIs(t, err, childErr)
+		require.Empty(t, status.RestoreTest.Active.UID)
+	case "inactive":
+		require.Nil(t, status.RestoreTest)
+		var children api.OpenBaoRestoreList
+		require.NoError(t, c.List(ctx, &children))
+		require.Empty(t, children.Items)
+	}
+
+	// Once the writer can be read, use the same reservation for retention.
+	_, err = newBackupManager(c).Reconcile(ctx, logr.Discard(), stored)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, worker, &batchv1.Job{}))
+}
+
+func reserveAzureTestChild(cluster *api.OpenBaoCluster, state string) *api.OpenBaoRestore {
+	config := cluster.Spec.Backup.RestoreTest
+	run := &api.RestoreTestRun{Name: "restore-test", Namespace: config.Namespace, Key: "older.snap"}
+	cluster.Status.Backup.RestoreTest = &api.RestoreTestStatus{Active: run}
+	child := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: run.Name, Namespace: run.Namespace,
+		UID: "child-uid", Annotations: restoreTestSourceAnnotations(cluster)}}
+	child.Spec.Source.Key = run.Key
+	child.Spec.Source.Target = *cluster.Spec.Backup.Target.DeepCopy()
+	child.Spec.Source.Target.CredentialsSecretRef = config.CredentialsSecretRef.DeepCopy()
+	if state == "terminal" || state == boundChildAbsent {
+		run.UID = child.UID
+		child.Status.Phase = api.RestorePhaseFailed
+	}
+	return child
+}
+
+func TestAzureRetentionChecksSuccessfulPodBinding(t *testing.T) {
+	_, source, _ := newAzureRetentionSource(t)
+	for _, change := range []string{"defaults", "wrong mode", "duplicate mode", "duplicate identity",
+		"wrong Secret", "duplicate volume", "projected keys", "duplicate mount", "subpath", "shadowed key"} {
+		t.Run(change, func(t *testing.T) {
+			pod := retentionSourcePod(t, source, constants.ExecutorModeRetentionAzureIdentity)
+			writer := &pod.Spec.Containers[0]
+			vi := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == backupCredentialsVolumeName })
+			mi := slices.IndexFunc(writer.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == backupCredentialsVolumeName })
+			require.GreaterOrEqual(t, vi, 0)
+			require.GreaterOrEqual(t, mi, 0)
+			volume := &pod.Spec.Volumes[vi]
+			mount := &writer.VolumeMounts[mi]
+			switch change {
+			case "defaults":
+				volume.Secret.Optional = ptr.To(false)
+				pod.Spec.DNSPolicy = corev1.DNSClusterFirst
+				writer.ImagePullPolicy = corev1.PullIfNotPresent
+				writer.Env = append(writer.Env, corev1.EnvVar{Name: "EXTRA", Value: "value"})
+				pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "extra",
+					VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+				writer.VolumeMounts = append(writer.VolumeMounts, corev1.VolumeMount{Name: "extra", MountPath: "/extra"})
+			case "wrong mode":
+				for i := range writer.Env {
+					if writer.Env[i].Name == constants.EnvExecutorMode {
+						writer.Env[i].Value = constants.ExecutorModeBackupAzureHTTPS
+					}
+				}
+			case "duplicate mode":
+				writer.Env = append(writer.Env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: constants.ExecutorModeBackupAzureIdentity})
+			case "duplicate identity":
+				writer.Env = append(writer.Env, corev1.EnvVar{Name: constants.EnvBackupAzureIdentity, Value: "other"})
+			case "wrong Secret":
+				volume.Secret.SecretName = "another"
+			case "duplicate volume":
+				pod.Spec.Volumes = append(pod.Spec.Volumes, *volume)
+			case "projected keys":
+				volume.Secret.Items = []corev1.KeyToPath{{Key: "other", Path: "accountKey"}}
+			case "duplicate mount":
+				writer.VolumeMounts = append(writer.VolumeMounts, *mount)
+			case "subpath":
+				mount.SubPath = "unrelated-file"
+			case "shadowed key":
+				writer.VolumeMounts = append(writer.VolumeMounts, corev1.VolumeMount{Name: "extra", MountPath: mount.MountPath + "/accountKey"})
+			}
+			report, err := newBackupManager(newTestClient(t, pod)).snapshotReport(t.Context(), source)
+			require.NoError(t, err)
+			require.NotNil(t, report)
+			require.NotEmpty(t, report.Digest)
+			if change == "defaults" {
+				require.Equal(t, constants.ExecutorModeRetentionAzureIdentity, report.RetentionMode)
+			} else {
+				require.Empty(t, report.RetentionMode)
+			}
+		})
+	}
 }
 
 func TestRetentionLostSubmissionReadBackNeverCreates(t *testing.T) {
@@ -318,22 +587,30 @@ func TestRetentionLockReleasePinsSourceUIDAndMessage(t *testing.T) {
 func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 	for _, provider := range []string{"s3", "gcs", "azure"} {
 		t.Run(provider, func(t *testing.T) {
-			cluster, _ := newRetentionSource(t)
+			cluster, source := newRetentionSource(t)
 			cluster.Spec.Backup.Target.Provider = provider
 			if provider != "s3" {
 				cluster.Spec.Backup.Target.RoleARN = ""
 			}
-			cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "storage-only"}
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage-only", Namespace: cluster.Namespace},
+				Data: map[string][]byte{"caCert": []byte("test-ca")}}
+			cluster.Spec.Backup.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: secret.Name}
 			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"azure.workload.identity/use": "true"}}
+			mode := retentionType
 			if provider == constants.StorageProviderAzure {
 				cluster.Spec.Profile = api.ProfileHardened
+				cluster.Spec.Backup.Target.Azure = &api.AzureTargetConfig{StorageAccount: "writer"}
+				cluster.Spec.Backup.Target.Endpoint = "https://writer.blob.core.windows.net"
+				mode = GuardedRetentionMode(provider, true)
 			} else {
 				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
 			}
-			_, source := newRetentionSource(t)
-			job, err := BuildJob(cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: source.Annotations["openbao.org/backup-key"], VerifiedExecutorDigest: "registry/executor@sha256:verified"})
+			job, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
+				VerifiedExecutorDigest: "registry/executor@sha256:verified",
+			})
 			require.NoError(t, err)
-			worker := buildRetentionJob(job, &api.BackupRetentionRun{Name: "retention", SourceJobUID: source.UID}, retentionType)
+			worker := buildRetentionJob(job, &api.BackupRetentionRun{Name: "retention", SourceJobUID: source.UID}, mode)
 			require.Equal(t, backupServiceAccountName(cluster), worker.Spec.Template.Spec.ServiceAccountName)
 			require.Equal(t, "registry/executor@sha256:verified", worker.Spec.Template.Spec.Containers[0].Image)
 			require.Equal(t, "true", worker.Spec.Template.Labels["azure.workload.identity/use"])
@@ -347,6 +624,13 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			}
 			if provider == constants.StorageProviderAzure {
 				require.Equal(t, "true", requireHTTPS)
+				writerEnv := job.Spec.Template.Spec.Containers[0].Env
+				index := slices.IndexFunc(writerEnv, func(v corev1.EnvVar) bool { return v.Name == constants.EnvBackupAzureIdentity })
+				require.NotEqual(t, -1, index)
+				require.True(t, strings.HasPrefix(writerEnv[index].Value, "workloadIdentity:"))
+				workerEnv := worker.Spec.Template.Spec.Containers[0].Env
+				require.Contains(t, workerEnv, writerEnv[index])
+				require.Equal(t, []string{constants.ExecutorModeRetentionAzureIdentity}, executorModes(workerEnv))
 			} else {
 				require.Empty(t, requireHTTPS)
 			}

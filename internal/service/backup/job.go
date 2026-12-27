@@ -191,7 +191,7 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			statefulSetName = fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
 		}
 
-		job, buildErr := BuildJob(cluster, JobOptions{
+		job, buildErr := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
 			JobName:                jobName,
 			JobType:                JobTypeScheduled,
 			BackupKey:              backupKey,

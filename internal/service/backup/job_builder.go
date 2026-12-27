@@ -31,6 +31,8 @@ const (
 
 // JobOptions configures backup job creation.
 type JobOptions struct {
+	// AzureIdentity binds a Hardened Job to the selected method and storage destination.
+	AzureIdentity string
 	// JobName is the name of the Job to create.
 	JobName string
 	// JobType distinguishes between scheduled and pre-upgrade backups.
@@ -59,6 +61,10 @@ type JobOptions struct {
 func BuildJob(cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions) (*batchv1.Job, error) {
 	if cluster.Spec.Backup == nil {
 		return nil, fmt.Errorf("spec.backup is required for backup Jobs")
+	}
+	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
+		cluster.Spec.Backup.Target.Provider == constants.StorageProviderAzure && opts.AzureIdentity == "" {
+		return nil, fmt.Errorf("a Hardened Azure backup requires a storage identity selection")
 	}
 
 	// Determine image
@@ -209,6 +215,7 @@ func BuildJob(cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions) (*batchv
 // BuildEnvVars builds the environment variables for a backup job.
 func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions) []corev1.EnvVar {
 	return jobenv.BuildEnvVars(cluster, jobenv.Options{
+		AzureIdentity:         opts.AzureIdentity,
 		BackupKey:             opts.BackupKey,
 		FilenamePrefix:        opts.FilenamePrefix,
 		ClientConfig:          opts.ClientConfig,

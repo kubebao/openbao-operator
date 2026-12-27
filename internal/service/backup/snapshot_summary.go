@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -29,7 +30,7 @@ type SnapshotReport struct {
 // and the controller checks before it starts Azure or GCS retention.
 func GuardedRetentionMode(provider string, azureRequireHTTPS bool) string {
 	if provider == constants.StorageProviderAzure && azureRequireHTTPS {
-		return constants.ExecutorModeRetentionAzureHTTPS
+		return constants.ExecutorModeRetentionAzureIdentity
 	}
 	return constants.ExecutorModeRetentionGuarded
 }
@@ -77,7 +78,7 @@ func (m *Manager) snapshotReport(ctx context.Context, job *batchv1.Job) (*Snapsh
 			}
 			// Admission can replace the image on the Pod alone. Its report
 			// cannot establish support in the image copied from the Job.
-			if report.RetentionMode != "" && !sameBackupImage(job, pod) {
+			if report.RetentionMode != "" && !matchesRetentionSource(job, pod, report.RetentionMode) {
 				uncertainMode = true
 			}
 			if result != nil && result.BackupSnapshotSummary != report.BackupSnapshotSummary {
@@ -97,17 +98,33 @@ func (m *Manager) snapshotReport(ctx context.Context, job *batchv1.Job) (*Snapsh
 	return result, nil
 }
 
-func sameBackupImage(job *batchv1.Job, pod *corev1.Pod) bool {
-	executors := job.Spec.Template.Spec.Containers
-	if len(executors) != 1 || executors[0].Name != ComponentBackup || executors[0].Image == "" {
+func matchesRetentionSource(job *batchv1.Job, pod *corev1.Pod, mode string) bool {
+	template := &job.Spec.Template.Spec
+	if len(template.Containers) != 1 || template.Containers[0].Name != ComponentBackup || template.Containers[0].Image == "" {
 		return false
 	}
-	for _, c := range pod.Spec.Containers {
-		if c.Name == ComponentBackup {
-			return c.Image == executors[0].Image
+	expected := &template.Containers[0]
+	var actual *corev1.Container
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == ComponentBackup {
+			if actual != nil {
+				return false
+			}
+			actual = &pod.Spec.Containers[i]
 		}
 	}
-	return false
+	if actual == nil || actual.Image != expected.Image {
+		return false
+	}
+	if mode != constants.ExecutorModeRetentionAzureIdentity {
+		return true
+	}
+	// A Pod-only admission change must not authorize cleanup with a different
+	// storage identity from the one copied from the Job template.
+	want, valid := azureWriterSecret(template, expected)
+	got, ok := azureWriterSecret(&pod.Spec, actual)
+	return valid && ok && want == got && template.ServiceAccountName == pod.Spec.ServiceAccountName &&
+		slices.Equal(retentionStorageEnv(expected.Env), retentionStorageEnv(actual.Env))
 }
 
 func parseSnapshotReport(message string) *SnapshotReport {

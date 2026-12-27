@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -97,7 +96,7 @@ func openAzureBucket(ctx context.Context, cfg AzureClientConfig, httpClient *htt
 	var containerClient *container.Client
 
 	if cfg.ConnectionString != "" {
-		// Use connection string (includes account key)
+		// The connection string supplies an account key or a shared access signature.
 		serviceClient, err := azblob.NewClientFromConnectionString(cfg.ConnectionString, clientOpts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Azure client from connection string: %w", err)
@@ -172,22 +171,18 @@ func openAzureBucket(ctx context.Context, cfg AzureClientConfig, httpClient *htt
 	return wrapped, nil
 }
 
-// Azure storage account names contain only lowercase ASCII letters and digits.
-var azureStorageAccountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
-
 func buildAzureHTTPClient(cfg AzureClientConfig) (*http.Client, error) {
 	if cfg.RequireHTTPS && cfg.InsecureSkipVerify {
 		return nil, fmt.Errorf("cannot disable Azure Blob certificate verification in the Hardened profile")
 	}
 	var origin bearerOrigin
 	if cfg.ConnectionString == "" && cfg.AccountKey == "" && cfg.UseManagedIdentity {
-		if !azureStorageAccountName.MatchString(cfg.StorageAccount) {
+		hosts := blobstore.AzureBearerHosts(cfg.StorageAccount)
+		if len(hosts) == 0 {
 			return nil, fmt.Errorf("invalid Azure storage account name for bearer authentication")
 		}
-		account := cfg.StorageAccount + ".blob."
 		var err error
-		origin, err = selectBearerOrigin(cfg.Endpoint, cfg.InsecureSkipVerify, account+"core.windows.net",
-			account+"core.usgovcloudapi.net", account+"core.chinacloudapi.cn")
+		origin, err = selectBearerOrigin(cfg.Endpoint, cfg.InsecureSkipVerify, hosts...)
 		if err != nil {
 			return nil, err
 		}

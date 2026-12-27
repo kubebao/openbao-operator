@@ -89,7 +89,7 @@ func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 			Platform:      constants.PlatformOpenShift,
 			backupRuntime: backup.NewUpgradeStrategyRuntime(fakeClient, testScheme),
 		}
-		job, err := mgr.buildSnapshotJob(cluster, jobName, phase, image)
+		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, phase, image)
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext
@@ -112,7 +112,7 @@ func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 			Platform:      constants.PlatformKubernetes,
 			backupRuntime: backup.NewUpgradeStrategyRuntime(fakeClient, testScheme),
 		}
-		job, err := mgr.buildSnapshotJob(cluster, jobName, phase, image)
+		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, phase, image)
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext

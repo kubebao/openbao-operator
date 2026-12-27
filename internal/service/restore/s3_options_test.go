@@ -25,7 +25,7 @@ func TestBuildRestoreJob_NestedS3Role(t *testing.T) {
 			}
 			cluster := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"}}
 			request.Status.Execution = newRestoreExecutionStatus(request)
-			job, err := (&Manager{Platform: constants.PlatformKubernetes}).buildRestoreJob(request, cluster, "")
+			job, err := (&Manager{Platform: constants.PlatformKubernetes}).buildRestoreJob(request, cluster, "", "")
 			require.NoError(t, err)
 			container := job.Spec.Template.Spec.Containers[0]
 			env := map[string]string{}

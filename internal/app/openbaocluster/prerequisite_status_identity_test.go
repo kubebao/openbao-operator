@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -141,6 +143,46 @@ func TestEvaluateBackupConfigurationConditionPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReconcilePrerequisiteConditionsReportsInvalidAzureCredentials(t *testing.T) {
+	cluster := newPrerequisiteStatusTestCluster()
+	port := intstr.FromInt32(443)
+	cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "192.0.2.10/32"}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+	}}}
+	writer := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: cluster.Namespace}}
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		JWTAuthRole: "backup",
+		Target: openbaov1alpha1.BackupTarget{
+			Provider: constants.StorageProviderAzure, Bucket: "snapshots",
+			Azure:                &openbaov1alpha1.AzureTargetConfig{StorageAccount: "writer"},
+			CredentialsSecretRef: &corev1.LocalObjectReference{Name: writer.Name},
+		},
+	}
+	scheme := newPrerequisiteStatusTestScheme(t)
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(writer).Build()
+	app := newPrerequisiteStatusTestApplications(reader, scheme)
+	check := func(status metav1.ConditionStatus, reason, message string) {
+		t.Helper()
+		app.ReconcilePrerequisiteConditions(t.Context(), cluster)
+		assertPrerequisiteCondition(t, cluster, openbaov1alpha1.ConditionBackupConfigurationReady, status, reason, message)
+	}
+	check(metav1.ConditionFalse, constants.ReasonCredentialsSecretInvalid, "accountKey")
+	if err := reader.Get(t.Context(), client.ObjectKeyFromObject(writer), writer); err != nil {
+		t.Fatal(err)
+	}
+	writer.Data = map[string][]byte{"caCert": []byte("trust-only")}
+	if err := reader.Update(t.Context(), writer); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, constants.ReasonCredentialsSecretInvalid, "accountKey")
+	writer.Data["accountKey"] = []byte("d3JpdGVy")
+	if err := reader.Update(t.Context(), writer); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionTrue, "Ready", "accountKey")
 }
 
 func TestEvaluateCloudUnsealIdentityConditionPolicy(t *testing.T) {
