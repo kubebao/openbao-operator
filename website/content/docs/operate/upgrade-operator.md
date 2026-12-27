@@ -13,6 +13,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/workflow_prepare.go
   - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/service/workloadidentity/azure.go
+  - internal/service/backup/config_storage.go
+  - cmd/bao-backup/main.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - internal/service/workload/static_unseal_source.go
   - internal/service/workload/voter_config.go
@@ -50,6 +53,12 @@ Take and verify a current backup for every managed production cluster. An operat
 on the current operator. If the cluster used self-init, follow the
 [self-init upgrade checks](../../configure/initialize/#check-self-init-before-an-operator-upgrade)
 before upgrading to a release with stricter request validation.
+
+For Hardened Azure storage, [check each writer and reader before upgrading](../backups/#prepare-for-an-upgrade).
+The upgrade assessment does not inspect Secret contents. An empty or CA-only Secret requires a declared
+workload identity. Finish active backup, retention, restore and restore-test Jobs. Update the controller and
+backup executor together, including mirrors and image overrides. The 0.7.1 and updated executors reject
+each other's Hardened Azure Job modes.
 
 Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
 with the controller. An older StatefulSet mutation policy can reject the first configuration change.

@@ -11,6 +11,9 @@ verifiedBy:
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
+  - internal/service/restore/azure_test_source.go
+  - internal/service/workloadidentity/azure.go
+  - test/integration/restore_testing_test.go
   - test/e2e/restore_minimal_test.go
 ---
 
@@ -43,10 +46,16 @@ cluster and exported as metrics.
    and workload identities need their usual delegation permissions there.
 
 For Azure, [verify the reader's effective endpoint, certificate chain and executor image](../../backups/#verify-https-for-hardened-azure-blob-jobs).
-A Hardened source requires verified HTTPS even when the disposable target uses Development. The reader's
-`connectionString` can select a different endpoint from the writer's. For shared keys and connection strings, add the reader's private CA to
-its own Secret under `caCert`. Token credentials use the executor's system trust store and require a supported
-Azure endpoint.
+A Hardened source requires verified HTTPS and a declared storage method even when the disposable target uses
+Development. The operator checks the reader before provisioning the target and again before placing a new hold.
+If the reader Secret is empty or contains only a CA certificate, configure the reader's workload identity or
+select its federated ServiceAccount with `serviceAccountName`. The generated default ServiceAccount alone
+does not select workload identity.
+
+Static credentials take precedence. The reader's `connectionString` can select a different endpoint from
+the writer's. For shared keys and connection strings, add the reader's private CA to its own Secret under
+`caCert`. Token credentials use the executor's system trust store and require a supported Azure endpoint.
+Repairing a reader Secret does not restart the validation or preparation deadline.
 
 The source must record the Azure test request UID before the target validation deadline. While the request
 reports `AwaitingSourceBinding`, check whether source reconciliation is paused. If the deadline expires, the

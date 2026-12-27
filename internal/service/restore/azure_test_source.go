@@ -13,29 +13,14 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portrestore "github.com/kubebao/openbao-operator/internal/port/restore"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
+	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
-
-func isAzureRestoreTest(request *api.OpenBaoRestore) bool {
-	// Legacy admission allowed an empty source UID on ordinary restores.
-	uid := request.Annotations[constants.AnnotationRestoreTestSource]
-	_, source := request.Annotations[constants.AnnotationRestoreTestAzureSource]
-	return source || (uid != "" && request.Spec.Source.Target.Provider == constants.StorageProviderAzure)
-}
-
-func restoreStorageProfile(request *api.OpenBaoRestore, target *api.OpenBaoCluster) api.Profile {
-	if isAzureRestoreTest(request) {
-		source, ok := portrestore.ParseAzureTestSource(request.Annotations[constants.AnnotationRestoreTestAzureSource])
-		if !ok || source.Profile == api.ProfileHardened {
-			return api.ProfileHardened
-		}
-	}
-	return target.Spec.Profile
-}
 
 // Check the source before provisioning the disposable target and again before
 // committing the Job. Never use a replacement cluster's profile or credentials.
 func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore) (*ctrl.Result, error) {
-	if !isAzureRestoreTest(request) {
+	if !portrestore.IsAzureRestoreTest(request) {
 		return nil, nil
 	}
 	fail := func(message string) (*ctrl.Result, error) {
@@ -58,8 +43,7 @@ func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logge
 	}
 	live := &api.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, source.Key, live); err != nil {
-		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
-			apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsMethodNotSupported(err) {
+		if invalidAzureTestSource(err) {
 			return fail("The Azure restore test source is missing or inaccessible. Check the source cluster and controller access.")
 		}
 		return nil, fmt.Errorf("read Azure restore test source: %w", err)
@@ -82,5 +66,45 @@ func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logge
 			"AwaitingSourceBinding", "Waiting for the source cluster to record this restore test UID.")
 		return &ctrl.Result{RequeueAfter: restoreRequeueJobPoll}, err
 	}
+	if source.Profile == api.ProfileHardened && request.Status.Phase == api.RestorePhaseValidating && request.Status.Target == nil {
+		return m.checkAzureReader(ctx, logger, request, nil)
+	}
 	return nil, nil
+}
+
+func invalidAzureTestSource(err error) bool {
+	return apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
+		apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsMethodNotSupported(err)
+}
+
+// Check the independent reader before provisioning a test target or acquiring
+// a restore lock. Recheck under the lock and during final Job preparation.
+func (m *Manager) checkAzureReader(ctx context.Context, logger logr.Logger,
+	request *api.OpenBaoRestore, target *api.OpenBaoCluster,
+) (*ctrl.Result, error) {
+	ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, request.Namespace,
+		request.Spec.Source.Target, workloadidentity.AzureTestReader(request))
+	if err != nil || ready.Status == metav1.ConditionTrue {
+		return nil, err
+	}
+	if err := m.patchRestoreConfigurationCondition(ctx, request, ready.Status, ready.Reason, ready.Message); err != nil {
+		return nil, err
+	}
+	if ready.Reason == constants.ReasonCredentialsSecretMissing {
+		result, err := m.failRestore(ctx, logger, request, ready.Message)
+		return &result, err
+	}
+	return m.waitForAzureReader(ctx, request, target)
+}
+
+func (m *Manager) waitForAzureReader(ctx context.Context, request *api.OpenBaoRestore, target *api.OpenBaoCluster) (*ctrl.Result, error) {
+	// Validation can wait without a lock. Never clear a hold from an earlier
+	// attempt or reset the reservation or execution deadline while waiting.
+	if target != nil && request.Status.Execution == nil && restoreLockTargetMatches(request, target) &&
+		restoreOperationLock(request).IsHeldBy(target.Status.OperationLock) && !unsubmittedRestoreHold(request, target) {
+		if err := m.releaseRestoreLock(ctx, request, target); err != nil && !opslifecycle.IsLockHeld(err) {
+			return nil, err
+		}
+	}
+	return &ctrl.Result{RequeueAfter: restoreRequeueJobPoll}, nil
 }

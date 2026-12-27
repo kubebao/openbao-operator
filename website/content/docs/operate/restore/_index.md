@@ -10,6 +10,9 @@ verifiedBy:
   - config/policy/openbao-validate-openbaorestore.yaml
   - config/rbac/openbaocluster_restore_role.yaml
   - internal/service/restore/manager_validation.go
+  - internal/service/restore/azure_test_source.go
+  - internal/service/restore/azure_test_source_test.go
+  - internal/service/workloadidentity/azure.go
   - internal/service/restore/job.go
   - internal/platform/constants/images.go
   - internal/platform/constants/env.go
@@ -118,9 +121,17 @@ For S3, grant the restore identity read access to the snapshot and its metadata.
 directly without checking or creating the bucket. If the bucket or object is missing or unreadable, preparation
 fails before the executor submits the snapshot to OpenBao.
 
-For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, use an executor
-that supports `restore-azure-https`. The 0.7.0 executor rejects this mode before it reads the snapshot.
-Verify the [image and connection settings](../backups/#verify-https-for-hardened-azure-blob-jobs) for each reader.
+For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, verify the
+[reader identity, endpoint and executor image](../backups/#verify-https-for-hardened-azure-blob-jobs).
+The operator checks the reader before placing a new hold on the target. If `RestoreConfigurationReady`
+reports `CredentialsSecretInvalid`, correct the reader Secret while the request waits. If a referenced Secret
+is missing and the request fails, restore the Secret and create a new request. For a mistake in the immutable
+source settings, cancel the uncommitted request and submit a corrected one after cleanup.
+
+If preparation was interrupted after the hold took effect, that hold can remain while the operator waits for
+the repair. The original preparation deadline still applies. Before execution commitment, cancellation or
+expiry releases the hold and operation lock. Once execution is committed, changing a Secret does not start
+a replacement Job. Check the recorded outcome before requesting another restore.
 
 The restore Job uses `OpenBaoRestore.spec.image` if set. Otherwise, it inherits the target cluster's
 `spec.backup.image` or falls back to the operator's default backup executor. S3 JWT restores still accept
@@ -203,8 +214,8 @@ and operation lock. Wait for both to clear, correct the image and create a new `
 
 Static-token S3 Jobs request `EXECUTOR_MODE=restore-read-only-source`. Static-token GCS Jobs and Development
 Azure Jobs with static tokens request `EXECUTOR_MODE=restore-guarded-storage`. Hardened Azure restores use
-`EXECUTOR_MODE=restore-azure-https` with either authentication method. If the Deployment selects an older bundled executor
-that does not support the requested mode, it exits at startup before contacting storage.
+`EXECUTOR_MODE=restore-azure-identity` with either authentication method. An older bundled executor that does
+not support the requested mode exits at startup before contacting storage.
 
 ## Create the restore request
 

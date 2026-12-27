@@ -3,6 +3,8 @@ package backup
 import (
 	"context"
 	"fmt"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
+	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
 type retentionSubmission struct {
@@ -52,11 +55,102 @@ func (m *Manager) retentionJobForSource(ctx context.Context, cluster *api.OpenBa
 			return retentionSubmission{reason: "RetentionModeUnsupported",
 				message: "The source backup did not confirm support for guarded retention. Use an updated backup executor for the next backup."}, nil
 		}
+		if https {
+			ready, err := m.azureRetentionReady(ctx, cluster, source)
+			if err != nil {
+				return retentionSubmission{}, err
+			}
+			if !ready {
+				return retentionSubmission{reason: "SourceAzureIdentityChanged",
+					message: "Retention skipped because the Azure storage method or destination could not be confirmed. Check the storage Secret before the next backup."}, nil
+			}
+		}
 	default:
 		return retentionSubmission{reason: "UnsupportedExecutor",
 			message: "Retention needs a known storage provider in the source backup Job."}, nil
 	}
 	return retentionSubmission{job: buildRetentionJob(source, run, mode)}, nil
+}
+
+// The reservation already checks the source generation and UID. Secret data
+// can change independently. Compare the live selection with the successful
+// Job and copy only that Job's settings into the retention worker.
+func (m *Manager) azureRetentionReady(ctx context.Context, cluster *api.OpenBaoCluster, source *batchv1.Job) (bool, error) {
+	if cluster.Spec.Backup == nil || cluster.Spec.Backup.Target.Provider != constants.StorageProviderAzure ||
+		cluster.Spec.Profile != api.ProfileHardened {
+		return false, nil
+	}
+	target := cluster.Spec.Backup.Target
+	ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, source.Namespace, target, false)
+	if err != nil {
+		return false, fmt.Errorf("check Azure retention credentials: %w", err)
+	}
+	if ready.Status != metav1.ConditionTrue {
+		return false, nil
+	}
+	pod := &source.Spec.Template.Spec
+	expected := BuildEnvVars(cluster, JobOptions{AzureIdentity: ready.AzureIdentity})
+	if !slices.Equal(retentionStorageEnv(expected), retentionStorageEnv(pod.Containers[0].Env)) ||
+		pod.ServiceAccountName != backupServiceAccountName(cluster) {
+		return false, nil
+	}
+	secret, ok := azureWriterSecret(pod, &pod.Containers[0])
+	if target.CredentialsSecretRef == nil {
+		return ok && secret == "", nil
+	}
+	return ok && secret == target.CredentialsSecretRef.Name, nil
+}
+
+// Match only the writer's storage inputs. Kubernetes defaults and unrelated
+// injected volumes and environment variables can differ on the actual Pod.
+func azureWriterSecret(spec *corev1.PodSpec, writer *corev1.Container) (string, bool) {
+	var mode, name string
+	for _, v := range writer.Env {
+		switch v.Name {
+		case constants.EnvExecutorMode:
+			if mode != "" || v.ValueFrom != nil || v.Value != constants.ExecutorModeBackupAzureIdentity {
+				return "", false
+			}
+			mode = v.Value
+		case constants.EnvBackupCredentialsSecretName:
+			if name != "" || v.ValueFrom != nil || v.Value == "" {
+				return "", false
+			}
+			name = v.Value
+		}
+	}
+	if mode == "" || !matchesAzureCredentialsMount(writer.VolumeMounts, name != "") {
+		return "", false
+	}
+	found := false
+	for _, volume := range spec.Volumes {
+		if volume.Name != backupCredentialsVolumeName {
+			continue
+		}
+		s := volume.Secret
+		if found || s == nil || s.SecretName != name || len(s.Items) != 0 || ptr.Deref(s.Optional, false) {
+			return "", false
+		}
+		found = true
+	}
+	return name, found == (name != "")
+}
+
+func matchesAzureCredentialsMount(mounts []corev1.VolumeMount, required bool) bool {
+	found := false
+	for _, m := range mounts {
+		dst := path.Clean(m.MountPath)
+		if m.Name != backupCredentialsVolumeName && dst != backupCredentialsMountPath &&
+			!strings.HasPrefix(dst, backupCredentialsMountPath+"/") {
+			continue
+		}
+		if found || m.Name != backupCredentialsVolumeName || m.MountPath != backupCredentialsMountPath ||
+			!m.ReadOnly || m.SubPath != "" || m.SubPathExpr != "" {
+			return false
+		}
+		found = true
+	}
+	return found == required
 }
 
 // buildRetentionJob keeps the successful backup's image and storage identity,
@@ -122,7 +216,7 @@ func retentionStorageEnv(source []corev1.EnvVar) []corev1.EnvVar {
 			constants.EnvBackupPathPrefix, constants.EnvBackupRegion, constants.EnvBackupUsePathStyle,
 			constants.EnvBackupInsecureSkipVerify, constants.EnvBackupGCSProject,
 			constants.EnvBackupAzureStorageAccount, constants.EnvBackupAzureContainer,
-			constants.EnvBackupAzureRequireHTTPS,
+			constants.EnvBackupAzureRequireHTTPS, constants.EnvBackupAzureIdentity,
 			constants.EnvBackupCredentialsPath, constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile:
 			env = append(env, value)
 		}
@@ -147,7 +241,7 @@ func retentionStorageSettings(env []corev1.EnvVar) (string, bool) {
 	}
 	provider = blobstore.EffectiveProvider(provider)
 	return provider, provider == constants.StorageProviderAzure &&
-		httpsPolicy == "true" && mode == constants.ExecutorModeBackupAzureHTTPS
+		httpsPolicy == "true" && (mode == constants.ExecutorModeBackupAzureIdentity || mode == constants.ExecutorModeBackupAzureHTTPS)
 }
 
 func retentionStorageVolume(name string) bool {

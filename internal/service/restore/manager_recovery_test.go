@@ -67,7 +67,7 @@ func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
 		require.NoError(t, f.base.Update(t.Context(), secret))
 
 		manager := NewManager(f.client, f.scheme, nil, nil, "")
-		result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), target)
+		_, result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), target)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		stored := f.restore(t)
@@ -148,7 +148,7 @@ func checkPreparedRestoreProfileChange(t *testing.T, changeBack bool) {
 	})
 	manager := NewManager(f.client, f.scheme, nil, nil, "")
 	before := f.restore(t)
-	result, err := manager.validatePreparedRestore(t.Context(), testLogger(), before.DeepCopy(), f.cluster(t))
+	_, result, err := manager.validatePreparedRestore(t.Context(), testLogger(), before.DeepCopy(), f.cluster(t))
 	require.True(t, changed, "did not read the source Secret: %s", f.restore(t).Status.Message)
 	if changeBack {
 		require.ErrorContains(t, err, "generation changed")
@@ -163,7 +163,7 @@ func checkPreparedRestoreProfileChange(t *testing.T, changeBack bool) {
 	f.client = f.base
 	if changeBack {
 		// Check the restored key pair without invoking image verification.
-		result, err = manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
+		_, result, err = manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
 		require.NoError(t, err)
 		require.Nil(t, result)
 		condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
@@ -721,9 +721,9 @@ func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 	}{
 		{name: "Hardened Azure rejects older static-token override", provider: "azure", hardened: true, restoreImage: older},
 		{name: "Hardened Azure approves matching static-token digest", provider: "azure", hardened: true, backupImage: approved,
-			wantMode: constants.ExecutorModeRestoreAzureHTTPS},
+			wantMode: constants.ExecutorModeRestoreAzureIdentity},
 		{name: "Hardened Azure preserves JWT image selection", provider: "azure", hardened: true, backupImage: older,
-			jwtRole: "restore", wantMode: constants.ExecutorModeRestoreAzureHTTPS},
+			jwtRole: "restore", wantMode: constants.ExecutorModeRestoreAzureIdentity},
 		{name: "GCS rejects inherited image", provider: "gcs", backupImage: older},
 		{name: "Azure rejects request override", provider: "azure", restoreImage: older, backupImage: approved},
 		{name: "GCS uses deployment default", provider: "gcs", wantMode: constants.ExecutorModeRestoreGuarded},
@@ -739,6 +739,7 @@ func TestPreparedRestoreSelectsGuardedExecutor(t *testing.T) {
 			r.Spec.Source.Target.Provider = tt.provider
 			if tt.hardened {
 				r.Spec.Source.Target.Endpoint = "https://example.blob.core.windows.net"
+				r.Spec.Source.Target.Azure = &openbaov1alpha1.AzureTargetConfig{StorageAccount: "example"}
 				r.Spec.Source.Target.CredentialsSecretRef = &corev1.LocalObjectReference{Name: "reader"}
 			}
 			f := newPreparedRestoreFixture(t, r)

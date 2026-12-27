@@ -26,5 +26,5 @@ type JobBuildOptions struct {
 type PreUpgradeSnapshotRuntime interface {
 	EnsureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error
 	EnsureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error
-	BuildPreUpgradeJob(cluster *openbaov1alpha1.OpenBaoCluster, opts JobBuildOptions) (*batchv1.Job, error)
+	BuildPreUpgradeJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, opts JobBuildOptions) (*batchv1.Job, error)
 }

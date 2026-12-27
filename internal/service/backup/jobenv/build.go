@@ -15,6 +15,7 @@ import (
 
 // Options configures backup job environment variable construction.
 type Options struct {
+	AzureIdentity         string
 	BackupKey             string
 	FilenamePrefix        string
 	ClientConfig          portopenbao.ClientConfig
@@ -48,7 +49,9 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 
 	env = storageenv.AppendProviderEnvVars(env, backupCfg.Target, cluster.Spec.Profile)
 	if destination.Provider == constants.StorageProviderAzure && cluster.Spec.Profile == openbaov1alpha1.ProfileHardened {
-		env = append(env, corev1.EnvVar{Name: constants.EnvExecutorMode, Value: constants.ExecutorModeBackupAzureHTTPS})
+		env = append(env,
+			corev1.EnvVar{Name: constants.EnvExecutorMode, Value: constants.ExecutorModeBackupAzureIdentity},
+			corev1.EnvVar{Name: constants.EnvBackupAzureIdentity, Value: opts.AzureIdentity})
 	}
 
 	// AWS Role ARN for Web Identity (IRSA)

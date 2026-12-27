@@ -56,6 +56,11 @@ func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, resto
 			return nil, &result, err
 		}
 	}
+	if restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreAzureIdentity {
+		if result, err := m.checkAzureReader(ctx, logger, restore, cluster); result != nil || err != nil {
+			return nil, result, err
+		}
+	}
 
 	return cluster, nil, nil
 }
@@ -158,72 +163,67 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 
 // validateExecutionReadiness validates restore auth, storage, and hardened-profile
 // egress prerequisites the operator can verify before creating a restore Job.
-func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
+func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+) (string, *ctrl.Result, error) {
 	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
-		return nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
+		return "", nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
 	}
 
-	// A failed check ends the request. The profile can change and then
+	// A failed check can end the request. The profile can change and then
 	// change back while we read a Secret. Retry if the target spec changed.
 	if readiness.Status != metav1.ConditionTrue {
 		live, err := m.readLockedTarget(ctx, restore, cluster)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		if live.Generation != cluster.Generation {
-			return nil, fmt.Errorf("restore target generation changed during readiness checks")
+			return "", nil, fmt.Errorf("restore target generation changed during readiness checks")
 		}
 	}
 	if err := m.patchRestoreConfigurationCondition(ctx, restore, readiness.Status, readiness.Reason, readiness.Message); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
+	if readiness.Reason == constants.ReasonCredentialsSecretInvalid &&
+		restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreAzureIdentity {
+		result, err := m.waitForAzureReader(ctx, restore, cluster)
+		return "", result, err
+	}
 	if readiness.Status != metav1.ConditionTrue {
 		result, err := m.failRestore(ctx, logger, restore, readiness.Message)
-		return &result, err
+		return "", &result, err
 	}
 
-	return nil, nil
-}
-
-func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
-	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
-) (*ctrl.Result, error) {
-	if result, err := m.validatePreparedRestore(ctx, logger, restore, cluster); result != nil || err != nil {
-		return result, err
-	}
-	if err := m.holdTarget(ctx, restore, cluster); err != nil {
-		return nil, err
-	}
-	// The hold protects only the target. Recheck the independent source
-	// after the hold round trip, just before committing the restore.
-	return m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+	return readiness.AzureIdentity, nil, nil
 }
 
 // validatePreparedRestore checks the prerequisites again immediately before the target hold.
 func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
-) (*ctrl.Result, error) {
-	// A retry can select a different authentication method. Refresh the
-	// readiness condition for the Job we are about to commit.
-	if result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
-		return result, err
+) (string, *ctrl.Result, error) {
+	// Use the same Secret read for the readiness condition and the Job we
+	// are about to commit. A retry can select a different method.
+	identity, result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
+	if result != nil || err != nil {
+		return "", result, err
 	}
 	if restore.Spec.ClusterTemplate == nil {
 		pool, err := m.mismatchedRestorePool(ctx, cluster)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		if pool != nil {
 			result, err := m.failRestore(ctx, logger, restore, fmt.Sprintf(
 				"Target pool %s is not ready for restore. Check StatefulSet ownership and the requested count "+
 					"(%d replicas), then create a new OpenBaoRestore.",
 				pool.name, pool.replicas))
-			return &result, err
+			return "", &result, err
 		}
 	}
-	return m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+	result, err = m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+	return identity, result, err
 }
 
 func (m *Manager) validateRestoreSourceAndDeadline(ctx context.Context, logger logr.Logger,

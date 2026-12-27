@@ -194,6 +194,31 @@ func (m *Manager) rejectRestoreExecutorImage(
 	return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", cause))
 }
 
+// Build the Job from the final readiness check before placing a new hold.
+func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
+	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster, digest string,
+) (*batchv1.Job, *ctrl.Result, error) {
+	identity, result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
+	if err != nil || result != nil {
+		return nil, result, err
+	}
+	job, err := m.buildRestoreJob(restore, cluster, digest, identity)
+	if err != nil {
+		failed, err := m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to build restore job: %v", err))
+		return nil, &failed, err
+	}
+	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
+		return nil, nil, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
+	}
+	if err := m.holdTarget(ctx, restore, cluster); err != nil {
+		return nil, nil, err
+	}
+	// The hold protects only the target. Recheck the independent source
+	// after the hold round trip, just before committing the restore.
+	result, err = m.validateRestoreSourceAndDeadline(ctx, logger, restore)
+	return job, result, err
+}
+
 func (m *Manager) createRestoreJob(
 	ctx context.Context,
 	logger logr.Logger,
@@ -250,15 +275,7 @@ func (m *Manager) createRestoreJob(
 		}
 	}
 
-	job, err := m.buildRestoreJob(restore, cluster, verifiedExecutorDigest)
-	if err != nil {
-		return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to build restore job: %v", err))
-	}
-
-	if err := opslifecycle.PrepareManagedJobOwner(job, restore, m.scheme); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to prepare restore Job ownership: %w", err)
-	}
-	result, err := m.prepareRestoreCommit(ctx, logger, restore, cluster)
+	job, result, err := m.prepareRestoreCommit(ctx, logger, restore, cluster, verifiedExecutorDigest)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

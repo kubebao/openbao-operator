@@ -40,7 +40,7 @@ func TestRestoreReaderAccountKeepsIndependentTargetGrants(t *testing.T) {
 		}
 		require.NoError(t, m.ensureRestoreResources(t.Context(), logr.Discard(), request, cluster))
 		request.Status.Execution = newRestoreExecutionStatus(request)
-		job, err := m.buildRestoreJob(request, cluster, "")
+		job, err := m.buildRestoreJob(request, cluster, "", "")
 		require.NoError(t, err)
 		require.Equal(t, account.Name, job.Spec.Template.Spec.ServiceAccountName)
 		require.Equal(t, "true", job.Spec.Template.Labels["azure.workload.identity/use"])

@@ -46,7 +46,7 @@ func TestBuildRestoreJob_RetainsExecutionReceipt(t *testing.T) {
 	restoreObj.Status.Execution = newRestoreExecutionStatus(restoreObj)
 	preparedAt := metav1.NewTime(time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC))
 	restoreObj.Status.Execution.PreparedAt = &preparedAt
-	job, err := (&Manager{Platform: constants.PlatformKubernetes}).buildRestoreJob(restoreObj, cluster, "")
+	job, err := (&Manager{Platform: constants.PlatformKubernetes}).buildRestoreJob(restoreObj, cluster, "", "")
 	require.NoError(t, err)
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 	assert.Equal(t, string(restoreObj.UID), job.Annotations[restoreExecutionIDAnnotation])
@@ -79,7 +79,7 @@ func TestBuildRestoreJobSelectedSnapshotBudget(t *testing.T) {
 		Image: "example.com/restore:v1", Source: openbaov1alpha1.RestoreSource{MaxSnapshotSizeBytes: 16 * 1024 * 1024 * 1024},
 	}}
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
-	job, err := (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "")
+	job, err := (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "", "")
 	require.NoError(t, err)
 	container := job.Spec.Template.Spec.Containers[0]
 	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvRestoreMaxSnapshotSizeBytes, Value: "17179869184"})
@@ -91,7 +91,7 @@ func TestBuildRestoreJobSelectedSnapshotBudget(t *testing.T) {
 		}
 	}
 	restore.Spec.Source.MaxSnapshotSizeBytes = math.MaxInt64
-	job, err = (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "")
+	job, err = (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "", "")
 	require.ErrorContains(t, err, "too large")
 	require.Nil(t, job)
 }
@@ -103,7 +103,7 @@ func TestBuildRestoreJobRequiresPersistedPreparationTime(t *testing.T) {
 		restore := &openbaov1alpha1.OpenBaoRestore{
 			Status: openbaov1alpha1.OpenBaoRestoreStatus{Execution: execution},
 		}
-		job, err := (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "")
+		job, err := (&Manager{}).buildRestoreJob(restore, &openbaov1alpha1.OpenBaoCluster{}, "", "")
 		require.ErrorContains(t, err, "persisted preparation timestamp")
 		require.Nil(t, job)
 	}
@@ -143,7 +143,7 @@ func TestBuildRestoreJob_PodSecurityContext_Platform(t *testing.T) {
 	t.Run("openshift omits pinned IDs", func(t *testing.T) {
 		mgr := &Manager{Platform: constants.PlatformOpenShift}
 		restoreObj.Status.Execution = newRestoreExecutionStatus(restoreObj)
-		job, err := mgr.buildRestoreJob(restoreObj, cluster, "")
+		job, err := mgr.buildRestoreJob(restoreObj, cluster, "", "")
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext
@@ -160,7 +160,7 @@ func TestBuildRestoreJob_PodSecurityContext_Platform(t *testing.T) {
 	t.Run("kubernetes pins IDs", func(t *testing.T) {
 		mgr := &Manager{Platform: constants.PlatformKubernetes}
 		restoreObj.Status.Execution = newRestoreExecutionStatus(restoreObj)
-		job, err := mgr.buildRestoreJob(restoreObj, cluster, "")
+		job, err := mgr.buildRestoreJob(restoreObj, cluster, "", "")
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext
@@ -212,7 +212,7 @@ func TestBuildRestoreJob_WithRoleARNAndWorkloadIdentity(t *testing.T) {
 
 	mgr := &Manager{Platform: constants.PlatformKubernetes}
 	restoreObj.Status.Execution = newRestoreExecutionStatus(restoreObj)
-	job, err := mgr.buildRestoreJob(restoreObj, cluster, "")
+	job, err := mgr.buildRestoreJob(restoreObj, cluster, "", "")
 	require.NoError(t, err)
 
 	envMap := make(map[string]string)
@@ -633,7 +633,7 @@ func TestBuildRestoreJob_AzureDestinationAndWorkloadIdentity(t *testing.T) {
 	}
 
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
-	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "")
+	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "", "")
 	require.NoError(t, err)
 	assert.Equal(t, "existing-blob-reader", job.Spec.Template.Spec.ServiceAccountName)
 	assert.Equal(t, "true", job.Spec.Template.Labels["azure.workload.identity/use"])
@@ -707,7 +707,7 @@ func TestBuildRestoreEnvVars_Azure_NoContainer(t *testing.T) {
 	assert.Equal(t, "myaccount", envMap[constants.EnvBackupAzureStorageAccount])
 	assert.Empty(t, envMap[constants.EnvBackupAzureContainer])
 	assert.Equal(t, "true", envMap[constants.EnvBackupAzureRequireHTTPS])
-	assert.Equal(t, "restore-azure-https", envMap[constants.EnvExecutorMode])
+	assert.Equal(t, "restore-azure-identity", envMap[constants.EnvExecutorMode])
 	assert.Equal(t, constants.StorageProviderAzure, envMap[constants.EnvBackupProvider])
 }
 
@@ -785,7 +785,7 @@ func TestBuildRestoreJob_LoadsStaticToken(t *testing.T) {
 
 	t.Setenv(constants.EnvOperatorBackupImage, restore.Spec.Image)
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
-	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "")
+	job, err := (&Manager{}).buildRestoreJob(restore, cluster, "", "")
 	require.NoError(t, err)
 	pod := job.Spec.Template.Spec
 	container := pod.Containers[0]
@@ -860,7 +860,7 @@ func TestBuildRestoreJob_IgnoresTokenSecretRefWhenJWTAuthConfigured(t *testing.T
 
 	mgr := &Manager{Platform: constants.PlatformKubernetes}
 	restore.Status.Execution = newRestoreExecutionStatus(restore)
-	job, err := mgr.buildRestoreJob(restore, cluster, "")
+	job, err := mgr.buildRestoreJob(restore, cluster, "", "")
 	require.NoError(t, err)
 
 	envMap := make(map[string]string)

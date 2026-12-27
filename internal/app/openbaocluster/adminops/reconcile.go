@@ -244,7 +244,7 @@ func ensureAdminOpsStatus(cluster *openbaov1alpha1.OpenBaoCluster) {
 
 func buildReconcilers(deps Dependencies) reconcilerPlan {
 	workloadMgr := workloadmanager.NewManager(deps.Client, deps.Scheme, deps.Platform).WithReader(deps.APIReader).WithRaftMembershipReader(deps.RaftMembership)
-	backupRuntime := backupmanager.NewUpgradeStrategyRuntime(deps.Client, deps.Scheme)
+	backupRuntime := backupmanager.NewUpgradeStrategyRuntime(deps.Client, deps.Scheme).WithReader(deps.APIReader)
 	strategyReader := deps.APIReader
 	if strategyReader == nil {
 		strategyReader = deps.Client

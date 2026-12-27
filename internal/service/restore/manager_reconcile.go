@@ -163,7 +163,7 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 	}
 
 	// Validate restore auth/storage/egress assumptions the operator can verify.
-	if result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
+	if _, result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
 		if result != nil {
 			return *result, err
 		}

@@ -81,7 +81,9 @@ func getRestoreExecutorImage(restore *openbaov1alpha1.OpenBaoRestore, cluster *o
 }
 
 // buildRestoreJob creates a Kubernetes Job for executing the restore.
-func (m *Manager) buildRestoreJob(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster, verifiedExecutorDigest string) (*batchv1.Job, error) {
+func (m *Manager) buildRestoreJob(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
+	verifiedExecutorDigest, azureIdentity string,
+) (*batchv1.Job, error) {
 	preparationDeadline := restorePreparationDeadline(restore.Status.Execution)
 	if preparationDeadline.IsZero() {
 		return nil, fmt.Errorf("restore staging requires a persisted preparation timestamp")
@@ -108,6 +110,12 @@ func (m *Manager) buildRestoreJob(restore *openbaov1alpha1.OpenBaoRestore, clust
 
 	// Build environment variables
 	envVars := buildRestoreEnvVars(restore, cluster, m.clientConfig)
+	if restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreAzureIdentity {
+		if azureIdentity == "" {
+			return nil, fmt.Errorf("a Hardened Azure restore requires a storage identity selection")
+		}
+		envVars = append(envVars, corev1.EnvVar{Name: constants.EnvBackupAzureIdentity, Value: azureIdentity})
+	}
 	envVars = append(envVars, corev1.EnvVar{
 		Name: constants.EnvRestorePreparationDeadline, Value: preparationDeadline.UTC().Format(time.RFC3339),
 	}, corev1.EnvVar{
@@ -305,7 +313,7 @@ func buildRestoreEnvVars(
 		},
 	}
 
-	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, restoreStorageProfile(restore, cluster))
+	envVars = storageenv.AppendProviderEnvVars(envVars, restore.Spec.Source.Target, portrestore.StorageProfile(restore, cluster.Spec.Profile))
 	envVars = storageenv.AppendRestoreProviderEnvVars(envVars, restore.Spec.Source.Target)
 	if destination.Provider == constants.StorageProviderS3 &&
 		!workloadidentity.RestoreRequiresS3KeyPair(restore, cluster) {
@@ -508,8 +516,8 @@ func restoreUsesStaticTokenAuth(restore *openbaov1alpha1.OpenBaoRestore, cluster
 // Older bundled executors reject the guarded mode before loading storage credentials.
 func restoreExecutorMode(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
 	provider := storageenv.ResolveDestination(restore.Spec.Source.Target).Provider
-	if provider == constants.StorageProviderAzure && restoreStorageProfile(restore, cluster) == openbaov1alpha1.ProfileHardened {
-		return constants.ExecutorModeRestoreAzureHTTPS
+	if provider == constants.StorageProviderAzure && portrestore.StorageProfile(restore, cluster.Spec.Profile) == openbaov1alpha1.ProfileHardened {
+		return constants.ExecutorModeRestoreAzureIdentity
 	}
 	if !restoreUsesStaticTokenAuth(restore, cluster) {
 		return constants.ExecutorModeRestore
