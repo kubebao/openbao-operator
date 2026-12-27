@@ -239,6 +239,8 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 		{"empty diff", "", "", eventPullRequest, nil},
 		{"docs", "", "website/content/example.md", eventPullRequest, []string{"docs"}},
 		{"scripts", "", ".github/scripts/example.go", eventPullRequest, []string{"workflow"}},
+		{"controller", "", "internal/controller/openbaocluster/reconcile.go", eventPullRequest,
+			[]string{"go_quality", "go_tests", "security_scan"}},
 		{"renamed upgrade", "remove:internal/service/upgrade/old.go", "website/old.go", eventPullRequest,
 			[]string{"e2e_upgrade"}},
 		{"api migration command", "", "cmd/api-migration/main.go", eventPullRequest,
@@ -317,6 +319,7 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 func TestLintInputRouting(t *testing.T) {
 	t.Parallel()
 	ast := []string{"lint"}
+	quality := []string{"lint", "verify-fmt", "tidy-check", "verify-vendor", "verify-generated"}
 	for _, test := range []struct {
 		path string
 		jobs []string
@@ -328,7 +331,11 @@ func TestLintInputRouting(t *testing.T) {
 		{".ast-grep/tests/reconcile-shape/no-sleep-in-reconcile-path-test.yml", ast},
 		{".ast-grep/tests/__snapshots__/no-sleep-in-reconcile-path-snapshot.yml", ast},
 		{".github/actionlint.yaml", []string{"workflow-lint"}},
-		{".golangci.yml", []string{"lint", "verify-fmt", "tidy-check", "verify-vendor", "verify-generated"}},
+		{".golangci.yml", quality},
+		{"client/diagnose/snapshot.go", quality},
+		{"client/go.mod", quality},
+		{"cli/cmd/kubebao-cluster/main.go", quality},
+		{"cli/go.sum", quality},
 		{".ast-grep/policy/README.md", nil},
 	} {
 		t.Run(test.path, func(t *testing.T) {
