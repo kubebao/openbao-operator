@@ -7,10 +7,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // OIDCConfig contains discovered issuer and key material for JWT bootstrap.
@@ -83,7 +92,11 @@ func (r *infraReconciler) oidcDiscoveryError(err error) error {
 	return operatorerrors.WrapTransientKubernetesAPI(operatorerrors.WrapTransientConnection(err))
 }
 
-func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*OIDCConfig, error) {
+// A failed refresh returns the input observed before discovery. A later
+// publication must not inherit the earlier voter's initialization evidence.
+func (r *infraReconciler) resolveOIDC(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+) (*OIDCConfig, *corev1.ConfigMap, error) {
 	effective := &OIDCConfig{
 		IssuerURL:          r.deps.OIDC.OIDCIssuer,
 		OIDCDiscoveryURL:   r.deps.OIDC.OIDCDiscoveryURL,
@@ -97,37 +110,82 @@ func (r *infraReconciler) resolveOIDC(ctx context.Context, cluster *openbaov1alp
 	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
 	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
 	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL)) {
-		return effective, nil
+		return effective, nil, nil
 	}
 
-	completed, err := r.newBootstrapManager(nil).SelfInitCompleted(ctx, cluster)
+	published, completed, err := r.newBootstrapManager(nil).SelfInitState(ctx, cluster)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if completed {
-		return effective, nil
+		return effective, nil, nil
 	}
 
 	if r.deps.OIDC.RestConfig == nil {
-		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery required but controller rest.Config is not available"))
+		return nil, nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery required but controller rest.Config is not available"))
 	}
 
 	discover := r.deps.OIDC.DiscoverOIDCConfig
 	if discover == nil {
-		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
+		return nil, nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
 	}
 
 	// The discovery adapter bounds the sequence and each request separately.
 	discovered, err := discover(ctx, r.deps.OIDC.RestConfig)
 	if err != nil {
-		return nil, r.oidcDiscoveryError(err)
+		return nil, published, r.oidcDiscoveryError(err)
 	}
 	if discovered == nil || strings.TrimSpace(discovered.IssuerURL) == "" {
-		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery returned empty issuer"))
+		return nil, published, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery returned empty issuer"))
 	}
 	if strings.TrimSpace(discovered.OIDCDiscoveryURL) == "" && strings.TrimSpace(discovered.JWKSURL) == "" && len(discovered.JWKSKeys) == 0 {
-		return nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery returned no JWT validation material"))
+		return nil, published, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery returned no JWT validation material"))
 	}
 
-	return discovered, nil
+	return discovered, nil, nil
+}
+
+func (r *infraReconciler) recoverPublishedSelfInit(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	voters *appsv1.StatefulSet, input *corev1.ConfigMap, discoveryErr error,
+) (recon.Result, error) {
+	owner := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
+	if r.deps.InitManager == nil || voters == nil || input == nil ||
+		!input.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(input, cluster, owner) ||
+		!voters.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(voters, cluster, owner) ||
+		voters.Name != portworkload.StableVoterStatefulSetName(cluster) {
+		return recon.Result{}, discoveryErr
+	}
+	result, err := r.deps.InitManager.RecoverSelfInit(ctx, logger, cluster, initmanagerport.PublishedSelfInit{
+		ConfigMapUID: input.UID, ConfigMapVersion: input.ResourceVersion, VoterSetUID: voters.UID,
+		CheckCurrent: func(ctx context.Context) (bool, error) {
+			return r.selfInitStillCurrent(ctx, cluster, voters.Name)
+		},
+	})
+	if err != nil {
+		// Keep both diagnostics in status, but let only the recovery failure determine the retry.
+		return recon.Result{}, fmt.Errorf("recover published self-init: %w (discovery failed: %s)", err, discoveryErr.Error())
+	}
+	if cluster.Status.Initialized {
+		return result, nil
+	}
+	// Workload records the discovery error and preserves the observation
+	// delay even when a configuration error would normally end retries.
+	return result, discoveryErr
+}
+
+func (r *infraReconciler) selfInitStillCurrent(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voterName string,
+) (bool, error) {
+	var live openbaov1alpha1.OpenBaoCluster
+	if err := r.infraReader().Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+		return false, infraReadError(fmt.Errorf("read cluster before retiring self-init requests: %w", err))
+	}
+	return live.UID != "" && live.UID == cluster.UID && live.Generation == cluster.Generation && live.DeletionTimestamp.IsZero() &&
+		!live.Spec.Paused && live.Annotations[constants.AnnotationRestoreHold] == "" &&
+		live.Annotations[constants.AnnotationRestoreOrigin] == cluster.Annotations[constants.AnnotationRestoreOrigin] &&
+		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
+		(live.Status.OperationLock == nil || live.Status.OperationLock.Operation != openbaov1alpha1.ClusterOperationRestore) &&
+		!live.Status.Initialized && !live.Status.SelfInitialized && shouldBootstrapJWTAuth(&live) &&
+		portworkload.StableVoterStatefulSetName(&live) == voterName, nil
 }

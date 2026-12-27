@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -95,7 +96,7 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 				},
 			}}
 
-			oidc, err := r.resolveOIDC(t.Context(), cluster)
+			oidc, _, err := r.resolveOIDC(t.Context(), cluster)
 			require.Equal(t, tt.wantDiscovery, called)
 			switch {
 			case tt.wantOwnerError:
@@ -133,7 +134,7 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 		},
 	}}
 
-	oidc, err := r.resolveOIDC(t.Context(), cluster)
+	oidc, _, err := r.resolveOIDC(t.Context(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
 }
@@ -187,4 +188,59 @@ func TestInfraReconcileKeepsPendingBootstrapConfigWhenDiscoveryFails(t *testing.
 	got := &corev1.ConfigMap{}
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(bootstrap), got))
 	require.Equal(t, bootstrap.Data, got.Data)
+}
+
+func TestSelfInitRecoveryRequiresCurrentCluster(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	observed := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "original", Generation: 4},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{SelfInit: &openbaov1alpha1.SelfInitConfig{
+			Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+		}},
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*openbaov1alpha1.OpenBaoCluster)
+		current bool
+	}{
+		{name: "unrelated status update", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.ResourceVersion = "12" }, current: true},
+		{name: "replacement", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.UID = "replacement-cluster" }},
+		{name: "spec edit", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.Generation++ }},
+		{name: "disabled", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.SelfInit = nil }},
+		{name: "already initialized", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.Initialized = true }},
+		{name: "completion recorded", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.SelfInitialized = true }},
+		{name: "paused", change: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true }},
+		{name: "break glass", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{Active: true}
+		}},
+		{name: "restore hold", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Annotations = map[string]string{constants.AnnotationRestoreHold: "active"}
+		}},
+		{name: "new restore target", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "new-restore"}
+		}},
+		{name: "deleting", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			now := metav1.Now()
+			c.DeletionTimestamp = &now
+			c.Finalizers = []string{"example.org/final"}
+		}},
+		{name: "restore", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationRestore}
+		}},
+		{name: "revision changed", change: func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := observed.DeepCopy()
+			tc.change(live)
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).Build()
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{APIReader: reader}}}
+			current, err := r.selfInitStillCurrent(t.Context(), observed, observed.Name)
+			require.NoError(t, err)
+			require.Equal(t, tc.current, current)
+		})
+	}
 }

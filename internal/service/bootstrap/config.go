@@ -113,7 +113,7 @@ func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alp
 	if cluster.Status.Initialized {
 		return true, nil
 	}
-	if completed, err := m.SelfInitCompleted(ctx, cluster); err != nil || completed {
+	if _, completed, err := m.SelfInitState(ctx, cluster); err != nil || completed {
 		return completed, err
 	}
 	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
@@ -310,14 +310,13 @@ func (m *Manager) applySelfInitConfigMap(
 	return nil
 }
 
-// SelfInitCompleted reports whether bootstrap inputs are no longer needed.
-// The owned ConfigMap records completion before the cluster status update.
-func (m *Manager) SelfInitCompleted(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+// SelfInitState returns the input observed before issuer discovery. An owned
+// completion marker can precede status. Once status is set no read is needed.
+func (m *Manager) SelfInitState(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.ConfigMap, bool, error) {
 	if selfInitCompletedInStatus(cluster) {
-		return true, nil
+		return nil, true, nil
 	}
-	_, completed, err := m.observeSelfInitConfig(ctx, cluster)
-	return completed, err
+	return m.observeSelfInitConfig(ctx, cluster)
 }
 
 func selfInitCompletedInStatus(cluster *openbaov1alpha1.OpenBaoCluster) bool {

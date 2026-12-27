@@ -103,6 +103,7 @@ type InfraScaleDownRuntime struct {
 type InfraDependencies struct {
 	Kubernetes        InfraKubernetesRuntime
 	OIDC              InfraOIDCRuntime
+	InitManager       initmanagerport.Manager
 	ImageVerification InfraImageVerificationRuntime
 	Events            InfraEventRuntime
 	Pods              InfraPodRuntime
@@ -258,9 +259,9 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 
-	effectiveOIDC, err := r.resolveOIDC(ctx, cluster)
+	effectiveOIDC, published, err := r.resolveOIDC(ctx, cluster)
 	if err != nil {
-		return recon.Result{}, err
+		return r.recoverPublishedSelfInit(ctx, logger, cluster, voters.sts, published, err)
 	}
 
 	manager := r.newBootstrapManager(effectiveOIDC)

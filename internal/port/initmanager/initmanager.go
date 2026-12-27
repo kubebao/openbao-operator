@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
@@ -12,6 +13,17 @@ import (
 // Manager handles OpenBao cluster initialization.
 type Manager interface {
 	Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	// RecoverSelfInit can retire published requests. It must never start initialization.
+	RecoverSelfInit(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, PublishedSelfInit) (recon.Result, error)
+}
+
+// PublishedSelfInit identifies the resources observed before issuer discovery.
+// CheckCurrent verifies the cluster again before retiring the requests.
+type PublishedSelfInit struct {
+	ConfigMapUID     types.UID
+	ConfigMapVersion string
+	VoterSetUID      types.UID
+	CheckCurrent     func(context.Context) (bool, error)
 }
 
 // AutopilotRuntime exposes day-2 autopilot reconciliation capabilities used by workload orchestration.
