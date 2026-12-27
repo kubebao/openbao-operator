@@ -236,8 +236,9 @@ use `kubebao.org`. Use `openbao.org` for a legacy cluster. Through the host, sel
 `cluster`, as in `kubebao --target payments-prod cluster restart --kubeconfig <file> --dry-run`. The same
 selection works after `kubectl kubebao`. Omit the cluster name and identity flags or repeat matching values.
 
-Choose one mode per invocation. Both modes require read and patch access to the selected cluster. A server dry
-run validates a proposed change without persisting it. Omit `--wait` and `--request-file` in this mode.
+Put control flags after the full action, such as `maintenance enable`. Choose one mode per invocation.
+Both modes require read and patch access to the selected cluster. A server dry run validates a proposed change
+without persisting it. Omit `--wait` and `--request-file` in this mode.
 
 {{< command label="inspect" title="Validate a restart without changing the cluster" >}}
 kubebao-cluster restart <name> --context <context> -n <namespace> --api-group kubebao.org \
@@ -260,7 +261,10 @@ kubebao-cluster restart <name> --context <context> -n <namespace> --api-group ku
 {{< /command >}}
 
 API acceptance does not establish that the operator applied the change. With `--wait`, the command checks
-later observations. Restart verification requires the saved marker and ready workloads linked by owner UID.
+later observations. If the operator has not acknowledged the current generation, the result remains
+incomplete. Check the reported restrictions and both upgrade strategies before continuing.
+
+Restart verification requires the saved marker and ready workloads linked by owner UID.
 It does not establish serving health or Raft quorum. Maintenance and restart verification require permission
 to list StatefulSets and Pods in the selected namespace.
 

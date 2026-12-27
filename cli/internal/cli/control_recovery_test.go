@@ -20,7 +20,7 @@ func TestRecoverWithoutRepeatingPatch(t *testing.T) {
 	t.Parallel()
 	for _, name := range controlCommands {
 		t.Run(name, func(t *testing.T) {
-			for _, failure := range []string{"response", "json", "text"} {
+			for _, failure := range []string{"response", "json", "text", "response and output"} {
 				t.Run(failure, func(t *testing.T) { testRecovery(t, name, failure) })
 			}
 		})
@@ -29,7 +29,7 @@ func TestRecoverWithoutRepeatingPatch(t *testing.T) {
 
 func testRecovery(t *testing.T, name, failure string) {
 	t.Helper()
-	backend, patches := controlAPI(t, name, "kubebao.org", failure == "response")
+	backend, patches := controlAPI(t, name, "kubebao.org", failure == "response" || failure == "response and output")
 	file := filepath.Join(t.TempDir(), "original request.json")
 	var before atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +65,9 @@ func testRecovery(t *testing.T, name, failure string) {
 			!bytes.Contains(original.Submission, []byte(`"outcome":"unknown"`)) || original.Assessment != nil {
 			t.Fatalf("lost response: exit %d %s %s", code, &out, &diag)
 		}
-	} else if code != 1 || !strings.Contains(diag.String(), "output unavailable") {
+	} else if code != 1 || !strings.Contains(diag.String(), "output unavailable") ||
+		!strings.Contains(diag.String(), "observe --request-file") || !strings.Contains(diag.String(), "Do not resubmit") ||
+		strings.Contains(diag.String(), file) {
 		t.Fatalf("broken output: exit %d %s", code, &diag)
 	}
 	data := privateRequestContents(t, file, cfg, api.URL)

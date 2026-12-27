@@ -31,7 +31,10 @@ func Execute(ctx context.Context, inv clikit.Invocation, args []string, out, std
 		_, _ = fmt.Fprintln(stderr, "Error:", err)
 		return 1
 	}
-	term := &terminal{entry: inv.Entry, binding: binding, color: inv.Display.Color, environ: os.Environ(), diagnostics: stderr}
+	term := &terminal{
+		entry: inv.Entry, binding: binding, color: inv.Display.Color,
+		environ: os.Environ(), diagnostics: stderr, args: args,
+	}
 	root := newClusterCommand(buildinfo.Current(), term)
 	term.addFlags(root)
 	root.SetOut(out)

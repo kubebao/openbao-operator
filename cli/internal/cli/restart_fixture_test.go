@@ -121,8 +121,16 @@ func (f *restartFixture) cluster() map[string]any {
 			map[string]any{"type": "Available", "status": "True", "reason": "Ready", "observedGeneration": f.generation},
 		},
 	}
-	if f.workload == "generation-lag" && f.marker != "" {
+	if strings.HasPrefix(f.workload, "generation-lag") && f.marker != "" {
 		status["observedGeneration"] = f.generation - 1
+		switch f.workload {
+		case "generation-lag-paused":
+			spec["paused"] = true
+		case "generation-lag-requested":
+			spec["upgrade"] = map[string]any{"strategy": "BlueGreen"}
+		case "generation-lag-accepted":
+			status["acceptedUpgradeStrategy"] = "BlueGreen"
+		}
 	}
 	if f.rollout != nil {
 		spec["replicas"], status["readyReplicas"] = 3, 3

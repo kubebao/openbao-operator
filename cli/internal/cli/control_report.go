@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -47,7 +48,9 @@ func writeControlJSON(command *cobra.Command, started time.Time, report control.
 }
 
 func writeRestartJSON(command *cobra.Command, started time.Time, report control.RestartReport) error {
-	metadata := controlInfo(command, started, report.ResultCode, report.ExitCode, report.Collection, report.Assessment)
+	assessment, blockers := report.Summary()
+	report.Blockers = blockers
+	metadata := controlInfo(command, started, report.ResultCode, report.ExitCode, report.Collection, assessment)
 	if len(report.Blockers) != 0 {
 		metadata.Reason = string(report.Blockers[0])
 		if report.ResultCode == "restart_blocked" {
@@ -84,7 +87,7 @@ func finishControl(
 		err = control.WriteText(out, report, options, control.TextOptions{Width: out.Width()})
 	}
 	if err != nil {
-		return err
+		return controlOutputError(err, report.Submission)
 	}
 	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
 }
@@ -98,7 +101,14 @@ func finishRestart(cmd *cobra.Command, term *terminal, started time.Time, report
 		err = control.WriteRestartText(out, report, control.TextOptions{Width: out.Width()})
 	}
 	if err != nil {
-		return err
+		return controlOutputError(err, report.Submission)
 	}
 	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
+}
+
+func controlOutputError(err error, submission *control.Result) error {
+	if submission == nil || submission.DryRun || submission.Requests == 0 {
+		return err
+	}
+	return fmt.Errorf("%w. Do not resubmit. Run observe --request-file FILE with the saved request for a read-only check", err)
 }

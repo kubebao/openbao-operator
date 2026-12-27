@@ -172,11 +172,20 @@ func TestRestartGenerationSummaryPreservesConfirmedRestrictions(t *testing.T) {
 		State:   operations.AssessmentInsufficient,
 		Reasons: []operations.AssessmentReason{operations.ReasonRestartBlocked, operations.ReasonGeneration},
 	}
-	if got := Reasons(a); strings.Contains(got, "restriction") || len(a.Reasons) != 2 || a.Reasons[0] != operations.ReasonRestartBlocked {
+	report := RestartReport{Assessment: a, Blockers: []operations.RestartBlocker{operations.RestartGenerationUnconfirmed}}
+	summary, blockers := report.Summary()
+	if got := Reasons(summary); strings.Contains(got, "restriction") || len(blockers) != 0 ||
+		len(a.Reasons) != 2 || a.Reasons[0] != operations.ReasonRestartBlocked {
 		t.Fatalf("misreported unconfirmed acknowledgement or changed evidence: %q %+v", got, a)
 	}
+	report.Blockers = append(report.Blockers, operations.RestartPaused)
+	summary, blockers = report.Summary()
+	if got := Reasons(summary); !strings.Contains(got, "restriction") || len(blockers) != 2 {
+		t.Fatalf("generation lag hid pause: %q %+v", got, blockers)
+	}
 	a.State = operations.AssessmentBlocked
-	if got := Reasons(a); !strings.HasPrefix(got, "a restriction blocks the restart") {
+	summary, _ = report.Summary()
+	if got := Reasons(summary); !strings.HasPrefix(got, "a restriction blocks the restart") {
 		t.Fatalf("lost confirmed restriction: %q", got)
 	}
 }

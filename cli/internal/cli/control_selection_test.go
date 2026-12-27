@@ -20,6 +20,64 @@ import (
 
 var controlCommands = []string{"pause", "resume", "maintenance enable", "maintenance disable", "restart"}
 
+func TestControlFlagsMustFollowTheAction(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var requests atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer api.Close()
+	cfg := statusConfig(t, api.URL)
+	identity := []string{"--kubeconfig", cfg, "--context", "fixture", "-n", "context-namespace", "--api-group", "kubebao.org"}
+	standalone := clikit.Invocation{Mode: clikit.Run, Extension: "cluster"}
+	for _, args := range [][]string{
+		{"--submit", "--request-file", "resume", "pause", "prod"},
+		{"--submit", "--request-file", "pause", "resume", "prod"},
+		{"--dry-run", "pause", "restart"},
+		{"--request-file", "resume", "pause", "prod", "--submit"},
+		{"--submit=true", "restart", "prod", "--request-file", "pause"},
+		{"--wait", "--request-file", "pause", "resume", "prod", "--submit"},
+		{"maintenance", "--submit", "--request-file", "disable", "enable", "prod"},
+		{"maintenance", "--submit", "--request-file", "enable", "disable", "prod"},
+		{"maintenance", "--dry-run", "enable", "disable"},
+		{"--request-file", "pause", "maintenance", "enable", "prod", "--submit"},
+		{"--dry-run=true", "maintenance", "disable", "prod"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			assertLocalRejection(t, standalone, slices.Concat(args, identity))
+			assertLocalRejection(t, standalone, slices.Concat([]string{"--color", "never"}, args, identity))
+			assertLocalRejection(t, targetInvocation("kubebao", "kubebao.org"), append(slices.Clone(args), "--kubeconfig", cfg))
+		})
+	}
+	assertLocalRejection(t, standalone, slices.Concat(
+		[]string{"maintenance", "--color", "never", "--submit", "--request-file", "disable", "enable", "prod"}, identity,
+	))
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 || requests.Load() != 0 {
+		t.Fatalf("misplaced flags reached %d requests or created files %v: %v", requests.Load(), files, err)
+	}
+}
+
+func TestControlAcceptsCommandNamesAfterTheAction(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fixture := &controlFixture{}
+	api := fixture.server(t, true)
+	cfg := statusConfig(t, api.URL)
+	args := []string{
+		"--color", "never", "pause", "prod", "--submit", "--request-file", "resume",
+		"--kubeconfig", cfg, "--context", "fixture", "-n", "context-namespace", "--api-group", fixture.group,
+	}
+	var out, diag bytes.Buffer
+	if code := direct(t.Context(), args, &out, &diag); code != 0 || fixture.patches.Load() != 1 {
+		t.Fatalf("command-shaped filename changed the action: %d %s %s", code, &out, &diag)
+	}
+	paused, _, _ := fixture.state()
+	if _, err := control.ReadRequest(t.Context(), "resume"); err != nil || !paused {
+		t.Fatalf("pause did not save its request under the selected filename: %v", err)
+	}
+}
+
 func TestControlModesRejectBeforeAccess(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -120,7 +178,7 @@ func testControlIdentity(t *testing.T, cmd []string, cfg, path string) {
 	}
 }
 
-func TestControlCanDisambiguateLiteralBooleanName(t *testing.T) {
+func TestControlCanDisambiguateLiteralNames(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,14 +202,19 @@ func TestControlCanDisambiguateLiteralBooleanName(t *testing.T) {
 		"-o",
 		"json",
 	}
-	for _, args := range [][]string{
-		slices.Concat([]string{"pause", "false"}, flags),
-		slices.Concat([]string{"pause"}, flags, []string{"--", "false"}),
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"false", slices.Concat([]string{"pause", "false"}, flags)},
+		{"false", slices.Concat([]string{"pause"}, flags, []string{"--", "false"})},
+		{"resume", slices.Concat([]string{"--color", "never", "pause", "resume"}, flags)},
+		{"disable", slices.Concat([]string{"maintenance", "--color=never", "enable", "disable"}, flags)},
 	} {
 		var out, diag bytes.Buffer
-		code := direct(t.Context(), args, &out, &diag)
+		code := direct(t.Context(), tc.args, &out, &diag)
 		var report control.Report
-		if code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || report.Target.Name != "false" || report.ResultCode != "not_found" ||
+		if code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || report.Target.Name != tc.name || report.ResultCode != "not_found" ||
 			reads.Swap(0) != 1 {
 			t.Errorf("literal name was misparsed: %d %s %s", code, &out, &diag)
 		}

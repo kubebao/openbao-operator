@@ -157,3 +157,54 @@ func TestAcceptedRestartAwaitingGenerationAcknowledgement(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartGenerationLagKeepsIndependentRestrictions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		workload            string
+		blocker             operations.RestartBlocker
+		requested, accepted string
+	}{
+		{"generation-lag-paused", operations.RestartPaused, "RollingUpdate", "RollingUpdate"},
+		{"generation-lag-requested", operations.RestartRequestedStrategy, "BlueGreen", "RollingUpdate"},
+		{"generation-lag-accepted", operations.RestartEffectiveStrategy, "RollingUpdate", "BlueGreen"},
+	} {
+		t.Run(tc.workload, func(t *testing.T) {
+			t.Parallel()
+			f := &restartFixture{workload: tc.workload}
+			cfg := statusConfig(t, f.server(t, true).URL)
+			file := filepath.Join(t.TempDir(), "request.json")
+			args := []string{
+				"restart", "prod", "--kubeconfig", cfg, "--context", "fixture", "-n", "context-namespace", "--api-group", f.group,
+				"--submit", "--request-file", file, "--wait", "--wait-timeout", "1s", "--poll-interval", "5s", "-o", "json",
+			}
+			var out, diag bytes.Buffer
+			if code := direct(t.Context(), args, &out, &diag); code != 3 || f.patches.Load() != 1 {
+				t.Fatalf("expected one submission and incomplete evidence: %d %s %s", code, &out, &diag)
+			}
+			got := decodeReport[struct {
+				control.RestartReport
+				resultInfo
+			}](t, out.String(), "cluster restart", 3)
+			want := []operations.AssessmentReason{operations.ReasonGeneration, operations.ReasonRestartBlocked}
+			if got.Submission == nil || got.Submission.Outcome != control.OutcomeAccepted || got.Assessment == nil ||
+				got.Assessment.State != operations.AssessmentInsufficient || !slices.Equal(got.Assessment.Reasons, want) ||
+				!slices.Contains(got.MissingEvidence, string(operations.ReasonRestartBlocked)) ||
+				!slices.Contains(got.Blockers, tc.blocker) || !slices.Contains(got.Blockers, operations.RestartGenerationUnconfirmed) ||
+				got.Strategy == nil || got.Strategy.Requested.Value == nil || *got.Strategy.Requested.Value != tc.requested ||
+				got.Strategy.Accepted.Value == nil || *got.Strategy.Accepted.Value != tc.accepted {
+				t.Fatalf("generation lag hid restart restrictions: %s", &out)
+			}
+			out.Reset()
+			diag.Reset()
+			observe := []string{"observe", "--request-file", file, "--kubeconfig", cfg, "--context", "fixture"}
+			code := direct(t.Context(), observe, &out, &diag)
+			text := squeezeText(out.String())
+			if code != 3 || f.patches.Load() != 1 || !strings.Contains(text, tc.blocker.Summary()) ||
+				!strings.Contains(text, "a restriction blocks the restart") || !strings.Contains(text, "current cluster generation") ||
+				!strings.Contains(text, "Requested strategy "+tc.requested) || !strings.Contains(text, "Accepted strategy "+tc.accepted) {
+				t.Fatalf("read-only check lost restart evidence: %d %s %s", code, text, &diag)
+			}
+		})
+	}
+}

@@ -79,6 +79,7 @@ func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) 
 	if report.Plan != nil {
 		a.value = report.Plan.RestartAt
 	}
+	assessment, _ := report.Summary()
 	v := view{
 		target:      report.Target,
 		text:        text,
@@ -86,7 +87,7 @@ func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) 
 		result:      report.ResultCode,
 		submission:  report.Submission,
 		blockers:    report.Blockers,
-		assessment:  report.Assessment,
+		assessment:  assessment,
 		collection:  report.Collection,
 		readOnly:    report.ReadOnly,
 		requestFile: report.RequestFile,
@@ -127,8 +128,6 @@ func (v view) write(writer io.Writer, extra []render.Field) error {
 		notes = append(
 			[]string{"The StatefulSet update strategy blocks verification. Check spec.updateStrategy.type for OnDelete."},
 			notes...)
-	case waitingForRestartGeneration(v.assessment) && len(v.blockers) == 0:
-		notes = append([]string{operations.RestartGenerationUnconfirmed.Summary()}, notes...)
 	case v.hasReason(operations.ReasonRestartPartition):
 		notes = append([]string{
 			"A StatefulSet still has a positive rolling update partition. Wait for the operator to finish replacing Pods.",
@@ -389,18 +388,8 @@ func assessmentState(state operations.AssessmentState) string {
 	}
 }
 
-// An unacknowledged cluster generation triggers the restart guard itself.
-// An insufficient assessment with only this pair does not establish a separate restriction.
-func waitingForRestartGeneration(a *operations.Assessment) bool {
-	return a != nil && a.State == operations.AssessmentInsufficient && len(a.Reasons) == 2 &&
-		slices.Contains(a.Reasons, operations.ReasonGeneration) && slices.Contains(a.Reasons, operations.ReasonRestartBlocked)
-}
-
 // OrderedReasons ranks specific report reasons without changing the saved assessment.
 func OrderedReasons(a *operations.Assessment) []operations.AssessmentReason {
-	if waitingForRestartGeneration(a) {
-		return []operations.AssessmentReason{operations.ReasonGeneration}
-	}
 	order := func(r operations.AssessmentReason) int {
 		switch r {
 		case operations.ReasonTargetChanged, operations.ReasonTargetDeleting,

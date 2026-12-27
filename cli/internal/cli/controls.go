@@ -8,6 +8,7 @@ import (
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
@@ -71,12 +72,18 @@ func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options
 	if cmd.HasParent() {
 		verb = cmd.Parent().Name() + " " + verb
 	}
-	cmd.Args = cobra.MaximumNArgs(1)
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if err := checkControlPath(cmd, verb, term.args); err != nil {
+			return err
+		}
+		return cobra.MaximumNArgs(1)(cmd, args)
+	}
 	cmd.Use += " [NAME] (--dry-run | --submit --request-file FILE)"
-	cmd.Long += "\n\nChoose one mode. A server dry run changes nothing. Submission first saves a private plan\n" +
-		"at a new path, then sends one patch guarded by UID, resource version and generation.\n" +
-		"API acceptance is separate from observation. If the response is lost, use observe with\n" +
-		"the same file. The command never retries the patch."
+	cmd.Long += "\n\nPut control flags after the action. Choose one mode. A server dry run changes nothing.\n" +
+		"Submission saves a private plan at a new path, then sends one patch guarded by UID,\n" +
+		"resource version and generation. The command never retries the patch. API acceptance\n" +
+		"is separate from observation. If the response or output is lost, use observe with\n" +
+		"the same file. Do not resubmit."
 	prefix, selection := "kubebao cluster ", " prod -n security --context admin --api-group kubebao.org --kubeconfig FILE"
 	if term.entry != "" {
 		selection = ""
@@ -143,6 +150,23 @@ func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options
 		progress.Clear()
 		return finishControl(cmd, term, started, report, options, output)
 	}
+}
+
+// Cobra can mistake a leaf Boolean for a flag that takes a value and then
+// select a request filename as the action. Check the original words using only
+// inherited flags. ParseAll checks which flags take values without setting them again.
+func checkControlPath(cmd *cobra.Command, verb string, args []string) error {
+	prefix := pflag.NewFlagSet("", pflag.ContinueOnError)
+	prefix.AddFlagSet(cmd.InheritedFlags())
+	prefix.SetInterspersed(false)
+	for word := range strings.FieldsSeq(verb) {
+		err := prefix.ParseAll(args, func(*pflag.Flag, string) error { return nil })
+		if err != nil || prefix.ArgsLenAtDash() >= 0 || prefix.Arg(0) != word {
+			return errors.New("put control flags after the full action")
+		}
+		args = prefix.Args()[1:]
+	}
+	return nil
 }
 
 func validateControl(cmd *cobra.Command, options control.Options) error {

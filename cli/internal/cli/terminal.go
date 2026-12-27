@@ -17,6 +17,7 @@ type terminal struct {
 	diagnostics io.Writer
 	result      commandResult
 	color       string
+	args        []string
 	environ     []string
 }
 

@@ -226,7 +226,8 @@ func TestControlTextAndOutputFailureKeepSubmissionSeparate(t *testing.T) {
 		!strings.Contains(stdout.String(), "Submission  accepted in dry run, not persisted") {
 		t.Fatalf("dry-run text: stdout=%s stderr=%s", &stdout, &stderr)
 	}
-	if code := direct(context.Background(), args, failingWriter{}, &stderr); code != 1 || fixture.patches.Load() != 2 {
+	if code := direct(context.Background(), args, failingWriter{}, &stderr); code != 1 || fixture.patches.Load() != 2 ||
+		strings.Contains(stderr.String(), "observe --request-file") {
 		t.Fatal("output failure changed process result or retried the request")
 	}
 }

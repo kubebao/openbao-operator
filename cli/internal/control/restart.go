@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	shared "github.com/kubebao/openbao-operator/client/evidence"
@@ -78,6 +79,22 @@ func (r *RestartReport) restrictions(cluster shared.Cluster) {
 	r.Strategy = &RestartStrategy{Requested: cluster.UpgradeStrategy, Accepted: cluster.AcceptedUpgradeStrategy}
 }
 
+// Summary omits the redundant restart restriction only when the observed
+// generation is the sole blocker. The underlying assessment remains intact.
+func (r RestartReport) Summary() (*operations.Assessment, []operations.RestartBlocker) {
+	a := r.Assessment
+	if a == nil || a.State != operations.AssessmentInsufficient ||
+		len(r.Blockers) != 1 || r.Blockers[0] != operations.RestartGenerationUnconfirmed ||
+		!slices.Contains(a.Reasons, operations.ReasonGeneration) {
+		return a, r.Blockers
+	}
+	summary := *a
+	summary.Reasons = slices.DeleteFunc(slices.Clone(a.Reasons), func(reason operations.AssessmentReason) bool {
+		return reason == operations.ReasonRestartBlocked
+	})
+	return &summary, nil
+}
+
 func waitRestart(ctx context.Context, client *collect.Client, options Options, report RestartReport) RestartReport {
 	ctx, cancel := context.WithTimeout(ctx, options.WaitTimeout)
 	defer cancel()
@@ -111,8 +128,10 @@ func waitRestart(ctx context.Context, client *collect.Client, options Options, r
 			report.ResultCode, report.ExitCode = "observed", 0
 			return report
 		}
-		if assessment.State == operations.AssessmentBlocked {
+		if assessment.State == operations.AssessmentBlocked || slices.Contains(assessment.Reasons, operations.ReasonRestartBlocked) {
 			report.restrictions(cluster)
+		}
+		if assessment.State == operations.AssessmentBlocked {
 			report.ResultCode, report.ExitCode = "observation_blocked", 3
 			return report
 		}
@@ -121,7 +140,8 @@ func waitRestart(ctx context.Context, client *collect.Client, options Options, r
 			return report
 		}
 		if options.Observe != nil {
-			options.Observe(assessment)
+			summary, _ := report.Summary()
+			options.Observe(*summary)
 		}
 		timer := time.NewTimer(options.PollInterval)
 		select {
