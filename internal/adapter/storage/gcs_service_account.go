@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"syscall"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -97,7 +98,40 @@ func (t gcsServiceAccountTransport) RoundTrip(req *http.Request) (*http.Response
 		_ = resp.Body.Close()
 	}
 	if err != nil || resp == nil {
-		return nil, errors.New("could not reach the GCS service account token endpoint")
+		return nil, gcsTokenTransportError(err)
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 600 {
+		// OAuth uses the status code to classify temporary failures. Discard
+		// the original request, headers, status text and response body.
+		return &http.Response{
+			StatusCode: resp.StatusCode,
+			Status:     fmt.Sprintf("HTTP %d", resp.StatusCode),
+			Body:       http.NoBody,
+		}, nil
 	}
 	return nil, fmt.Errorf("the GCS service account token exchange returned HTTP %d", resp.StatusCode)
+}
+
+// OAuth formats transport failures as text. The storage SDK recognizes these
+// messages when it decides whether to retry an idempotent object request.
+func gcsTokenTransportError(err error) error {
+	const failure = "could not reach the GCS service account token endpoint"
+	switch {
+	case err == nil:
+		return errors.New(failure)
+	case errors.Is(err, syscall.ECONNRESET):
+		return errors.New(failure + ": connection reset")
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New(failure + ": connection refused")
+	case errors.Is(err, syscall.EPIPE):
+		return errors.New(failure + ": broken pipe")
+	}
+	// net/http does not export these errors. Only accept the exact messages.
+	switch err.Error() {
+	case "http: server closed idle connection":
+		return errors.New(failure + ": server closed idle connection")
+	case "http2: client connection lost":
+		return errors.New(failure + ": client connection lost")
+	}
+	return errors.New(failure)
 }

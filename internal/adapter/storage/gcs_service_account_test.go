@@ -1,15 +1,21 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+	"google.golang.org/api/option"
 )
 
 const gcsTestTokenURL = "https://oauth2.googleapis.com/token"
@@ -171,16 +177,123 @@ func TestGCSMountedServiceAccountStopsRedirects(t *testing.T) {
 	}
 }
 
+func TestGCSMountedServiceAccountMetadataRetry(t *testing.T) {
+	// Skip the SDK's default credential lookup. Both transports run in memory.
+	t.Setenv("STORAGE_EMULATOR_HOST", "https://storage.invalid")
+	account := generateTestServiceAccountJSON(t)
+	for _, tc := range []struct {
+		name  string
+		fault error
+		code  int
+		retry bool
+	}{
+		{"reset", fmt.Errorf("private: %w", syscall.ECONNRESET), 0, true},
+		{"refused", fmt.Errorf("private: %w", syscall.ECONNREFUSED), 0, true},
+		{"pipe", fmt.Errorf("private: %w", syscall.EPIPE), 0, true},
+		{"idle", errors.New("http: server closed idle connection"), 0, true},
+		{"lost", errors.New("http2: client connection lost"), 0, true},
+		{"timeout", nil, 408, true},
+		{"rate limit", nil, 429, true},
+		{"internal", nil, 500, true},
+		{"unavailable", nil, 503, true},
+		{"unclassified", errors.New("private header"), 0, false},
+		{"permission", fmt.Errorf("private: %w", syscall.EACCES), 0, false},
+		{"redirect", nil, 307, false},
+		{"bad request", nil, 400, false},
+		{"forbidden", nil, 403, false},
+		{"bad gateway", nil, 502, false},
+		{"gateway timeout", nil, 504, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts int
+			token := originTestTransport(func(req *http.Request) (*http.Response, error) {
+				posts++
+				require.Equal(t, http.MethodPost, req.Method)
+				require.Equal(t, gcsTestTokenURL, req.URL.String())
+				if posts > 1 {
+					return gcsTokenTestResponse(t, req), nil
+				}
+				require.NoError(t, req.Body.Close())
+				if tc.fault != nil {
+					return nil, tc.fault
+				}
+				return &http.Response{StatusCode: tc.code, Request: req, Header: make(http.Header),
+					Status: "private status", Body: io.NopCloser(strings.NewReader("private body"))}, nil
+			})
+			reads, err := readGCSObjectMetadata(t, account, token)
+			if tc.retry {
+				require.NoError(t, err)
+				require.Equal(t, 2, posts)
+				require.Equal(t, 1, reads)
+				return
+			}
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "private")
+			require.Equal(t, 1, posts)
+			require.Zero(t, reads)
+		})
+	}
+}
+
+func readGCSObjectMetadata(t *testing.T, account []byte, token http.RoundTripper) (int, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	creds, err := buildGCSCredentials(ctx, account, &http.Client{Transport: token})
+	require.NoError(t, err)
+	reads := 0
+	object := originTestTransport(func(req *http.Request) (*http.Response, error) {
+		reads++
+		require.Equal(t, http.MethodGet, req.Method)
+		require.Equal(t, "Bearer fixture", req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusOK, Request: req, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"name":"snapshot","size":"42"}`))}, nil
+	})
+	client, err := storage.NewClient(ctx, option.WithHTTPClient(&http.Client{
+		Transport: &oauth2.Transport{Base: object, Source: creds.TokenSource},
+	}))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, client.Close()) }()
+
+	// One idempotent read. Only the storage SDK decides whether to retry.
+	attrs, err := client.Bucket("backups").Object("snapshot").Attrs(ctx)
+	if err == nil {
+		require.EqualValues(t, 42, attrs.Size)
+	}
+	return reads, err
+}
+
+func TestGCSMountedServiceAccountSanitizesHTTPFailure(t *testing.T) {
+	body := &gcsTestBody{Reader: strings.NewReader("private body")}
+	client := &http.Client{Transport: originTestTransport(func(req *http.Request) (*http.Response, error) {
+		require.NoError(t, req.Body.Close())
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "private status",
+			Request: req, Header: http.Header{"Location": {"https://private.invalid"}}, Body: body}, nil
+	})}
+	creds, err := buildGCSCredentials(t.Context(), generateTestServiceAccountJSON(t), client)
+	require.NoError(t, err)
+	_, err = creds.TokenSource.Token()
+	require.ErrorContains(t, err, "HTTP 503")
+	require.NotContains(t, err.Error(), "private")
+	require.True(t, body.closed)
+	var failure *oauth2.RetrieveError
+	require.ErrorAs(t, err, &failure)
+	require.Empty(t, failure.Body)
+	require.Empty(t, failure.Response.Header)
+	require.Nil(t, failure.Response.Request)
+}
+
 func TestGCSMountedServiceAccountOmitsTransportDetails(t *testing.T) {
 	client := &http.Client{Transport: originTestTransport(func(req *http.Request) (*http.Response, error) {
 		require.NoError(t, req.Body.Close())
-		return nil, errors.New("malformed response header containing private details")
+		return nil, errors.New("malformed response header containing private details: http2: client connection lost")
 	})}
 	creds, err := buildGCSCredentials(t.Context(), generateTestServiceAccountJSON(t), client)
 	require.NoError(t, err)
 	_, err = creds.TokenSource.Token()
 	require.ErrorContains(t, err, "token endpoint")
 	require.NotContains(t, err.Error(), "private")
+	require.NotContains(t, err.Error(), "connection lost")
 }
 
 func TestGCSServiceAccountTransportChecksRequest(t *testing.T) {
