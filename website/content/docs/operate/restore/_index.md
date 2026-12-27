@@ -17,6 +17,7 @@ verifiedBy:
   - internal/platform/constants/images.go
   - internal/platform/constants/env.go
   - cmd/bao-backup/main.go
+  - internal/adapter/storage/gcs_service_account.go
   - internal/service/restore/manager_reconcile.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/recovery_restart.go
@@ -247,10 +248,16 @@ spec:
   jwtAuthRole: openbao-operator-restore
 {{< /command >}}
 
-The target shape is shared with backups. GCS uses `provider: gcs`, `bucket`, optional `gcs.project`, and a
-`credentials.json` Secret. Azure uses `provider: azure`, `bucket` as its container, `azure.storageAccount`, and an
+The target shape is shared with backups. GCS uses `provider: gcs`, `bucket` and optional `gcs.project`.
+For a mounted GCS key, use `credentials.json` in the Secret.
+Azure uses `provider: azure`, `bucket` as its container, `azure.storageAccount`, and an
 `accountKey` or `connectionString` Secret. The existing `azure.container` compatibility alias takes precedence
 when nonempty; `bucket` remains required.
+
+If you mount a GCS key, [check the reader's service account key](../backups/#check-the-gcs-service-account-key)
+before you submit the restore. A successful backup verifies the writer only. If the reader fails to
+obtain a token, correct its Secret and check the restore result and cleanup before requesting a new
+restore. The controller cannot submit a second Job for a committed request.
 
 S3 uses `source.target.s3` for `region`, `usePathStyle`, and `roleArn`. Configured nested fields override the
 top-level compatibility fields independently, including `false` addressing and an empty role override.

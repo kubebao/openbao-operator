@@ -23,6 +23,7 @@ verifiedBy:
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_withdrawal_test.go
+  - internal/adapter/storage/gcs_service_account.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - .github/workflows/release.yml
 ---
@@ -49,6 +50,12 @@ The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Mo
 {{< callout type="warning" title="Back up before changing the operator" >}}
 Take and verify a current backup for every managed production cluster. An operator rollback is not a data rollback.
 {{< /callout >}}
+
+If Jobs mount Google Cloud Storage keys, [check each writer and reader](../backups/#check-the-gcs-service-account-key)
+before changing executor images. Replace keys that use custom token URLs and remove token redirects.
+Let pending Jobs finish and check pinned executor images and mirrors. The controller does not rewrite
+existing Jobs. Verify a new backup and a restore test with the updated executor. Rolling back the image
+restores the previous token exchange behavior and leaves the updated Secrets in place.
 
 [Finish any in-progress bootstrap](../../configure/initialize/#finish-existing-bootstrap-before-upgrading)
 on the current operator. If the cluster used self-init, follow the

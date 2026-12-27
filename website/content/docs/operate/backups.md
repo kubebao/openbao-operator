@@ -35,6 +35,8 @@ verifiedBy:
   - internal/service/backup/snapshot_summary.go
   - internal/service/backup/storage_endpoint_guard.go
   - internal/adapter/storage/credential_http.go
+  - internal/adapter/storage/gcs.go
+  - internal/adapter/storage/gcs_service_account.go
   - internal/adapter/storage/endpoint_request_guard.go
   - test/integration/backup_manager_test.go
   - test/integration/backup_submission_test.go
@@ -129,11 +131,33 @@ that hostname to a private endpoint. For Azurite, include the account path, for 
 `http://azurite.azure.svc.cluster.local:10000/devstoreaccount1`. A credential Secret's `connectionString` supplies
 its own endpoint and takes precedence over `target.endpoint`.
 
+### Check the GCS service account key
+
+Before upgrading the backup executor, check the Google Cloud Storage (GCS) keys for backups,
+pre-upgrade snapshots, retention, restores and scheduled restore tests. In both Development and Hardened,
+the updated executor checks a nonempty mounted `credentials.json` before it requests a token.
+The controller can still create the Job with an invalid file.
+
+1. Use a `service_account` key. Replace files that also contain a top-level `web` or `installed` OAuth client.
+   Keep the file contents out of logs and terminal output.
+2. Omit `token_uri`, set it to `""`, or specify exactly `https://oauth2.googleapis.com/token`. The first
+   two forms use the same Google endpoint. The executor rejects duplicate or differently capitalized
+   `token_uri` keys. It also rejects `null`, changes in URL case, whitespace, explicit ports (including
+   `:443`), query strings and fragments.
+3. Allow the Job to reach that endpoint directly over HTTPS using its system trust store. The token exchange
+   rejects every redirect, including one back to the same URL. A storage endpoint or `caCert` cannot
+   redirect the exchange or add trust roots for it.
+
+If a file fails these checks, replace it in the referenced Secret and verify that the Job mounts the
+intended nonempty file. A missing, unreadable or zero-length file can still select Application Default
+Credentials (ADC). This change leaves ADC and anonymous emulators unchanged. Object requests follow
+the separate storage rules below.
+
 ### Verify the storage endpoint and certificate
 
 The updated executor verifies the storage certificate for GCS OAuth and Azure token credentials
-against the executor's system trust store. Before upgrading, check the endpoint and any redirects. Both must use
-the same HTTPS host on port 443:
+against the executor's system trust store. Before upgrading, verify that the storage endpoint and any
+redirects for object requests use the same HTTPS host on port 443:
 
 - For authenticated GCS, omit the endpoint to use `storage.googleapis.com`, or specify that host or
   `storage.mtls.googleapis.com`. Anonymous GCS emulators can use a custom URL.

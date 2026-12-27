@@ -11,6 +11,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,6 +200,7 @@ func TestOpenGCSBucket_EmulatorWithEndpoint(t *testing.T) {
 	store, err := OpenGCSBucket(ctx, GCSClientConfig{
 		Bucket:             "test-bucket",
 		UseEmulator:        true,
+		CredentialsJSON:    []byte(`{"token_uri":"https://other.example.test"}`),
 		Endpoint:           server.URL,
 		InsecureSkipVerify: true,
 		Project:            "test-project",
@@ -289,26 +292,28 @@ func TestGCSClientConfig_Defaults(t *testing.T) {
 func TestBuildGCSCredentials_InvalidJSON(t *testing.T) {
 	ctx := context.Background()
 
-	_, err := buildGCSCredentials(ctx, []byte("not valid json"))
+	_, err := buildGCSCredentials(ctx, []byte("not valid json"), gcsCredentialHTTPClient)
 
 	require.Error(t, err)
-	// The error comes from the Google credentials library
 	assert.Contains(t, err.Error(), "invalid")
 }
 
 func TestBuildGCSCredentials_EmptyUsesADC(t *testing.T) {
-	ctx := context.Background()
-
-	// When no credentials JSON is provided, it tries to use ADC
-	// This will fail in test environment without GCP credentials
-	_, err := buildGCSCredentials(ctx, nil)
-
-	// In test environment without ADC, this should error
-	// but the error message should indicate it tried to find default credentials
-	if err != nil {
-		assert.Contains(t, err.Error(), "default credentials")
-	}
-	// If it somehow succeeds (e.g., running on GCE), that's also valid
+	const endpoint = "https://adc.example.test/token"
+	file := filepath.Join(t.TempDir(), "credentials.json")
+	require.NoError(t, os.WriteFile(file, generateTestServiceAccountJSONWithTokenURI(t, endpoint), 0o600))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+	calls := 0
+	client := &http.Client{Transport: originTestTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, endpoint, req.URL.String())
+		return gcsTokenTestResponse(t, req), nil
+	})}
+	creds, err := buildGCSCredentials(t.Context(), nil, client)
+	require.NoError(t, err)
+	_, err = creds.TokenSource.Token()
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
 }
 
 func TestBuildGCSCredentials_ValidServiceAccountJSON(t *testing.T) {
@@ -317,7 +322,7 @@ func TestBuildGCSCredentials_ValidServiceAccountJSON(t *testing.T) {
 	// Generate a valid-looking service account JSON (structure is correct, but keys are fake)
 	serviceAccountJSON := generateTestServiceAccountJSON(t)
 
-	creds, err := buildGCSCredentials(ctx, serviceAccountJSON)
+	creds, err := buildGCSCredentials(ctx, serviceAccountJSON, gcsCredentialHTTPClient)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -327,15 +332,14 @@ func TestBuildGCSCredentials_ValidServiceAccountJSON(t *testing.T) {
 func TestOpenGCSBucket_ProductionModeWithoutCredentials(t *testing.T) {
 	ctx := context.Background()
 
-	// Production mode (UseEmulator=false) requires credentials
-	// Without explicit credentials, it tries ADC which will fail in test env
+	// Stop ADC at an absent file without probing the host's ambient credentials.
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
 	_, err := OpenGCSBucket(ctx, GCSClientConfig{
 		Bucket:      "test-bucket",
 		UseEmulator: false,
 		// No credentials provided
 	})
 
-	// Should fail because no credentials available
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "credentials")
 }
@@ -361,7 +365,7 @@ func TestOpenGCSBucket_ProductionModeWithInvalidCredentials(t *testing.T) {
 // generateTestServiceAccountJSON creates a valid service account JSON for testing.
 func generateTestServiceAccountJSON(t *testing.T) []byte {
 	t.Helper()
-	return generateTestServiceAccountJSONWithTokenURI(t, "https://oauth2.googleapis.com/token")
+	return generateTestServiceAccountJSONWithTokenURI(t, gcsTestTokenURL)
 }
 
 // generateTestServiceAccountJSONWithTokenURI creates a valid service account JSON with a custom token URI.
