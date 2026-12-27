@@ -3,3 +3,8 @@ KubeBao Cluster extension
 The command handlers, output, collection, support bundles and fixtures adapt
 code from github.com/kubebao/openbao-operator-cli at
 ac06302b68daebac415b98f6fe602e3b267d5a00 under the Apache License, Version 2.0.
+
+The guarded patch and receipt checks adapt code from
+github.com/kubebao/openbao-operator-client at 2914188ef92b2e72dac297f4fa824c6025d681ae
+under the Apache License, Version 2.0.
+Copyright 2026 OpenBao Operator client contributors

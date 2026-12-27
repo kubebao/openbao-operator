@@ -5,6 +5,7 @@ weight: 30
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - cli/internal/cli/target_test.go
+  - cli/internal/cli/control_recovery_test.go
   - cli/internal/cli/cluster_check_test.go
   - cli/internal/cli/observe_test.go
   - cli/internal/cli/bundle_test.go
@@ -43,8 +44,9 @@ kubectl -n <namespace> logs job/<job-name>
 
 ## Inspect a cluster with kubebao-cluster
 
-The standalone `kubebao-cluster` command reads Kubernetes resources. It does not connect to OpenBao or change cluster
-state. Use a trusted kubeconfig. Replace `<file>`, `<namespace>`, and `<name>` with the kubeconfig path, namespace,
+The inspection commands below read Kubernetes resources without changing cluster state or connecting to OpenBao.
+For changes, see [Submit a guarded change](../maintenance/#submit-a-guarded-change-with-kubebao-cluster).
+Use a trusted kubeconfig. Replace `<file>`, `<namespace>`, and `<name>` with the kubeconfig path, namespace,
 and OpenBaoCluster name. These examples use `kubebao.org`. For a legacy installation, use `openbao.org`. If both
 groups serve the resource, select one with `--api-group`.
 
@@ -87,12 +89,12 @@ omit all live selection flags.
 kubebao-cluster doctor --bundle cluster-support.tar.gz
 {{< /command >}}
 
-To inspect a saved lifecycle request, replace `<request>` with its private request file. Use the original cluster
-and context. Observation checks the saved identity and requested state without submitting the request. The file
+To inspect a saved lifecycle request, replace `<request>` with its private request file and `<context>` with the
+original Kubernetes context. Observation checks the saved identity and state without submitting the request. The file
 alone does not prove that the API accepted a change.
 
 {{< command label="inspect" title="Observe a saved request" >}}
-kubebao-cluster observe --request-file <request> --kubeconfig <file> --wait
+kubebao-cluster observe --request-file <request> --context <context> --kubeconfig <file> --wait
 {{< /command >}}
 
 When the KubeBao host routes the Cluster extension, use `kubebao cluster` or `kubectl kubebao cluster` in place of

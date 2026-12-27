@@ -7,7 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -101,6 +105,35 @@ func TestInvalidPrefixCannotBecomeValidOnSecondParse(t *testing.T) {
 	code := direct(t.Context(), []string{"status", "prod", "--color", "PRIVATE_CANARY"}, &out, &diagnostics)
 	if code != 1 || out.Len() != 0 || strings.Contains(diagnostics.String(), "PRIVATE_CANARY") {
 		t.Fatalf("invalid color: exit %d, %s", code, &diagnostics)
+	}
+}
+
+func TestRepeatedHelpCannotWriteOrRead(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	config := statusConfig(t, server.URL)
+	for _, help := range [][]string{{"-h", "--help=false"}, {"--help=false", "-h"}} {
+		file := filepath.Join(t.TempDir(), "output")
+		for _, command := range [][]string{
+			{"support-bundle", "--output-file", file},
+			{"pause", "--submit", "--request-file", file},
+			{"observe", "--request-file", file},
+		} {
+			command = append(command, "--kubeconfig", config)
+			var out, diag bytes.Buffer
+			code := Execute(t.Context(), targetInvocation("kubebao", "kubebao.org"), append(command, help...), &out, &diag)
+			if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "repeated value for --help") {
+				t.Errorf("%s %v: exit %d, %s", command[0], help, code, &diag)
+			}
+		}
+		if _, err := os.Lstat(file); !os.IsNotExist(err) || requests.Load() != 0 {
+			t.Errorf("%v reached a file or HTTP", help)
+		}
 	}
 }
 

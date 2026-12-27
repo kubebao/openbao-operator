@@ -3,11 +3,13 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unicode/utf8"
 
@@ -42,6 +44,77 @@ func (r Request) Target() shared.Reference {
 		return r.Control.Target
 	}
 	return r.Restart.Target
+}
+
+// RequestOutput checks the destination before loading credentials. Preserve
+// symlink/.. components so observation opens the caller's exact path.
+func RequestOutput(path string) (string, error) {
+	if strings.TrimSpace(path) == "" || strings.HasPrefix(path, "-") {
+		return "", errors.New("--submit requires --request-file with a new file path")
+	}
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", errors.New("cannot resolve request file directory")
+		}
+		path = cwd + string(os.PathSeparator) + path
+	}
+	directory, name := filepath.Split(path)
+	if _, err := os.Lstat(path); name == "" || !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("request file already exists or cannot be inspected. Choose a new path")
+	}
+	info, err := os.Stat(directory)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("request file directory does not exist or is inaccessible")
+	}
+	return path, nil
+}
+
+// Publish only a complete private plan. Link fails if the destination appeared
+// during the initial GET. No submission follows a publication or sync error.
+func writeRequest(ctx context.Context, path string, request Request) error {
+	data, err := json.Marshal(request)
+	if err != nil || len(data)+1 > maxRequestBytes {
+		return errors.New("cannot encode bounded request")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	directory, name := filepath.Split(path)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return errors.New("cannot open request file directory")
+	}
+	defer func() { _ = root.Close() }()
+	tmp := ".kubebao-request-" + rand.Text()
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.New("cannot create private request file")
+	}
+	defer func() { _ = root.Remove(tmp) }()
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		return errors.New("cannot write request file")
+	}
+	info, err := file.Stat()
+	if err != nil || !privateRequest(info) || info.Mode().Perm() != 0o600 || file.Sync() != nil || file.Close() != nil {
+		return errors.New("cannot finalize private request file")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := root.Link(tmp, name); err != nil {
+		return errors.New("cannot publish new request file")
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return errors.New("cannot open request directory for sync")
+	}
+	defer func() { _ = dir.Close() }()
+	if saved, err := os.Lstat(path); err != nil || !os.SameFile(info, saved) || dir.Sync() != nil {
+		return errors.New("cannot confirm saved request")
+	}
+	return nil
 }
 
 // ReadRequest bounds input, rejects links and special files, and accepts only the saved request schema.

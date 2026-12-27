@@ -178,6 +178,9 @@ func TestTargetConflictPrecedesLocalFiles(t *testing.T) {
 		{"observe", "--context", "wrong", "--request-file", t.TempDir()},
 		{"observe", "--namespace", "other", "--request-file", t.TempDir()},
 		{"observe", "--api-group", "openbao.org", "--request-file", t.TempDir()},
+		{"restart", "other", "--submit", "--request-file", t.TempDir()},
+		{"pause", "--context", "wrong", "--submit", "--request-file", t.TempDir()},
+		{"maintenance", "enable", "prod", "-n", "other", "--submit", "--request-file", t.TempDir()},
 	} {
 		var out, diag bytes.Buffer
 		code := Execute(t.Context(), inv, args, &out, &diag)

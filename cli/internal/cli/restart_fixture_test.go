@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type restartFixture struct {
@@ -20,16 +22,24 @@ type restartFixture struct {
 	runtime          string
 	marker           string
 	generation       int
+	status           int
+	unknown          bool
 	paused           bool
 	maintenance      bool
 	blueGreen        bool
 	replacement      bool
 	workload         string
 	cancelWorkload   context.CancelFunc
+	patches          atomic.Int32
 	workloadRequests atomic.Int32
 }
 
 func (f *restartFixture) serve(t *testing.T) *httptest.Server {
+	t.Helper()
+	return f.server(t, false)
+}
+
+func (f *restartFixture) server(t *testing.T, allowPatch bool) *httptest.Server {
 	t.Helper()
 	if f.group == "" {
 		f.group = "kubebao.org"
@@ -39,8 +49,9 @@ func (f *restartFixture) serve(t *testing.T) *httptest.Server {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodGet {
-			t.Errorf("observe sent %s", r.Method)
+		if r.Method != http.MethodGet && (!allowPatch || r.Method != http.MethodPatch ||
+			r.URL.Path != "/apis/"+f.group+"/v1alpha1/namespaces/context-namespace/openbaoclusters/prod") {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
@@ -51,6 +62,13 @@ func (f *restartFixture) serve(t *testing.T) *httptest.Server {
 				"resources": []any{map[string]any{"name": "openbaoclusters", "kind": "OpenBaoCluster", "namespaced": true}},
 			})
 		case "/apis/" + f.group + "/v1alpha1/namespaces/context-namespace/openbaoclusters/prod":
+			if r.Method == http.MethodPatch {
+				f.patch(t, w, r)
+				return
+			}
+			if r.Method != http.MethodGet {
+				t.Errorf("unexpected target method: %s", r.Method)
+			}
 			restartJSON(t, w, f.cluster())
 		case "/apis/apps/v1/namespaces/context-namespace/statefulsets", "/api/v1/namespaces/context-namespace/pods":
 			if r.Method != http.MethodGet || r.URL.Query().Get("labelSelector") != "openbao.org/cluster=prod" {
@@ -71,6 +89,12 @@ func restartJSON(t *testing.T, w io.Writer, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		t.Errorf("write synthetic restart fixture: %v", err)
 	}
+}
+
+func (f *restartFixture) state() (string, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.marker, f.generation
 }
 
 func (f *restartFixture) cluster() map[string]any {
@@ -115,6 +139,76 @@ func (f *restartFixture) cluster() map[string]any {
 			"resourceVersion": strconv.Itoa(f.generation * 10), "generation": f.generation,
 		},
 		"spec": spec, "status": status,
+	}
+}
+
+func (f *restartFixture) patch(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	f.patches.Add(1)
+	if r.Header.Get("Content-Type") != "application/json-patch+json" {
+		t.Error("restart did not submit JSON Patch")
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read restart patch: %v", err)
+		return
+	}
+	var patch []struct {
+		Operation string          `json:"op"`
+		Path      string          `json:"path"`
+		Value     json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &patch) != nil || len(patch) != 4 {
+		t.Errorf("invalid restart patch: %s", raw)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	for i, path := range []string{"/metadata/uid", "/metadata/resourceVersion", "/metadata/generation"} {
+		if patch[i].Operation != "test" || patch[i].Path != path {
+			t.Errorf("missing restart guard: %s", raw)
+		}
+	}
+	if string(patch[0].Value) != `"cluster"` || string(patch[1].Value) != fmt.Sprintf("%q", strconv.Itoa(f.generation*10)) ||
+		string(patch[2].Value) != strconv.Itoa(f.generation) {
+		t.Errorf("restart was not bound to its initial read: %s", raw)
+	}
+	marker := ""
+	if patch[3].Operation != "add" {
+		t.Errorf("unexpected restart operation: %s", raw)
+	}
+	if f.runtime == "object" || f.marker != "" {
+		if patch[3].Path != "/spec/runtime/restartAt" || json.Unmarshal(patch[3].Value, &marker) != nil {
+			t.Errorf("restart changed an unrelated field: %s", raw)
+		}
+	} else {
+		var runtime map[string]string
+		if patch[3].Path != "/spec/runtime" || json.Unmarshal(patch[3].Value, &runtime) != nil || len(runtime) != 1 {
+			t.Errorf("restart did not preserve its parent shape: %s", raw)
+		}
+		marker = runtime["restartAt"]
+	}
+	if _, err := time.Parse(time.RFC3339Nano, marker); err != nil || marker == f.marker {
+		t.Errorf("restart marker is not a new RFC3339 timestamp: %q", marker)
+	}
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		_, _ = io.WriteString(w, `{"message":"PRIVATE_RESTART_CANARY"}`)
+		return
+	}
+	previous, generation := f.marker, f.generation
+	f.marker, f.generation = marker, f.generation+1
+	if f.unknown {
+		connection, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("drop restart response: %v", err)
+			return
+		}
+		_ = connection.Close()
+		return
+	}
+	restartJSON(t, w, f.cluster())
+	if r.URL.Query().Get("dryRun") == "All" {
+		f.marker, f.generation = previous, generation
 	}
 }
 

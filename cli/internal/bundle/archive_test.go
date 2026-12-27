@@ -29,6 +29,28 @@ func partialFixture() Bundle {
 	return New(snapshot, doctor.Policy(snapshot), buildinfo.Info{Version: "test"}, time.Second)
 }
 
+func TestPartialBundleRequiresEvidenceForFollowUpResults(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{
+		"incomplete", "not_found", "ambiguous_api_group", "invalid_resource",
+		"completed", "resource_deleted", "resource_replaced", "target_changed", "target_verification_incomplete",
+	} {
+		b := partialFixture()
+		b.Manifest.CollectionResult = result
+		err := b.Validate()
+		switch result {
+		case "incomplete", "not_found", "ambiguous_api_group", "invalid_resource":
+			if err != nil {
+				t.Errorf("initial read %s: %v", result, err)
+			}
+		default:
+			if err == nil {
+				t.Errorf("accepted %s without a prior UID or capture", result)
+			}
+		}
+	}
+}
+
 func TestPrivateAtomicPublicationAndOverwrite(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

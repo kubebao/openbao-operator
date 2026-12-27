@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -8,16 +9,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 type controlFixture struct {
-	mu                                    sync.Mutex
-	group                                 string
-	paused, maintenance                   bool
-	generation                            int
-	stalled, replacement, deniedWorkloads bool
-	onGet                                 func()
+	mu                                             sync.Mutex
+	group                                          string
+	paused, maintenance                            bool
+	generation                                     int
+	status                                         int
+	unknown, stalled, replacement, deniedWorkloads bool
+	patches                                        atomic.Int32
+	onGet                                          func()
+	onPatch                                        func()
 }
 
 func (f *controlFixture) state() (bool, bool, int) {
@@ -28,6 +33,11 @@ func (f *controlFixture) state() (bool, bool, int) {
 
 func (f *controlFixture) serve(t *testing.T) *httptest.Server {
 	t.Helper()
+	return f.server(t, false)
+}
+
+func (f *controlFixture) server(t *testing.T, allowPatch bool) *httptest.Server {
+	t.Helper()
 	if f.group == "" {
 		f.group = "kubebao.org"
 	}
@@ -36,8 +46,9 @@ func (f *controlFixture) serve(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if r.Method != http.MethodGet {
-			t.Errorf("observe sent %s", r.Method)
+		if r.Method != http.MethodGet && (!allowPatch || r.Method != http.MethodPatch ||
+			r.URL.Path != "/apis/"+f.group+"/v1alpha1/namespaces/context-namespace/openbaoclusters/prod") {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
@@ -55,6 +66,13 @@ func (f *controlFixture) serve(t *testing.T) *httptest.Server {
 				f.group+"/v1alpha1",
 			)
 		case "/apis/" + f.group + "/v1alpha1/namespaces/context-namespace/openbaoclusters/prod":
+			if r.Method == http.MethodPatch {
+				f.patch(t, w, r)
+				return
+			}
+			if r.Method != http.MethodGet {
+				t.Errorf("unexpected method: %s", r.Method)
+			}
 			if f.onGet != nil {
 				f.onGet()
 			}
@@ -71,6 +89,73 @@ func (f *controlFixture) serve(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+func (f *controlFixture) patch(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	f.patches.Add(1)
+	if f.onPatch != nil {
+		f.onPatch()
+	}
+	if r.Header.Get("Content-Type") != "application/json-patch+json" {
+		t.Error("control is not JSON Patch")
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	var patch []struct {
+		Operation string          `json:"op"`
+		Path      string          `json:"path"`
+		Value     json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &patch) != nil || len(patch) != 4 {
+		t.Errorf("invalid patch: %s", raw)
+		return
+	}
+	for i, path := range []string{"/metadata/uid", "/metadata/resourceVersion", "/metadata/generation"} {
+		if patch[i].Operation != "test" || patch[i].Path != path {
+			t.Errorf("missing guard: %s", raw)
+		}
+	}
+	if patch[3].Operation != "add" {
+		t.Errorf("unexpected operation: %s", raw)
+	}
+	if string(patch[0].Value) != `"cluster"` || string(patch[1].Value) != `"10"` || string(patch[2].Value) != "1" {
+		t.Errorf("patch not bound to initial read: %s", raw)
+	}
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		_, _ = fmt.Fprint(w, `{"message":"PRIVATE_CONTROL_CANARY"}`)
+		return
+	}
+	paused, maintenance := f.paused, f.maintenance
+	switch patch[3].Path {
+	case "/spec/paused":
+		if json.Unmarshal(patch[3].Value, &paused) != nil {
+			t.Error("invalid pause value")
+		}
+	case "/spec/maintenance/enabled":
+		if json.Unmarshal(patch[3].Value, &maintenance) != nil {
+			t.Error("invalid maintenance value")
+		}
+	default:
+		t.Errorf("changed unrelated field: %s", raw)
+	}
+	if r.URL.Query().Get("dryRun") != "All" {
+		f.paused, f.maintenance, f.generation = paused, maintenance, 2
+	}
+	if f.unknown {
+		connection, _, hijackErr := http.NewResponseController(w).Hijack()
+		if hijackErr != nil {
+			t.Error(hijackErr)
+			return
+		}
+		_ = connection.Close()
+		return
+	}
+	f.write(w, paused, maintenance, 2)
 }
 
 func (f *controlFixture) write(w io.Writer, paused, maintenance bool, generation int) {

@@ -4,14 +4,16 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 	"github.com/kubebao/openbao-operator/client/operations"
+
+	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
 
 // TextOptions select the text layout.
@@ -21,8 +23,7 @@ type TextOptions struct {
 
 // action describes the requested change in operator terms.
 type action struct {
-	noun string // "Pause", "Maintenance mode", "Rolling restart"
-
+	noun     string // "Pause", "Maintenance mode", "Rolling restart"
 	field    string
 	value    string
 	observed string // what an observed assessment establishes
@@ -31,8 +32,7 @@ type action struct {
 func controlAction(options Options) action {
 	if options.Control == operations.ControlMaintenance {
 		a := action{
-			noun: "Maintenance mode",
-
+			noun:  "Maintenance change",
 			field: "spec.maintenance.enabled",
 			value: strconv.FormatBool(options.Enabled),
 		}
@@ -50,17 +50,22 @@ func controlAction(options Options) action {
 	}
 	return action{
 		noun: "Resume", field: "spec.paused", value: "false",
-		observed: "The operator acknowledged that reconciliation resumed. The cluster can still be unhealthy; check its status.",
+		observed: "The operator acknowledged that reconciliation resumed. Check cluster health separately.",
 	}
 }
 
 // WriteText writes a human-readable result for pause, resume, and maintenance controls.
 func WriteText(writer io.Writer, report Report, options Options, text TextOptions) error {
 	a := controlAction(options)
-	v := view{target: report.Target, text: text, action: a, result: report.ResultCode}
+	v := view{target: report.Target, text: text, action: a, result: report.ResultCode, submission: report.Submission}
 	v.assessment = report.Assessment
 	v.collection = report.Collection
 	v.readOnly, v.requestFile = report.ReadOnly, report.RequestFile
+	for _, warning := range report.Warnings {
+		if warning == "maintenance_propagation_blocked_paused" {
+			v.pausedWarning = true
+		}
+	}
 	return v.write(writer, nil)
 }
 
@@ -75,11 +80,11 @@ func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) 
 		a.value = report.Plan.RestartAt
 	}
 	v := view{
-		target: report.Target,
-		text:   text,
-		action: a,
-		result: report.ResultCode,
-
+		target:      report.Target,
+		text:        text,
+		action:      a,
+		result:      report.ResultCode,
+		submission:  report.Submission,
 		blockers:    report.Blockers,
 		assessment:  report.Assessment,
 		collection:  report.Collection,
@@ -99,23 +104,24 @@ func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) 
 }
 
 type view struct {
-	blockers    []operations.RestartBlocker
-	collection  []evidence.Step
-	readOnly    bool
-	requestFile string
-	target      evidence.Target
-	text        TextOptions
-	action      action
-	result      string
-
-	assessment *operations.Assessment
+	blockers      []operations.RestartBlocker
+	collection    []evidence.Step
+	readOnly      bool
+	requestFile   string
+	target        evidence.Target
+	text          TextOptions
+	action        action
+	result        string
+	submission    *Result
+	assessment    *operations.Assessment
+	pausedWarning bool
 }
 
 func (v view) write(writer io.Writer, extra []render.Field) error {
 	if v.text.Width <= 0 {
 		v.text.Width = 100
 	}
-	tone, headline, notes, next := v.observationOutcome()
+	tone, headline, notes, next := v.outcome()
 	switch {
 	case v.hasReason(operations.ReasonRestartStrategy):
 		notes = append(
@@ -174,12 +180,18 @@ func (v view) write(writer io.Writer, extra []render.Field) error {
 	if v.action.value != "" {
 		fields = append(fields, render.Field{Label: "Change", Value: v.action.field + " = " + v.action.value})
 	}
-	if v.assessment != nil {
+	if v.submission != nil {
+		fields = append(fields, render.Field{Label: "Submission", Value: submission(v.submission.Outcome)})
+	}
+	switch {
+	case v.assessment != nil:
 		value := assessmentState(v.assessment.State)
 		if reasons := Reasons(v.assessment); reasons != "" {
 			value += render.Faint(" · " + reasons)
 		}
 		fields = append(fields, render.Field{Label: "Observation", Value: value})
+	case v.result == "accepted":
+		fields = append(fields, render.Field{Label: "Observation", Value: render.Faint("not requested")})
 	}
 	fields = append(fields, extra...)
 	b.WriteString("\n" + render.Fields(fields, "  "))
@@ -200,7 +212,7 @@ func (v view) canContinue() bool {
 	case "observed", "invalid_request_target", "resource_deleted", "resource_replaced":
 		return false
 	}
-	return true
+	return v.readOnly || v.submission.canObserve()
 }
 
 // step is a suggested next action, optionally with a command to copy.
@@ -210,8 +222,108 @@ type step struct {
 }
 
 // outcome maps result codes to a verdict, explanation, and next steps. Codes remain in JSON.
+func (v view) outcome() (render.Tone, string, []string, []step) {
+	if v.readOnly {
+		return v.observationOutcome()
+	}
+	name, a := v.target.Name, v.action
+	status := step{"Check the current state:", v.statusCommand()}
+	resume := step{text: "Review the pause before requesting a separate resume. Maintenance never resumes reconciliation."}
+	switch v.result {
+	case "dry_run_accepted":
+		return render.Good, "Dry run: the API server would accept " + a.field + " = " + a.value,
+			[]string{"Nothing was changed."}, nil
+	case "accepted":
+		notes := []string{"The API server accepted the change. The operator's response was not checked."}
+		next := []step{{"Check the current state:", v.statusCommand()}}
+		if v.pausedWarning {
+			notes = append(
+				notes,
+				render.Paint(render.Warn, "Reconciliation is paused, so the operator cannot apply maintenance until it resumes."),
+			)
+			next = []step{resume}
+		}
+		return render.Good, a.noun + " requested for " + name, notes, next
+	case "observed":
+		notes := []string{a.observed}
+		if v.submission != nil && v.submission.Outcome == OutcomeUnknown {
+			notes = append(notes, "The original submission outcome remains unknown. Later evidence shows the requested state.")
+		}
+		return render.Good, a.noun + " confirmed for " + name, notes, nil
+	case "observation_blocked":
+		notes := []string{"A restriction blocks the operator. Later evidence does not confirm the requested state."}
+		next := []step{{"Find the blocking restriction:", v.statusCommand()}}
+		if v.pausedWarning || v.hasReason(operations.ReasonPaused) {
+			notes = append(notes, "Reconciliation is paused.")
+			next = []step{resume}
+		}
+		return render.Warn, a.noun + " requested for " + name + ", but not yet applied", notes, next
+	case "wait_incomplete":
+		return render.Unknown, "Stopped waiting before the operator confirmed the change",
+			[]string{"Verification timed out or was interrupted. The request was not retried or undone."},
+			[]step{{"Check progress:", v.statusCommand()}}
+	case "observation_incomplete":
+		return render.Unknown, "The requested state is not confirmed",
+			[]string{"A required read failed. The request was not retried."}, []step{status}
+	case "assessment_incomplete":
+		return render.Unknown, "The result could not be assessed",
+			[]string{"Later evidence was incomplete, so the operator's response is unknown. The request was not retried."},
+			[]step{status}
+	case "unknown":
+		if v.submission != nil && v.submission.DryRun {
+			return render.Unknown, "Dry run outcome unknown",
+				[]string{"The server response did not confirm validation. No persistent change was requested."}, nil
+		}
+		return render.Unknown, "Submission outcome unknown",
+			[]string{"The request may or may not have been applied. It was not retried."},
+			[]step{{"Check the current state without submitting another request:", v.statusCommand()}}
+	case "denied":
+		return render.Bad, a.noun + " denied by the API server",
+			[]string{"Check get and patch access for this cluster and ask the platform owner to review admission policy."}, []step{status}
+	case "conflict":
+		return render.Bad, "Not applied: the cluster changed after it was read",
+			[]string{"The request was guarded by UID, resource version, and generation, and was not retried."},
+			[]step{status}
+	case "invalid":
+		notes := []string{"Check the request and validation rules. The request was not retried."}
+		if v.submission != nil && v.submission.StatusCode == http.StatusUnprocessableEntity {
+			notes = []string{
+				"HTTP 422 can mean that validation rejected the object or that a concurrent change failed a patch test.",
+				"Admission can check existing fields. Ask the platform owner to review the policy. The request was not retried.",
+			}
+		}
+		return render.Bad, "Rejected by the API server as invalid", notes, []step{status}
+	case "rate_limited":
+		return render.Bad, "Rate limited by the API server", []string{"The request was not retried."},
+			[]step{{text: "Check the request and cluster state before deciding how to proceed."}}
+	case "not_submitted":
+		return render.Unknown, "Request not submitted", []string{"The request was cancelled before it was sent."}, nil
+	case "restart_blocked":
+		return render.Bad, "Restart not submitted", nil, []step{{"Inspect the current restrictions:", v.statusCommand()}}
+	case "invalid_control_evidence", "invalid_restart_evidence":
+		return render.Bad, "Not submitted: the cluster evidence is not safe to act on",
+			[]string{"The cluster is being deleted, has unacknowledged changes, or reports fields kubebao cannot interpret."},
+			[]step{status}
+	case "request_not_saved":
+		return render.Bad, "Not submitted: the original request could not be saved",
+			[]string{"Choose a new writable --request-file path. Nothing was submitted."}, nil
+	case "invalid_control_request", "invalid_restart_request":
+		return render.Bad, "Not submitted: the request could not be built", nil, nil
+	default:
+		if v.submission == nil {
+			notes := []string{"OpenBaoCluster " + name + " " + render.TargetResult(v.result) + ". Nothing was submitted."}
+			var next []step
+			if v.result == "not_found" {
+				next = []step{{"Check the namespace and context, or list clusters:", render.ClusterCommand(v.target, "list")}}
+			}
+			return render.Bad, "Could not read the cluster", notes, next
+		}
+		return render.Unknown, "Result: " + render.Humanize(v.result), nil, []step{status}
+	}
+}
+
 func (v view) observationOutcome() (render.Tone, string, []string, []step) {
-	status := []step{{"Check the current state:", v.command("status")}}
+	status := []step{{"Check the current state:", v.statusCommand()}}
 	switch v.result {
 	case "observed":
 		return render.Good, v.action.noun + " confirmed for " + v.target.Name, []string{v.action.observed}, nil
@@ -244,9 +356,24 @@ func (v view) hasReason(reason operations.AssessmentReason) bool {
 	return false
 }
 
-// command builds a follow-up for the same local connection and selected API group.
-func (v view) command(base string) string {
-	return render.ClusterCommand(v.target, base, v.target.Name)
+// statusCommand builds a follow-up for the same local connection and selected API group.
+func (v view) statusCommand() string {
+	return render.ClusterCommand(v.target, "status", v.target.Name)
+}
+
+func submission(outcome Outcome) string {
+	switch outcome {
+	case OutcomeAccepted:
+		return render.Paint(render.Good, "accepted by the API server")
+	case OutcomeDryRunAccepted:
+		return render.Paint(render.Good, "accepted in dry run, not persisted")
+	case OutcomeUnknown:
+		return render.Paint(render.Unknown, "outcome unknown, not retried")
+	case OutcomeNotSubmitted:
+		return render.Paint(render.Unknown, "not submitted")
+	default:
+		return render.Paint(render.Bad, render.Humanize(string(outcome)))
+	}
 }
 
 func assessmentState(state operations.AssessmentState) string {

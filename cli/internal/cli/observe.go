@@ -77,36 +77,14 @@ func newObserveCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 func writeObservation(command *cobra.Command, term *terminal, client *collect.Client,
 	request control.Request, options control.Options, output string,
 ) error {
-	out := term.stdout(command)
-	text := control.TextOptions{Width: out.Width()}
-	code, result := 0, ""
-	var err error
 	started := time.Now().UTC()
 	if request.Restart != nil {
 		report := control.ObserveRestart(command.Context(), client, *request.Restart, options)
-		code, result = report.ExitCode, report.ResultCode
-		if output == "json" {
-			err = writeRestartJSON(command, started, report)
-		} else {
-			err = control.WriteRestartText(out, report, text)
-		}
-	} else {
-		options.Control, options.Enabled = request.Control.Control, request.Control.Enabled
-		report := control.Observe(command.Context(), client, *request.Control, options)
-		code, result = report.ExitCode, report.ResultCode
-		if output == "json" {
-			err = writeControlJSON(command, started, report)
-		} else {
-			err = control.WriteText(out, report, options, text)
-		}
+		return finishRestart(command, term, started, report, output)
 	}
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return term.delivered(commandResult{code: code, message: "observation result: " + result})
-	}
-	return nil
+	options.Control, options.Enabled = request.Control.Control, request.Control.Enabled
+	report := control.Observe(command.Context(), client, *request.Control, options)
+	return finishControl(command, term, started, report, options, output)
 }
 
 func validateWait(options control.Options) error {

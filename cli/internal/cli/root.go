@@ -54,8 +54,9 @@ func Execute(ctx context.Context, inv clikit.Invocation, args []string, out, std
 
 func newClusterCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	root := &cobra.Command{
-		Use: "kubebao-cluster", Short: "Inspect OpenBao clusters and verify saved requests",
+		Use: "kubebao-cluster", Short: "Inspect and manage OpenBao clusters",
 		Long: "Read OpenBaoCluster status, verify a requirement, or diagnose a live cluster or support bundle.\n" +
+			"Use --dry-run or --submit with a new request file for pause, resume, maintenance and restart.\n" +
 			"Observe checks a saved request without making changes.",
 		Example: "  kubebao cluster status prod -n security\n" +
 			"  kubebao cluster check prod -n security --require available",
@@ -63,7 +64,9 @@ func newClusterCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	root.AddCommand(newListCommand(info, term), newStatusCommand(info, term), newClusterCheck(info, term),
-		newDoctorCommand(info, term), newBundleCommand(info, term), newObserveCommand(info, term))
+		newDoctorCommand(info, term), newBundleCommand(info, term), newObserveCommand(info, term),
+		newPauseCommand(info, term, true), newPauseCommand(info, term, false),
+		newMaintenanceCommand(info, term), newRestartCommand(info, term))
 	return root
 }
 
@@ -111,9 +114,10 @@ func flagError(_ *cobra.Command, err error) error {
 // parsing, including short forms, but reject repeated selections.
 type once struct {
 	pflag.Value
-	cmd   *cobra.Command
-	first string
-	seen  bool
+	cmd        *cobra.Command
+	first      string
+	seen       bool
+	beforeName bool
 }
 
 func (v *once) Set(value string) error {
@@ -131,6 +135,7 @@ func (v *once) Set(value string) error {
 		return err
 	}
 	v.seen, v.first = true, value
+	v.beforeName = v.cmd.Flags().NArg() == 0
 	return nil
 }
 
@@ -140,9 +145,9 @@ func (t *terminal) prepare(cmd *cobra.Command, prefix string) {
 			f.Value = &once{Value: f.Value, cmd: cmd}
 		}
 	}
-	cmd.Flags().VisitAll(wrap)
-	cmd.PersistentFlags().VisitAll(wrap)
-	if t.binding == nil && cmd.Name() != "doctor" {
+	cmd.InitDefaultHelpFlag()
+	cmd.LocalFlags().VisitAll(wrap)
+	if t.binding == nil && cmd.Name() != "doctor" && (t.entry == "" || cmd.LocalFlags().Lookup("submit") == nil) {
 		cmd.Use = strings.Replace(cmd.Use, "[NAME]", "NAME", 1)
 	}
 	if cmd.Example != "" {

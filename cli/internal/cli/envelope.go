@@ -50,7 +50,11 @@ type envelope struct {
 }
 
 func commandName(command *cobra.Command) string {
-	return "cluster " + command.Name()
+	name := command.Name()
+	for parent := command.Parent(); parent != nil && parent.HasParent(); parent = parent.Parent() {
+		name = parent.Name() + " " + name
+	}
+	return "cluster " + name
 }
 
 func newEnvelope(command string, scope reportScope, result string) envelope {

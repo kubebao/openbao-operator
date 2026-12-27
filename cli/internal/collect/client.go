@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -63,6 +64,39 @@ func NewListClient(options Options) (*Client, error) {
 }
 
 func newClient(options Options) (*Client, error) {
+	connection, err := connect(options)
+	if err != nil {
+		return nil, err
+	}
+	return connection.Client, nil
+}
+
+// ControlClient shares a validated API endpoint and transport between the
+// initial read, a single guarded request and later read-only checks.
+type ControlClient struct {
+	*Client
+	endpoint  string
+	transport http.RoundTripper
+}
+
+// Connection returns the endpoint and transport used for the pinned read.
+func (c *ControlClient) Connection() (string, http.RoundTripper) {
+	return c.endpoint, c.transport
+}
+
+// NewControlClient requires a complete identity before loading credentials.
+func NewControlClient(options Options) (*ControlClient, error) {
+	if options.Entry != "" && options.TargetName == "" {
+		return nil, errors.New("hosted controls require --target NAME before cluster")
+	}
+	if options.Kubeconfig == "" || options.Context == "" || options.Namespace == "" || options.APIGroup == "" ||
+		len(validation.IsDNS1123Subdomain(options.Name)) != 0 {
+		return nil, errors.New("controls require --kubeconfig FILE, --context, --namespace, --api-group and a valid cluster name")
+	}
+	return connect(options)
+}
+
+func connect(options Options) (*ControlClient, error) {
 	if options.APIGroup != "" && options.APIGroup != "openbao.org" && options.APIGroup != "kubebao.org" {
 		return nil, errors.New("unsupported API group: use kubebao.org or openbao.org")
 	}
@@ -125,7 +159,7 @@ func newClient(options Options) (*Client, error) {
 		Context: contextName, Entry: options.Entry, Target: options.TargetName,
 		Merged: len(rules.GetLoadingPrecedence()) > 1,
 	}
-	return &Client{
+	clientState := &Client{
 		shared:  client,
 		origin:  "kubeconfig:" + hex.EncodeToString(sum[:16]),
 		timeout: options.RequestTimeout,
@@ -138,7 +172,8 @@ func newClient(options Options) (*Client, error) {
 			Name:              options.Name,
 			APIGroup:          options.APIGroup,
 		},
-	}, nil
+	}
+	return &ControlClient{Client: clientState, endpoint: config.Host, transport: transport}, nil
 }
 
 func (c *Client) request(contract adapter.Contract, group, version, resource string, action shared.ReadAction) clientcollect.Request {

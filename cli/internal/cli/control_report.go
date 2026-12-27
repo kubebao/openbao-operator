@@ -67,3 +67,38 @@ func writeRestartJSON(command *cobra.Command, started time.Time, report control.
 		control.RestartReport
 	}{metadata, report})
 }
+
+func finishControl(
+	cmd *cobra.Command,
+	term *terminal,
+	started time.Time,
+	report control.Report,
+	options control.Options,
+	output string,
+) error {
+	var err error
+	if output == "json" {
+		err = writeControlJSON(cmd, started, report)
+	} else {
+		out := term.stdout(cmd)
+		err = control.WriteText(out, report, options, control.TextOptions{Width: out.Width()})
+	}
+	if err != nil {
+		return err
+	}
+	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
+}
+
+func finishRestart(cmd *cobra.Command, term *terminal, started time.Time, report control.RestartReport, output string) error {
+	var err error
+	if output == "json" {
+		err = writeRestartJSON(cmd, started, report)
+	} else {
+		out := term.stdout(cmd)
+		err = control.WriteRestartText(out, report, control.TextOptions{Width: out.Width()})
+	}
+	if err != nil {
+		return err
+	}
+	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
+}

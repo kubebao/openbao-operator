@@ -92,8 +92,14 @@ func (b Bundle) Validate() error {
 		return err
 	}
 	if b.Capture == nil {
-		if m.CollectionResult == "completed" || m.Target.UID != "" {
+		if m.Target.UID != "" {
 			return errors.New("bundle lacks the selected target evidence")
+		}
+		// Deletion, replacement and verification all require a prior named read.
+		switch m.CollectionResult {
+		case "incomplete", "not_found", "ambiguous_api_group", "invalid_resource":
+		default:
+			return errors.New("bundle result requires a captured cluster")
 		}
 		// Validate the policy even when discovery or the initial read failed.
 		_, err := diagnose.Analyze(diagnose.Capture{}, m.Policy)
