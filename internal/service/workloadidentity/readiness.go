@@ -38,6 +38,8 @@ type Readiness struct {
 	Reason        string
 	Message       string
 	FailureHint   string
+	// AzureSecretCanRepair means the same request can succeed with a corrected storage Secret.
+	AzureSecretCanRepair bool
 }
 
 type Input struct {

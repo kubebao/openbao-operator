@@ -123,10 +123,17 @@ fails before the executor submits the snapshot to OpenBao.
 
 For Azure restores into Hardened targets and scheduled Azure tests from Hardened sources, verify the
 [reader identity, endpoint and executor image](../backups/#verify-https-for-hardened-azure-blob-jobs).
-The operator checks the reader before placing a new hold on the target. If `RestoreConfigurationReady`
-reports `CredentialsSecretInvalid`, correct the reader Secret while the request waits. If a referenced Secret
-is missing and the request fails, restore the Secret and create a new request. For a mistake in the immutable
-source settings, cancel the uncommitted request and submit a corrected one after cleanup.
+The operator checks the reader before placing a new hold on the target. If `RestoreConfigurationReady=False`,
+check the restore phase, reason and condition message.
+
+- If the request is waiting with `CredentialsSecretInvalid`, correct the named reader Secret.
+  A `connectionString` can supply a replacement endpoint for the configured account. An active restore
+  can delay manual and scheduled backups.
+- If no reader Secret can correct the error, the request fails with `CredentialsSecretInvalid`. A Secret
+  cannot change the configured account or container. A workload identity with no reader Secret must use
+  the account's default endpoint or specify a matching Blob endpoint. Submit a corrected request after cleanup.
+- If a referenced Secret is missing, the operator reports `CredentialsSecretMissing`. Restore the Secret
+  and submit a new request after cleanup.
 
 If preparation was interrupted after the hold took effect, that hold can remain while the operator waits for
 the repair. The original preparation deadline still applies. Before execution commitment, cancellation or

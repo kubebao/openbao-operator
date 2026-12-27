@@ -90,14 +90,21 @@ func (m *Manager) checkAzureReader(ctx context.Context, logger logr.Logger,
 	if err := m.patchRestoreConfigurationCondition(ctx, request, ready.Status, ready.Reason, ready.Message); err != nil {
 		return nil, err
 	}
-	if ready.Reason == constants.ReasonCredentialsSecretMissing {
+	return m.handleAzureReaderFailure(ctx, logger, request, target, ready)
+}
+
+func (m *Manager) handleAzureReaderFailure(ctx context.Context, logger logr.Logger,
+	request *api.OpenBaoRestore, target *api.OpenBaoCluster, ready workloadidentity.Readiness,
+) (*ctrl.Result, error) {
+	if !restoreSubmissionExcluded(request) {
+		return nil, errRestoreObservationChanged
+	}
+	// An immutable validation error cannot be repaired by waiting. A
+	// Validating request also keeps due backups from running on this target.
+	if !ready.AzureSecretCanRepair {
 		result, err := m.failRestore(ctx, logger, request, ready.Message)
 		return &result, err
 	}
-	return m.waitForAzureReader(ctx, request, target)
-}
-
-func (m *Manager) waitForAzureReader(ctx context.Context, request *api.OpenBaoRestore, target *api.OpenBaoCluster) (*ctrl.Result, error) {
 	// Validation can wait without a lock. Never clear a hold from an earlier
 	// attempt or reset the reservation or execution deadline while waiting.
 	if target != nil && request.Status.Execution == nil && restoreLockTargetMatches(request, target) &&

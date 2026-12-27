@@ -188,7 +188,7 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 
 	if readiness.Reason == constants.ReasonCredentialsSecretInvalid &&
 		restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreAzureIdentity {
-		result, err := m.waitForAzureReader(ctx, restore, cluster)
+		result, err := m.handleAzureReaderFailure(ctx, logger, restore, cluster, readiness)
 		return "", result, err
 	}
 	if readiness.Status != metav1.ConditionTrue {

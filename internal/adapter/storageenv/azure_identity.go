@@ -25,13 +25,16 @@ type AzureIdentityConfig struct {
 	AllowWorkloadIdentity bool
 }
 
+// ErrAzureAccountOrContainer identifies target settings that no credential can override.
+var ErrAzureAccountOrContainer = errors.New("configure the Azure storage account and container")
+
 // SelectAzureIdentity resolves a Hardened Job's storage method and destination
 // without acquiring a token or contacting Azure. Only the method and a digest
 // of the destination go into the Job. Neither depends on rotating key material.
 func SelectAzureIdentity(cfg AzureIdentityConfig) (string, error) {
 	hosts := blobstore.AzureBearerHosts(cfg.StorageAccount)
 	if len(hosts) == 0 || cfg.Container == "" {
-		return "", errors.New("configure the Azure storage account and container")
+		return "", ErrAzureAccountOrContainer
 	}
 	endpoint := cfg.Endpoint
 	if endpoint == "" {

@@ -2,6 +2,7 @@ package workloadidentity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -29,7 +30,8 @@ func EvaluateAzureStorage(ctx context.Context, reader client.Reader, namespace s
 	target api.BackupTarget, readerServiceAccount bool,
 ) (Readiness, error) {
 	var data map[string][]byte
-	if ref := target.CredentialsSecretRef; ref != nil && ref.Name != "" {
+	ref := target.CredentialsSecretRef
+	if ref != nil && ref.Name != "" {
 		secret, err := getSecret(ctx, reader, namespace, ref.Name)
 		if apierrors.IsNotFound(err) {
 			return Readiness{Status: metav1.ConditionFalse, Reason: constants.ReasonCredentialsSecretMissing,
@@ -52,8 +54,11 @@ func EvaluateAzureStorage(ctx context.Context, reader client.Reader, namespace s
 	}
 	identity, err := storageenv.SelectAzureIdentity(cfg)
 	if err != nil {
+		// A connection string can replace the endpoint, but the request fixes
+		// the account and container regardless of which credential is selected.
+		canRepair := ref != nil && strings.TrimSpace(ref.Name) != "" && !errors.Is(err, storageenv.ErrAzureAccountOrContainer)
 		return Readiness{Status: metav1.ConditionFalse, Reason: constants.ReasonCredentialsSecretInvalid,
-			Message: "To use Azure storage, " + err.Error() + "."}, nil
+			Message: "To use Azure storage, " + err.Error() + ".", AzureSecretCanRepair: canRepair}, nil
 	}
 	method, _, _ := strings.Cut(identity, ":")
 	reason := readyReason

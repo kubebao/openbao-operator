@@ -19,6 +19,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+const azureReaderRole = "azure-reader"
+
 func azureTestRequest(profile api.Profile) (*api.OpenBaoRestore, *api.OpenBaoCluster) {
 	r := preparedRestoreRequest()
 	r.Spec.TargetLifecycle = api.RestoreTargetLifecycleDisposable
@@ -26,7 +28,7 @@ func azureTestRequest(profile api.Profile) (*api.OpenBaoRestore, *api.OpenBaoClu
 	r.Spec.Source.Target = api.BackupTarget{Provider: constants.StorageProviderAzure, Bucket: "snapshots",
 		Azure:                &api.AzureTargetConfig{StorageAccount: "example"},
 		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"}}
-	r.Spec.JWTAuthRole = "azure-reader"
+	r.Spec.JWTAuthRole = azureReaderRole
 	r.Annotations = map[string]string{
 		constants.AnnotationRestoreTestSource:      "source-uid",
 		constants.AnnotationRestoreTestAzureSource: "primary/source/" + string(profile),
@@ -224,11 +226,130 @@ func TestAzureRestoreTestReaderChangesUnderLock(t *testing.T) {
 	}
 }
 
+func newAzureReaderFixture(t *testing.T, azure *api.AzureTargetConfig, ref *corev1.LocalObjectReference) *restoreRecoveryFixture {
+	t.Helper()
+	request := preparedRestoreRequest()
+	request.Spec.JWTAuthRole = azureReaderRole
+	request.Spec.Source.Target = api.BackupTarget{
+		Provider: constants.StorageProviderAzure, Bucket: "snapshots", Azure: azure,
+		Endpoint: "https://other.blob.core.windows.net", CredentialsSecretRef: ref,
+		WorkloadIdentity: &api.WorkloadIdentityConfig{PodLabels: map[string]string{"azure.workload.identity/use": "true"}},
+	}
+	f := newPreparedRestoreFixture(t, request)
+	cluster := f.cluster(t)
+	cluster.Spec.Profile = api.ProfileHardened
+	cluster.Spec.Network = preparedRestoreNetwork()
+	cluster.Spec.OperatorImageVerification = &api.ImageVerificationConfig{Enabled: true, PublicKey: "test"}
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	if ref != nil && ref.Name != "" {
+		require.NoError(t, f.base.Create(t.Context(), &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: request.Namespace},
+		}))
+	}
+	return f
+}
+
+func reconcileAzureReader(t *testing.T, f *restoreRecoveryFixture) {
+	t.Helper()
+	verifier := &restoreImageVerifier{digest: "registry.example/backup@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	manager := NewManager(f.client, f.scheme, nil, verifier, "")
+	_, err := manager.Reconcile(t.Context(), testLogger(), f.restore(t))
+	require.NoError(t, err)
+}
+
+func TestAzureReaderRejectsImmutableInputs(t *testing.T) {
+	named := &corev1.LocalObjectReference{Name: "reader"}
+	account := &api.AzureTargetConfig{StorageAccount: "reader"}
+	for _, tc := range []struct {
+		name  string
+		azure *api.AzureTargetConfig
+		ref   *corev1.LocalObjectReference
+	}{
+		{"wrong account endpoint", account, nil},
+		{"unnamed Secret", account, &corev1.LocalObjectReference{}},
+		{"blank Secret name", account, &corev1.LocalObjectReference{Name: " "}},
+		{"missing account", nil, named},
+		{"invalid account", &api.AzureTargetConfig{StorageAccount: "not-an-account"}, named},
+		{"empty effective container", &api.AzureTargetConfig{StorageAccount: "reader", Container: " "}, named},
+	} {
+		for _, stage := range []string{"validating", "prepared", "held"} {
+			t.Run(tc.name+"/"+stage, func(t *testing.T) {
+				f := newAzureReaderFixture(t, tc.azure, tc.ref)
+				request, cluster := f.restore(t), f.cluster(t)
+				switch stage {
+				case "validating":
+					request.Status.Phase, request.Status.Execution = api.RestorePhaseValidating, nil
+					require.NoError(t, f.base.Status().Update(t.Context(), request))
+					cluster.Status.OperationLock = nil
+					require.NoError(t, f.base.Status().Update(t.Context(), cluster))
+				case "held":
+					metav1.SetMetaDataAnnotation(&cluster.ObjectMeta, constants.AnnotationRestoreHold, string(request.UID))
+					require.NoError(t, f.base.Update(t.Context(), cluster))
+				}
+
+				reconcileAzureReader(t, f)
+				failed := f.restore(t)
+				condition := meta.FindStatusCondition(failed.Status.Conditions, RestoreConfigurationConditionType)
+				require.NotNil(t, condition)
+				require.Equal(t, metav1.ConditionFalse, condition.Status)
+				require.Equal(t, constants.ReasonCredentialsSecretInvalid, condition.Reason)
+				require.Equal(t, api.RestorePhaseFailed, failed.Status.Phase)
+				require.NotNil(t, failed.Status.CompletionTime)
+				if stage == "validating" {
+					require.Nil(t, failed.Status.Execution)
+					require.Equal(t, cluster.ResourceVersion, f.cluster(t).ResourceVersion, "validation must not acquire the target")
+				} else {
+					require.Nil(t, failed.Status.Execution.CommittedAt)
+				}
+				require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+				require.Nil(t, f.cluster(t).Status.OperationLock)
+				require.Zero(t, f.jobCreates)
+			})
+		}
+	}
+}
+
+func TestAzureReaderFailureCannotReleaseCommittedRestore(t *testing.T) {
+	f := newAzureReaderFixture(t, &api.AzureTargetConfig{StorageAccount: "reader"}, nil)
+	request, cluster := f.restore(t), f.cluster(t)
+	metav1.SetMetaDataAnnotation(&cluster.ObjectMeta, constants.AnnotationRestoreHold, string(request.UID))
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	now := metav1.Now()
+	request.Status.Execution.Stage = api.RestoreExecutionStageCommitted
+	request.Status.Execution.CommittedAt = &now
+	request.Status.Execution.TargetUID = cluster.UID
+	require.NoError(t, f.base.Status().Update(t.Context(), request))
+
+	// The missing Job leaves submission uncertain. Do not retry validation.
+	reconcileAzureReader(t, f)
+	require.Equal(t, api.RestorePhaseUnknown, f.restore(t).Status.Phase)
+	require.Equal(t, string(request.UID), f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+	require.Zero(t, f.jobCreates)
+}
+
+func TestAzureReaderCanRepairEndpointWithConnectionString(t *testing.T) {
+	f := newAzureReaderFixture(t, &api.AzureTargetConfig{StorageAccount: "reader"}, &corev1.LocalObjectReference{Name: "reader"})
+	reconcileAzureReader(t, f)
+	waiting := f.restore(t)
+	require.Equal(t, api.RestorePhaseRunning, waiting.Status.Phase)
+	require.Nil(t, waiting.Status.Execution.CommittedAt)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Zero(t, f.jobCreates)
+
+	secret := &corev1.Secret{}
+	require.NoError(t, f.base.Get(t.Context(), client.ObjectKey{Name: "reader", Namespace: waiting.Namespace}, secret))
+	secret.Data = map[string][]byte{"connectionString": []byte("AccountName=reader;AccountKey=cmVhZGVy")}
+	require.NoError(t, f.base.Update(t.Context(), secret))
+	reconcileAzureReader(t, f)
+	f.requireCreatedIdentity(t)
+}
+
 func TestPreparedAzureRestoreWaitsForRepairBeforeHold(t *testing.T) {
 	for _, outcome := range []string{"repair", "cancel", "deadline"} {
 		t.Run(outcome, func(t *testing.T) {
 			r := preparedRestoreRequest()
-			r.Spec.JWTAuthRole = "azure-reader"
+			r.Spec.JWTAuthRole = azureReaderRole
 			r.Spec.Source.Target = api.BackupTarget{Provider: constants.StorageProviderAzure,
 				Bucket: "snapshots", Azure: &api.AzureTargetConfig{StorageAccount: "example"},
 				CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"}}
@@ -241,13 +362,7 @@ func TestPreparedAzureRestoreWaitsForRepairBeforeHold(t *testing.T) {
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: r.Namespace},
 				Data: map[string][]byte{"caCert": []byte("trust-only")}}
 			require.NoError(t, f.base.Create(t.Context(), secret))
-			step := func() {
-				t.Helper()
-				verifier := &restoreImageVerifier{digest: "registry.example/backup@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-				m := NewManager(f.client, f.scheme, nil, verifier, "")
-				_, err := m.Reconcile(t.Context(), testLogger(), f.restore(t))
-				require.NoError(t, err)
-			}
+			step := func() { reconcileAzureReader(t, f) }
 			step()
 			waiting := f.restore(t)
 			require.Equal(t, api.RestoreExecutionStagePrepared, waiting.Status.Execution.Stage)

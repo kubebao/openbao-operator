@@ -9,6 +9,7 @@ verifiedBy:
   - internal/adapter/storageenv/azure_identity.go
   - internal/service/backup/config_storage.go
   - internal/service/workloadidentity/azure.go
+  - internal/app/openbaocluster/statusops/condition_contract.go
   - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
@@ -177,9 +178,11 @@ the first available method in this order.
    [its own reader ServiceAccount](../restore/tests/).
 
 An empty Secret or a Secret with only `caCert` requires a workload identity declaration. If the selected
-credential is malformed, the operator stops preparation. It does not try the next method. Correct the
-Secret if the configuration condition reports `CredentialsSecretInvalid`. The operator checks the local
-configuration only. Verify the Azure principal and its permissions with a backup and a restore test.
+credential is malformed, the operator stops preparation. It does not try the next method. When
+`BackupConfigurationReady=False` reports `CredentialsSecretInvalid`, check the account, container and
+endpoint as well as the writer Secret. Correct the setting identified in the condition message.
+The operator checks the local configuration only. Verify the Azure principal and its permissions
+with a backup and a restore test.
 
 The Job records the method and a digest of the configured account, effective Blob service URL and container.
 The executor checks the mounted files against that selection before contacting storage. You can rotate a key
