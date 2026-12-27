@@ -42,7 +42,8 @@ type GCSClientConfig struct {
 	Project string
 	// Endpoint is an optional custom endpoint (useful for fake-gcs-server).
 	Endpoint string
-	// CredentialsJSON is the service account key JSON (optional if using ADC).
+	// CredentialsJSON is the mounted service account key. Leave it empty for ADC.
+	// Mounted keys can exchange tokens only at Google's standard token endpoint.
 	CredentialsJSON []byte
 	// UseEmulator disables authentication and requires a custom Endpoint.
 	UseEmulator bool
@@ -119,8 +120,7 @@ func newGCSBucketHTTPClient(ctx context.Context, cfg GCSClientConfig) (*gcp.HTTP
 		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
 	}
 	if !cfg.UseEmulator {
-		credentialContext := context.WithValue(ctx, oauth2.HTTPClient, gcsCredentialHTTPClient)
-		creds, err := buildGCSCredentials(credentialContext, cfg.CredentialsJSON)
+		creds, err := buildGCSCredentials(ctx, cfg.CredentialsJSON, gcsCredentialHTTPClient)
 		if err != nil {
 			return nil, err
 		}
@@ -133,10 +133,11 @@ func newGCSBucketHTTPClient(ctx context.Context, cfg GCSClientConfig) (*gcp.HTTP
 	return &gcp.HTTPClient{Client: *httpClient}, nil
 }
 
-func buildGCSCredentials(ctx context.Context, credsJSON []byte) (*google.Credentials, error) {
+func buildGCSCredentials(ctx context.Context, credsJSON []byte, client *http.Client) (*google.Credentials, error) {
 	if len(credsJSON) > 0 {
-		return google.CredentialsFromJSONWithType(ctx, credsJSON, google.ServiceAccount, gcsRWScope)
+		return mountedGCSCredentials(ctx, credsJSON, client.Transport)
 	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 	adc, err := google.FindDefaultCredentials(ctx, gcsRWScope)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get GCS default credentials: %w", err)
