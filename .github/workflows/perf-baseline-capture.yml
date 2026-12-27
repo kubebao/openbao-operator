@@ -175,7 +175,6 @@ jobs:
           path: |
             hack/perf/v2/baselines/${{ matrix.scenario }}/
             dist/perf/scenarios/${{ matrix.scenario }}/
-            dist/perf/kubeconfigs/
             dist/perf/reports/${{ matrix.scenario }}/
           if-no-files-found: warn
           retention-days: 14

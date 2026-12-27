@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -123,6 +124,39 @@ func TestE2EFixtureJWTExpiryRequiresActualRejectionAfterLeeway(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestE2EFixtureSharedCleanupRequiresVerifiedOwnership(t *testing.T) {
+	original := useExistingCluster
+	t.Cleanup(func() { useExistingCluster = original })
+	for _, tc := range []struct {
+		name            string
+		existing        bool
+		disposable      string
+		verifyErr       error
+		verify, cleanup bool
+	}{
+		{name: "existing", existing: true, disposable: "true"},
+		{name: "prepared", disposable: "false"},
+		{name: "no runner"},
+		{name: "replaced", disposable: "true", verify: true, verifyErr: fmt.Errorf("cluster changed")},
+		{name: "disposable", disposable: "true", verify: true, cleanup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useExistingCluster = tc.existing
+			t.Setenv("E2E_DISPOSABLE", tc.disposable)
+			t.Setenv("E2E_EXISTING_CLUSTER_FULL_CLEANUP", "true")
+			var verified, cleaned bool
+			err := cleanupDisposableCluster(func(cmd *exec.Cmd) (string, error) {
+				require.Equal(t, []string{"bash", "hack/ci/run-e2e.sh", "verify-test-e2e"}, cmd.Args)
+				verified = true
+				return "", tc.verifyErr
+			}, func() { cleaned = true })
+			require.ErrorIs(t, err, tc.verifyErr)
+			require.Equal(t, tc.verify, verified)
+			require.Equal(t, tc.cleanup, cleaned)
 		})
 	}
 }

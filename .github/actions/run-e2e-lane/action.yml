@@ -123,7 +123,7 @@ runs:
       with:
         candidate-image-transport: ${{ inputs.image-transport }}
         kind-node-image: ${{ env.KIND_NODE_IMAGE }}
-        kind-cluster: kind
+        kind-cluster: ${{ env.KIND_CLUSTER }}
         network-profile: ${{ env.E2E_NETWORK_PROFILE }}
         manager-image: ${{ inputs.manager-image }}
         config-init-image: ${{ inputs.config-init-image }}
@@ -169,7 +169,7 @@ runs:
         if [[ -n "${E2E_NETWORK_PROFILE}" ]]; then
           bash hack/ci/delete-network-kind.sh
         else
-          kind delete cluster --name kind
+          make cleanup-test-e2e
         fi
 
     - name: Upload E2E artifacts

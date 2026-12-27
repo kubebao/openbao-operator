@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -169,7 +171,7 @@ func executeScenarioSample(
 	sampleIndex int,
 	warmup bool,
 	timeout time.Duration,
-) (sampleDocument, error) {
+) (_ sampleDocument, retErr error) {
 	started := time.Now().UTC()
 	cluster := clusterNameForScenario(scenario.Name, sampleIndex)
 	if opts.ExistingClusterContext != "" {
@@ -197,21 +199,17 @@ func executeScenarioSample(
 	}
 
 	cleanupPolicy := effectiveCleanup(manifest, scenario)
-	shouldCleanup, prepareErr := prepareScenarioSample(opts, scenario, cleanupPolicy, cluster)
-	if prepareErr != nil {
-		sample.Status = sampleStatusScenarioError
-		sample.Error = prepareErr.Error()
-		if err := collectKubernetesArtifacts(opts, scenarioDir, cluster, sample, ""); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: collecting Kubernetes setup artifacts failed: %v\n", err)
-		}
-		return finishAndWriteSample(opts, sample)
-	}
+	created, prepareErr := prepareScenarioSample(opts, scenario, cluster)
+	shouldCleanup := cleanupPolicy != cleanupNever
 	defer func() {
-		if shouldCleanup {
-			cleanupClusterWithWarning(opts, cluster)
+		if created && shouldCleanup {
+			retErr = errors.Join(retErr, cleanupKindCluster(opts, cluster))
 		}
 	}()
-
+	if prepareErr != nil {
+		shouldCleanup = cleanupPolicy == cleanupAlways
+		return finishSetupFailure(opts, sample, created, prepareErr)
+	}
 	beforeCtx, cancelBefore := context.WithTimeout(context.Background(), 90*time.Second)
 	before, beforeText, beforePresent, beforeErr := scrapeMetricsSnapshot(beforeCtx, opts, cluster, true)
 	cancelBefore()
@@ -353,31 +351,34 @@ func collectWorkloadMetrics(
 	return nil
 }
 
-func prepareScenarioSample(
-	opts options,
-	scenario scenarioSpec,
-	cleanupPolicy string,
-	cluster string,
-) (bool, error) {
-	shouldCleanup := opts.ExistingClusterContext == "" && cleanupPolicy == cleanupAlways
+// The returned flag means this sample completed the Kind ownership handoff.
+// A later failure during native setup still leaves the sample responsible.
+func prepareScenarioSample(opts options, scenario scenarioSpec, cluster string) (bool, error) {
 	if opts.ExistingClusterContext != "" {
 		if scenario.Executor != executorNativeGo {
-			return shouldCleanup, nil
+			return false, nil
 		}
-		return shouldCleanup, prepareNativeExistingCluster(opts, cluster)
+		return false, prepareNativeExistingCluster(opts, cluster)
 	}
 	if err := setupKindCluster(opts, cluster); err != nil {
-		return shouldCleanup, err
+		return false, err
 	}
 	if scenario.Executor == executorNativeGo {
-		if err := prepareNativeKindCluster(opts, cluster, scenario); err != nil {
-			return shouldCleanup, err
+		return true, prepareNativeKindCluster(opts, cluster, scenario)
+	}
+	return true, nil
+}
+
+func finishSetupFailure(opts options, sample sampleDocument, created bool, setupErr error) (sampleDocument, error) {
+	sample.Status = sampleStatusScenarioError
+	sample.Error = setupErr.Error()
+	if created || opts.ExistingClusterContext != "" {
+		dir := scenarioArtifactDir(opts, sample.Scenario)
+		if err := collectKubernetesArtifacts(opts, dir, sample.Cluster, sample, ""); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: collecting Kubernetes setup artifacts failed: %v\n", err)
 		}
 	}
-	if cleanupPolicy == cleanupOnSuccess {
-		shouldCleanup = true
-	}
-	return shouldCleanup, nil
+	return finishAndWriteSample(opts, sample)
 }
 
 func finishAndWriteSample(opts options, sample sampleDocument) (sampleDocument, error) {
@@ -407,7 +408,7 @@ func runScenarioExecutor(
 	case executorE2EGinkgo:
 		return runScenarioTests(ctx, opts, cluster, scenario, sample, scenarioDir)
 	case executorScript:
-		return scenarioExecutionResult{}, runScenarioScript(ctx, scenario)
+		return scenarioExecutionResult{}, runScenarioScript(ctx, opts, cluster, scenario)
 	case executorNativeGo:
 		return runNativeScenario(ctx, opts, cluster, scenario)
 	default:
@@ -436,9 +437,11 @@ func runScenarioTests(
 	}
 	target := "test-e2e-ci"
 	if opts.ExistingClusterContext == "" {
-		env["KIND"] = opts.KindBin
-		env["KIND_CLUSTER"] = cluster
+		for key, value := range kindRunEnv(opts, cluster) {
+			env[key] = value
+		}
 	} else {
+		env["E2E_OPERATOR_IMAGE"] = envOrDefault("E2E_OPERATOR_IMAGE", opts.OperatorImage)
 		env["E2E_USE_EXISTING_CLUSTER"] = "true"
 		env["KUBECONFIG_CONTEXT"] = opts.ExistingClusterContext
 		if opts.Namespace != "" {
@@ -449,7 +452,7 @@ func runScenarioTests(
 		}
 		target = "test-e2e-existing"
 	}
-	_, err := runCommand(ctx, env, opts.MakeBin, target)
+	err := runE2ETarget(ctx, opts, env, target)
 	if phases, phaseErr := parseGinkgoPhaseEvents(jsonReport); phaseErr == nil {
 		result.Phases = phases
 		result.Artifacts = map[string]string{"ginkgoJSON": jsonReport}
@@ -462,13 +465,13 @@ func runScenarioTests(
 	return result, nil
 }
 
-func runScenarioScript(ctx context.Context, scenario scenarioSpec) error {
+func runScenarioScript(ctx context.Context, opts options, cluster string, scenario scenarioSpec) error {
 	if len(scenario.Command) == 0 {
 		return fmt.Errorf("script scenario %q has no command", scenario.Name)
 	}
 	name := scenario.Command[0]
 	args := scenario.Command[1:]
-	_, err := runCommand(ctx, nil, name, args...)
+	_, err := runCommand(ctx, nativeCommandEnv(opts, cluster), name, args...)
 	if err != nil {
 		return fmt.Errorf("run script scenario %q: %w", scenario.Name, err)
 	}
@@ -482,53 +485,71 @@ func clusterNameForScenario(name string, sample int) string {
 	if slug == "" {
 		slug = "scenario"
 	}
-	cluster := fmt.Sprintf("perf-%s-%d", slug, sample)
-	if len(cluster) > 60 {
-		cluster = cluster[:60]
-	}
-	return cluster
+	// Warmup and measured sample numbers overlap. Never reuse a retained name.
+	return fmt.Sprintf("perf-%.20s-%d-%s", slug, sample, strings.ToLower(rand.Text()[:16]))
+}
+
+func kindRunEnv(opts options, cluster string) map[string]string {
+	env := nativeCommandEnv(opts, cluster)
+	env["KIND"] = opts.KindBin
+	env["KIND_CLUSTER"] = cluster
+	env["E2E_RUN_ID"] = cluster
+	return env
 }
 
 func setupKindCluster(opts options, cluster string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.ClusterTimeout)
 	defer cancel()
 
-	env := map[string]string{
-		"KIND":            opts.KindBin,
-		"KIND_CLUSTER":    cluster,
-		"KIND_NODE_IMAGE": opts.NodeImage,
+	env := kindRunEnv(opts, cluster)
+	env["KIND_NODE_IMAGE"] = opts.NodeImage
+	receipt := env["KUBECONFIG"] + ".owner"
+	if _, err := os.Lstat(receipt); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot reserve a fresh ownership record for %q", cluster)
 	}
-	_, err := runCommand(ctx, env, opts.MakeBin, "setup-test-e2e")
-	if err != nil {
-		return fmt.Errorf("setup kind cluster %q: %w", cluster, err)
+	if err := runE2ETarget(ctx, opts, env, "setup-test-e2e"); err != nil {
+		setupErr := fmt.Errorf("setup kind cluster %q: %w", cluster, err)
+		// Make can receive the deadline after the runner has handed off
+		// ownership. Only a fresh receipt can initiate verified teardown.
+		if _, statErr := os.Lstat(receipt); ctx.Err() != nil && statErr == nil {
+			return errors.Join(setupErr, cleanupKindCluster(opts, cluster))
+		}
+		return setupErr
 	}
 	return nil
-}
-
-func cleanupClusterWithWarning(opts options, cluster string) {
-	if err := cleanupKindCluster(opts, cluster); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: cleanup failed for cluster %s: %v\n", cluster, err)
-	}
 }
 
 func cleanupKindCluster(opts options, cluster string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
-	env := map[string]string{
-		"KIND":         opts.KindBin,
-		"KIND_CLUSTER": cluster,
-	}
-	_, err := runCommand(ctx, env, opts.MakeBin, "cleanup-test-e2e")
+	env := kindRunEnv(opts, cluster)
+	err := runE2ETarget(ctx, opts, env, "cleanup-test-e2e")
 	if err != nil {
 		return fmt.Errorf("cleanup kind cluster %q: %w", cluster, err)
 	}
 	return nil
 }
 
+func runE2ETarget(ctx context.Context, opts options, env map[string]string, target string) error {
+	// Let Make forward SIGTERM to the runner so it can roll back partial setup.
+	_, err := runTool(ctx, env, opts.MakeBin, []string{target}, &opts.CleanupTimeout)
+	return err
+}
+
 func runCommand(ctx context.Context, env map[string]string, name string, args ...string) (string, error) {
+	return runTool(ctx, env, name, args, nil)
+}
+
+func runTool(
+	ctx context.Context, env map[string]string, name string, args []string, termGrace *time.Duration,
+) (string, error) {
 	// This helper runs only repo-managed tools selected by validated perfcheck options.
 	// nosemgrep
 	cmd := exec.CommandContext(ctx, name, args...)
+	if termGrace != nil {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = *termGrace
+	}
 	cmd.Env = os.Environ()
 	if len(env) > 0 {
 		keys := make([]string, 0, len(env))
@@ -541,13 +562,14 @@ func runCommand(ctx context.Context, env map[string]string, name string, args ..
 		}
 	}
 
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return output.String(), fmt.Errorf("%s %s failed: %w\n%s", name, strings.Join(args, " "), err, output.String())
+		output := stdout.String() + stderr.String()
+		return output, fmt.Errorf("%s failed: %w\n%s", strings.Join(cmd.Args, " "), err, output)
 	}
-	return output.String(), nil
+	return stdout.String(), nil
 }
 
 func emptySnapshot() metricsSnapshot {
@@ -565,15 +587,14 @@ func scrapeMetricsSnapshot(
 	cluster string,
 	allowMissing bool,
 ) (metricsSnapshot, string, bool, error) {
-	clusterContext := kubeContext(opts, cluster)
-	if err := ensureMetricsRoleBinding(ctx, opts, clusterContext); err != nil {
+	if err := ensureMetricsRoleBinding(ctx, opts, cluster); err != nil {
 		if allowMissing {
 			return emptySnapshot(), "", false, nil
 		}
 		return metricsSnapshot{}, "", false, err
 	}
 
-	token, err := createMetricsToken(ctx, opts, clusterContext)
+	token, err := createMetricsToken(ctx, opts, cluster)
 	if err != nil {
 		if allowMissing {
 			return emptySnapshot(), "", false, nil
@@ -581,7 +602,7 @@ func scrapeMetricsSnapshot(
 		return metricsSnapshot{}, "", false, err
 	}
 
-	metricsText, err := fetchMetricsViaPortForward(ctx, opts, clusterContext, token)
+	metricsText, err := fetchMetricsViaPortForward(ctx, opts, cluster, token)
 	if err != nil {
 		if allowMissing && looksLikeMissingResource(err) {
 			return emptySnapshot(), "", false, nil
@@ -599,16 +620,14 @@ func scrapeMetricsSnapshot(
 	return snapshot, metricsText, true, nil
 }
 
-func ensureMetricsRoleBinding(ctx context.Context, opts options, clusterContext string) error {
+func ensureMetricsRoleBinding(ctx context.Context, opts options, cluster string) error {
 	if opts.ExistingClusterContext != "" {
 		return nil
 	}
 	roleNames := []string{"openbao-operator-metrics-reader", "metrics-reader"}
 	var lastErr error
 	for _, role := range roleNames {
-		_, err := runCommand(ctx, nil,
-			"kubectl",
-			"--context", clusterContext,
+		_, err := nativeKubectl(ctx, opts, cluster,
 			"create", "clusterrolebinding", opts.BindingName,
 			fmt.Sprintf("--clusterrole=%s", role),
 			fmt.Sprintf("--serviceaccount=%s:%s", opts.OperatorNS, opts.ServiceAccount),
@@ -631,13 +650,11 @@ func ensureMetricsRoleBinding(ctx context.Context, opts options, clusterContext 
 	return fmt.Errorf("ensure metrics role binding: no role candidates succeeded")
 }
 
-func createMetricsToken(ctx context.Context, opts options, clusterContext string) (string, error) {
+func createMetricsToken(ctx context.Context, opts options, cluster string) (string, error) {
 	deadline := time.Now().Add(45 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		out, err := runCommand(ctx, nil,
-			"kubectl",
-			"--context", clusterContext,
+		out, err := nativeKubectl(ctx, opts, cluster,
 			"create", "token", opts.ServiceAccount,
 			"-n", opts.OperatorNS,
 			"--duration=1h",
@@ -663,7 +680,7 @@ func createMetricsToken(ctx context.Context, opts options, clusterContext string
 	return "", fmt.Errorf("create metrics token: %w", lastErr)
 }
 
-func fetchMetricsViaPortForward(ctx context.Context, opts options, clusterContext, token string) (string, error) {
+func fetchMetricsViaPortForward(ctx context.Context, opts options, cluster, token string) (string, error) {
 	port, err := findFreeLocalPort()
 	if err != nil {
 		return "", err
@@ -673,12 +690,15 @@ func fetchMetricsViaPortForward(ctx context.Context, opts options, clusterContex
 	portArg := fmt.Sprintf("%d:8443", port)
 	cmd := exec.CommandContext(ctx,
 		"kubectl",
-		"--context", clusterContext,
+		"--context", kubeContext(opts, cluster),
 		"port-forward",
 		"--namespace", opts.OperatorNS,
 		serviceRef,
 		portArg,
 	)
+	if config := nativeCommandEnv(opts, cluster)["KUBECONFIG"]; config != "" {
+		cmd.Env = append(os.Environ(), "KUBECONFIG="+config)
+	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 
@@ -743,8 +763,7 @@ func scrapeWorkloadMetricsSnapshot(
 	if namespace == "" {
 		return emptySnapshot(), "", false, nil
 	}
-	clusterContext := kubeContext(opts, cluster)
-	services, err := listWorkloadMetricsServices(ctx, clusterContext, namespace)
+	services, err := listWorkloadMetricsServices(ctx, opts, cluster, namespace)
 	if err != nil {
 		if allowMissing {
 			return emptySnapshot(), "", false, nil
@@ -763,7 +782,7 @@ func scrapeWorkloadMetricsSnapshot(
 		if port == 0 {
 			continue
 		}
-		metricsText, err := fetchWorkloadMetricsViaPortForward(ctx, clusterContext, namespace, service.Name, port)
+		metricsText, err := fetchWorkloadMetricsViaPortForward(ctx, opts, cluster, namespace, service.Name, port)
 		if err != nil {
 			if allowMissing {
 				continue
@@ -792,10 +811,12 @@ func scrapeWorkloadMetricsSnapshot(
 	return merged, strings.Join(rawSections, "\n"), true, nil
 }
 
-func listWorkloadMetricsServices(ctx context.Context, clusterContext, namespace string) ([]corev1.Service, error) {
-	out, err := runCommand(ctx, nil,
-		"kubectl",
-		"--context", clusterContext,
+func listWorkloadMetricsServices(
+	ctx context.Context,
+	opts options,
+	cluster, namespace string,
+) ([]corev1.Service, error) {
+	out, err := nativeKubectl(ctx, opts, cluster,
 		"-n", namespace,
 		"get", "services",
 		"-l", constants.LabelOpenBaoComponent+"=metrics",
@@ -828,7 +849,8 @@ func workloadMetricsServicePort(service corev1.Service) int32 {
 
 func fetchWorkloadMetricsViaPortForward(
 	ctx context.Context,
-	clusterContext string,
+	opts options,
+	cluster string,
 	namespace string,
 	serviceName string,
 	servicePort int32,
@@ -842,12 +864,15 @@ func fetchWorkloadMetricsViaPortForward(
 	portArg := fmt.Sprintf("%d:%d", port, servicePort)
 	cmd := exec.CommandContext(ctx,
 		"kubectl",
-		"--context", clusterContext,
+		"--context", kubeContext(opts, cluster),
 		"port-forward",
 		"--namespace", namespace,
 		serviceRef,
 		portArg,
 	)
+	if config := nativeCommandEnv(opts, cluster)["KUBECONFIG"]; config != "" {
+		cmd.Env = append(os.Environ(), "KUBECONFIG="+config)
+	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 
@@ -1067,7 +1092,6 @@ func collectKubernetesArtifacts(
 	sample sampleDocument,
 	namespace string,
 ) error {
-	clusterContext := kubeContext(opts, cluster)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -1081,8 +1105,7 @@ func collectKubernetesArtifacts(
 	}
 
 	writeKubectlArtifact := func(name string, args ...string) error {
-		fullArgs := append([]string{"--context", clusterContext}, args...)
-		out, err := runCommand(ctx, nil, "kubectl", fullArgs...)
+		out, err := nativeKubectl(ctx, opts, cluster, args...)
 		if err != nil {
 			return nil
 		}

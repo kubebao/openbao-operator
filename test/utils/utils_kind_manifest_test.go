@@ -15,6 +15,7 @@ func TestLoadImageToKindClusterWithName(t *testing.T) {
 		image     string
 		kindArgs  string
 		nodes     string
+		listError string
 		failNode  string
 		wantError string
 		wantPulls []string
@@ -32,6 +33,12 @@ func TestLoadImageToKindClusterWithName(t *testing.T) {
 		{
 			name:      "reject an empty cluster",
 			wantError: "no nodes found",
+		},
+		{
+			name:      "retain discovery errors and ignore partial node output",
+			nodes:     "kind-control-plane\n",
+			listError: "node discovery failed",
+			wantError: "node discovery failed",
 		},
 		{
 			name:      "report a failed pull without importing an archive",
@@ -55,7 +62,12 @@ func TestLoadImageToKindClusterWithName(t *testing.T) {
 			kindPath := filepath.Join(dir, "kind")
 			kindScript := `#!/bin/sh
 [ "$*" = "$TEST_KIND_ARGS" ] || exit 91
+echo "using $KIND_EXPERIMENTAL_PROVIDER due to KIND_EXPERIMENTAL_PROVIDER" >&2
 printf '%s' "$TEST_KIND_NODES"
+if [ -n "$TEST_KIND_ERROR" ]; then
+    echo "$TEST_KIND_ERROR" >&2
+    exit 42
+fi
 `
 			dockerScript := `#!/bin/sh
 printf '%s\n' "$*" >> "$TEST_PULL_TRACE"
@@ -68,8 +80,10 @@ printf '%s\n' "$*" >> "$TEST_PULL_TRACE"
 			}
 			t.Setenv("KIND", kindPath)
 			t.Setenv("KIND_CLUSTER", "digest-test")
+			t.Setenv("KIND_EXPERIMENTAL_PROVIDER", "docker")
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("TEST_KIND_NODES", tc.nodes)
+			t.Setenv("TEST_KIND_ERROR", tc.listError)
 			t.Setenv("TEST_KIND_ARGS", kindArgs)
 			t.Setenv("TEST_PULL_TRACE", trace)
 			t.Setenv("TEST_FAIL_NODE", tc.failNode)
@@ -80,6 +94,9 @@ printf '%s\n' "$*" >> "$TEST_PULL_TRACE"
 			}
 			if tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Fatalf("error = %v, want %q", err, tc.wantError)
+			}
+			if tc.listError != "" && !strings.Contains(err.Error(), "exit status 42") {
+				t.Fatalf("missing Kind exit status: %v", err)
 			}
 			var expected strings.Builder
 			for _, node := range tc.wantPulls {

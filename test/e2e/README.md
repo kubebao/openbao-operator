@@ -50,7 +50,7 @@ ten-minute token lifetime, requires OpenBao to reject the expired credential wit
 Autopilot and policy repair continue with fresh tokens from the same controller process. Allow about 35 minutes:
 
 ```sh
-make test-e2e-ci E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true
+make test-e2e E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true
 ```
 
 The operator-upgrade harness (`make test-e2e-operator-upgrade`) covers migrating an existing Shared cluster to Target
@@ -99,6 +99,9 @@ With `make test-e2e-existing` on an isolated cluster, set `E2E_OPENBAO_VERSION` 
 API-server egress addresses through `E2E_API_SERVER_CIDR` and `E2E_API_SERVER_ENDPOINT_IPS`.
 
 ## Performance scenarios
+
+If Kind cleanup fails, `perfcheck` stops capture even with `--continue-on-sample-error`. Check the cleanup
+error and inspect the remaining resources before starting another run.
 
 Inspect the scenario artifacts before changing a performance baseline. Warmup errors still fail the summary, and a
 scenario without measured samples cannot pass. The rolling-upgrade scenario writes an `availabilityProbes` JSONL

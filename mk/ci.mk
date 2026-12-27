@@ -9,14 +9,14 @@ ci-plan: ## Preview CI jobs and E2E cases for local changes against origin/main.
 		--matcher="$${CI_PLAN_MATCHER-shell}" --group="$${CI_PLAN_GROUP-}"
 
 # CI_INCLUDE_E2E controls whether E2E tests are run as part of the ci target.
-# Set to "true" to include E2E tests (requires Kind cluster and takes ~15+ minutes).
+# Set to "true" to include E2E tests (creates a disposable Kind cluster).
 # Example: make ci CI_INCLUDE_E2E=true
 CI_INCLUDE_E2E ?= false
 
 .PHONY: ci
 ci: ## Run full CI pipeline locally (fail-fast). Set CI_INCLUDE_E2E=true to include E2E tests.
 ifeq ($(CI_INCLUDE_E2E),true)
-	$(MAKE) ci-core test-e2e-ci
+	$(MAKE) ci-core test-e2e
 else
 	$(MAKE) ci-core
 endif

@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 
 sys.dont_write_bytecode = True
@@ -29,6 +30,7 @@ def configure():
     lane_name = row["name"]
     if row.get("profile"):
         lane_name += f" ({row['profile']} / {row['coverage']})"
+    run_id = secrets.token_hex(10)
     values = {
         "E2E_BINARY_DIR": str(Path(os.environ["RUNNER_TEMP"]) / "e2e-binaries"),
         "E2E_SOURCE_SHA": os.environ["GITHUB_SHA"],
@@ -41,7 +43,9 @@ def configure():
         "E2E_SUMMARY_REPORT": str(report / "summary.md"),
         "E2E_SUMMARY_JSON": str(report / "summary.json"),
         "KIND_NODE_IMAGE": row["kind_node_image"],
-        "KIND_CLUSTER": "kind",
+        "E2E_RUN_ID": run_id,
+        "KIND_CLUSTER": "e2e-" + run_id,
+        "KUBECONFIG": str(Path(os.environ["RUNNER_TEMP"]) / f"e2e-{run_id}.kubeconfig"),
         "E2E_NETWORK_PROFILE": row.get("network_profile", ""),
         "E2E_UPGRADE_SEQUENCE": row.get("upgrade_sequence", ""),
         "OPENBAO_REQUEUE_STANDARD": "10s",
