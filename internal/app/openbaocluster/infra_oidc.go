@@ -66,7 +66,12 @@ func (r *infraReconciler) oidcDiscoveryError(err error) error {
 	switch {
 	case isDiscoveryAccessStatus(code):
 		return r.oidcBootstrapConfigurationError(oidcAccessAdvice(failure))
-	case errors.Is(failure, portauth.ErrDiscoveryContentInvalid), code != 0 && code != http.StatusTooManyRequests && code < 500:
+	case code != 0 && code != http.StatusTooManyRequests && code < 500:
+		return r.oidcBootstrapConfigurationError(failure)
+	case code == 0 && errors.Is(failure, portauth.ErrDiscoveryServerInvalid):
+		return r.oidcBootstrapConfigurationError(failure)
+	case code == 0 && !operatorerrors.IsTransientConnection(failure) &&
+		errors.Is(failure, portauth.ErrDiscoveryContentInvalid):
 		return r.oidcBootstrapConfigurationError(failure)
 	}
 	if failure.Endpoint.UsesKubernetesAuth() {

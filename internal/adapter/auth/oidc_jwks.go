@@ -7,7 +7,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -37,18 +36,26 @@ type jwkKey struct {
 }
 
 // FetchJWKSKeys fetches supported public keys as PEM. It uses Kubernetes
-// authentication only for the specified API server origin.
+// authentication only within the specified API server origin and path prefix.
 func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string) ([]string, error) {
-	return fetchJWKSKeys(ctx, cfg, apiServerURL, jwksURL, portauth.KubernetesJWKS)
+	public := newPublicOIDCClient()
+	defer public.CloseIdleConnections()
+	return fetchJWKSKeys(ctx, cfg, apiServerURL, jwksURL, portauth.KubernetesJWKS, public)
 }
 
-func fetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string, apiEndpoint portauth.DiscoveryEndpoint) ([]string, error) {
+func fetchJWKSKeys(
+	ctx context.Context,
+	cfg *rest.Config,
+	apiServerURL, jwksURL string,
+	apiEndpoint portauth.DiscoveryEndpoint,
+	public *http.Client,
+) ([]string, error) {
 	if jwksURL == "" {
 		return nil, fmt.Errorf("jwks URL is required")
 	}
 
-	if cfg == nil || !sameOIDCOrigin(apiServerURL, jwksURL) {
-		return fetchJWKSKeysPublic(ctx, jwksURL, portauth.ExternalJWKS)
+	if cfg == nil || !isKubernetesOIDCEndpoint(apiServerURL, jwksURL) {
+		return fetchJWKSKeysWithClient(ctx, public, jwksURL, portauth.ExternalJWKS)
 	}
 
 	httpClient, err := newKubernetesOIDCClient(cfg, apiServerURL)
@@ -58,11 +65,12 @@ func fetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL 
 	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL, apiEndpoint)
 }
 
-func fetchJWKSKeysPublic(ctx context.Context, jwksURL string, endpoint portauth.DiscoveryEndpoint) ([]string, error) {
-	transport := cryptopolicy.NewHTTPTransport()
-	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport, Timeout: defaultOIDCHTTPTimeout, CheckRedirect: checkPublicOIDCRedirect}
-	return fetchJWKSKeysWithClient(ctx, httpClient, jwksURL, endpoint)
+func newPublicOIDCClient() *http.Client {
+	return &http.Client{
+		Transport:     cryptopolicy.NewHTTPTransport(),
+		Timeout:       defaultOIDCHTTPTimeout,
+		CheckRedirect: checkPublicOIDCRedirect,
+	}
 }
 
 func fetchJWKSKeysWithClient(ctx context.Context, httpClient *http.Client, jwksURL string, endpoint portauth.DiscoveryEndpoint) ([]string, error) {
@@ -86,8 +94,8 @@ func fetchJWKSKeysWithClient(ctx context.Context, httpClient *http.Client, jwksU
 	}
 
 	var jwks jwksDocument
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return nil, &portauth.DiscoveryError{Endpoint: endpoint, Err: fmt.Errorf("%w: %w", portauth.ErrDiscoveryContentInvalid, err)}
+	if err := decodeOIDCResponse(resp.Body, &jwks); err != nil {
+		return nil, &portauth.DiscoveryError{Endpoint: endpoint, Err: err}
 	}
 
 	keys, err := pemPublicKeysFromJWKS(jwks)

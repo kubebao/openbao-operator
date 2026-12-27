@@ -6,5 +6,4 @@ const (
 	kubernetesOIDCJWKSPath                = "/openid/v1/jwks"
 	legacyOIDCJWKSPath                    = "/.well-known/jwks.json"
 	publicKeyPEMBlockType                 = "PUBLIC KEY"
-	serviceAccountCAPath                  = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )

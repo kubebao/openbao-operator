@@ -3,8 +3,10 @@ package controller
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/kubebao/openbao-operator/internal/adapter/auth"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 )
 
@@ -65,6 +68,42 @@ func TestDetectPlatformInvalidClientConfig(t *testing.T) {
 type discoveryRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f discoveryRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestControllerOIDCDiscoveryUsesSelectedAPI(t *testing.T) {
+	const issuer = "https://issuer.example"
+	for _, server := range []string{
+		"https://192.0.2.1:443",
+		"https://[2001:db8::1]:6443",
+		"https://proxy.example/cluster/a/",
+	} {
+		t.Run(server, func(t *testing.T) {
+			var requests []string
+			cfg := &rest.Config{Host: server}
+			cfg.Wrap(func(http.RoundTripper) http.RoundTripper {
+				return discoveryRoundTripper(func(req *http.Request) (*http.Response, error) {
+					requests = append(requests, req.URL.String())
+					if len(requests) == 2 {
+						return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+					}
+					body := io.NopCloser(strings.NewReader(`{"issuer":"` + issuer + `"}`))
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				})
+			})
+			startup := discoverStartupOIDC(t.Context(), cfg)
+			require.Equal(t, issuer, startup.IssuerURL)
+			reconcile := openBaoClusterOIDCDiscoverer(auth.DiscoverConfig)
+			result, err := reconcile(t.Context(), cfg)
+			require.ErrorContains(t, err, "HTTP 403")
+			require.Nil(t, result)
+			result, err = reconcile(t.Context(), cfg)
+			require.NoError(t, err)
+			require.Equal(t, issuer, result.IssuerURL)
+			want := strings.TrimSuffix(server, "/") + "/.well-known/openid-configuration"
+			require.Equal(t, []string{want, want, want}, requests)
+			require.Equal(t, server, cfg.Host)
+		})
+	}
+}
 
 func TestDetectPlatformRequestDeadline(t *testing.T) {
 	config := &rest.Config{

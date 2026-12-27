@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -34,25 +35,24 @@ func TestInitialDiscoveryFailurePolicy(t *testing.T) {
 		status   int
 		delay    time.Duration
 		advice   string
+		cause    error
 	}{
-		{"issuer authentication", portauth.KubernetesIssuer, http.StatusUnauthorized, retry, "authentication"},
-		{"key authentication", portauth.ExternalJWKS, http.StatusUnauthorized, retry, "authentication"},
-		{"issuer authorization", portauth.KubernetesIssuer, http.StatusForbidden, retry, "RBAC"},
-		{"API keys", portauth.KubernetesJWKS, http.StatusForbidden, retry, "RBAC"},
-		{"fallback", portauth.KubernetesJWKSFallback, http.StatusForbidden, retry, "RBAC"},
-		{"external keys", portauth.ExternalJWKS, http.StatusForbidden, retry, "access policy"},
-		{"rediscovered keys", portauth.RediscoveredJWKS, http.StatusForbidden, retry, "access policy"},
-		{"unidentified endpoint", 0, http.StatusForbidden, retry, "access policy"},
-		{"not found", portauth.ExternalJWKS, http.StatusNotFound, 0, "HTTP 404"},
-		{"throttled", portauth.ExternalJWKS, http.StatusTooManyRequests, retry, "HTTP 429"},
-		{"unavailable", portauth.ExternalJWKS, http.StatusServiceUnavailable, retry, "HTTP 503"},
-		{"invalid keys", portauth.ExternalJWKS, 0, 0, "invalid content"},
+		{"issuer authentication", portauth.KubernetesIssuer, http.StatusUnauthorized, retry, "authentication", nil},
+		{"key authentication", portauth.ExternalJWKS, http.StatusUnauthorized, retry, "authentication", nil},
+		{"issuer authorization", portauth.KubernetesIssuer, http.StatusForbidden, retry, "RBAC", nil},
+		{"API keys", portauth.KubernetesJWKS, http.StatusForbidden, retry, "RBAC", nil},
+		{"fallback", portauth.KubernetesJWKSFallback, http.StatusForbidden, retry, "RBAC", nil},
+		{"external keys", portauth.ExternalJWKS, http.StatusForbidden, retry, "access policy", nil},
+		{"rediscovered keys", portauth.RediscoveredJWKS, http.StatusForbidden, retry, "access policy", nil},
+		{"unidentified endpoint", 0, http.StatusForbidden, retry, "access policy", nil},
+		{"not found", portauth.ExternalJWKS, http.StatusNotFound, 0, "HTTP 404", nil},
+		{"throttled", portauth.ExternalJWKS, http.StatusTooManyRequests, retry, "HTTP 429", nil},
+		{"unavailable", portauth.ExternalJWKS, http.StatusServiceUnavailable, retry, "HTTP 503", nil},
+		{"invalid API", portauth.KubernetesIssuer, 0, 0, "HTTPS", portauth.ErrDiscoveryServerInvalid},
+		{"invalid keys", portauth.ExternalJWKS, 0, 0, "invalid content", fmt.Errorf("%w: private response", portauth.ErrDiscoveryContentInvalid)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			failure := &portauth.DiscoveryError{Endpoint: tt.endpoint, StatusCode: tt.status}
-			if tt.status == 0 {
-				failure.Err = fmt.Errorf("%w: private response", portauth.ErrDiscoveryContentInvalid)
-			}
+			failure := &portauth.DiscoveryError{Endpoint: tt.endpoint, StatusCode: tt.status, Err: tt.cause}
 			r := &infraReconciler{}
 			result, err := retryInitialDiscovery(r.oidcDiscoveryError(fmt.Errorf("private URL: %w", failure)))
 			require.ErrorIs(t, err, failure)
@@ -66,6 +66,41 @@ func TestInitialDiscoveryFailurePolicy(t *testing.T) {
 			require.NotContains(t, last.Message, "private")
 			if tt.delay == 0 {
 				assertOIDCBootstrapConfigurationError(t, err)
+			}
+		})
+	}
+}
+
+func TestInitialDiscoveryInterruptedResponse(t *testing.T) {
+	for _, tt := range []struct {
+		endpoint portauth.DiscoveryEndpoint
+		cause    error
+		status   int
+		delay    time.Duration
+	}{
+		{portauth.KubernetesIssuer, io.ErrUnexpectedEOF, 0, infraRequeueShort},
+		{portauth.ExternalJWKS, context.DeadlineExceeded, 0, infraRequeueShort},
+		{portauth.KubernetesJWKSFallback, io.EOF, 0, infraRequeueShort},
+		{portauth.KubernetesJWKS, io.ErrUnexpectedEOF, http.StatusNotFound, 0},
+		{portauth.RediscoveredJWKS, io.ErrUnexpectedEOF, http.StatusServiceUnavailable, infraRequeueShort},
+	} {
+		t.Run(tt.endpoint.String(), func(t *testing.T) {
+			failure := &portauth.DiscoveryError{
+				Endpoint: tt.endpoint, StatusCode: tt.status,
+				Err: fmt.Errorf("%w: private response: %w", portauth.ErrDiscoveryContentInvalid, tt.cause),
+			}
+			r := &infraReconciler{}
+			result, err := retryInitialDiscovery(r.oidcDiscoveryError(fmt.Errorf("discover: %w", failure)))
+			require.ErrorIs(t, err, tt.cause)
+			last := controllerErrorStatus(err)
+			handled, ok := workloadResultForError(err, last, DefaultWorkloadResultPolicy())
+			require.True(t, ok)
+			require.Equal(t, tt.delay, earlierWorkloadRetry(handled, result).RequeueAfter)
+			require.NotContains(t, last.Message, "private")
+			if tt.delay == 0 {
+				assertOIDCBootstrapConfigurationError(t, err)
+			} else {
+				require.NotEqual(t, constants.ReasonOIDCBootstrapConfigurationInvalid, last.Reason)
 			}
 		})
 	}

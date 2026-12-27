@@ -12,7 +12,9 @@ var (
 	// ErrDiscoveryContentInvalid indicates OIDC discovery or JWKS content was syntactically valid enough to fetch
 	// but semantically unusable for JWT bootstrap.
 	ErrDiscoveryContentInvalid = errors.New("OIDC discovery content invalid")
-	// ErrDiscoveryOrigin indicates an attempted redirect outside the authenticated API origin.
+	// ErrDiscoveryServerInvalid indicates that the configured server cannot be used for authenticated discovery.
+	ErrDiscoveryServerInvalid = errors.New("expected an HTTPS Kubernetes API server with an optional path prefix")
+	// ErrDiscoveryOrigin indicates an attempted redirect outside the authenticated API origin or prefix.
 	ErrDiscoveryOrigin = errors.New("authenticated Kubernetes OIDC requests must stay on the API server origin")
 )
 
@@ -67,6 +69,8 @@ func (e *DiscoveryError) Error() string {
 		return fmt.Sprintf("%s returned HTTP %d", e.Endpoint, e.StatusCode)
 	case errors.Is(e.Err, ErrDiscoveryContentInvalid):
 		return e.Endpoint.String() + " returned invalid content"
+	case errors.Is(e.Err, ErrDiscoveryServerInvalid):
+		return e.Endpoint.String() + ": " + ErrDiscoveryServerInvalid.Error()
 	case errors.Is(e.Err, ErrDiscoveryOrigin):
 		return e.Endpoint.String() + ": " + ErrDiscoveryOrigin.Error()
 	case errors.Is(e.Err, context.DeadlineExceeded):

@@ -11,6 +11,9 @@ verifiedBy:
   - internal/port/openbao/client_config.go
   - internal/port/auth/operator_jwt.go
   - internal/adapter/openbao/auth.go
+  - internal/adapter/auth/oidc_discovery.go
+  - internal/adapter/auth/oidc_urls.go
+  - internal/adapter/auth/oidc_server_test.go
   - internal/adapter/config/builder.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -190,7 +193,20 @@ Check these values together:
 | Backup or restore auth fails while the controller works | Job-specific identity or role is missing | The Job's ServiceAccount and JWT role |
 | A custom namespace or prefix breaks auth | OpenBao still trusts the default subject | All rendered identity references and `bound_subject` |
 
-When Kubernetes discovery advertises a JWKS endpoint on a different origin, the operator fetches the public keys
+### Check issuer discovery and signing keys
+
+The controller uses the Kubernetes API server selected at startup for both initial and subsequent discovery.
+Configure an HTTPS server URL and a trusted certificate chain. A kubeconfig can specify a CA bundle or CA file.
+If the server uses a proxy path prefix, include the prefix in the server URL. Authenticated requests and redirects
+must stay on that server and within that prefix. The controller does not use a mounted ServiceAccount CA as a
+fallback for another API server.
+
+The operator preserves the advertised issuer. When the selected server matches the in-cluster Service IP and
+port and has no path prefix, the controller requests keys advertised at `https://kubernetes.default.svc`
+through that IP. OpenBao can still use the Service DNS name. For an API address specific to the controller,
+bootstrap uses the fetched keys so OpenBao does not need to reach a kubeconfig proxy.
+
+For a JWKS publisher outside the selected API, the operator fetches the public keys
 without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain to a root trusted by the operator's
 system trust store. The operator does not use the Kubernetes API server CA for that request. Bootstrap uses the
 fetched keys as static validation material, so the OpenBao workload does not need to reach the external endpoint.

@@ -1,11 +1,15 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,6 +17,62 @@ import (
 
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
+
+type oidcRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f oidcRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestDiscoveryResponseReadFailure(t *testing.T) {
+	const target = "https://api.example/private"
+	for _, endpoint := range []portauth.DiscoveryEndpoint{portauth.KubernetesIssuer, portauth.ExternalJWKS} {
+		t.Run(endpoint.String(), func(t *testing.T) {
+			for _, tt := range []struct {
+				name    string
+				content string
+				readErr error
+			}{
+				{"transport EOF", "", io.EOF},
+				{"interrupted", "{", io.ErrUnexpectedEOF},
+				{"timed out", "{", context.DeadlineExceeded},
+				{"empty document", "", nil},
+				{"incomplete document", "{", nil},
+				{"malformed document", "private", nil},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					client := &http.Client{Transport: oidcRoundTripFunc(func(*http.Request) (*http.Response, error) {
+						if errors.Is(tt.readErr, io.EOF) {
+							return nil, tt.readErr
+						}
+						var body io.Reader = strings.NewReader(tt.content)
+						if tt.readErr != nil {
+							body = io.MultiReader(body, iotest.ErrReader(tt.readErr))
+						}
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+					})}
+					var err error
+					if endpoint == portauth.KubernetesIssuer {
+						_, err = fetchOIDCWellKnown(t.Context(), client, target, endpoint)
+					} else {
+						_, err = fetchJWKSKeysWithClient(t.Context(), client, target, endpoint)
+					}
+					var failure *portauth.DiscoveryError
+					require.ErrorAs(t, err, &failure)
+					require.Equal(t, endpoint, failure.Endpoint)
+					require.Zero(t, failure.StatusCode)
+					require.NotContains(t, err.Error(), "private")
+					if tt.readErr != nil {
+						require.ErrorIs(t, err, tt.readErr)
+						require.NotErrorIs(t, err, portauth.ErrDiscoveryContentInvalid)
+						return
+					}
+					require.ErrorIs(t, err, portauth.ErrDiscoveryContentInvalid)
+					require.NotErrorIs(t, err, io.EOF)
+					require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+				})
+			}
+		})
+	}
+}
 
 func TestDiscoverConfigReportsFailingRequest(t *testing.T) {
 	const (

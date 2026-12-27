@@ -16,8 +16,8 @@ import (
 const oidcHTTPSScheme = "https"
 
 func newKubernetesOIDCClient(cfg *rest.Config, apiServerURL string) (*http.Client, error) {
-	origin := parseOIDCOrigin(apiServerURL)
-	if origin == "" {
+	api, err := url.Parse(apiServerURL)
+	if err != nil || oidcOrigin(api) == "" || !validOIDCPath(api) {
 		return nil, fmt.Errorf("invalid Kubernetes OIDC base URL: expected an HTTP or HTTPS origin without user information")
 	}
 	transport, err := rest.TransportFor(kubernetestls.WithPolicy(cfg))
@@ -25,22 +25,40 @@ func newKubernetesOIDCClient(cfg *rest.Config, apiServerURL string) (*http.Clien
 		return nil, fmt.Errorf("failed to create Kubernetes OIDC transport: %w", err)
 	}
 	return &http.Client{
-		Transport: kubernetesOIDCTransport{origin: origin, next: transport},
+		Transport: kubernetesOIDCTransport{api: api, next: transport},
 		Timeout:   defaultOIDCHTTPTimeout,
 	}, nil
 }
 
 type kubernetesOIDCTransport struct {
-	origin string
-	next   http.RoundTripper
+	api  *url.URL
+	next http.RoundTripper
 }
 
 func (t kubernetesOIDCTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Check every request, including redirects, before client-go can add credentials.
-	if oidcOrigin(req.URL) != t.origin {
+	if !matchesKubernetesAPI(t.api, req.URL) {
 		return nil, portauth.ErrDiscoveryOrigin
 	}
 	return t.next.RoundTrip(req)
+}
+
+func matchesKubernetesAPI(api, target *url.URL) bool {
+	origin := oidcOrigin(api)
+	if origin == "" || origin != oidcOrigin(target) {
+		return false
+	}
+	prefix := strings.TrimSuffix(api.Path, "/")
+	return prefix == "" || validOIDCPath(target) && (target.Path == prefix || strings.HasPrefix(target.Path, prefix+"/"))
+}
+
+func isKubernetesOIDCEndpoint(apiURL, targetURL string) bool {
+	api, err := url.Parse(apiURL)
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(targetURL)
+	return err == nil && matchesKubernetesAPI(api, target)
 }
 
 // Keep HTTPS validation in effect for all hops of a public OIDC request.
