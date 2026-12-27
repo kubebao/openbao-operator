@@ -30,7 +30,18 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		}
 		return result, triggerErr
 	}
+	// Retention can start during backup finalization or resume on a later pass.
+	// A writer read failure must not delay binding or observing an existing
+	// restore test, which uses its own reader.
+	if errors.Is(err, errAzureRetentionCredentialRead) && restoreTestActive(cluster) {
+		err = errors.Join(err, m.reconcileRestoreTest(ctx, logger, cluster, time.Now().UTC()))
+	}
 	return result, errors.Join(err, triggerErr)
+}
+
+func restoreTestActive(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Status.Backup != nil && cluster.Status.Backup.RestoreTest != nil &&
+		cluster.Status.Backup.RestoreTest.Active != nil
 }
 
 func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
@@ -74,8 +85,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 
 	observation, err := m.observeBackup(ctx, logger, cluster, now)
 	if err != nil {
-		if cluster.Status.Backup != nil && cluster.Status.Backup.RestoreTest != nil &&
-			cluster.Status.Backup.RestoreTest.Active != nil {
+		if restoreTestActive(cluster) {
 			err = errors.Join(err, m.reconcileRestoreTest(ctx, logger, cluster, now))
 		}
 		return recon.Result{}, err
@@ -88,9 +98,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		return result, err
 	}
 	restoreTestEnabled := cluster.Spec.Backup != nil && cluster.Spec.Backup.RestoreTest != nil
-	restoreTestActive := cluster.Status.Backup != nil && cluster.Status.Backup.RestoreTest != nil &&
-		cluster.Status.Backup.RestoreTest.Active != nil
-	if (restoreTestEnabled || restoreTestActive) && (result.RequeueAfter == 0 || result.RequeueAfter > restoreTestPoll) {
+	if (restoreTestEnabled || restoreTestActive(cluster)) && (result.RequeueAfter == 0 || result.RequeueAfter > restoreTestPoll) {
 		result.RequeueAfter = restoreTestPoll
 	}
 	return result, nil

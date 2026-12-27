@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -19,6 +20,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
+
+var errAzureRetentionCredentialRead = errors.New("check Azure retention credentials")
 
 type retentionSubmission struct {
 	job             *batchv1.Job
@@ -83,7 +86,7 @@ func (m *Manager) azureRetentionReady(ctx context.Context, cluster *api.OpenBaoC
 	target := cluster.Spec.Backup.Target
 	ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, source.Namespace, target, false)
 	if err != nil {
-		return false, fmt.Errorf("check Azure retention credentials: %w", err)
+		return false, fmt.Errorf("%w: %w", errAzureRetentionCredentialRead, err)
 	}
 	if ready.Status != metav1.ConditionTrue {
 		return false, nil
