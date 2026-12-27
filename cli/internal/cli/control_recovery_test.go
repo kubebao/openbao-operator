@@ -59,6 +59,7 @@ func testRecovery(t *testing.T, name, failure string) {
 	if !before.Load() || patches.Load() != 1 {
 		t.Fatalf("submission ordering or count failed: %d %d %s", code, patches.Load(), &diag)
 	}
+	const observe = "kubectl kubebao --portable --target payments-prod cluster observe --request-file REQUEST --kubeconfig FILE"
 	var original observationResult
 	if failure == "response" {
 		if code != 3 || json.Unmarshal(out.Bytes(), &original) != nil || original.ResultCode != "unknown" ||
@@ -66,7 +67,7 @@ func testRecovery(t *testing.T, name, failure string) {
 			t.Fatalf("lost response: exit %d %s %s", code, &out, &diag)
 		}
 	} else if code != 1 || !strings.Contains(diag.String(), "output unavailable") ||
-		!strings.Contains(diag.String(), "kubectl kubebao --portable --target payments-prod cluster observe --request-file REQUEST --kubeconfig FILE") ||
+		!strings.Contains(diag.String(), observe) ||
 		!strings.Contains(diag.String(), "Do not resubmit") || strings.Contains(diag.String(), cfg) ||
 		strings.Contains(diag.String(), file) {
 		t.Fatalf("broken output: exit %d %s", code, &diag)
@@ -89,6 +90,24 @@ func testRecovery(t *testing.T, name, failure string) {
 		later.Submission != nil || later.Assessment == nil || !bytes.Equal(later.Plan, plan) || patches.Load() != 1 ||
 		failure == "response" && !bytes.Equal(original.Plan, plan) || !bytes.Equal(data, privateRequestContents(t, file, cfg, api.URL)) {
 		t.Fatalf("recovery changed the plan or submitted twice: exit %d %s %s", code, &out, &diag)
+	}
+}
+
+func TestRecoveryGuidanceWithoutNamedTarget(t *testing.T) {
+	t.Parallel()
+	for entry, prefix := range map[string]string{
+		"":                 "kubebao-cluster",
+		"kubebao":          "kubebao cluster",
+		"kubectl":          "kubectl kubebao cluster",
+		"kubebao-portable": "kubebao --portable cluster",
+		"kubectl-portable": "kubectl kubebao --portable cluster",
+	} {
+		term := &terminal{entry: entry}
+		err := term.controlOutputError(io.ErrClosedPipe, &control.Result{Requests: 1})
+		want := prefix + " observe --request-file REQUEST --kubeconfig FILE --context CONTEXT"
+		if !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("entry %q: expected %q at end of %q", entry, want, err)
+		}
 	}
 }
 
