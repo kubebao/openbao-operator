@@ -224,3 +224,19 @@ func TestEmptyAndDeniedListsNeverShareTheSameConclusion(t *testing.T) {
 		}
 	}
 }
+
+func TestListMissingSelectedAPIGroup(t *testing.T) {
+	t.Parallel()
+	api := listServer(t, false)
+	var out, diag bytes.Buffer
+	args := []string{"list", "--api-group", "kubebao.org", "--kubeconfig", statusConfig(t, api.URL)}
+	if code := direct(
+		t.Context(),
+		args,
+		&out,
+		&diag,
+	); code != 1 || !strings.Contains(out.String(), "kubebao.org") ||
+		strings.Contains(out.String(), "openbao.org") {
+		t.Fatalf("expected a conclusion about the selected group only: %d %s %s", code, &out, &diag)
+	}
+}

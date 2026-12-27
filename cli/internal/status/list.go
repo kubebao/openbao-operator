@@ -50,6 +50,13 @@ func WriteList(writer io.Writer, view ListView) error {
 	case "completed", "incomplete":
 		writeRows(&b, view)
 	case "not_found":
+		if view.Target.APIGroup != "" {
+			b.WriteString(
+				"\n" + render.Status(render.Bad, "The selected API group "+view.Target.APIGroup+" does not serve OpenBaoCluster") + "\n",
+			)
+			b.WriteString("  Check --api-group, the context and the operator installation.\n")
+			break
+		}
 		b.WriteString("\n" + render.Status(render.Bad, "The OpenBaoCluster API is not served by this Kubernetes cluster") + "\n")
 		b.WriteString("  Neither kubebao.org nor openbao.org serves OpenBaoCluster. Check the context and the operator installation.\n")
 	case "ambiguous_api_group":

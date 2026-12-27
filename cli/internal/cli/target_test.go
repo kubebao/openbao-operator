@@ -169,6 +169,24 @@ func assertLocalRejection(t *testing.T, inv clikit.Invocation, args []string) {
 	}
 }
 
+func TestTargetConflictPrecedesLocalFiles(t *testing.T) {
+	t.Parallel()
+	inv := targetInvocation("kubebao", "kubebao.org")
+	for _, args := range [][]string{
+		{"support-bundle", "other", "--output-file", t.TempDir()},
+		{"support-bundle", "--context", "wrong", "--output-file", t.TempDir()},
+		{"observe", "--context", "wrong", "--request-file", t.TempDir()},
+		{"observe", "--namespace", "other", "--request-file", t.TempDir()},
+		{"observe", "--api-group", "openbao.org", "--request-file", t.TempDir()},
+	} {
+		var out, diag bytes.Buffer
+		code := Execute(t.Context(), inv, args, &out, &diag)
+		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "must match the selected target") {
+			t.Errorf("%s checked a file before the target: %d %s", args[0], code, &diag)
+		}
+	}
+}
+
 func TestNoFallbackOrWiderSelection(t *testing.T) {
 	t.Parallel()
 	inv := targetInvocation("kubebao", "kubebao.org")

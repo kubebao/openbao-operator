@@ -56,19 +56,7 @@ func (c *Client) CollectDiagnostic(ctx context.Context) evidence.Snapshot {
 	}
 	snapshot.Collection = append(snapshot.Collection, RelatedSteps(result)...)
 	snapshot.Related = projectRelated(result)
-	if result.Outcome != shared.CollectionComplete {
-		snapshot.ResultCode = "incomplete"
-	}
-	switch result.Verification.State {
-	case shared.VerificationDeleted:
-		snapshot.ResultCode = "resource_deleted"
-	case shared.VerificationReplaced:
-		snapshot.ResultCode = "resource_replaced"
-	case shared.VerificationChanged:
-		snapshot.ResultCode = "target_changed"
-	case shared.VerificationInsufficient:
-		snapshot.ResultCode = "target_verification_incomplete"
-	}
+	snapshot.ResultCode = evidence.DiagnosticResult(result.Outcome == shared.CollectionComplete, result.Verification.State)
 	snapshot.CompletedAt = time.Now().UTC()
 	return snapshot
 }
@@ -81,21 +69,13 @@ func RelatedSteps(result clientcollect.RelatedResult) []evidence.Step {
 		relatedRead(result.StatefulSets), relatedRead(result.Pods), relatedRead(result.Restores),
 	} {
 		if read != nil {
-			steps = append(steps, collectionStep(*read))
+			steps = append(steps, evidence.ReadStep(*read, nil))
 		}
 	}
 	if result.Verification.Read.Outcome == "" {
 		return steps
 	}
-	step := collectionStep(result.Verification.Read)
-	step.Action = "verify_target"
-	if result.Verification.After != nil {
-		step.UID = result.Verification.After.Identity.UID
-		step.ResourceVersion = text(result.Verification.After.ResourceVersion)
-		step.Generation = result.Verification.AfterGeneration.Value
-	}
-	steps = append(steps, step)
-	return steps
+	return append(steps, evidence.VerificationStep(result.Verification))
 }
 
 func relatedRead[T any](read *clientcollect.Result[T]) *shared.Collection {

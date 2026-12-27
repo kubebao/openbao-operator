@@ -148,6 +148,48 @@ func TestBundleInputValidationPrecedesCredentials(t *testing.T) {
 	}
 }
 
+func TestCanceledBeforeCollectionLeavesDestinationUntouched(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("canceled collection reached the server")
+	}))
+	defer server.Close()
+	config := statusConfig(t, server.URL)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, existing := range []bool{false, true} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "support.tar.gz")
+		args := []string{"support-bundle", "prod", "--kubeconfig", config, "--output-file", path}
+		if existing {
+			if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--overwrite")
+		}
+		var out, diag bytes.Buffer
+		code := direct(ctx, args, &out, &diag)
+		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "canceled") {
+			t.Errorf("pre-canceled bundle returned %d, %s %s", code, &out, &diag)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil || (!existing && len(files) != 0) || (existing && len(files) != 1) {
+			t.Fatalf("destination directory changed: %v %v", files, err)
+		}
+		if existing {
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := root.ReadFile("support.tar.gz")
+			_ = root.Close()
+			if err != nil || string(data) != "original" {
+				t.Fatal("canceled collection replaced the archive")
+			}
+		}
+	}
+}
+
 func TestInterruptedCollectionPublishesPartialBundle(t *testing.T) {
 	t.Parallel()
 	backend := doctorServer(t, true, false)
@@ -204,6 +246,80 @@ func TestBundleIdentityAndPolicyValidation(t *testing.T) {
 		if err := stored.Validate(); err == nil {
 			t.Fatal("changed target, interval, or invalid policy was accepted")
 		}
+	}
+}
+
+func TestDeniedReadCannotBePromotedToComplete(t *testing.T) {
+	t.Parallel()
+	server := doctorServer(t, true, true)
+	var out, diag bytes.Buffer
+	args := []string{"doctor", "prod", "--kubeconfig", statusConfig(t, server.URL), "-o", "json"}
+	if code := direct(t.Context(), args, &out, &diag); code != 3 {
+		t.Fatalf("denied fixture returned %d: %s", code, &diag)
+	}
+	var live diagnosticReport
+	if err := json.Unmarshal(out.Bytes(), &live); err != nil {
+		t.Fatal(err)
+	}
+	stored := bundle.New(live.Evidence.Snapshot, live.Policy, buildinfo.Current(), time.Second)
+	if err := stored.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	stored.Manifest.CollectionResult = "completed"
+	if stored.Validate() == nil {
+		t.Fatal("a denied read was promoted to a complete collection")
+	}
+}
+
+func TestBundleRejectsContradictoryCollection(t *testing.T) {
+	t.Parallel()
+	server := doctorServer(t, true, false)
+	var out, diag bytes.Buffer
+	if code := direct(
+		t.Context(),
+		[]string{"doctor", "prod", "--api-group", "openbao.org", "--kubeconfig", statusConfig(t, server.URL), "-o", "json"},
+		&out,
+		&diag,
+	); code != 0 {
+		t.Fatalf("fixture returned %d: %s", code, &diag)
+	}
+	const (
+		discovery = iota
+		initial
+		sets
+		pods
+		restores
+		verify
+	)
+	for name, change := range map[string]func(*bundle.Manifest){
+		"result":              func(m *bundle.Manifest) { m.CollectionResult = "resource_replaced" },
+		"discovery":           func(m *bundle.Manifest) { m.Collection[discovery].Outcome = "denied" },
+		"initial UID":         func(m *bundle.Manifest) { m.Collection[initial].UID = "other" },
+		"initial version":     func(m *bundle.Manifest) { m.Collection[initial].ResourceVersion = "different" },
+		"namespace":           func(m *bundle.Manifest) { m.Collection[sets].Namespace = "other" },
+		"outcome":             func(m *bundle.Manifest) { m.Collection[pods].Outcome = "denied" },
+		"API group":           func(m *bundle.Manifest) { m.Collection[restores].APIGroup = "kubebao.org" },
+		"action":              func(m *bundle.Manifest) { m.Collection[verify].Action = "get" },
+		"time":                func(m *bundle.Manifest) { m.Collection[pods].CollectedAt = m.StartedAt },
+		"verified UID":        func(m *bundle.Manifest) { m.Collection[verify].UID = "other" },
+		"verified generation": func(m *bundle.Manifest) { m.Collection[verify].Generation = nil },
+		"missing":             func(m *bundle.Manifest) { m.Collection = m.Collection[:verify] },
+		"extra":               func(m *bundle.Manifest) { m.Collection = append(m.Collection, m.Collection[pods]) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var live diagnosticReport
+			if err := json.Unmarshal(out.Bytes(), &live); err != nil {
+				t.Fatal(err)
+			}
+			stored := bundle.New(live.Evidence.Snapshot, live.Policy, buildinfo.Current(), time.Second)
+			if err := stored.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			change(&stored.Manifest)
+			if err := stored.Validate(); err == nil {
+				t.Fatal("manifest contradicts captured evidence")
+			}
+		})
 	}
 }
 

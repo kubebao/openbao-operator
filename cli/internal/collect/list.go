@@ -42,7 +42,7 @@ func (c *Client) List(ctx context.Context, allNamespaces bool) evidence.ClusterL
 		list.ResultCode, list.CompletedAt = "incomplete", time.Now().UTC()
 		return list
 	}
-	list.Collection = append(list.Collection, collectionStep(result.Collection))
+	list.Collection = append(list.Collection, evidence.ReadStep(result.Collection, nil))
 	if result.Collection.Outcome != shared.CollectionComplete {
 		list.ResultCode = "incomplete"
 	}

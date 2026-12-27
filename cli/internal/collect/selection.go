@@ -47,9 +47,7 @@ func (c *Client) selectAPI(ctx context.Context, snapshot *evidence.Snapshot) boo
 			snapshot.ResultCode = "incomplete"
 			return false
 		}
-		step := collectionStep(result.Collection)
-		step.Action = "discover"
-		snapshot.Collection = append(snapshot.Collection, step)
+		snapshot.Collection = append(snapshot.Collection, evidence.ReadStep(result.Collection, nil))
 		if result.Collection.Outcome == shared.CollectionUnsupported {
 			continue
 		}

@@ -188,6 +188,14 @@ func TestRejectsUnsafeAndUnsupportedArchives(t *testing.T) {
 				1,
 			)
 		}},
+		{name: "duplicate Unicode alias", change: func(e map[string][]byte) {
+			e["manifest.json"] = bytes.Replace(e["manifest.json"], []byte(`"formatVersion":"v3"`),
+				[]byte(`"formatVersion":"future","formatVerſion":"v3"`), 1)
+		}},
+		{name: "duplicate nested alias", change: func(e map[string][]byte) {
+			e["manifest.json"] = bytes.Replace(e["manifest.json"], []byte(`"requestTimeout":`),
+				[]byte(`"requeſtTimeout":0,"requestTimeout":`), 1)
+		}},
 		{name: "unknown JSON field", change: func(e map[string][]byte) {
 			e["manifest.json"] = append([]byte(`{"PRIVATE_CANARY":true,`), e["manifest.json"][1:]...)
 		}},

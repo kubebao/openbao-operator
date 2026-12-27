@@ -188,12 +188,11 @@ func (c *Client) collect(ctx context.Context, snapshot *evidence.Snapshot) {
 		snapshot.ResultCode = "incomplete"
 		return
 	}
-	step := collectionStep(result.Collection)
+	var ref *shared.Reference
 	if len(result.Observations) == 1 {
-		step.UID = result.Observations[0].Reference.Identity.UID
-		step.ResourceVersion = text(result.Observations[0].Reference.ResourceVersion)
+		ref = &result.Observations[0].Reference
 	}
-	snapshot.Collection = append(snapshot.Collection, step)
+	snapshot.Collection = append(snapshot.Collection, evidence.ReadStep(result.Collection, ref))
 	if result.Collection.Outcome != shared.CollectionComplete || len(result.Observations) != 1 {
 		snapshot.ResultCode = "incomplete"
 		switch result.Collection.Outcome {
@@ -229,30 +228,4 @@ func discovered(value shared.Discovery) bool {
 	return value.State == shared.ObjectReported && value.Kind.Value != nil && *value.Kind.Value == "OpenBaoCluster" &&
 		value.Namespaced.Value != nil &&
 		*value.Namespaced.Value
-}
-
-func collectionStep(read shared.Collection) evidence.Step {
-	return evidence.Step{
-		Resource: read.Scope.Resource, Namespace: read.Scope.Namespace, Name: read.Scope.Name, APIGroup: read.Scope.Group,
-		Action: string(read.Scope.Action), Outcome: outcome(read.Outcome), CollectedAt: read.Interval.CompletedAt,
-	}
-}
-
-func outcome(value shared.CollectionOutcome) string {
-	switch value {
-	case shared.CollectionComplete:
-		return "collected"
-	case shared.CollectionDenied:
-		return "denied"
-	case shared.CollectionDeleted:
-		return "not_found"
-	case shared.CollectionUnsupported:
-		return "not_applicable"
-	case shared.CollectionPageLimit, shared.CollectionSizeLimit:
-		return "limit_reached"
-	case shared.CollectionPaginationLoop:
-		return "repeated_continue_token"
-	default:
-		return string(value)
-	}
 }

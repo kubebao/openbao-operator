@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
@@ -110,20 +111,80 @@ func (b Bundle) Validate() error {
 		id.Group != m.Target.APIGroup || input.Observation == nil || input.Observation.Reference.APIVersion != m.Target.APIVersion {
 		return errors.New("bundle target identity does not match captured evidence")
 	}
-	reads := []shared.Collection{input.Collection}
-	if input.Verification != nil {
-		reads = append(reads, input.Verification.Read)
+	if err := validateCollection(m, input); err != nil {
+		return err
 	}
-	if input.StatefulSets != nil {
-		reads = append(reads, input.StatefulSets.Collection)
+	if _, err := diagnose.Analyze(*b.Capture, m.Policy); err != nil {
+		return errors.New("unsupported or invalid normalized evidence or policy")
 	}
-	if input.Pods != nil {
-		reads = append(reads, input.Pods.Collection)
+	return nil
+}
+
+// Only discovery has no counterpart in the normalized capture. A selected
+// cluster requires one successful discovery, possibly alongside an unsupported group.
+func validDiscovery(steps []evidence.Step, selected string) bool {
+	groups := []string{selected}
+	if len(steps) == 2 {
+		groups = []string{"kubebao.org", "openbao.org"}
 	}
-	if input.Restores != nil {
-		reads = append(reads, input.Restores.Collection)
+	if len(steps) != len(groups) {
+		return false
 	}
-	for _, read := range reads {
+	for i, group := range groups {
+		want := evidence.Step{
+			Resource:    "openbaoclusters",
+			Action:      "discover",
+			APIGroup:    group,
+			Outcome:     "not_applicable",
+			CollectedAt: steps[i].CollectedAt,
+		}
+		if group == selected {
+			want.Outcome = "collected"
+		}
+		if steps[i] != want {
+			return false
+		}
+	}
+	return true
+}
+
+func validateCollection(m Manifest, in diagnose.ClusterInput) error {
+	if in.Collection.Scope.Action != shared.ReadGet || in.Collection.Outcome != shared.CollectionComplete || in.Collection.Items != 1 {
+		return errors.New("bundle lacks a successful named cluster read")
+	}
+	reads := []shared.Collection{in.Collection}
+	if in.StatefulSets != nil {
+		reads = append(reads, in.StatefulSets.Collection)
+	}
+	if in.Pods != nil {
+		reads = append(reads, in.Pods.Collection)
+	}
+	if in.Restores != nil {
+		reads = append(reads, in.Restores.Collection)
+	}
+	var state shared.VerificationState
+	if in.Verification != nil {
+		state = in.Verification.State
+		reads = append(reads, in.Verification.Read)
+	}
+
+	first := len(m.Collection) - len(reads)
+	if first < 1 || !validDiscovery(m.Collection[:first], in.Subject.Group) {
+		return errors.New("bundle discovery does not match the selected API group")
+	}
+	complete := in.StatefulSets != nil && in.Pods != nil && in.Restores != nil && in.Verification != nil
+	for i, read := range reads {
+		want := evidence.ReadStep(read, nil)
+		switch {
+		case i == 0:
+			want = evidence.ReadStep(read, &in.Observation.Reference)
+		case i == len(reads)-1 && in.Verification != nil:
+			want = evidence.VerificationStep(*in.Verification)
+		}
+		if !sameStep(m.Collection[first+i], want) {
+			return errors.New("bundle collection step does not match captured evidence")
+		}
+		complete = complete && read.Outcome == shared.CollectionComplete
 		if read.Outcome == shared.CollectionNotCollected && read.Interval.StartedAt.IsZero() && read.Interval.CompletedAt.IsZero() {
 			continue
 		}
@@ -131,10 +192,24 @@ func (b Bundle) Validate() error {
 			return errors.New("captured read is outside the bundle collection interval")
 		}
 	}
-	if _, err := diagnose.Analyze(*b.Capture, m.Policy); err != nil {
-		return errors.New("unsupported or invalid normalized evidence or policy")
+	// A deadline can expire after the final individual read. The manifest
+	// may record that interruption, but cannot upgrade a partial capture.
+	result := evidence.DiagnosticResult(complete, state)
+	if result == "completed" && m.CollectionResult == "incomplete" {
+		return nil
+	}
+	if m.CollectionResult != result {
+		return errors.New("bundle collection result does not match captured evidence")
 	}
 	return nil
+}
+
+func sameStep(got, want evidence.Step) bool {
+	got.CollectedAt, want.CollectedAt = got.CollectedAt.UTC(), want.CollectedAt.UTC()
+	if got.Generation != nil && want.Generation != nil && *got.Generation == *want.Generation {
+		got.Generation = want.Generation
+	}
+	return got == want
 }
 
 func validateMetadata(m Manifest) error {
@@ -260,7 +335,7 @@ func jsonValue(decoder *json.Decoder, depth int) error {
 				return err
 			}
 			name, ok := key.(string)
-			name = strings.ToLower(name)
+			name = strings.Map(foldKeyRune, name)
 			if !ok || keys[name] {
 				return errors.New("duplicate or invalid JSON key")
 			}
@@ -272,4 +347,16 @@ func jsonValue(decoder *json.Decoder, depth int) error {
 	}
 	_, err = decoder.Token()
 	return err
+}
+
+// encoding/json matches struct fields with Unicode simple case folding.
+// Lowercasing alone misses equivalent spellings such as S and ſ.
+func foldKeyRune(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
 }

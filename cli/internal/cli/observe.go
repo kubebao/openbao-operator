@@ -38,17 +38,22 @@ func newObserveCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 			if options.RequestFile == "" {
 				return errors.New("--request-file must name a saved request")
 			}
+			if term.binding != nil {
+				if err := term.selectCluster(&access, nil); err != nil {
+					return err
+				}
+			}
 			request, err := control.ReadRequest(command.Context(), options.RequestFile)
 			if err != nil {
 				return err
 			}
 			id := request.Target().Identity
-			if command.Flags().Changed("namespace") && access.Namespace != id.Namespace ||
-				command.Flags().Changed("api-group") && access.APIGroup != id.Group {
-				return errors.New("namespace and API group must match the saved request")
+			if access.Name != "" && access.Name != id.Name || access.Namespace != "" && access.Namespace != id.Namespace ||
+				access.APIGroup != "" && access.APIGroup != id.Group {
+				return errors.New("cluster name, namespace and API group must match the saved request")
 			}
 			access.Name, access.Namespace, access.APIGroup = id.Name, id.Namespace, id.Group
-			client, err := term.live(access, nil)
+			client, err := collect.NewClient(access)
 			if err != nil {
 				return err
 			}

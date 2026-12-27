@@ -13,6 +13,7 @@ import (
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/bundle"
+	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
@@ -42,7 +43,13 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 			"  kubebao cluster doctor --bundle prod-support.tar.gz",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			if err := command.Context().Err(); err != nil {
+				return err
+			}
 			if err := validateBackupAge(command, maxBackupAge); err != nil {
+				return err
+			}
+			if err := term.selectCluster(&options, args); err != nil {
 				return err
 			}
 			if err := bundle.CheckOutput(outputFile, overwrite); err != nil {
@@ -52,8 +59,11 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 			if err != nil {
 				return errors.New("cannot resolve output file")
 			}
-			client, err := term.live(options, args)
+			client, err := collect.NewClient(options)
 			if err != nil {
+				return err
+			}
+			if err := command.Context().Err(); err != nil {
 				return err
 			}
 			snapshot := client.CollectDiagnostic(command.Context())

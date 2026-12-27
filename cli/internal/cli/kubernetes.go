@@ -37,11 +37,18 @@ func (t *terminal) access(info buildinfo.Info) collect.Options {
 	}
 }
 
-// Validate the selection before loading kubeconfig or building a transport.
 func (t *terminal) live(options collect.Options, args []string) (*collect.Client, error) {
+	if err := t.selectCluster(&options, args); err != nil {
+		return nil, err
+	}
+	return collect.NewClient(options)
+}
+
+// Resolve a named target before inspecting local files or loading credentials.
+func (t *terminal) selectCluster(options *collect.Options, args []string) error {
 	if len(args) != 0 {
 		if args[0] == "" {
-			return nil, errors.New("cluster name must not be empty")
+			return errors.New("cluster name must not be empty")
 		}
 		options.Name = args[0]
 	}
@@ -50,12 +57,12 @@ func (t *terminal) live(options collect.Options, args []string) (*collect.Client
 			options.Namespace != "" && options.Namespace != b.Namespace ||
 			options.Context != "" && options.Context != b.Context ||
 			options.APIGroup != "" && options.APIGroup != b.APIGroup {
-			return nil, errors.New("cluster name, namespace, context and API group must match the selected target")
+			return errors.New("cluster name, namespace, context and API group must match the selected target")
 		}
 		options.Name, options.Namespace, options.Context, options.APIGroup = b.Name, b.Namespace, b.Context, b.APIGroup
 	}
 	if options.Name == "" {
-		return nil, errors.New("specify a cluster name or select a named target")
+		return errors.New("specify a cluster name or select a named target")
 	}
-	return collect.NewClient(options)
+	return nil
 }
