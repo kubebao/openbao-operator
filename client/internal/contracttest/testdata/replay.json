@@ -1,0 +1,763 @@
+[
+  {
+    "name": "fixed-reference-and-policy",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "critical"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        }
+      ],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "unknown-readiness-preserves-backup-finding",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": null,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        }
+      ],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "insufficient"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "excluded-rule",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        }
+      ],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "excluded"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "backup-threshold-equality",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 3,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T10:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "startup-grace-and-unconfigured-backup",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:59:30Z",
+          "backup": false,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "not_applicable"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "two-subjects-order-independent",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        },
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao-2",
+            "uid": "cluster-2"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "critical"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao-2",
+            "uid": "cluster-2"
+          },
+          "subsubject": "",
+          "severity": "critical"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao-2",
+            "uid": "cluster-2"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        }
+      ],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao-2",
+            "uid": "cluster-2"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao-2",
+            "uid": "cluster-2"
+          },
+          "state": "evaluated"
+        }
+      ]
+    },
+    "error": ""
+  },
+  {
+    "name": "unknown-selected-rule",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "future-rule"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [],
+      "coverage": []
+    },
+    "error": "unknown rule"
+  },
+  {
+    "name": "duplicate-resource-identity",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        },
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [],
+      "coverage": []
+    },
+    "error": "duplicate subject"
+  },
+  {
+    "name": "same-uid-in-two-origins",
+    "capture": {
+      "observations": [
+        {
+          "identity": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 0,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": true,
+          "success": "2026-11-09T09:00:00Z"
+        },
+        {
+          "identity": {
+            "origin": "cluster-b",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "generation": 4,
+          "observed": 4,
+          "desired": 3,
+          "ready": 3,
+          "paused": false,
+          "created": "2026-11-10T09:00:00Z",
+          "backup": false,
+          "success": "2026-11-09T09:00:00Z"
+        }
+      ]
+    },
+    "policy": {
+      "rules": [
+        "KBAO-CLUSTER-003",
+        "KBAO-BACKUP-003"
+      ],
+      "reference": "2026-11-10T10:00:00Z",
+      "backupAge": 86400,
+      "startupGrace": 60
+    },
+    "want": {
+      "findings": [
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "critical"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "subsubject": "",
+          "severity": "warning"
+        }
+      ],
+      "coverage": [
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-BACKUP-003",
+          "subject": {
+            "origin": "cluster-b",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "not_applicable"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-a",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        },
+        {
+          "rule": "KBAO-CLUSTER-003",
+          "subject": {
+            "origin": "cluster-b",
+            "group": "openbao.org",
+            "kind": "OpenBaoCluster",
+            "namespace": "team",
+            "name": "bao",
+            "uid": "cluster-1"
+          },
+          "state": "evaluated"
+        }
+      ]
+    },
+    "error": ""
+  }
+]
