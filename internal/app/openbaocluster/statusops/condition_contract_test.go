@@ -142,6 +142,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 				conditionResult(metav1.ConditionFalse, constants.ReasonAuthenticationRequired),
 				conditionResult(metav1.ConditionFalse, constants.ReasonTokenSecretMissing),
 				conditionResult(metav1.ConditionFalse, constants.ReasonCredentialsSecretMissing),
+				conditionResult(metav1.ConditionFalse, constants.ReasonCredentialsSecretInvalid),
 				conditionResult(metav1.ConditionFalse, constants.ReasonNetworkEgressRulesRequired),
 				conditionResult(metav1.ConditionFalse, constants.ReasonSecurityViolation),
 				conditionResult(metav1.ConditionUnknown, reasonPaused),

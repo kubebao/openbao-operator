@@ -29,16 +29,19 @@ func main() {
 	var err error
 
 	switch mode {
-	case "retention", constants.ExecutorModeRetentionGuarded, constants.ExecutorModeRetentionAzureHTTPS:
+	case "retention", constants.ExecutorModeRetentionGuarded, constants.ExecutorModeRetentionAzureIdentity:
 		err = runRetention(ctx)
 	case constants.ExecutorModeRestore, constants.ExecutorModeRestoreGuarded,
 		constants.ExecutorModeRestoreReadOnlySource,
-		constants.ExecutorModeRestoreAzureHTTPS:
+		constants.ExecutorModeRestoreAzureIdentity:
 		prefix = "bao-restore"
 		err = runRestore(ctx)
-	case "backup", "", constants.ExecutorModeBackupAzureHTTPS:
+	case "backup", "", constants.ExecutorModeBackupAzureIdentity:
 		// Default to backup mode for backward compatibility
 		err = run(ctx)
+	case constants.ExecutorModeBackupAzureHTTPS, constants.ExecutorModeRestoreAzureHTTPS,
+		constants.ExecutorModeRetentionAzureHTTPS:
+		err = errors.New("the Azure Job lacks a storage identity. Use matching controller and executor versions")
 	default:
 		_, _ = fmt.Fprintf(os.Stderr, "unknown EXECUTOR_MODE: %s\n", mode)
 		os.Exit(exitConfigError)

@@ -25,7 +25,7 @@ func (r runtimeStub) EnsureRBAC(context.Context, *openbaov1alpha1.OpenBaoCluster
 	return r.ensureRBACErr
 }
 
-func (r runtimeStub) BuildPreUpgradeJob(*openbaov1alpha1.OpenBaoCluster, portbackup.JobBuildOptions) (*batchv1.Job, error) {
+func (r runtimeStub) BuildPreUpgradeJob(context.Context, *openbaov1alpha1.OpenBaoCluster, portbackup.JobBuildOptions) (*batchv1.Job, error) {
 	return nil, nil
 }
 

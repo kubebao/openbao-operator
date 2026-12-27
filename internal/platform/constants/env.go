@@ -62,6 +62,7 @@ const (
 	EnvBackupAzureStorageAccount = "BACKUP_AZURE_STORAGE_ACCOUNT"
 	EnvBackupAzureContainer      = "BACKUP_AZURE_CONTAINER"
 	EnvBackupAzureRequireHTTPS   = "BACKUP_AZURE_REQUIRE_HTTPS"
+	EnvBackupAzureIdentity       = "BACKUP_AZURE_IDENTITY"
 
 	EnvBackupPartSize    = "BACKUP_PART_SIZE"
 	EnvBackupConcurrency = "BACKUP_CONCURRENCY"
@@ -124,14 +125,17 @@ const (
 
 // Distinct modes prevent older executors from opening storage without the required safeguards.
 const (
-	EnvExecutorMode                   = "EXECUTOR_MODE"
-	ExecutorModeRestore               = "restore"
-	ExecutorModeRestoreReadOnlySource = "restore-read-only-source"
-	ExecutorModeBackupAzureHTTPS      = "backup-azure-https"
-	ExecutorModeRestoreAzureHTTPS     = "restore-azure-https"
-	ExecutorModeRetentionAzureHTTPS   = "retention-azure-https"
-	ExecutorModeRestoreGuarded        = "restore-guarded-storage"
-	ExecutorModeRetentionGuarded      = "retention-guarded-storage"
+	EnvExecutorMode                    = "EXECUTOR_MODE"
+	ExecutorModeRestore                = "restore"
+	ExecutorModeRestoreReadOnlySource  = "restore-read-only-source"
+	ExecutorModeBackupAzureHTTPS       = "backup-azure-https"
+	ExecutorModeRestoreAzureHTTPS      = "restore-azure-https"
+	ExecutorModeRetentionAzureHTTPS    = "retention-azure-https"
+	ExecutorModeBackupAzureIdentity    = "backup-azure-identity"
+	ExecutorModeRestoreAzureIdentity   = "restore-azure-identity"
+	ExecutorModeRetentionAzureIdentity = "retention-azure-identity"
+	ExecutorModeRestoreGuarded         = "restore-guarded-storage"
+	ExecutorModeRetentionGuarded       = "retention-guarded-storage"
 )
 
 // Backup authentication method values.

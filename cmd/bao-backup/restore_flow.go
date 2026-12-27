@@ -188,6 +188,9 @@ func resolveRestoreSettings(cfg *backupconfig.ExecutorConfig) (restoreSettings, 
 	if settings.endpoint == "" {
 		settings.endpoint = cfg.BackupEndpoint
 	}
+	if cfg.AzureRequireHTTPS && (settings.bucket != cfg.BackupBucket || settings.endpoint != cfg.BackupEndpoint) {
+		return restoreSettings{}, fmt.Errorf("the Azure restore overrides must match the validated storage destination")
+	}
 
 	settings.region = strings.TrimSpace(os.Getenv(constants.EnvRestoreRegion))
 	if settings.region == "" {

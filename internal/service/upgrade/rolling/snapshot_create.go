@@ -33,7 +33,7 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		return false, err
 	}
 
-	job, err := m.buildPreUpgradeBackupJob(cluster, jobName, verifiedExecutorDigest)
+	job, err := m.buildPreUpgradeBackupJob(ctx, cluster, jobName, verifiedExecutorDigest)
 	if err != nil {
 		return false, err
 	}
@@ -96,11 +96,12 @@ func (m *Manager) resolvePreUpgradeBackupExecutorDigest(
 }
 
 func (m *Manager) buildPreUpgradeBackupJob(
+	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string,
 	verifiedExecutorDigest string,
 ) (*batchv1.Job, error) {
-	job, err := m.backupRuntime.BuildPreUpgradeJob(cluster, portbackup.JobBuildOptions{
+	job, err := m.backupRuntime.BuildPreUpgradeJob(ctx, cluster, portbackup.JobBuildOptions{
 		JobName:                jobName,
 		TargetStatefulSetName:  portworkload.StableVoterStatefulSetName(cluster),
 		FilenamePrefix:         constants.BackupTypePreUpgrade,

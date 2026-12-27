@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/storage"
+	"github.com/kubebao/openbao-operator/internal/adapter/storageenv"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	backupconfig "github.com/kubebao/openbao-operator/internal/service/backup"
 )
@@ -159,10 +160,27 @@ func TestAzureHTTPSReaderNeverUsesPlaintextOrLogsProviderDetails(t *testing.T) {
 			}
 			creds := t.TempDir()
 			configureStorageCATestEnv(t, "azure", "https://declared.example.test", creds)
-			t.Setenv(constants.EnvExecutorMode, constants.ExecutorModeRestoreAzureHTTPS)
+			t.Setenv(constants.EnvExecutorMode, constants.ExecutorModeRestoreAzureIdentity)
+			t.Setenv(constants.EnvBackupAzureStorageAccount, "reader")
 			require.NoError(t, os.Remove(filepath.Join(creds, "accountKey")))
 			connection := "AccountName=reader;AccountKey=U29tZUtleQ==;BlobEndpoint=" + endpoint
 			require.NoError(t, os.WriteFile(filepath.Join(creds, "connectionString"), []byte(connection), 0o600))
+			id, err := storageenv.SelectAzureIdentity(storageenv.AzureIdentityConfig{
+				StorageAccount: "reader", Container: "snapshots", ConnectionString: connection,
+			})
+			if tc == "direct HTTP" || tc == "invalid URL" {
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), sensitive)
+				_, err = backupconfig.LoadExecutorConfig()
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), sensitive)
+				require.NotContains(t, err.Error(), endpoint)
+				require.Zero(t, plaintext.Load())
+				require.Zero(t, attempts.Load())
+				return
+			}
+			require.NoError(t, err)
+			t.Setenv(constants.EnvBackupAzureIdentity, id)
 			if tc != "untrusted CA" {
 				require.NoError(t, os.WriteFile(filepath.Join(creds, "caCert"), ca, 0o600))
 			}
@@ -201,8 +219,13 @@ func TestAzureHTTPSReaderNeverUsesPlaintextOrLogsProviderDetails(t *testing.T) {
 func TestStorageCustomCA_PreservesAzureWorkloadIdentitySelection(t *testing.T) {
 	path := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(path, "caCert"), []byte("test-ca"), 0o600))
-	configureStorageCATestEnv(t, "azure", "https://storage.example.test", path)
+	configureStorageCATestEnv(t, "azure", "https://testaccount.blob.core.windows.net", path)
 	require.NoError(t, os.Remove(filepath.Join(path, "accountKey")))
+	id, err := storageenv.SelectAzureIdentity(storageenv.AzureIdentityConfig{
+		StorageAccount: "testaccount", Container: "snapshots", AllowWorkloadIdentity: true,
+	})
+	require.NoError(t, err)
+	t.Setenv(constants.EnvBackupAzureIdentity, id)
 	cfg, err := backupconfig.LoadExecutorConfig()
 	require.NoError(t, err)
 	storageCfg, err := buildStorageConfig(cfg, backupDestination)
@@ -211,6 +234,13 @@ func TestStorageCustomCA_PreservesAzureWorkloadIdentitySelection(t *testing.T) {
 	require.Empty(t, storageCfg.Azure.AccountKey)
 	require.Empty(t, storageCfg.Azure.ConnectionString)
 	require.Equal(t, []byte("test-ca"), storageCfg.Azure.CACert)
+	for _, env := range []string{constants.EnvRestoreBucket, constants.EnvRestoreEndpoint} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "changed")
+			_, err := resolveRestoreSettings(cfg)
+			require.ErrorContains(t, err, "validated storage destination")
+		})
+	}
 }
 
 func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath string) {
@@ -232,7 +262,7 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 	t.Setenv(constants.EnvJWTTokenPath, filepath.Join(credsPath, "missing-jwt"))
 	for _, name := range []string{constants.EnvRestoreEndpoint, constants.EnvRestoreBucket, constants.EnvRestoreRegion,
 		constants.EnvRestoreUsePathStyle, constants.EnvBackupAzureContainer, constants.EnvBackupAzureStorageAccount,
-		constants.EnvBackupAzureRequireHTTPS,
+		constants.EnvBackupAzureRequireHTTPS, constants.EnvBackupAzureIdentity, constants.EnvExecutorMode,
 		constants.EnvBackupGCSProject, constants.EnvBackupPartSize, constants.EnvBackupConcurrency,
 		constants.EnvAWSRoleARN, constants.EnvAWSWebIdentityTokenFile,
 	} {
@@ -264,6 +294,12 @@ func configureStorageCATestEnv(t *testing.T, provider, endpoint, credsPath strin
 		t.Setenv(constants.EnvBackupAzureRequireHTTPS, "true")
 		t.Setenv(constants.EnvBackupAzureStorageAccount, "testaccount")
 		key := base64.StdEncoding.EncodeToString([]byte("test-account-key"))
+		id, err := storageenv.SelectAzureIdentity(storageenv.AzureIdentityConfig{
+			StorageAccount: "testaccount", Container: "snapshots", Endpoint: endpoint, AccountKey: key,
+		})
+		require.NoError(t, err)
+		t.Setenv(constants.EnvExecutorMode, constants.ExecutorModeBackupAzureIdentity)
+		t.Setenv(constants.EnvBackupAzureIdentity, id)
 		require.NoError(t, os.WriteFile(filepath.Join(credsPath, "accountKey"), []byte(key), 0o600))
 	}
 }

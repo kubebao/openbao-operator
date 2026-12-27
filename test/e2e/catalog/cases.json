@@ -3448,6 +3448,7 @@
       "annotating the cluster to trigger a manual Azure backup",
       "forcing a reconcile after the manual Azure backup trigger",
       "waiting for an Azure backup job to be created",
+      "keeping the Development emulator path independent of Hardened Azure identity selection",
       "waiting for the Azure backup job to complete successfully",
       "retaining the observed Azure Job's backup key for restore"
     ],

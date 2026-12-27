@@ -6,15 +6,28 @@ verifiedBy:
   - cmd/bao-backup/backup_flow.go
   - cmd/bao-backup/storage_config.go
   - internal/adapter/storage/s3.go
+  - internal/adapter/storageenv/azure_identity.go
+  - internal/service/backup/config_storage.go
+  - internal/service/workloadidentity/azure.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
+  - internal/app/openbaocluster/statusops/condition_contract.go
   - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
+  - api/v1alpha1/restore_test_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/controller/openbaocluster/split_reconcilers.go
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_status.go
   - internal/service/backup/attempt_receipt.go
+  - internal/service/opslifecycle/job_ownership.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/constants/annotations.go
+  - internal/port/backup/preupgrade.go
   - internal/service/backup/job.go
+  - internal/service/backup/job_builder.go
+  - internal/service/backup/jobenv/build.go
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
@@ -24,7 +37,6 @@ verifiedBy:
   - internal/adapter/storage/credential_http.go
   - internal/adapter/storage/gcs.go
   - internal/adapter/storage/gcs_service_account.go
-  - internal/service/backup/config_storage.go
   - internal/adapter/storage/endpoint_request_guard.go
   - test/integration/backup_manager_test.go
   - test/integration/backup_submission_test.go
@@ -187,27 +199,101 @@ and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, retention
 into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
 even though the disposable target uses Development. Development clusters can use HTTP emulators with shared keys or connection strings.
 
-Retention inherits the backup Job's executor and connection settings. If a Hardened Azure backup lacks evidence of
-HTTPS enforcement, the operator records `SourceAzureHTTPSRequired`, releases the reservation and keeps the successful
-snapshot. Check storage capacity until the next compliant backup runs retention.
+### Select a storage identity
+
+Before creating a Job, the operator checks the referenced storage Secret. It ignores blank values and selects
+the first available method in this order.
+
+1. A `connectionString` with an account key or a shared access signature (SAS).
+2. A base64-encoded `accountKey`.
+3. Workload identity declared by `target.workloadIdentity.serviceAccountAnnotations` or
+   `target.workloadIdentity.podLabels`. Set at least one entry. A scheduled restore test can also select
+   [its own reader ServiceAccount](../restore/tests/).
+
+An empty Secret or a Secret with only `caCert` requires a workload identity declaration. If the selected
+credential is malformed, the operator stops preparation. It does not try the next method. When
+`BackupConfigurationReady=False` reports `CredentialsSecretInvalid`, check the account, container and
+endpoint as well as the writer Secret. Correct the setting identified in the condition message.
+The operator checks the local configuration only. Verify the Azure principal and its permissions
+with a backup and a restore test.
+
+The Job records the method and a digest of the configured account, effective Blob service URL and container.
+The executor checks the mounted files against that selection before contacting storage. You can rotate a key
+or SAS for the same destination. Changing methods, including switching between a key and a SAS in a connection
+string, requires a new Job. Adding a higher-priority credential can also change the method. If execution
+stops because the selection changed, check the operation's status before starting another operation.
+
+### Prepare for an upgrade
 
 Before upgrading a Hardened installation or creating an Azure restore request, complete these checks.
 
-1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
+1. Check each writer and reader Secret separately. Use the configured `azure.storageAccount` for `AccountName`
+   and any account-specific Blob host. Remove duplicate fields and conflicting credentials from the connection
+   string. Keep the SAS in `SharedAccessSignature`. Use a service URL without user information, query or fragment.
+2. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
    derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
-   connection string or target if it selects HTTP. Check the scheduled test reader's Secret separately. Disable
-   `insecureSkipVerify`.
-2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
+   connection string or target if it selects HTTP. Disable `insecureSkipVerify`.
+3. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
    HTTPS with a certificate trusted by the executor. With shared-key or connection-string authentication, include
    the storage Secret's `caCert` if you use a private CA. With token credentials, install the CA in the executor's system trust store.
    Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
-3. Finish active operations before upgrading. Existing Job templates do not change. Check the operator's backup
-   image, any registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. Upgrade all selected
-   images to the matching executor. A scheduled test copies the source backup image override.
-4. If you build your own executor, verify that it enforces certificate verification and HTTPS on every Blob
-   request and redirect in `backup-azure-https`, `restore-azure-https` and `retention-azure-https` modes. The bundled
-   0.7.0 executor rejects these modes before accessing storage. The operator cannot verify the behavior of a custom
-   binary from its image name.
+4. Identify every executor image that must match the new controller. Check the operator's backup image, any
+   registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. A scheduled restore test
+   copies the source backup image override.
+5. If you build your own executor, verify that it checks the storage selection and enforces verified HTTPS
+   on every Blob request and redirect in `backup-azure-identity`, `restore-azure-identity` and
+   `retention-azure-identity` modes. The operator cannot verify a custom binary from its image name.
+
+The bundled 0.7.1 executor rejects the new modes before accessing storage. The updated executor rejects
+the previous `*-azure-https` modes because those Job templates lack the storage selection. Existing Job
+templates do not change. Let active operations finish with their original images.
+
+If you update a pinned executor separately from the controller, a scheduled backup can start between the two
+updates. The Job can fail and still count as the scheduled attempt. Plan the upgrade between scheduled backups.
+A pause can delay a backup, and the controller does not replay every missed occurrence.
+
+1. Verify a recent snapshot for each affected cluster. Stop submitting backup, restore and upgrade requests.
+   Wait for active backups, retention, restores, restore tests and upgrades to finish.
+   Record each cluster's UID, `spec.backup.schedule`, the upgrade window in UTC and any overdue
+   `status.backup.nextScheduledBackup`. Save the evidence for step 5 privately now and as each Job finishes.
+   Retention can remove snapshots. Jobs are eligible for cleanup one hour after completion.
+   Keep full receipts, object keys, logs and credentials out of shared reports.
+2. Before the first image change, [pause reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair)
+   for **all affected clusters**. Set `spec.paused` to `true` in the desired state. For each cluster, wait for
+   `Available=Unknown` with reason `Paused` and an `observedGeneration` that matches `metadata.generation`.
+3. Check again for active operations and Jobs. A reconciliation already in progress can still submit a Job.
+   If a Job started on a cluster you just paused, resume that cluster with the original versions.
+   Wait for completion, then repeat the pause and checks.
+4. Keep the pause while you update the controller and image overrides. Verify the controller rollout and the
+   selected executor images. Resume only the clusters you paused for this upgrade.
+5. Record the actual pause and resume times. For each cluster, list every UTC occurrence from the start
+   of the upgrade through the first scheduled time after you resume. Include any earlier overdue occurrence.
+   Check each occurrence separately.
+
+   - Find the backup Job in the cluster namespace. Its controller reference must match the `OpenBaoCluster`
+     name and UID. The `openbao.org/owner-uid` annotation must match the same UID.
+   - Read the JSON receipt in the Job's `kubebao.org/backup-attempt` annotation. Match `scheduledTime` to
+     the due time. Exclude receipts with `manualTrigger`, even if the Job has the scheduled backup label.
+   - Confirm the Job has `Complete=True`. Verify the stored snapshot in the account and container used by
+     that Job. Its `openbao.org/backup-key` annotation gives the full object key, including any path prefix.
+   - Match the Pod's controller reference to the Job UID. If several Pods ran, compare the snapshot's
+     SHA-256 digest with `digest` in each successful backup container's termination message.
+     Use the matching container's `startedAt` and `finishedAt` to check for delays. These times bound
+     the transfer. The key timestamp records the attempt. None of these times gives the exact recovery point.
+
+The latest status cannot prove coverage. `status.backup.lastAttemptScheduledTime` can advance even if the
+Job fails. `status.backup.lastBackupTime` records when the controller processed a success, which also clears
+the last failure.
+
+For example, if you resume an hourly schedule at 11:15 UTC, the controller can run the overdue 10:00
+backup and skip 11:00. The late snapshot cannot establish a 10:00 recovery point. A successful 12:00
+backup can hide the gap in status.
+
+If evidence is missing or you cannot identify the run, mark coverage for that occurrence as unverified.
+If a backup failed or a recovery point is missing,
+[request and verify a new backup](#trigger-and-verify-a-backup). It cannot recreate an earlier recovery point.
+
+After the upgrade, verify a new backup, its retention result and a restore test.
 
 ## Use a static OpenBao token only when needed
 
@@ -378,13 +464,18 @@ the Pod and Job image references.
 For GCS and Azure, the operator checks the successful backup container's termination report before it records
 retention submission. The executor must report the required `retentionMode` with the snapshot summary and accept
 that value as its `EXECUTOR_MODE`. GCS and Development Azure backups use `retention-guarded-storage`.
-Hardened Azure backups use `retention-azure-https`. Older bundled executors reject unfamiliar modes at startup.
+Hardened Azure backups use `retention-azure-identity`. Older bundled executors reject unfamiliar modes at startup.
 
 For GCS and Azure, the backup Pod and its Job template must use the same executor image reference. If an
 admission webhook rewrites images, apply the same rewrite to the Job template. If the references differ or the
-report is missing, inconsistent, or lacks the required mode, the operator skips cleanup and records `RetentionModeUnsupported` in
-`status.backup.retention.last.reason`. A Hardened Azure source that lacks the required HTTPS setting still reports
-`SourceAzureHTTPSRequired`.
+report is missing, inconsistent, or lacks the required mode, the operator skips cleanup and records
+`RetentionModeUnsupported` in `status.backup.retention.last.reason`.
+
+For Hardened Azure, keep the backup Pod's ServiceAccount, executor mode, storage settings and Secret mount
+consistent with the Job template. A mismatch invalidates the report's retention mode. A source without
+verified HTTPS reports `SourceAzureHTTPSRequired`. Before submitting retention, the operator checks that
+the current credentials still select the successful writer's method and destination. If it cannot confirm
+the selection, it skips cleanup with `SourceAzureIdentityChanged`.
 
 The snapshot remains successful. Check the executor image and run another backup. Repeated skips can increase
 storage use. If the operator already recorded submission before the upgrade, it continues to observe that Job

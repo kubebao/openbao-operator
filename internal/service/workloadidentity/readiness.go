@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
+	portrestore "github.com/kubebao/openbao-operator/internal/port/restore"
 )
 
 type Operation string
@@ -32,23 +33,28 @@ const (
 const readyReason = "Ready"
 
 type Readiness struct {
-	Status      metav1.ConditionStatus
-	Reason      string
-	Message     string
-	FailureHint string
+	AzureIdentity string
+	Status        metav1.ConditionStatus
+	Reason        string
+	Message       string
+	FailureHint   string
+	// AzureSecretCanRepair means the same request can succeed with a corrected storage Secret.
+	AzureSecretCanRepair bool
 }
 
 type Input struct {
-	Operation          Operation
-	Cluster            *openbaov1alpha1.OpenBaoCluster
-	Namespace          string
-	ServiceAccountName string
-	JWTAuthRole        string
-	TokenSecretRef     *corev1.LocalObjectReference
-	Target             openbaov1alpha1.BackupTarget
-	RequireEgressRules bool
-	EgressRules        []networkingv1.NetworkPolicyEgressRule
-	requireS3KeyPair   bool
+	Operation                 Operation
+	Cluster                   *openbaov1alpha1.OpenBaoCluster
+	Namespace                 string
+	ServiceAccountName        string
+	JWTAuthRole               string
+	TokenSecretRef            *corev1.LocalObjectReference
+	Target                    openbaov1alpha1.BackupTarget
+	RequireEgressRules        bool
+	EgressRules               []networkingv1.NetworkPolicyEgressRule
+	requireS3KeyPair          bool
+	requireAzureIdentity      bool
+	azureReaderServiceAccount bool
 }
 
 func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
@@ -69,16 +75,18 @@ func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster 
 
 func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
 	return EvaluateExecutionReadiness(ctx, reader, Input{
-		Operation:          OperationRestore,
-		requireS3KeyPair:   RestoreRequiresS3KeyPair(restore, cluster),
-		Cluster:            cluster,
-		Namespace:          restore.Namespace,
-		ServiceAccountName: resourceidentity.RestoreServiceAccountName(cluster, restore),
-		JWTAuthRole:        storageenv.EffectiveJWTRole(restore.Spec.JWTAuthRole, portauth.OperatorJWTBootstrapEnabled(cluster), portauth.RoleNameRestore),
-		TokenSecretRef:     restore.Spec.TokenSecretRef,
-		Target:             restore.Spec.Source.Target,
-		RequireEgressRules: cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,
-		EgressRules:        clusterEgressRules(cluster),
+		Operation:                 OperationRestore,
+		requireS3KeyPair:          RestoreRequiresS3KeyPair(restore, cluster),
+		requireAzureIdentity:      portrestore.StorageProfile(restore, cluster.Spec.Profile) == openbaov1alpha1.ProfileHardened,
+		azureReaderServiceAccount: AzureTestReader(restore),
+		Cluster:                   cluster,
+		Namespace:                 restore.Namespace,
+		ServiceAccountName:        resourceidentity.RestoreServiceAccountName(cluster, restore),
+		JWTAuthRole:               storageenv.EffectiveJWTRole(restore.Spec.JWTAuthRole, portauth.OperatorJWTBootstrapEnabled(cluster), portauth.RoleNameRestore),
+		TokenSecretRef:            restore.Spec.TokenSecretRef,
+		Target:                    restore.Spec.Source.Target,
+		RequireEgressRules:        cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,
+		EgressRules:               clusterEgressRules(cluster),
 	})
 }
 
@@ -166,6 +174,24 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 		}
 	}
 
+	ready, err := evaluateStorageReadiness(ctx, reader, input)
+	if err != nil || ready.Status != metav1.ConditionTrue {
+		return ready, err
+	}
+	messageParts := []string{buildAuthSummary(input), ready.Message}
+	if crossSurface := CrossSurfaceIdentityHint(input.Cluster, input.Operation, input.Target, input.ServiceAccountName); strings.TrimSpace(crossSurface) != "" {
+		messageParts = append(messageParts, crossSurface)
+	}
+	ready.Message = strings.TrimSpace(strings.Join(messageParts, " "))
+	ready.FailureHint = FailureHint(input.Target, input.ServiceAccountName)
+	return ready, nil
+}
+
+func evaluateStorageReadiness(ctx context.Context, reader client.Reader, input Input) (Readiness, error) {
+	hardened := input.requireAzureIdentity || (input.Cluster != nil && input.Cluster.Spec.Profile == openbaov1alpha1.ProfileHardened)
+	if hardened && input.Target.Provider == constants.StorageProviderAzure {
+		return EvaluateAzureStorage(ctx, reader, input.Namespace, input.Target, input.azureReaderServiceAccount)
+	}
 	if ref := input.Target.CredentialsSecretRef; ref != nil && strings.TrimSpace(ref.Name) != "" {
 		secret, err := getSecret(ctx, reader, input.Namespace, ref.Name)
 		if err != nil {
@@ -173,7 +199,7 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 				return Readiness{
 					Status:  metav1.ConditionFalse,
 					Reason:  constants.ReasonCredentialsSecretMissing,
-					Message: fmt.Sprintf("%s storage credentials Secret %s/%s was not found", title, input.Namespace, ref.Name),
+					Message: fmt.Sprintf("%s storage credentials Secret %s/%s was not found", input.operationTitle(), input.Namespace, ref.Name),
 				}, nil
 			}
 			return Readiness{}, fmt.Errorf("failed to read %s storage credentials Secret %s/%s: %w", input.Operation, input.Namespace, ref.Name, err)
@@ -189,20 +215,8 @@ func EvaluateExecutionReadiness(ctx context.Context, reader client.Reader, input
 		}
 	}
 
-	authSummary := buildAuthSummary(input)
-	storageSummary, reason := buildStorageSummary(input)
-	messageParts := []string{authSummary, storageSummary}
-	if crossSurface := CrossSurfaceIdentityHint(input.Cluster, input.Operation, input.Target, input.ServiceAccountName); strings.TrimSpace(crossSurface) != "" {
-		messageParts = append(messageParts, crossSurface)
-	}
-	message := strings.TrimSpace(strings.Join(messageParts, " "))
-
-	return Readiness{
-		Status:      metav1.ConditionTrue,
-		Reason:      reason,
-		Message:     message,
-		FailureHint: FailureHint(input.Target, input.ServiceAccountName),
-	}, nil
+	message, reason := buildStorageSummary(input)
+	return Readiness{Status: metav1.ConditionTrue, Reason: reason, Message: message}, nil
 }
 
 func clusterEgressRules(cluster *openbaov1alpha1.OpenBaoCluster) []networkingv1.NetworkPolicyEgressRule {

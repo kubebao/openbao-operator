@@ -54,12 +54,12 @@ func (m *Manager) ensurePreUpgradeSnapshotJob(
 		if err != nil {
 			return nil, err
 		}
-		return m.buildSnapshotJob(cluster, jobName, "pre-upgrade", verifiedExecutorDigest)
+		return m.buildSnapshotJob(ctx, cluster, jobName, "pre-upgrade", verifiedExecutorDigest)
 	}, "component", ComponentUpgradeSnapshot, "phase", "pre-upgrade")
 }
 
 // buildSnapshotJob creates a backup Job spec for upgrade snapshots.
-func (m *Manager) buildSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, jobName, phase string, verifiedExecutorDigest string) (*batchv1.Job, error) {
+func (m *Manager) buildSnapshotJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, jobName, phase string, verifiedExecutorDigest string) (*batchv1.Job, error) {
 	// For Blue/Green upgrades, target the Blue (current active) StatefulSet.
 	// The pre-upgrade snapshot must capture the data from the currently running pods.
 	statefulSetName := cluster.Name
@@ -67,7 +67,7 @@ func (m *Manager) buildSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, jobN
 		statefulSetName = fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
 	}
 
-	job, err := m.backupRuntime.BuildPreUpgradeJob(cluster, portbackup.JobBuildOptions{
+	job, err := m.backupRuntime.BuildPreUpgradeJob(ctx, cluster, portbackup.JobBuildOptions{
 		JobName:                jobName,
 		VerifiedExecutorDigest: verifiedExecutorDigest,
 		FilenamePrefix:         phase,

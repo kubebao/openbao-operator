@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kubebao/openbao-operator/internal/adapter/storageenv"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
@@ -16,6 +17,8 @@ func loadStorageConfig(cfg *ExecutorConfig) error {
 	cfg.BackupProvider = blobstore.EffectiveProvider(strings.TrimSpace(os.Getenv(constants.EnvBackupProvider)))
 	switch os.Getenv(constants.EnvExecutorMode) {
 	case constants.ExecutorModeBackupAzureHTTPS, constants.ExecutorModeRestoreAzureHTTPS, constants.ExecutorModeRetentionAzureHTTPS:
+		return fmt.Errorf("legacy Azure HTTPS Jobs lack a storage identity selection")
+	case constants.ExecutorModeBackupAzureIdentity, constants.ExecutorModeRestoreAzureIdentity, constants.ExecutorModeRetentionAzureIdentity:
 		if cfg.BackupProvider != constants.StorageProviderAzure || os.Getenv(constants.EnvBackupAzureRequireHTTPS) != "true" {
 			return fmt.Errorf("the Azure HTTPS executor requires Azure storage and %s=true", constants.EnvBackupAzureRequireHTTPS)
 		}
@@ -23,6 +26,13 @@ func loadStorageConfig(cfg *ExecutorConfig) error {
 			if skip, err := strconv.ParseBool(value); err != nil || skip {
 				return fmt.Errorf("the Azure HTTPS executor requires certificate verification")
 			}
+		}
+		if os.Getenv(constants.EnvBackupAzureIdentity) == "" {
+			return fmt.Errorf("the Azure HTTPS executor requires a storage identity selection")
+		}
+	default:
+		if os.Getenv(constants.EnvBackupAzureIdentity) != "" {
+			return fmt.Errorf("the Azure storage identity requires a matching executor mode")
 		}
 	}
 
@@ -151,17 +161,48 @@ func loadAzureStorageConfig(cfg *ExecutorConfig) error {
 
 	credsPath := backupCredentialsPath()
 
-	accountKeyPath := filepath.Clean(filepath.Join(credsPath, "accountKey"))
-	if data, err := os.ReadFile(accountKeyPath); err == nil { // #nosec G304
-		cfg.AzureAccountKey = strings.TrimSpace(string(data))
+	var err error
+	cfg.AzureConnectionString, err = readAzureCredential(credsPath, "connectionString")
+	if err != nil && cfg.AzureRequireHTTPS {
+		return err
 	}
-
-	connStringPath := filepath.Clean(filepath.Join(credsPath, "connectionString"))
-	if data, err := os.ReadFile(connStringPath); err == nil { // #nosec G304
-		cfg.AzureConnectionString = strings.TrimSpace(string(data))
+	if cfg.AzureConnectionString == "" || !cfg.AzureRequireHTTPS {
+		cfg.AzureAccountKey, err = readAzureCredential(credsPath, "accountKey")
+		if err != nil && cfg.AzureRequireHTTPS {
+			return err
+		}
 	}
-
+	if !cfg.AzureRequireHTTPS {
+		return nil
+	}
+	container := cfg.AzureContainer
+	if container == "" {
+		container = cfg.BackupBucket
+	}
+	// Compute the method from the mounted files exactly once. The SDK will
+	// use these same values, even if the Secret rotates again.
+	actual, err := storageenv.SelectAzureIdentity(storageenv.AzureIdentityConfig{
+		StorageAccount: cfg.AzureStorageAccount, Container: container, Endpoint: cfg.BackupEndpoint,
+		AccountKey: cfg.AzureAccountKey, ConnectionString: cfg.AzureConnectionString, AllowWorkloadIdentity: true,
+	})
+	if err != nil {
+		return fmt.Errorf("validate mounted Azure credentials: %w", err)
+	}
+	if actual != os.Getenv(constants.EnvBackupAzureIdentity) {
+		return fmt.Errorf("the Azure storage identity or destination changed. Check the storage Secret and start a new operation")
+	}
 	return nil
+}
+
+func readAzureCredential(dir, name string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- Fixed file names under the credentials mount.
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read Azure %s from the storage Secret: %w", name, err)
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 func backupCredentialsPath() string {

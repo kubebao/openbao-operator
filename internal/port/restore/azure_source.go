@@ -7,7 +7,28 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
+
+// IsAzureRestoreTest includes legacy requests that lack source profile evidence.
+func IsAzureRestoreTest(request *api.OpenBaoRestore) bool {
+	// Legacy admission allowed an empty source UID on ordinary restores.
+	uid := request.Annotations[constants.AnnotationRestoreTestSource]
+	_, source := request.Annotations[constants.AnnotationRestoreTestAzureSource]
+	return source || (uid != "" && request.Spec.Source.Target.Provider == constants.StorageProviderAzure)
+}
+
+// StorageProfile keeps the same storage requirements during readiness and
+// execution, even when a scheduled test creates a Development target.
+func StorageProfile(request *api.OpenBaoRestore, target api.Profile) api.Profile {
+	if IsAzureRestoreTest(request) {
+		source, ok := ParseAzureTestSource(request.Annotations[constants.AnnotationRestoreTestAzureSource])
+		if !ok || source.Profile == api.ProfileHardened {
+			return api.ProfileHardened
+		}
+	}
+	return target
+}
 
 // AzureTestSource identifies the source of a scheduled Azure restore test.
 // The disposable cluster has its own profile, independent of the source.

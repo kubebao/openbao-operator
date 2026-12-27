@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/deletionops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/provisioner"
@@ -122,6 +124,76 @@ func TestSourceDeletionDuringRejectedRestoreTestReleasesReservation(t *testing.T
 	cluster.Finalizers = nil
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)))
+}
+
+type azureRestoreVerifier struct{}
+
+func (azureRestoreVerifier) Verify(context.Context, string, imageverify.VerifyConfig) (string, error) {
+	return "registry.example.test/backup@sha256:" + strings.Repeat("a", 64), nil
+}
+
+func TestAzureRestoreRechecksReaderBeforeHold(t *testing.T) {
+	namespace := newTestNamespace(t)
+	cluster := newValidHardenedAdmissionCluster(namespace, "azure-target")
+	cluster.Spec.Network = &api.NetworkConfig{EgressRules: []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "192.0.2.10/32"}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(443))}},
+	}}}
+	cluster.Spec.OperatorImageVerification = &api.ImageVerificationConfig{
+		Enabled: true, Issuer: "https://issuer.example.test", Subject: "backup",
+		FailurePolicy: constants.ImageVerificationFailurePolicyBlock,
+	}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) { s.Initialized = true })
+	createRestoreVoterPool(t, cluster)
+	reader := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: namespace}}
+	require.NoError(t, k8sClient.Create(ctx, reader))
+	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "azure-read", Namespace: namespace},
+		Spec: api.OpenBaoRestoreSpec{
+			Cluster: cluster.Name, Image: "registry.example.test/backup:dev", JWTAuthRole: "restore",
+			Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+				Provider: constants.StorageProviderAzure, Bucket: "snapshots",
+				Azure:                &api.AzureTargetConfig{StorageAccount: "reader"},
+				CredentialsSecretRef: &corev1.LocalObjectReference{Name: reader.Name},
+			}},
+		}}
+	require.NoError(t, k8sClient.Create(ctx, request))
+	controller := newControllerClient(t)
+	step := func() {
+		t.Helper()
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(request), request))
+		manager := restore.NewManager(controller, k8sScheme, nil, azureRestoreVerifier{}, "")
+		_, err := manager.Reconcile(ctx, logr.Discard(), request)
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(request), request))
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	}
+	step()
+	step()
+	require.Equal(t, api.RestorePhaseValidating, request.Status.Phase)
+	require.Nil(t, cluster.Status.OperationLock)
+	require.Empty(t, cluster.Annotations[constants.AnnotationRestoreHold])
+	reader.Data = map[string][]byte{"accountKey": []byte("cmVhZGVy")}
+	require.NoError(t, k8sClient.Update(ctx, reader))
+	step()
+	require.NotNil(t, request.Status.Execution)
+	require.Equal(t, api.RestoreExecutionStagePrepared, request.Status.Execution.Stage)
+	reader.Data = map[string][]byte{"caCert": []byte("trust-only")}
+	require.NoError(t, k8sClient.Update(ctx, reader))
+	step()
+	require.Nil(t, request.Status.Execution.CommittedAt)
+	require.Empty(t, cluster.Annotations[constants.AnnotationRestoreHold])
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Namespace: namespace, Name: request.Status.Execution.JobName}
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, job)))
+	reader.Data = map[string][]byte{"connectionString": []byte("AccountName=reader;AccountKey=cmVhZGVy")}
+	require.NoError(t, k8sClient.Update(ctx, reader))
+	step()
+	require.NoError(t, k8sClient.Get(ctx, key, job))
+	require.Equal(t, job.UID, request.Status.Execution.JobUID)
+	env := envVarMap(job.Spec.Template.Spec.Containers[0].Env)
+	require.Equal(t, constants.ExecutorModeRestoreAzureIdentity, env[constants.EnvExecutorMode])
+	require.Regexp(t, "^connectionString-key:[0-9a-f]{64}$", env[constants.EnvBackupAzureIdentity])
 }
 
 func TestAzureRestoreTestSourceAdmission(t *testing.T) {
