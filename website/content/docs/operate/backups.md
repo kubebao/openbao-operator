@@ -9,11 +9,13 @@ verifiedBy:
   - internal/adapter/storageenv/azure_identity.go
   - internal/service/backup/config_storage.go
   - internal/service/workloadidentity/azure.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/condition_contract.go
   - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/controller/openbaocluster/split_reconcilers.go
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_status.go
@@ -204,16 +206,38 @@ Before upgrading a Hardened installation or creating an Azure restore request, c
    HTTPS with a certificate trusted by the executor. With shared-key or connection-string authentication, include
    the storage Secret's `caCert` if you use a private CA. With token credentials, install the CA in the executor's system trust store.
    Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
-4. Finish active operations before upgrading. Existing Job templates do not change. Check the operator's backup
-   image, any registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. Upgrade all selected
-   images to the matching executor. A scheduled test copies the source backup image override.
+4. Identify every executor image that must match the new controller. Check the operator's backup image, any
+   registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. A scheduled restore test
+   copies the source backup image override.
 5. If you build your own executor, verify that it checks the storage selection and enforces verified HTTPS
    on every Blob request and redirect in `backup-azure-identity`, `restore-azure-identity` and
    `retention-azure-identity` modes. The operator cannot verify a custom binary from its image name.
 
 The bundled 0.7.1 executor rejects the new modes before accessing storage. The updated executor rejects
-the previous `*-azure-https` modes because those Job templates lack the storage selection. Let existing Jobs
-finish with their original images. After the upgrade, verify a new backup, its retention result and a restore test.
+the previous `*-azure-https` modes because those Job templates lack the storage selection. Existing Job
+templates do not change. Let active operations finish with their original images.
+
+If you update a pinned executor separately from the controller, a scheduled backup can start between the two
+updates. The Job can fail and still count as the scheduled attempt. Plan the upgrade between scheduled backups.
+A pause can delay a backup, and the controller does not replay every missed occurrence.
+
+1. Verify a recent snapshot for each affected cluster. Stop submitting backup, restore and upgrade requests.
+   Wait for active backups, retention, restores, restore tests and upgrades to finish.
+2. Before the first image change, [pause reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair)
+   for **all affected clusters**. Set `spec.paused` to `true` in the desired state. For each cluster, wait for
+   `Available=Unknown` with reason `Paused` and an `observedGeneration` that matches `metadata.generation`.
+3. Check again for active operations and Jobs. A reconciliation already in progress can still submit a Job.
+   If a Job started on a cluster you just paused, resume that cluster with the original versions.
+   Wait for completion, then repeat the pause and checks.
+4. Keep the pause while you update the controller and image overrides. Verify the controller rollout and the
+   selected executor images. Resume only the clusters you paused for this upgrade.
+5. On each resumed cluster, compare `status.backup.lastBackupTime` with the schedule and verify the snapshot
+   named in `status.backup.lastBackupName`. The operator can record `status.backup.lastAttemptScheduledTime`
+   even if the Job fails. If a backup failed or a recovery point is missing,
+   [request and verify a new backup](#trigger-and-verify-a-backup).
+   A new backup captures the current state. It cannot recreate an earlier recovery point.
+
+After the upgrade, verify a new backup, its retention result and a restore test.
 
 ## Use a static OpenBao token only when needed
 
