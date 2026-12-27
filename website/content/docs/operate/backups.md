@@ -14,13 +14,20 @@ verifiedBy:
   - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
+  - api/v1alpha1/restore_test_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/service/backup/manager_reconcile.go
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_status.go
   - internal/service/backup/attempt_receipt.go
+  - internal/service/opslifecycle/job_ownership.go
+  - internal/platform/resourceownership/ownership.go
+  - internal/platform/constants/annotations.go
+  - internal/port/backup/preupgrade.go
   - internal/service/backup/job.go
+  - internal/service/backup/job_builder.go
+  - internal/service/backup/jobenv/build.go
   - internal/service/backup/job_submission.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/manager_observation.go
@@ -223,6 +230,10 @@ A pause can delay a backup, and the controller does not replay every missed occu
 
 1. Verify a recent snapshot for each affected cluster. Stop submitting backup, restore and upgrade requests.
    Wait for active backups, retention, restores, restore tests and upgrades to finish.
+   Record each cluster's UID, `spec.backup.schedule`, the upgrade window in UTC and any overdue
+   `status.backup.nextScheduledBackup`. Save the evidence for step 5 privately now and as each Job finishes.
+   Retention can remove snapshots. Jobs are eligible for cleanup one hour after completion.
+   Keep full receipts, object keys, logs and credentials out of shared reports.
 2. Before the first image change, [pause reconciliation](../maintenance/#pause-reconciliation-for-a-bounded-repair)
    for **all affected clusters**. Set `spec.paused` to `true` in the desired state. For each cluster, wait for
    `Available=Unknown` with reason `Paused` and an `observedGeneration` that matches `metadata.generation`.
@@ -231,11 +242,32 @@ A pause can delay a backup, and the controller does not replay every missed occu
    Wait for completion, then repeat the pause and checks.
 4. Keep the pause while you update the controller and image overrides. Verify the controller rollout and the
    selected executor images. Resume only the clusters you paused for this upgrade.
-5. On each resumed cluster, compare `status.backup.lastBackupTime` with the schedule and verify the snapshot
-   named in `status.backup.lastBackupName`. The operator can record `status.backup.lastAttemptScheduledTime`
-   even if the Job fails. If a backup failed or a recovery point is missing,
-   [request and verify a new backup](#trigger-and-verify-a-backup).
-   A new backup captures the current state. It cannot recreate an earlier recovery point.
+5. Record the actual pause and resume times. For each cluster, list every UTC occurrence from the start
+   of the upgrade through the first scheduled time after you resume. Include any earlier overdue occurrence.
+   Check each occurrence separately.
+
+   - Find the backup Job in the cluster namespace. Its controller reference must match the `OpenBaoCluster`
+     name and UID. The `openbao.org/owner-uid` annotation must match the same UID.
+   - Read the JSON receipt in the Job's `kubebao.org/backup-attempt` annotation. Match `scheduledTime` to
+     the due time. Exclude receipts with `manualTrigger`, even if the Job has the scheduled backup label.
+   - Confirm the Job has `Complete=True`. Verify the stored snapshot in the account and container used by
+     that Job. Its `openbao.org/backup-key` annotation gives the full object key, including any path prefix.
+   - Match the Pod's controller reference to the Job UID. If several Pods ran, compare the snapshot's
+     SHA-256 digest with `digest` in each successful backup container's termination message.
+     Use the matching container's `startedAt` and `finishedAt` to check for delays. These times bound
+     the transfer. The key timestamp records the attempt. None of these times gives the exact recovery point.
+
+The latest status cannot prove coverage. `status.backup.lastAttemptScheduledTime` can advance even if the
+Job fails. `status.backup.lastBackupTime` records when the controller processed a success, which also clears
+the last failure.
+
+For example, if you resume an hourly schedule at 11:15 UTC, the controller can run the overdue 10:00
+backup and skip 11:00. The late snapshot cannot establish a 10:00 recovery point. A successful 12:00
+backup can hide the gap in status.
+
+If evidence is missing or you cannot identify the run, mark coverage for that occurrence as unverified.
+If a backup failed or a recovery point is missing,
+[request and verify a new backup](#trigger-and-verify-a-backup). It cannot recreate an earlier recovery point.
 
 After the upgrade, verify a new backup, its retention result and a restore test.
 
