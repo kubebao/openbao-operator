@@ -1,15 +1,15 @@
 {
   "api_migration": {
     "artifact_name": "manifests-edge",
-    "artifact_url": "https://github.com/kubebao/openbao-operator/actions/runs/51990622558/artifacts/17927868528",
+    "artifact_url": "https://github.com/kubebao/openbao-operator/actions/runs/52031409755/artifacts/17944408703",
     "platforms": [
       "linux-amd64",
       "linux-arm64",
       "darwin-arm64"
     ],
     "retention_days": 7,
-    "run_id": "51990622558",
-    "version": "edge-ce7dca546bdd"
+    "run_id": "52031409755",
+    "version": "edge-93f6eafe6a2b"
   },
   "artifacts": {
     "checksums_bundle": "checksums.txt.bundle",
@@ -20,30 +20,30 @@
   },
   "channel": "edge",
   "chart": {
-    "digest": "sha256:ae3c3b8fcb05a9deeb2e03d45a3210424e4fcf908594002d73b3b65bf4173852",
+    "digest": "sha256:a10e8b02582c1f42ea51fabdcd08792820502d93f4b891e1c9b808ee441e12ca",
     "ref": "ghcr.io/kubebao/charts-edge/openbao-operator",
-    "version": "0.0.0-edge.51983749785.1.gce7dca546bdd"
+    "version": "0.0.0-edge.52025255727.1.g93f6eafe6a2b"
   },
-  "generated_at": "2026-12-26T18:37:51Z",
+  "generated_at": "2026-12-27T00:30:30Z",
   "images": {
     "backup_executor": {
-      "digest": "sha256:df6bbb83e49db88e50ecb2454713f81c60d070176233ab867b1f27e2e4ac2c47",
+      "digest": "sha256:51885a2267ed785f4da44030ce0d021ea702a72a0c9344816a1f96d20f41e34d",
       "ref": "ghcr.io/kubebao/openbao-backup"
     },
     "config_init": {
-      "digest": "sha256:1f74acca85c691b7e639f027a858088c39a87af24ac8526093f7f4a1587fe9e5",
+      "digest": "sha256:8be0a78ec157e2b062bb0d981e61fb78dea8d383881f4a236fe281a6d87d5ef4",
       "ref": "ghcr.io/kubebao/openbao-init"
     },
     "manager": {
-      "digest": "sha256:81ed55e374961a47fe770c0d60df8d06899c164727db7ef6725bb47cff0699d9",
+      "digest": "sha256:3efb0fcb97108062d73e2026d662710cabf5d291ecedc310a8aa8a039041dac7",
       "ref": "ghcr.io/kubebao/openbao-operator"
     },
     "upgrade_executor": {
-      "digest": "sha256:b992b1cfbcb1c15b3410e4b735df6f56459512f915523ec012f3327dcb2807a3",
+      "digest": "sha256:809a29d8ef43029244c72c849e702bc637ad79e12398b3680346760e02c0b33e",
       "ref": "ghcr.io/kubebao/openbao-upgrade"
     }
   },
-  "sha": "ce7dca546bdddfe0be22243245d2fe6ba15bf82e",
-  "short_sha": "ce7dca546bdd",
-  "version": "edge-ce7dca546bdd"
+  "sha": "93f6eafe6a2bae1905d5fa9119fbbc08b832e986",
+  "short_sha": "93f6eafe6a2b",
+  "version": "edge-93f6eafe6a2b"
 }
