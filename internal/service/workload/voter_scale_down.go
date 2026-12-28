@@ -78,7 +78,17 @@ func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image st
 
 // Refresh or withdraw a template only while the partition protects every voter.
 func (v voterTemplate) canRefreshFrozenVoters(cluster *api.OpenBaoCluster) bool {
-	return v.observedFrozen(cluster) && cluster.Spec.Replicas <= *v.sts.Spec.Replicas && allReplicasCurrentAndReady(v.sts)
+	if !v.observedFrozen(cluster) || !allReplicasCurrentAndReady(v.sts) {
+		return false
+	}
+	// A paused expansion can leave the partition above the live count.
+	// Revalidate the matching template first. Growth requires a fresh pass.
+	return cluster.Spec.Replicas <= *v.sts.Spec.Replicas || v.holdsUpgradeGrowth(cluster)
+}
+
+func (v voterTemplate) holdsUpgradeGrowth(cluster *api.OpenBaoCluster) bool {
+	return pendingVersionUpgrade(cluster) && !v.deferred && v.repair == "" &&
+		v.version == cluster.Spec.Version && portworkload.VoterPartition(v.sts) >= cluster.Spec.Replicas
 }
 
 func (v voterTemplate) retryHeld(cluster *api.OpenBaoCluster) bool {

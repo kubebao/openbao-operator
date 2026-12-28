@@ -24,37 +24,18 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, bool, error) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas < 1 {
+	if !hasReadReplicas(cluster) {
 		return recon.Result{}, false, nil
-	}
-	sts, err := m.getReadReplicaStatefulSet(ctx, cluster)
-	if err != nil {
-		return recon.Result{}, false, err
-	}
-	count := cluster.Spec.ReadReplicas.Replicas
-	wait := recon.Result{RequeueAfter: constants.RequeueShort}
-	if !poolConverged(sts, count) {
-		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
-		return wait, true, nil
 	}
 	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
 		return recon.Result{}, false, err
 	}
-	// A healthy reader pool can still be on the previous publication.
-	// Compare the resolved images, even if the request used a mutable tag.
-	target := portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
-	if !resourceownership.HasOwnerProof(sts, cluster) || !resourceownership.HasOwnerProof(voters, cluster) ||
-		voters.DeletionTimestamp != nil || !m.executionTemplateObserved(voters, cluster) ||
-		target == "" || target != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
-		logger.Info("Waiting for read replicas on the published voter image", "statefulSet", sts.Name)
+	wait := recon.Result{RequeueAfter: constants.RequeueShort}
+	if !m.executionTemplateObserved(voters, cluster) {
 		return wait, true, nil
 	}
-	pods := &corev1.PodList{}
-	if err := m.jobReader().List(ctx, pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.ReadReplicaPodSelectorLabels(cluster))); err != nil {
-		return recon.Result{}, false, fmt.Errorf("failed to list read-replica pods: %w", err)
-	}
-	ready, err := m.poolHealthy(ctx, logger, cluster, sts, pods.Items)
+	ready, err := m.readersOnPublication(ctx, logger, cluster, voters)
 	if err != nil {
 		return recon.Result{}, false, err
 	}
@@ -64,8 +45,37 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	return recon.Result{}, false, nil
 }
 
-// Kubernetes can report a completed revision before a Pod starts to
-// terminate. Verify each instance before releasing the next pool.
+func hasReadReplicas(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster != nil && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0
+}
+
+// Both a rolling release and a retry reset can replace a voter. Check the
+// readers against the resolved voter image, even for a mutable tag.
+func (m *Manager) readersOnPublication(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters *appsv1.StatefulSet,
+) (bool, error) {
+	sts, err := m.getReadReplicaStatefulSet(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	count := cluster.Spec.ReadReplicas.Replicas
+	if !poolConverged(sts, count) {
+		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
+		return false, nil
+	}
+	target := portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
+	if !resourceownership.HasOwnerProof(sts, cluster) || !resourceownership.HasOwnerProof(voters, cluster) ||
+		voters.DeletionTimestamp != nil || target == "" || target != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
+		logger.Info("Waiting for read replicas on the published voter image", "statefulSet", sts.Name)
+		return false, nil
+	}
+	pods := &corev1.PodList{}
+	if err := m.jobReader().List(ctx, pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.ReadReplicaPodSelectorLabels(cluster))); err != nil {
+		return false, fmt.Errorf("failed to list read-replica pods: %w", err)
+	}
+	return m.poolHealthy(ctx, logger, cluster, sts, pods.Items)
+}
+
 func poolConverged(sts *appsv1.StatefulSet, replicas int32) bool {
 	return sts.DeletionTimestamp == nil && sts.Status.ObservedGeneration >= sts.Generation &&
 		sts.Spec.Replicas != nil && *sts.Spec.Replicas == replicas &&

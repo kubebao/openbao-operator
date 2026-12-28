@@ -53,15 +53,19 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{}, false, err
 	}
 
-	if result, waiting, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster); waiting || err != nil {
-		if waiting && err == nil {
-			m.recordInProgressMetrics(metrics, cluster)
-		}
-		return result, waiting, err
-	}
-
 	m.recordInProgressMetrics(metrics, cluster)
-	return recon.Result{}, false, nil
+	result, waiting, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster)
+	if waiting || err != nil {
+		// The accepted clock also runs while waiting for the two pools
+		// to agree. A lost publication cannot extend it indefinitely.
+		observed = cluster.Status.Upgrade.DeepCopy()
+		if timeout := failUpgradeIfStartedTimeout(cluster, readerPublicationTimeout(cluster)); timeout != nil {
+			m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
+				upgrade.ReasonPodNotReady, timeout.Error(), "Failed to persist reader timeout")
+			return recon.Result{}, false, errors.Join(timeout, err)
+		}
+	}
+	return result, waiting, err
 }
 
 func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

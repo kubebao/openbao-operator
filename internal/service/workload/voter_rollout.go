@@ -302,8 +302,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	// Publication can commit before the replica patch conflicts. Resume
 	// growth only while the same upgrade still holds every target ordinal.
 	return cluster.Spec.Replicas > current && desired.Spec.Replicas != nil && *desired.Spec.Replicas == cluster.Spec.Replicas &&
-		!v.deferred && v.version == cluster.Spec.Version && v.publishedUpgrade(cluster) &&
-		v.frozenAtCurrentRevision() && *v.partition >= cluster.Spec.Replicas
+		v.holdsUpgradeGrowth(cluster) && v.currentGeneration(cluster) && v.frozenAtCurrentRevision()
 }
 
 // Save the source digest with either partition lock. A retained BlueGreen

@@ -274,3 +274,37 @@ func checkSingleVoterConfig(t *testing.T, release bool, source string) {
 		require.Equal(t, available, *sts.Spec.UpdateStrategy.RollingUpdate.Partition == 0)
 	}
 }
+
+func TestRetryWaitsForPublishedReaders(t *testing.T) {
+	m, cluster, sts, observer := raftRetryFixture(t)
+	cluster.Spec.ReadReplicas = readReplicaRollingTestCluster(1).Spec.ReadReplicas
+	require.NoError(t, m.client.Update(t.Context(), cluster))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+	require.NoError(t, m.client.Update(t.Context(), sts))
+
+	reads := convergedReadReplicaStatefulSet(cluster)
+	reader := readyReadReplicaTestPod(cluster, 0)
+	reads.Spec.Template.Spec.Containers[0].Image = retryPreviousImage
+	reader.Spec.Containers[0].Image = retryPreviousImage
+	require.NoError(t, m.client.Create(t.Context(), reads))
+	require.NoError(t, m.client.Create(t.Context(), reader))
+
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}
+	retry := func() error { return m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster) }
+	require.Error(t, retry(), "collect the first Raft sample")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastContact = refreshedRaftContact
+	observer.state.Servers["bao-2"] = peer
+	require.ErrorContains(t, retry(), "waiting for readers on the retry image")
+	require.NoError(t, m.client.Get(t.Context(), key, &corev1.Pod{}), "stale readers must prevent a retry reset")
+	reads.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+	require.NoError(t, m.client.Update(t.Context(), reads))
+	require.ErrorContains(t, retry(), "waiting for readers on the retry image")
+	require.NoError(t, m.client.Get(t.Context(), key, &corev1.Pod{}), "wait for the actual reader")
+	reader.Spec.Containers[0].Image = cluster.Spec.Image
+	require.NoError(t, m.client.Update(t.Context(), reader))
+	peer.LastContact = "100us"
+	observer.state.Servers["bao-2"] = peer
+	require.ErrorContains(t, retry(), "waiting for the reset voter to rejoin")
+	require.True(t, apierrors.IsNotFound(m.client.Get(t.Context(), key, &corev1.Pod{})))
+}

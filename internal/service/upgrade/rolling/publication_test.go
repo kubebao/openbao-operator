@@ -19,6 +19,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func setStartPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) {
@@ -176,4 +177,46 @@ func TestRollingStartWithdrawnAfterPartitionLock(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), key, live))
 	require.Equal(t, live.Status.CurrentVersion, live.Spec.Version)
 	require.Nil(t, live.Status.Upgrade)
+}
+
+func TestReaderWaitHonorsPublishedDeadline(t *testing.T) {
+	ctx := t.Context()
+	cluster := readReplicaRollingTestCluster(1)
+	cluster.Spec.Version = "2.6.2"
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = "2.6.1"
+	published := publishedVoters(cluster)
+	setStartPublication(cluster, published)
+	published.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
+	guard := renderingRetryGuard{}
+	pub, ok := guard.ObserveVoterUpgrade(cluster, published)
+	require.True(t, ok)
+	cluster.Status.Upgrade = &api.UpgradeProgress{
+		FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
+		ExecutionID: upgrade.NewRollingPublicationID(cluster, published, pub, "attempt", 10*time.Minute),
+		StartedAt:   ptr.To(metav1.NewTime(time.Now().Add(-11 * time.Minute))),
+	}
+	require.True(t, upgrade.MatchesRollingPublication(cluster, published, pub))
+	// A replacement with the same template cannot satisfy the original
+	// receipt, even with healthy readers on that exact image.
+	published.UID = "replaced"
+	readers := convergedReadReplicaStatefulSet(cluster)
+	pod := readyReadReplicaTestPod(cluster, 0)
+	readers.Spec.Template.Spec.Containers[0].Image = published.Spec.Template.Spec.Containers[0].Image
+	pod.Spec.Containers[0].Image = published.Spec.Template.Spec.Containers[0].Image
+	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
+	scheme := newScheme()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, published,
+		readyRollingTestPod(cluster, 0, true), readyRollingTestPod(cluster, 1, false), readyRollingTestPod(cluster, 2, false),
+		readers, pod, testClusterCASecret(cluster)).Build()
+	m := newManagerWithClientFactory(c, scheme, nil, rollingTestClientFactory(), nil).
+		WithVoterRolloutGuard(guard).WithAdminOpsStatusMutator(testAdminOpsMutator(c))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.False(t, m.executionTemplateObserved(published, cluster))
+	_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorContains(t, err, "10m0s")
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.NotNil(t, cluster.Status.Upgrade.Failure)
+	require.Equal(t, upgrade.ReasonPodNotReady, cluster.Status.Upgrade.Failure.Reason)
+	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 }

@@ -501,8 +501,9 @@ StatefulSet, is Ready, runs the corrected revision and mounts its configuration.
 without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
 replica count and StatefulSet identity before it restores `RollingUpdate`. This step cannot delete a Pod.
 
-During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count. AdminOps
-controls Pod resets and releases the retry hold after the Raft checks pass.
+During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count.
+Before AdminOps resets a voter, it checks Raft health, the mounted configuration and the retry request.
+If the cluster has read replicas, each reader must be healthy on the retry image and revision.
 
 If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
 Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
@@ -517,7 +518,15 @@ controls when the version rollout starts.
 
 Before removing a Raft peer, `assessPools` compares both StatefulSets with the requested replica counts.
 The operator reduces one pool at a time. A reduction writes only the replica count. Template publication
-and growth run in separate steps after the reduction.
+and growth run in separate steps after the reduction. If a pause interrupts growth after an upgrade
+template reaches the StatefulSet, the operator revalidates the frozen template at the live count.
+A later reconciliation can increase the replica count while the partition still protects every voter.
+
+If the controller stops between voter and reader publication, AdminOps can already have accepted the
+voter revision. Infrastructure checks the live cluster and the accepted voter StatefulSet before it
+resumes reader publication. The readers must use the verified voter image and the published startup
+budget. A later probe edit waits. If the pools cannot converge by the original deadline, AdminOps
+records a failed upgrade and keeps the remaining voters in place.
 
 For a deferred voter template, `VoterPublicationReplicas` compares the recorded template version with
 `status.currentVersion`. If both identify the same server version, Workload holds the read pool during

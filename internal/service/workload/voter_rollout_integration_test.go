@@ -457,6 +457,23 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 		accepted.Status.UpdateRevision = "new"
 		accepted.Status.UpdatedReplicas = 0
 		require.NoError(t, live.Status().Update(ctx, accepted))
+
+		// Pausing and resuming advances the generation. Revalidate the
+		// frozen publication at the live count before allowing growth.
+		cluster.Generation += 2
+		refreshed := spec
+		var refresh bool
+		refreshed.Replicas, refresh = VoterPublicationReplicas(cluster, accepted, spec)
+		require.True(t, refresh)
+		require.EqualValues(t, 3, refreshed.Replicas)
+		require.NoError(t, NewManager(writer, testScheme, "").WithReader(live).
+			EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", refreshed))
+		stillFrozen := check(3, "after")
+		require.Equal(t, accepted.Spec, stillFrozen.Spec)
+		require.Equal(t, "4", stillFrozen.Annotations[constants.AnnotationClusterGeneration])
+		count, again := VoterPublicationReplicas(cluster, stillFrozen, spec)
+		require.False(t, again)
+		require.EqualValues(t, 5, count)
 	}
 	err = publish()
 	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)

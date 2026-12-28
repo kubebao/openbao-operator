@@ -3,7 +3,10 @@ package workload
 import (
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 // Startup probe timings retain the released default budget.
@@ -26,4 +29,15 @@ func StartupProbeFailureThreshold(probes *api.ProbeConfig) int32 {
 func StartupBudgetExtension(probes *api.ProbeConfig) time.Duration {
 	additionalFailures := StartupProbeFailureThreshold(probes) - DefaultStartupProbeFailureThreshold
 	return time.Duration(additionalFailures) * time.Duration(StartupProbePeriodSeconds) * time.Second
+}
+
+// PublishedProbes returns the startup budget on the accepted voter template.
+// A later probe edit must not change a running upgrade.
+func PublishedProbes(sts *appsv1.StatefulSet) *api.ProbeConfig {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name == constants.ContainerBao && c.StartupProbe != nil {
+			return &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: c.StartupProbe.FailureThreshold}}
+		}
+	}
+	return nil
 }

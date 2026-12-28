@@ -238,7 +238,13 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	case publishPools, refreshVoters, observeVoterDecrement:
 		// Reconcile the voter template before any reader publication.
 	}
+	return r.reconcilePoolTemplates(ctx, logger, cluster, voters, reads, change)
+}
 
+func (r *infraReconciler) reconcilePoolTemplates(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	voters, reads guardedStatefulSet, change poolChange,
+) (recon.Result, error) {
 	stagedRestartOrdering := applyReadFirstRestartOrdering(cluster, &voters, &reads)
 	if err := r.guardAzureWorkloadIdentityStatefulSets(ctx, logger, cluster, voters, reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
@@ -260,51 +266,84 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, configContent, voters.spec); err != nil {
-		return r.handleVoterWorkloadError(ctx, logger, cluster, err)
+	workload := r.newWorkloadManager()
+	if err := workload.Reconcile(ctx, logger, cluster, configContent, voters.spec); err != nil {
+		if err := r.handleVoterWorkloadError(ctx, logger, cluster, err); err != nil || change != publishPools {
+			return recon.Result{}, err
+		}
+		resume, err := r.resumeReaderPublication(ctx, cluster, workload, reads)
+		if err != nil || resume == nil {
+			return recon.Result{}, err
+		}
+		cluster = resume
 	}
 	if change != publishPools {
 		// Observe the voter publication before preparing a read removal.
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	wait, err = r.reconcileReadPool(ctx, logger, cluster, manager, voters.spec, reads)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if wait {
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if cluster.Status.Initialized && voters.sts != nil && voters.spec.Replicas > cluster.Spec.Replicas {
-		// A retry can retain the published count across a reduction request.
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if stagedRestartOrdering {
-		logger.Info("Read-pool restart ordering is still in progress; requeueing before voter restart rollout continues")
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
+	return r.reconcileReadPool(ctx, logger, cluster, manager, voters, reads, stagedRestartOrdering)
+}
 
-	return recon.Result{}, nil
+// AdminOps can accept a voter publication before the readers receive it.
+// Finish that publication while the voter template holds a later edit.
+func (r *infraReconciler) resumeReaderPublication(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, workload *workloadsvc.Manager, reads guardedStatefulSet,
+) (*openbaov1alpha1.OpenBaoCluster, error) {
+	if reads.spec.Replicas < 1 || reads.spec.SkipReconciliation || !upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
+		return nil, nil
+	}
+	if reads.sts != nil && reads.sts.Spec.Replicas != nil && *reads.sts.Spec.Replicas == reads.spec.Replicas &&
+		portworkload.OpenBaoContainerImage(&reads.sts.Spec.Template.Spec) == reads.spec.Image {
+		return nil, nil
+	}
+	live, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
+	if err != nil {
+		return nil, err
+	}
+	voters := &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: live.Namespace, Name: portworkload.StableVoterStatefulSetName(live)}
+	if err := r.infraReader().Get(ctx, key, voters); err != nil {
+		return nil, infraReadError(err)
+	}
+	pub, ok := workload.ObserveVoterUpgrade(live, voters)
+	if !ok || pub.Image != reads.spec.Image || !upgrade.MatchesRollingPublication(live, voters, pub) {
+		return nil, nil
+	}
+	live.Spec.Probes = portworkload.PublishedProbes(voters)
+	return live, nil
 }
 
 func (r *infraReconciler) reconcileReadPool(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-	manager *bootstrapmanager.Manager, voters workloadsvc.StatefulSetSpec, reads guardedStatefulSet,
-) (bool, error) {
+	manager *bootstrapmanager.Manager, voters, reads guardedStatefulSet, stagedRestartOrdering bool,
+) (recon.Result, error) {
+	retry := recon.Result{RequeueAfter: infraRequeueShort}
 	if reads.spec.SkipReconciliation {
 		wait, err := r.reconcileDisabledReadReplicas(ctx, logger, cluster, reads)
 		if err != nil {
-			return false, r.mapManagerReconcileError(err)
+			return recon.Result{}, r.mapManagerReconcileError(err)
 		}
-		return wait, nil
+		if wait {
+			return retry, nil
+		}
+	} else {
+		content, err := manager.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, voters.spec))
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, content, reads.spec); err != nil {
+			return recon.Result{}, r.mapManagerReconcileError(err)
+		}
 	}
-	content, err := manager.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, voters))
-	if err != nil {
-		return false, err
+	if cluster.Status.Initialized && voters.sts != nil && voters.spec.Replicas > cluster.Spec.Replicas {
+		// A retry can retain the published count across a reduction request.
+		return retry, nil
 	}
-	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, content, reads.spec); err != nil {
-		return false, r.mapManagerReconcileError(err)
+	if stagedRestartOrdering {
+		logger.Info("Waiting for the read pool before restarting voters")
+		return retry, nil
 	}
-	return false, nil
+	return recon.Result{}, nil
 }
 
 func (r *infraReconciler) observeStatefulSet(ctx context.Context, namespace string, spec workloadsvc.StatefulSetSpec) (guardedStatefulSet, error) {
@@ -401,13 +440,13 @@ func selectorString(labels map[string]string) string {
 
 func (r *infraReconciler) handleVoterWorkloadError(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, err error,
-) (recon.Result, error) {
+) error {
 	pending := errors.Is(err, portworkload.ErrVoterTemplateRolloutPending)
 	// A failed reader health request must still reach the retry path.
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled &&
 		(pending || errors.Is(err, workloadsvc.ErrReaderVersionUnavailable)) {
 		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-			return recon.Result{}, errors.Join(err, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr))
+			return errors.Join(err, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr))
 		}
 	}
 	if pending {
@@ -416,7 +455,7 @@ func (r *infraReconciler) handleVoterWorkloadError(
 			r.deps.Events.Recorder.Eventf(cluster, nil, "Normal", constants.ReasonVoterRolloutWaiting,
 				"ReconcileInfrastructure", "%s", err.Error())
 		}
-		return recon.Result{}, nil // Continue init, unseal and the existing rollout.
+		return nil // Continue init, unseal and the existing rollout.
 	}
-	return recon.Result{}, r.mapManagerReconcileError(err)
+	return r.mapManagerReconcileError(err)
 }

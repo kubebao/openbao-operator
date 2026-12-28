@@ -174,6 +174,15 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 	if err := m.checkVoterConfig(ctx, cluster, sts); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 	}
+	if hasReadReplicas(cluster) {
+		ready, err := m.readersOnPublication(ctx, logger, cluster, sts)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return retryResetWaiting("waiting for readers on the retry image")
+		}
+	}
 	// The Raft reads can outlive a retry request or its checkpoint. The Pod
 	// preconditions cannot detect a change to either of those objects.
 	current := &openbaov1alpha1.OpenBaoCluster{}
