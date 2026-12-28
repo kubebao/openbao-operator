@@ -39,7 +39,7 @@ var ErrAzureWorkloadIdentityStatefulSetRequiresRecreate = errors.New("azure work
 func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Check for TLS secret if TLS is enabled and not in ACME mode
 	// In ACME mode, OpenBao manages certificates internally, so no secret is needed
-	if cluster.Spec.TLS.Enabled && !usesACMEMode(cluster) {
+	if cluster.Spec.TLS.Enabled && !portopenbao.UsesACMEMode(cluster) {
 		tlsSecretName := resourceidentity.TLSServerSecretName(cluster)
 		tlsSecret := &corev1.Secret{}
 		if err := m.client.Get(ctx, types.NamespacedName{

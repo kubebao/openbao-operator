@@ -1,19 +1,16 @@
 package workload
 
 import (
-	"path"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -23,20 +20,13 @@ const (
 	statefulSetTopologyKeyZone          = "topology.kubernetes.io/zone"
 )
 
-// buildStatefulSetForSpec constructs a StatefulSet for the given OpenBaoCluster.
-// verifiedImageDigest is the verified image digest to use (if provided, overrides cluster.Spec.Image).
-// verifiedInitContainerDigest is the resolved init container image to use.
-// When operator image verification is enabled, this should be a digest.
-// spec identifies the target workload pool and rollout shape.
-func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configContent string, initialized bool, spec StatefulSetSpec, platform string) (*appsv1.StatefulSet, error) {
-	var secretInputs []initmanager.SecretInput
-	if !initialized && !cluster.Status.Initialized && !cluster.Status.SelfInitialized &&
-		!spec.DisableSelfInit && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled {
-		var err error
-		secretInputs, err = initmanager.SecretInputs(cluster.Spec.SelfInit.Requests)
-		if err != nil {
-			return nil, err
-		}
+// buildStatefulSetForSpec is shared by publication and audit storage preflight.
+func buildStatefulSetForSpec(
+	cluster *openbaov1alpha1.OpenBaoCluster, configContent string, initialized bool, spec StatefulSetSpec, platform string,
+) (*appsv1.StatefulSet, error) {
+	boot, err := resolveBootstrap(cluster, initialized, spec.DisableSelfInit)
+	if err != nil {
+		return nil, err
 	}
 	if spec.Pool == "" {
 		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
@@ -51,22 +41,13 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 		return nil, err
 	}
 
-	settings := resolvePodSettings(cluster, spec, platform)
-	settings.annotations[configHashAnnotation] = computeConfigHash(configContent)
-
-	probes := buildStatefulSetProbeExecActions(cluster)
-	renderedConfigDir := path.Dir(openBaoRenderedConfig)
-	seal := resolveSealWiring(cluster, spec.staticUnsealSecret)
-	volumes := buildStatefulSetVolumes(cluster, spec, seal)
-
-	initContainers, err := buildInitContainers(cluster, spec.InitContainerImage, spec.DisableSelfInit)
+	inputs, err := resolvePodInputs(cluster, spec, platform, configContent, boot)
 	if err != nil {
 		return nil, err
 	}
-
-	var enableServiceLinks *bool
-	if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" {
-		enableServiceLinks = ptr.To(false)
+	template, err := renderPodTemplate(inputs)
+	if err != nil {
+		return nil, err
 	}
 
 	statefulSetName := statefulSetNameForSpec(cluster, spec)
@@ -74,7 +55,7 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 	// not roll Pods. SSA publishes these markers atomically with the rendered template.
 	statefulSetAnnotations := map[string]string{
 		constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
-		constants.AnnotationResolvedMainImage: getContainerImage(cluster, spec.Image),
+		constants.AnnotationResolvedMainImage: inputs.runtime.image,
 	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
 		statefulSetAnnotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
@@ -105,47 +86,14 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 				MatchLabels: labels,
 			},
 			UpdateStrategy: buildStatefulSetUpdateStrategy(cluster, spec),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      settings.labels,
-					Annotations: settings.annotations,
-				},
-				Spec: corev1.PodSpec{
-					EnableServiceLinks: enableServiceLinks,
-					// RESTORE ISOLATION: Always false (safe default)
-					// The wrapper binary runs as PID 1 in the OpenBao container and manages
-					// the OpenBao process directly, eliminating the need for ShareProcessNamespace
-					// and the tls-reloader sidecar. This restores container isolation.
-					ShareProcessNamespace: ptr.To(false),
-					// Use soft spread defaults so production clusters distribute Raft members
-					// across nodes/zones without making small dev clusters unschedulable.
-					Affinity: settings.affinity,
-					// SECURITY: Explicitly disable automount for all containers, then mount
-					// ServiceAccount token only where needed (OpenBao container for Kubernetes Auth)
-					AutomountServiceAccountToken: ptr.To(false),
-					ServiceAccountName:           resourceidentity.ServiceAccountName(cluster),
-					NodeSelector:                 settings.nodeSelector,
-					SecurityContext:              settings.securityContext,
-					InitContainers:               initContainers,
-					Tolerations:                  settings.tolerations,
-					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes, settings.resources, seal),
-					ImagePullSecrets:             cluster.Spec.ImagePullSecrets,
-					TopologySpreadConstraints:    settings.spread,
-					Volumes:                      volumes,
-				},
-			},
+			Template:       template,
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 				pvc,
 			},
 		},
 	}
 
-	addSelfInitSecretInputs(&statefulSet.Spec.Template.Spec, secretInputs)
 	security.AddManagedWorkloadSecurityLabels(statefulSet.Labels, cluster)
-
-	if err := validateAuditFileStoragePodMounts(&statefulSet.Spec.Template.Spec); err != nil {
-		return nil, err
-	}
 	return statefulSet, nil
 }
 

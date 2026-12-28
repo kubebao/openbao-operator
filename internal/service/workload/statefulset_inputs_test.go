@@ -111,3 +111,39 @@ func TestWorkloadInputValidationOrder(t *testing.T) {
 	require.True(t, hasVolume(pod.Volumes, configInitVolumeName))
 	require.False(t, hasVolume(pod.Volumes, selfInitInputsVolumeName))
 }
+
+func TestRenderPodTemplateUsesResolvedInputs(t *testing.T) {
+	t.Setenv(constants.EnvOpenBaoImageRepo, "mirror.example.org/bao")
+	t.Setenv(constants.EnvOperatorInitImage, "mirror.example.org/init:v1")
+	cluster := newMinimalCluster("bao", "tenant")
+	cluster.Spec.Image = ""
+	cluster.Spec.InitContainer = nil
+	cluster.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull"}}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, staticUnsealSecret: "saved-key"}
+	in, err := resolvePodInputs(cluster, spec, constants.PlatformKubernetes, "config", bootstrapInputs{})
+	require.NoError(t, err)
+
+	// A later edit to the source object or operator defaults cannot change a resolved Pod.
+	cluster.Spec.ImagePullSecrets[0].Name = "edited"
+	t.Setenv(constants.EnvOpenBaoImageRepo, "changed.example.org/bao")
+	t.Setenv(constants.EnvOperatorInitImage, "changed.example.org/init:v2")
+	pod, err := renderPodTemplate(in)
+	require.NoError(t, err)
+	require.Equal(t, "mirror.example.org/bao:"+cluster.Spec.Version, pod.Spec.Containers[0].Image)
+	require.Equal(t, "mirror.example.org/init:v1", pod.Spec.InitContainers[0].Image)
+	require.Equal(t, "pull", pod.Spec.ImagePullSecrets[0].Name)
+	require.Equal(t, computeConfigHash("config"), pod.Annotations[configHashAnnotation])
+	unseal, found := findVolume(pod.Spec.Volumes, unsealVolumeName)
+	require.True(t, found)
+	require.Equal(t, "saved-key", unseal.Secret.SecretName)
+
+	// Publishing one candidate must leave every subsequent render independent.
+	want := pod.DeepCopy()
+	pod.Annotations[constants.AnnotationBootstrapCreationID] = "created"
+	pod.Spec.ImagePullSecrets[0].Name = "retained-pull"
+	*pod.Spec.SecurityContext.RunAsNonRoot = false
+	unseal.Secret.SecretName = "retained-unseal"
+	next, err := renderPodTemplate(in)
+	require.NoError(t, err)
+	require.Equal(t, *want, next)
+}

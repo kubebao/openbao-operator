@@ -16,7 +16,7 @@ func TestGetInitContainerImage_DefaultImageConfigurationError(t *testing.T) {
 
 	_, err := ResolveInitContainerImage(cluster)
 	if err == nil {
-		t.Fatal("getInitContainerImage() error = nil, want error")
+		t.Fatal("ResolveInitContainerImage() error = nil, want error")
 	}
 
 	if reason, ok := operatorerrors.Reason(err); !ok || reason != constants.ReasonHelperImageConfigurationInvalid {
