@@ -60,10 +60,10 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 // RecordLegacyOwner adds the owner UID to a StatefulSet from an earlier release.
 // It verifies the controller reference and changes no other field.
 func (m *Manager) RecordLegacyOwner(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if m.checkScaleDown == nil {
-		return fmt.Errorf("scale-down check is required before recording the owner UID")
+	if m.checkTopology == nil {
+		return fmt.Errorf("topology check is required before recording the owner UID")
 	}
-	if err := m.checkScaleDown(ctx, cluster); err != nil {
+	if err := m.checkTopology(ctx, cluster); err != nil {
 		return err
 	}
 	_, err := m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())

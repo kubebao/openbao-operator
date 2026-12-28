@@ -7,5 +7,6 @@ const (
 	FieldOwnerWorkloadStatus      = "openbao-workload-controller"
 	FieldOwnerAdminOpsStatus      = "openbao-adminops-controller"
 	FieldOwnerOperationLockStatus = "openbao-operationlock-controller"
+	FieldOwnerWorkloadScale       = "openbao-workload-scale"
 	FieldOwnerVoterRollout        = "openbao-voter-rollout"
 )

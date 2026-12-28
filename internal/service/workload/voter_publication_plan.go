@@ -26,35 +26,22 @@ const (
 // A repair hold can outlive a failed publication. Rebind it to the matching
 // template before deciding whether that template can accept a scale change.
 func (v voterTemplate) planPublication(
-	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string,
+	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string, idlePromotion bool,
 ) voterPublicationAction {
-	if v.fingerprint != fingerprint {
-		return v.planTemplateChange(cluster, desired)
+	if v.fingerprint == fingerprint {
+		if v.repair != "" && v.repair != fingerprint {
+			return rebindVoterRepair
+		}
+		// A matching template can still need a hold on scale changes.
+		if v.scaleAllowed(cluster, desired, fingerprint) {
+			return keepVoterTemplate
+		}
 	}
-	if v.repair != "" && v.repair != fingerprint {
-		return rebindVoterRepair
-	}
-	return v.planMatchingTemplate(cluster, desired, fingerprint)
-}
-
-// A matching template can still need a hold when the requested count changes.
-func (v voterTemplate) planMatchingTemplate(
-	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string,
-) voterPublicationAction {
-	if v.scaleAllowed(cluster, desired, fingerprint) {
-		return keepVoterTemplate
-	}
-	return v.planTemplateChange(cluster, desired)
-}
-
-func (v voterTemplate) planTemplateChange(
-	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet,
-) voterPublicationAction {
 	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.Failure != nil {
 		return holdVoterRetry
 	}
 	// Keep the promoted Pods when switching an idle BlueGreen workload to RollingUpdate.
-	if v.isIdlePromotion(cluster, desired) {
+	if idlePromotion {
 		return deferVoterPromotion
 	}
 	// Raising the partition during replacement can recreate an upgraded Pod
@@ -65,6 +52,10 @@ func (v voterTemplate) planTemplateChange(
 	if v.repair == "" && !v.hasDistinctRevisions() {
 		return freezeVoterPartition
 	}
+	return v.planInterruptedPublication(cluster, desired)
+}
+
+func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet) voterPublicationAction {
 	if v.marker == "" && v.publishedUpgrade(cluster) {
 		return restoreVoterMarkers
 	}

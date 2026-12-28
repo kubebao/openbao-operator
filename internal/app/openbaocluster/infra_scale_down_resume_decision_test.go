@@ -186,8 +186,8 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{
 		Client: cached, APIReader: f.client(t, interceptor.Funcs{}),
 	}}}
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), f.cluster), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), f.cluster), errScaleDownChanged)
 	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
 	require.NoError(t, err)
 	_, err = r.currentScaleDownCluster(t.Context(), f.cluster, finishTwoToOne)
@@ -199,11 +199,11 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 			return readErr
 		},
 	})
-	err = r.checkScaleDown(t.Context(), observed)
+	err = r.checkTopology(t.Context(), observed)
 	require.ErrorIs(t, err, readErr)
 	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
 	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
 }
 
 func TestScaleDownPreparedReadRetries(t *testing.T) {
@@ -335,7 +335,7 @@ func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
 	f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	r := &infraReconciler{}
 	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
 	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
 	require.NoError(t, err)
 }

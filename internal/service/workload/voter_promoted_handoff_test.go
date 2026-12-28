@@ -162,7 +162,8 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 			case "retry in progress":
 				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			}
-			require.Equal(t, scenario == "configuration drift", readVoterTemplate(sts).isIdlePromotion(cluster, desired))
+			candidate := readVoterTemplate(sts).promotionCandidate(cluster, desired)
+			require.Equal(t, scenario == "configuration drift", candidate && onlyPromotionConfigChanged(sts, &desired.Spec.Template))
 		})
 	}
 }

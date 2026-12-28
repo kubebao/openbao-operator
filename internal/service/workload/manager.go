@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -21,7 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Manager reconciles workload-owned resources for an OpenBaoCluster.
@@ -33,7 +33,7 @@ type Manager struct {
 	raftMembership portopenbao.RaftMembershipReader
 	readPodVersion PodVersionReader
 	recorder       events.EventRecorder
-	checkScaleDown func(context.Context, *openbaov1alpha1.OpenBaoCluster) error
+	checkTopology  func(context.Context, *openbaov1alpha1.OpenBaoCluster) error
 }
 
 func NewManager(c client.Client, scheme *runtime.Scheme, platform string) *Manager {
@@ -47,15 +47,11 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 	return m
 }
 
-// WithScaleDownCheck lets infrastructure confirm a prepared reduction
-// after workload preparation and before writing a smaller replica count.
-func (m *Manager) WithScaleDownCheck(check func(context.Context, *openbaov1alpha1.OpenBaoCluster) error) *Manager {
-	m.checkScaleDown = check
+// WithTopologyCheck revalidates the cluster and operation before a capacity
+// change or a legacy owner update.
+func (m *Manager) WithTopologyCheck(check func(context.Context, *openbaov1alpha1.OpenBaoCluster) error) *Manager {
+	m.checkTopology = check
 	return m
-}
-
-func (m *Manager) needsScaleDownCheck(existing *appsv1.StatefulSet, replicas int32) bool {
-	return m.checkScaleDown != nil && existing.Spec.Replicas != nil && replicas < *existing.Spec.Replicas
 }
 
 // WithRaftMembershipReader configures the authenticated voter rollout observer.
@@ -166,93 +162,103 @@ func workloadConfigMap(cluster *openbaov1alpha1.OpenBaoCluster, cmName string, d
 	}
 }
 
-func (m *Manager) applyStatefulSet(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, sts *appsv1.StatefulSet,
-) error {
-	blueGreen := portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
-	decrement := m.needsScaleDownCheck(existing, *sts.Spec.Replicas)
-	if blueGreen && !decrement {
-		return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, sts)
+func (m *Manager) publishPool(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, name, content string,
+) (*appsv1.StatefulSet, error) {
+	if err := m.checkStatefulSetPrerequisites(ctx, cluster); err != nil {
+		return nil, err
 	}
+	var rollback *corev1.ConfigMap
+	var err error
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" {
+		rollback, err = m.stageConfig(ctx, cluster, existing, name, content)
+	} else {
+		err = m.ensureConfigMapWithName(ctx, cluster, name, content)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, desired.Name, err)
+	}
+	applied, err := m.applyStatefulSet(ctx, m.client, cluster, existing, desired)
+	if err != nil {
+		cleanup := m.discardRejectedConfig(ctx, existing, rollback, err)
+		return nil, fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, desired.Name, errors.Join(err, cleanup))
+	}
+	return applied, m.clearRetiredVoterAnnotations(ctx, desired, applied)
+}
 
-	resolvedCluster, err := resourceapply.ResolveOwnerIdentity(ctx, m.client, cluster)
+func (m *Manager) applyStatefulSet(
+	ctx context.Context, writer client.Client, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
+) (*appsv1.StatefulSet, error) {
+	if err := resourceapply.PrepareOwned(desired, cluster, m.scheme); err != nil {
+		return nil, err
+	}
+	obj, err := publicationObject(existing, desired)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := resourceapply.EnsureOwnedResourceManageable(ctx, m.client, resolvedCluster, sts); err != nil {
-		return err
-	}
-	// The ownership check reads the StatefulSet again. A newer version
-	// can already carry a different partition and digest source.
-	if !blueGreen && sts.Annotations[constants.AnnotationVoterTemplateVersion] != "" &&
-		(existing.UID != sts.UID || existing.ResourceVersion != sts.ResourceVersion) {
-		return apierrors.NewConflict(appsv1.Resource("statefulsets"), sts.Name, fmt.Errorf("voter StatefulSet changed before template apply"))
-	}
-	if err := resourceapply.PrepareOwned(sts, resolvedCluster, m.scheme); err != nil {
-		return err
-	}
-	var obj client.Object = sts
-	if !blueGreen {
-		// AdminOps owns the rolling partition. Keep it out of the workload apply.
-		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(sts)
-		if err != nil {
-			return fmt.Errorf("failed to convert StatefulSet to unstructured: %w", err)
-		}
-		if spec, ok := u["spec"].(map[string]any); ok {
-			delete(spec, "updateStrategy")
-		}
-		unstructuredObj := &metav1unstructured.Unstructured{Object: u}
-		gvk := sts.GetObjectKind().GroupVersionKind()
-		if gvk.Empty() {
-			gvk, err = m.client.GroupVersionKindFor(sts)
-			if err != nil {
-				return fmt.Errorf("failed to resolve GVK for StatefulSet: %w", err)
-			}
-		}
-		unstructuredObj.SetGroupVersionKind(gvk)
-		obj = unstructuredObj
-	}
-	if decrement {
-		// Restore can take the lock during the ownership read above.
-		if err := m.checkScaleDown(ctx, cluster); err != nil {
-			return err
-		}
-	}
-	response, err := resourceapply.ApplyObserved(ctx, m.client, obj, "")
+	response, err := resourceapply.ApplyObserved(ctx, writer, obj, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := m.clearRetiredVoterAnnotations(ctx, sts, response); err != nil {
-		return err
+	if created, ok := response.(*appsv1.StatefulSet); ok {
+		return created, nil
 	}
-	return resourceapply.EnsureOwnedResourceProofStamped(ctx, m.client, m.scheme, resolvedCluster, response)
+	u, ok := response.(*metav1unstructured.Unstructured)
+	if !ok {
+		return nil, fmt.Errorf("unexpected StatefulSet response %T", response)
+	}
+	sts := &appsv1.StatefulSet{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, sts); err != nil {
+		return nil, fmt.Errorf("decode StatefulSet response: %w", err)
+	}
+	return sts, nil
+}
+
+// A missing observation permits Create only. On updates, keep the fields
+// already owned by the operator at their observed values. Omitting replicas
+// from a previous apply can silently reset the count to one.
+func publicationObject(existing, desired *appsv1.StatefulSet) (client.Object, error) {
+	desired.TypeMeta = metav1.TypeMeta{Kind: "StatefulSet", APIVersion: appsv1.SchemeGroupVersion.String()}
+	if existing != nil {
+		desired.UID, desired.ResourceVersion = existing.UID, existing.ResourceVersion
+		desired.ManagedFields = existing.ManagedFields
+		desired.Spec.ServiceName = existing.Spec.ServiceName
+		desired.Spec.Selector = existing.Spec.Selector
+		desired.Spec.VolumeClaimTemplates = existing.Spec.VolumeClaimTemplates
+		desired.Spec.Replicas = existing.Spec.Replicas
+	}
+	// A BlueGreen pool starts with OnDelete. RollingUpdate uses the API
+	// default at creation and the independently guarded partition thereafter.
+	if desired.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return desired, nil
+	}
+	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+	if err != nil {
+		return nil, fmt.Errorf("encode StatefulSet publication: %w", err)
+	}
+	metav1unstructured.RemoveNestedField(fields, "spec", "updateStrategy")
+	return &metav1unstructured.Unstructured{Object: fields}, nil
 }
 
 // The partition patch can own annotations that the workload manager omits
 // from server-side apply. Clear them after the template commits. The returned
 // resource version protects any subsequent handoff.
-func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired *appsv1.StatefulSet, applied client.Object) error {
+func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired, applied *appsv1.StatefulSet) error {
 	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" {
 		return nil
 	}
-	annotations := applied.GetAnnotations()
-	var retired []string
+	var before *appsv1.StatefulSet
 	for _, key := range []string{constants.AnnotationVoterDigestSource, constants.AnnotationVoterHandoffGeneration} {
-		if _, ok := annotations[key]; ok && desired.Annotations[key] == "" {
-			retired = append(retired, key)
+		if _, ok := applied.Annotations[key]; ok && desired.Annotations[key] == "" {
+			if before == nil {
+				before = applied.DeepCopy()
+			}
+			delete(applied.Annotations, key)
 		}
 	}
-	if len(retired) == 0 {
+	if before == nil {
 		return nil
 	}
-	before, ok := applied.DeepCopyObject().(client.Object)
-	if !ok {
-		return fmt.Errorf("cannot copy applied voter StatefulSet %T", applied)
-	}
-	for _, key := range retired {
-		delete(annotations, key)
-	}
-	applied.SetAnnotations(annotations)
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := m.client.Patch(ctx, applied, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
 		return fmt.Errorf("clear retired voter annotations: %w", err)

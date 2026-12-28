@@ -183,7 +183,14 @@ func createPromotedTemplate(t *testing.T, live client.WithWatch, m *Manager, clu
 		// An unrelated manager does not preserve operator-only keys.
 		withoutHash := sts.DeepCopy()
 		delete(withoutHash.Spec.Template.Annotations, constants.AnnotationConfigHash)
-		require.False(t, retainsPromotionInputs(sts, withoutHash))
+		withoutHash.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+		withoutHash.Status = appsv1.StatefulSetStatus{}
+		admitted, err := m.previewTemplate(ctx, cluster, sts, withoutHash)
+		require.NoError(t, err)
+		require.NotContains(t, admitted.Annotations, constants.AnnotationConfigHash)
+		before := sts.DeepCopy()
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, before, sts)
 		cluster.Spec.PodMetadata = nil
 		cluster.Spec.ImagePullSecrets = nil
 	}
@@ -253,9 +260,20 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		return
 	}
 	publishedTemplate := sts.Spec.Template.DeepCopy()
+	if scenario == "matching" {
+		// If the API cannot preview ownership, keep the promoted strategy.
+		before := sts.DeepCopy()
+		blocked := NewManager(blockVoterPublication(live), testScheme, "").WithReader(live)
+		err := blocked.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec)
+		require.ErrorContains(t, err, "preview StatefulSet")
+		require.True(t, apierrors.IsServiceUnavailable(err))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, before.ResourceVersion, sts.ResourceVersion)
+	}
 	for _, kind := range []string{"ConfigMap", "StatefulSet"} {
 		blocked := interceptor.NewClient(live, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == kind {
+			if object, ok := obj.(client.Object); ok && object.GetObjectKind().GroupVersionKind().Kind == kind &&
+				len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) == 0 {
 				return apierrors.NewServiceUnavailable("injected handoff publication failure")
 			}
 			return c.Apply(ctx, obj, opts...)

@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -118,25 +117,24 @@ func workloadOwnershipRef(cluster *openbaov1alpha1.OpenBaoCluster) *metav1.Owner
 	}
 }
 
-func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
-	changed := errors.New("restore started")
+func TestPublicationRejectsDecrement(t *testing.T) {
 	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{
 		openbaov1alpha1.UpdateStrategyBlueGreen, openbaov1alpha1.UpdateStrategyRollingUpdate,
 	} {
 		t.Run(string(strategy), func(t *testing.T) {
 			cluster := workloadOwnershipCluster()
 			cluster.Status.AcceptedUpgradeStrategy = strategy
+			cluster.Status.Initialized = true
 			live := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
-			mgr := workloadOwnershipManager(cluster, live).WithScaleDownCheck(func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
-				return changed
-			})
-			desired := live.DeepCopy()
-			desired.Spec.Replicas = ptr.To(int32(2))
-			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
+			mgr := workloadOwnershipManager(cluster, live)
+			err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), cluster, "pending", StatefulSetSpec{Replicas: 2})
+			require.ErrorContains(t, err, "cannot reduce StatefulSet")
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
 			require.EqualValues(t, 3, *stored.Spec.Replicas)
-			require.False(t, mgr.needsScaleDownCheck(live, 4))
+			configs := &corev1.ConfigMapList{}
+			require.NoError(t, mgr.client.List(t.Context(), configs))
+			require.Empty(t, configs.Items)
 		})
 	}
 }
@@ -154,11 +152,11 @@ func TestVoterApplyRejectsConcurrentDigestPublication(t *testing.T) {
 	desired.Annotations = map[string]string{constants.AnnotationVoterTemplateVersion: "2.7.3"}
 
 	// A partition write can save the digest between template planning and
-	// the ownership check. Workload must replan against that new version.
+	// the API request. Workload must replan against that new version.
 	published := sts.DeepCopy()
 	published.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "original"}
 	require.NoError(t, mgr.client.Update(ctx, published))
-	err := mgr.applyStatefulSet(ctx, cluster, sts, desired)
+	_, err := mgr.applyStatefulSet(ctx, mgr.client, cluster, sts, desired)
 	require.True(t, apierrors.IsConflict(err), "expected a conflict, got %v", err)
 	require.NoError(t, mgr.client.Get(ctx, key, sts))
 	require.Equal(t, "original", sts.Annotations[constants.AnnotationVoterDigestSource])

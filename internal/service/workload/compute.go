@@ -11,13 +11,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -91,8 +92,7 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 // disableSelfInit prevents the pod from attempting to initialize itself (used for Green pods that must join).
 // If revision is empty, uses the cluster name (backward compatible behavior).
 //
-// Note: UpdateStrategy is intentionally not set here to allow UpgradeManager to manage it.
-// SSA will preserve fields not specified in the desired object.
+// Workload sets the initial strategy and freezes the partition before publication.
 func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
 	spec := StatefulSetSpec{
 		Name:               resourceidentity.VoterStatefulSetName(cluster, revision),
@@ -112,119 +112,112 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if spec.Pool == "" {
 		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
 	}
-	name := statefulSetNameForSpec(cluster, spec)
-
-	existingSTS := &appsv1.StatefulSet{}
-	existingFound := true
-	if err := m.reader.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, existingSTS); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to get StatefulSet %s/%s: %w", cluster.Namespace, name, err)
-		}
-		existingFound = false
-	}
-
-	// Checked before the ConfigMap is written: a Pod restarted with a workload identity
-	// configuration but without the token, or the reverse, could not unseal.
-	if existingFound {
-		if err := m.GuardAzureWorkloadIdentityStatefulSet(ctx, logger, cluster, existingSTS, spec); err != nil {
-			return err
-		}
-	}
-
-	staticUnsealSecret, err := m.resolveStaticUnsealSource(ctx, logger, cluster, existingSTS, spec)
+	existing, err := m.observePool(ctx, logger, cluster, &spec)
 	if err != nil {
 		return err
 	}
-	spec.staticUnsealSecret = staticUnsealSecret
-
-	initialized := cluster.Status.Initialized
-	desired, buildErr := buildStatefulSetForSpec(cluster, configContent, initialized, spec, m.platform)
-	if buildErr != nil {
-		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, buildErr)
+	desired, err := buildStatefulSetForSpec(cluster, configContent, cluster.Status.Initialized, spec, m.platform)
+	if err != nil {
+		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
-	desiredReplicas := *desired.Spec.Replicas
-	if !initialized {
-		logger.Info("Cluster not yet initialized; applying staged replica count", "statefulset", name, "desiredReplicas", desiredReplicas, "pool", spec.Pool)
-	} else {
-		logger.V(1).Info("Cluster initialized; ensuring StatefulSet has desired replicas", "statefulset", name, "desiredReplicas", desiredReplicas, "pool", spec.Pool)
+	if err := preparePool(cluster, spec, existing, desired); err != nil {
+		return err
 	}
 
-	if existingFound {
-		if id := existingSTS.Annotations[constants.AnnotationBootstrapCreationID]; id != "" {
-			desired.Annotations[constants.AnnotationBootstrapCreationID] = id
-			desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
+	// Protect existing Pods before staging configuration. The requested count
+	// can affect the freeze, but only a separate write can grow the pool.
+	requested := *desired.Spec.Replicas
+	if err := m.protectPublication(ctx, logger, cluster, spec, existing, desired, configContent); err != nil {
+		return err
+	}
+	applied, err := m.publishPool(ctx, cluster, existing, desired, configMapNameForSpec(cluster, spec), configContent)
+	if err != nil {
+		return err
+	}
+	if existing != nil && requested > *existing.Spec.Replicas {
+		if err := m.growPool(ctx, cluster, existing, applied, requested); err != nil {
+			return err
 		}
-	} else if !initialized && spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter && !spec.DisableSelfInit {
-		id := rand.Text()
-		desired.Annotations[constants.AnnotationBootstrapCreationID] = id
-		desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
+	}
+	return m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existing)
+}
+
+func (m *Manager) protectPublication(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec,
+	existing, desired *appsv1.StatefulSet, content string,
+) error {
+	if existing == nil {
+		return nil
+	}
+	err := m.prepareVoterTemplateRollout(ctx, cluster, spec, existing, desired)
+	if err == nil {
+		return m.reconcileStatefulSetUpdateStrategy(ctx, logger, cluster, spec.Pool, existing)
+	}
+	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+		if repair := m.restoreHeldVoterConfig(ctx, cluster, existing, configMapNameForSpec(cluster, spec), content); repair != nil {
+			return repair
+		}
+	}
+	return err
+}
+
+func (m *Manager) observePool(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec *StatefulSetSpec,
+) (*appsv1.StatefulSet, error) {
+	key := types.NamespacedName{Namespace: cluster.Namespace, Name: statefulSetNameForSpec(cluster, *spec)}
+	sts := &appsv1.StatefulSet{}
+	err := m.reader.Get(ctx, key, sts)
+	if apierrors.IsNotFound(err) {
+		sts = nil
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to get StatefulSet %s: %w", key, err)
 	}
 
-	configName := configMapNameForSpec(cluster, spec)
-	// A fresh, held restore target has a separate single-voter handoff.
-	// Its Resume operation owns the switch to the managed configuration.
-	managed := cluster.Annotations[constants.AnnotationRestoreOrigin] == ""
-	var current *appsv1.StatefulSet
-	// StatefulSet.spec.volumeClaimTemplates are effectively immutable once the StatefulSet exists.
-	// Keep them identical to the existing object; storage expansion is reconciled by patching the PVCs directly.
-	if existingFound {
-		current = existingSTS
-		desired.Spec.VolumeClaimTemplates = existingSTS.Spec.VolumeClaimTemplates
+	// A static seal hold also applies when ownership conflicts. Check the
+	// original mount before any maintenance or ownership change.
+	spec.staticUnsealSecret, err = m.resolveStaticUnsealSource(ctx, logger, cluster, sts, *spec)
+	if err != nil || sts == nil {
+		return nil, err
+	}
+	if err := resourceownership.RequireOwnerProof("manage", sts, cluster); err != nil {
+		return nil, err
+	}
+	if !sts.DeletionTimestamp.IsZero() || sts.ResourceVersion == "" {
+		return nil, fmt.Errorf("cannot publish to StatefulSet %s without a current observation", key)
+	}
+	// A Pod restarted without its workload identity token could not unseal.
+	if err := m.GuardAzureWorkloadIdentityStatefulSet(ctx, logger, cluster, sts, *spec); err != nil {
+		return nil, err
+	}
+	// A crash after Create can leave Update ownership. Recover it before
+	// asking the API server which fields would survive an apply.
+	return sts, resourceapply.PromoteCreateOwnership(ctx, m.client, sts, constants.FieldOwnerOpenBaoOperator)
+}
 
-		if err := preserveAndValidateStatefulSetTemplate(desired, existingSTS); err != nil {
+func preparePool(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {
+	var id string
+	if existing != nil {
+		if existing.Spec.Replicas == nil || *desired.Spec.Replicas < *existing.Spec.Replicas {
+			return fmt.Errorf("cannot reduce StatefulSet %s during template publication", existing.Name)
+		}
+		id = existing.Annotations[constants.AnnotationBootstrapCreationID]
+		if err := preserveAndValidateStatefulSetTemplate(desired, existing); err != nil {
 			return err
 		}
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}
+	} else if !cluster.Status.Initialized && spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter && !spec.DisableSelfInit {
+		id = rand.Text()
 	}
-	if managed {
-		bindConfig(current, desired, configName)
+	if id != "" {
+		desired.Annotations[constants.AnnotationBootstrapCreationID] = id
+		desired.Spec.Template.Annotations[constants.AnnotationBootstrapCreationID] = id
 	}
-	if existingFound {
-		// Apply the workload-owned strategy change before the template. A failed
-		// partition lock must leave the existing template in place.
-		if err := m.prepareVoterTemplateRollout(ctx, cluster, spec, existingSTS, desired); err != nil {
-			if !errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-				return err
-			}
-			if restoreErr := m.restoreHeldVoterConfig(ctx, cluster, existingSTS, configName, configContent); restoreErr != nil {
-				return restoreErr
-			}
-			return err
-		}
-		if err := m.reconcileStatefulSetUpdateStrategy(ctx, logger, cluster, spec.Pool, existingSTS); err != nil {
-			return err
-		}
+	// Resume owns the separate handoff for a held restore target.
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" {
+		bindConfig(existing, desired, configMapNameForSpec(cluster, spec))
 	}
-	if err := m.checkStatefulSetPrerequisites(ctx, cluster); err != nil {
-		return err
-	}
-	var beforeRepair *corev1.ConfigMap
-	if managed {
-		beforeRepair, err = m.stageConfig(ctx, cluster, current, configName, configContent)
-	} else {
-		err = m.ensureConfigMapWithName(ctx, cluster, configName, configContent)
-	}
-	if err != nil {
-		return fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, name, err)
-	}
-
-	// Set TypeMeta for SSA
-	desired.TypeMeta = metav1.TypeMeta{
-		Kind:       "StatefulSet",
-		APIVersion: "apps/v1",
-	}
-
-	if err := m.applyStatefulSet(ctx, cluster, existingSTS, desired); err != nil {
-		cleanupErr := m.discardRejectedConfig(ctx, existingSTS, beforeRepair, err)
-		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, errors.Join(err, cleanupErr))
-	}
-
-	if err := m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existingSTS); err != nil {
-		return fmt.Errorf("failed to reconcile maintenance annotations for OpenBaoCluster %s/%s pods: %w", cluster.Namespace, cluster.Name, err)
-	}
-
 	return nil
 }
 

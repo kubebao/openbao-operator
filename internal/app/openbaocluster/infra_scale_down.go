@@ -66,7 +66,7 @@ func (r *infraReconciler) reducePool(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	target guardedStatefulSet,
 ) (recon.Result, error) {
-	if err := r.checkScaleDown(ctx, cluster); err != nil {
+	if err := r.checkTopology(ctx, cluster); err != nil {
 		return recon.Result{}, err
 	}
 	if cluster.Status.Initialized && statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
@@ -101,7 +101,7 @@ func (r *infraReconciler) grantScaleDownMaintenance(ctx context.Context, cluster
 	if cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled {
 		return nil
 	}
-	if err := r.checkScaleDown(ctx, cluster); err != nil {
+	if err := r.checkTopology(ctx, cluster); err != nil {
 		return err
 	}
 	if err := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); err != nil {
@@ -348,7 +348,7 @@ func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openba
 // A retained voter must be able to restart with its own inputs. This check can
 // restore a missing configuration or completed marker, so it needs authority first.
 func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
-	if err := r.checkScaleDown(ctx, cluster); err != nil {
+	if err := r.checkTopology(ctx, cluster); err != nil {
 		return err
 	}
 	pod, content, ready, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, target, func() (string, error) {
@@ -386,7 +386,7 @@ func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openb
 	if err := validateScaleDownWorkloadIdentity(cluster, live); err != nil {
 		return err
 	}
-	return r.checkScaleDown(ctx, cluster)
+	return r.checkTopology(ctx, cluster)
 }
 
 // checkStaticUnsealSource applies the publication check to a pool that loses a

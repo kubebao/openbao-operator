@@ -61,9 +61,6 @@ func (m *Manager) CheckStaticUnsealSource(
 		}
 		return err
 	}
-	if existing == nil {
-		existing = &appsv1.StatefulSet{}
-	}
 	_, err := m.resolveStaticUnsealSource(ctx, logr.Discard(), cluster, existing, StatefulSetSpec{Name: name})
 	return err
 }
@@ -129,7 +126,8 @@ func requireGeneratedKeyOwner(action string, metadata *metav1.PartialObjectMetad
 func (m *Manager) checkStaticUnsealMounts(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, target, selected string,
 ) error {
-	if existing.Name != "" {
+	hasMounts := existing != nil && existing.Name != ""
+	if hasMounts {
 		if err := requireStaticUnsealMount(existing, selected); err != nil {
 			return err
 		}
@@ -147,9 +145,13 @@ func (m *Manager) checkStaticUnsealMounts(
 	}
 	// A matching voter can proceed even if another pool has the wrong mount.
 	// That pool waits on its own check, so an administrator can still remove it.
-	if existing.Name != "" {
+	if hasMounts {
 		return nil
 	}
+	return m.checkSurvivingMounts(ctx, cluster, selected)
+}
+
+func (m *Manager) checkSurvivingMounts(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, selected string) error {
 	// The voter is being recreated. Another pool can be the last record of the
 	// original key. Conflicting ownership holds the voter whatever the pool mounts.
 	for _, name := range portworkload.SurvivingPoolNames(cluster) {

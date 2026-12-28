@@ -170,6 +170,12 @@ The workload service checks the required TLS Secret and shared volume claims bef
 configuration in the pool's ConfigMap. It then publishes the StatefulSet template. A full partition can
 still recreate a Pod from `currentRevision`, so the previous template needs its own input after either write.
 
+For a new pool, the operator creates the StatefulSet with its initial replica count. For an existing
+pool, server-side apply preserves the observed count. Omitting a previously owned field can reset it to
+its default. Workload checks the cluster again before it increases the count. The scale patch includes
+the StatefulSet UID and resource version from publication. A conflicting write requires a fresh read.
+When a pool shrinks, the operator completes the membership and count change before it publishes pending edits.
+
 New voter and read replica pools project `config-<sha256>.hcl` to `config.hcl`. The digest covers the
 source before Pod-specific substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap
 name, file path and permissions fixed. The init container checks the digest when the template supplies it.
@@ -362,10 +368,10 @@ the configuration and template. Once the template records the new generation, Wo
 handoff annotation. A retry can recover the hold even if the image resolves to a different reference.
 For multiple voters, Workload substitutes the previous OpenBao and init container images and checks
 that the result matches the deferred template fingerprint. Removing an operator-owned input is a
-separate template change. Workload accounts for Pod labels, annotations, image pull Secrets,
-environment variables, volumes and mounts that another field manager retains through server-side apply.
-For a list entry, that manager must retain each field Workload previously applied. For example, sharing
-only an environment variable's name still allows Kubernetes to remove its value.
+separate template change. Workload checks the template that the API server returns from a server-side
+apply dry run. This accounts for defaults, admission and fields that other managers retain. For example,
+sharing only an environment variable's name still allows Kubernetes to remove its value. If the API
+server rejects the dry run, the operator leaves the promoted Pods in place.
 
 If image resolution changes during a retry, Workload records the original image reference in
 `openbao.org/voter-previous-image`. For example, the new template can use a digest while the

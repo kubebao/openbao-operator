@@ -33,12 +33,12 @@ func ApplyObserved(ctx context.Context, c client.Client, obj client.Object, fiel
 			}
 			return nil, fmt.Errorf("failed to create resource %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
 		}
-		if err := promoteCreateOwnership(ctx, c, obj, fieldOwner); err != nil {
+		if err := PromoteCreateOwnership(ctx, c, obj, fieldOwner); err != nil {
 			return nil, err
 		}
 		return obj, nil
 	}
-	if err := promoteCreateOwnership(ctx, c, obj, fieldOwner); err != nil {
+	if err := PromoteCreateOwnership(ctx, c, obj, fieldOwner); err != nil {
 		return nil, err
 	}
 	applyConfig, response, err := kube.ToApplyConfigurationWithResponse(obj, c)
@@ -54,28 +54,26 @@ func ApplyObserved(ctx context.Context, c client.Client, obj client.Object, fiel
 	return response, nil
 }
 
-// Create records Update ownership. Promote only this manager's fields to Apply
-// ownership so later SSA omissions remove fields created by the operator.
-// Retrying this step also recovers a reconcile interrupted after Create.
-func promoteCreateOwnership(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) error {
+// PromoteCreateOwnership recovers an interrupted Create before an apply
+// or a dry run. Move only this manager's Update fields to Apply so omissions
+// remove them. Keep the returned resource version and clear managedFields.
+func PromoteCreateOwnership(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) error {
 	defer obj.SetManagedFields(nil)
 	entries := obj.GetManagedFields()
-	var source *metav1.ManagedFieldsEntry
-	for i := range entries {
-		entry := &entries[i]
+	for _, entry := range entries {
 		if entry.Manager == fieldOwner && entry.Subresource == "" && entry.Operation == metav1.ManagedFieldsOperationUpdate {
-			source = entry
-			break
+			return promoteFields(ctx, c, obj, entry)
 		}
 	}
-	if source == nil {
-		return nil
-	}
+	return nil
+}
+
+func promoteFields(ctx context.Context, c client.Client, obj client.Object, source metav1.ManagedFieldsEntry) error {
 	fields := fieldpath.NewSet()
 	var promoted metav1.ManagedFieldsEntry
 	var retained []metav1.ManagedFieldsEntry
-	for _, entry := range entries {
-		if entry.Manager != fieldOwner || entry.Subresource != "" || entry.APIVersion != source.APIVersion {
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Manager != source.Manager || entry.Subresource != "" || entry.APIVersion != source.APIVersion {
 			retained = append(retained, entry)
 			continue
 		}

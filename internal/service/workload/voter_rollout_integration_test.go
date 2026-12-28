@@ -4,6 +4,7 @@ package workload
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
+	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live) })
 	testSingleVoterScaleUp(t, live)
 	t.Run("retarget-during-scale-down", func(t *testing.T) { testRetargetDuringScaleDown(t, live) })
 	t.Run("single-voter-handoff", func(t *testing.T) {
@@ -368,6 +370,86 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	}
 }
 
+// A failed scale must leave a usable publication and an unchanged count.
+// If the response is lost after a successful retry, a fresh observation
+// must suppress any further increase.
+func testSeparateGrowth(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx := t.Context()
+	cluster := newMinimalCluster("growth", "voter-rollout")
+	cluster.Spec.TLS.Enabled = false
+	cluster.Generation = 1
+	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
+	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	key := client.ObjectKeyFromObject(cluster)
+	check := func(count int32, source string) *appsv1.StatefulSet {
+		t.Helper()
+		sts := &appsv1.StatefulSet{}
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, count, *sts.Spec.Replicas)
+		require.Equal(t, computeConfigHash(source), sts.Spec.Template.Annotations[configHashAnnotation])
+		cm := &corev1.ConfigMap{}
+		volume, found := statefulSetVolume(sts, configVolumeName)
+		require.True(t, found)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: volume.ConfigMap.Name}, cm))
+		require.Equal(t, source, cm.Data[volume.ConfigMap.Items[0].Key])
+		return sts
+	}
+	err := NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logr.Discard(), cluster, "before", spec)
+	require.NoError(t, err)
+	before := check(3, "before")
+	before.Status = appsv1.StatefulSetStatus{ObservedGeneration: before.Generation, Replicas: 3, ReadyReplicas: 3,
+		CurrentReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old"}
+	require.NoError(t, live.Status().Update(ctx, before))
+	cluster.Spec.Replicas, spec.Replicas = 5, 5
+	cluster.Generation++
+	attempts := 0
+	writer := interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				raw, err := patch.Data(obj)
+				require.NoError(t, err)
+				var body struct{ Spec map[string]any }
+				require.NoError(t, json.Unmarshal(raw, &body))
+				if _, scale := body.Spec["replicas"]; scale {
+					attempts++
+					require.JSONEq(t, fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"spec":{"replicas":5}}`,
+						before.UID, obj.GetResourceVersion()), string(raw))
+					if attempts == 1 {
+						return apierrors.NewConflict(appsv1.Resource("statefulsets"), obj.GetName(), fmt.Errorf("changed"))
+					}
+					require.NoError(t, c.Patch(ctx, obj, patch, opts...))
+					return apierrors.NewServiceUnavailable("reply lost")
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	publish := func() error {
+		return NewManager(writer, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec)
+	}
+	// The authority to grow can change after the template commits.
+	held := NewManager(writer, testScheme, "").WithReader(live).WithTopologyCheck(
+		func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
+			return apierrors.NewServiceUnavailable("held")
+		})
+	err = held.EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec)
+	require.True(t, apierrors.IsServiceUnavailable(err), "%v", err)
+	require.Zero(t, attempts)
+	check(3, "after")
+	err = publish()
+	require.True(t, apierrors.IsConflict(err), "wanted a guarded replica patch: %v", err)
+	accepted := check(3, "after")
+	require.GreaterOrEqual(t, voterPartition(accepted), int32(3))
+	err = publish()
+	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)
+	scaled := check(5, "after")
+	require.Equal(t, accepted.Spec.Template, scaled.Spec.Template)
+	require.NoError(t, publish())
+	require.Equal(t, scaled.Spec, check(5, "after").Spec)
+	require.Equal(t, 2, attempts)
+}
+
 func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
@@ -423,7 +505,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	require.True(t, FrozenVoterUpgrade(cluster, sts))
 
 	// No upgrade checkpoint exists while the snapshot is pending. Interrupt
-	// each staged write after Workload reconciles the partition.
+	// each decrement. Neither attempt can change the frozen partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
 	count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
@@ -433,26 +515,24 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	publish("retargeted")
 	require.Equal(t, count, voterPartition(sts))
 	for _, next := range []int32{4, 3} {
-		spec.Replicas = next
 		before := sts.DeepCopy()
-		err := NewManager(blockVoterPublication(live), testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
-		require.True(t, apierrors.IsServiceUnavailable(err), "staged publication failed: %v", err)
+		fail := interceptor.NewClient(live, interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewServiceUnavailable("decrement interrupted")
+			},
+		})
+		require.True(t, apierrors.IsServiceUnavailable(PatchReplicas(ctx, fail, sts, next)))
 		require.NoError(t, live.Get(ctx, key, sts))
-		require.Equal(t, *before.Spec.Replicas, voterPartition(sts))
-		require.Equal(t, before.Spec.Replicas, sts.Spec.Replicas)
+		require.Equal(t, before.Spec, sts.Spec)
+		require.NoError(t, PatchReplicas(ctx, live, sts, next))
+		require.NoError(t, live.Get(ctx, key, sts))
+		require.Equal(t, next, *sts.Spec.Replicas)
 		require.Equal(t, before.Spec.Template, sts.Spec.Template)
-		if next == 4 {
-			require.Equal(t, before.Generation, sts.Generation)
-		} else {
-			// A lock on the four remaining voters advances the generation.
-			require.Greater(t, sts.Generation, before.Generation)
-			err = NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
-			require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
-			sts.Status.ObservedGeneration = sts.Generation
-			require.NoError(t, live.Status().Update(ctx, sts))
-		}
-		publish("retargeted")
-		require.Equal(t, *before.Spec.Replicas, voterPartition(sts))
+		require.EqualValues(t, 5, voterPartition(sts))
+		spec.Replicas = next
+		sts.Status.ObservedGeneration = sts.Generation
+		sts.Status.ReadyReplicas, sts.Status.CurrentReplicas, sts.Status.Replicas = next, next, next
+		require.NoError(t, live.Status().Update(ctx, sts))
 	}
 	publish("retargeted")
 	require.EqualValues(t, 3, voterPartition(sts))

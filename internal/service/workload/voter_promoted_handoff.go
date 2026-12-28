@@ -10,66 +10,90 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func (v voterTemplate) isIdlePromotion(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
+func (v voterTemplate) promotionCandidate(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
 	existing := v.sts
 	if cluster.Status.Upgrade != nil || v.repair != "" || v.deferred || v.retry != "" ||
 		existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 		return false
 	}
-	promoted := cluster.Status.BlueGreen
-	settledPromotion := promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
-		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
-		*existing.Spec.Replicas == cluster.Spec.Replicas && existing.Status.ObservedGeneration >= existing.Generation &&
-		existing.Status.Replicas == *existing.Spec.Replicas && allReplicasCurrentAndReady(existing)
+	settled := settledPromotion(cluster, existing)
 	if existing.Status.CurrentRevision != existing.Status.UpdateRevision {
-		return settledPromotion || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
+		return settled || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
 	}
-
-	// Workload can render the request on OnDelete before AdminOps accepts it.
-	// In that case even one further generation is a separate request.
-	source := existing.Annotations[constants.AnnotationClusterGeneration]
-	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
-		if pending != source || pending != strconv.FormatInt(cluster.Generation, 10) {
-			return false
-		}
-	} else if source != strconv.FormatInt(cluster.Generation-1, 10) {
+	if !settled || existing.Status.CurrentRevision == "" || !handoffGeneration(cluster, existing) {
 		return false
 	}
-
 	// The rolling configuration can create the first distinct revision.
 	// Defer it before publishing the template, even if all promoted voters
 	// still match the OnDelete template. Leave image changes and requested
 	// restarts to their own rollout paths.
 	current, next := &existing.Spec.Template, &desired.Spec.Template
-	return settledPromotion && existing.Status.CurrentRevision != "" &&
-		current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
+	return current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
 		current.Annotations[constants.AnnotationRestartAt] == next.Annotations[constants.AnnotationRestartAt] &&
-		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec) &&
-		onlyPromotionConfigChanged(existing, desired)
+		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec)
 }
 
-// Ignore API defaults, but never defer a separate request such as a resource change.
-func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
-	// DeepDerivative tolerates missing fields, including removed requests.
-	// Compare resource requirements in both directions before defaulting.
-	sameResources := func(a, b corev1.Container) bool {
-		return a.Name == b.Name && apiequality.Semantic.DeepEqual(a.Resources, b.Resources)
+func settledPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
+	promoted := cluster.Status.BlueGreen
+	return promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
+		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
+		*existing.Spec.Replicas == cluster.Spec.Replicas && existing.Status.ObservedGeneration >= existing.Generation &&
+		existing.Status.Replicas == *existing.Spec.Replicas && allReplicasCurrentAndReady(existing)
+}
+
+// Workload can publish the request on OnDelete before AdminOps accepts it.
+// A subsequent generation then represents a separate request.
+func handoffGeneration(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
+	source := existing.Annotations[constants.AnnotationClusterGeneration]
+	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
+		return pending == source && pending == strconv.FormatInt(cluster.Generation, 10)
 	}
-	from, to := &existing.Spec.Template.Spec, &desired.Spec.Template.Spec
-	if !slices.EqualFunc(from.Containers, to.Containers, sameResources) ||
-		!slices.EqualFunc(from.InitContainers, to.InitContainers, sameResources) {
-		return false
+	return source == strconv.FormatInt(cluster.Generation-1, 10)
+}
+
+// Only an idle handoff with matching revisions needs an admission preview.
+// Kubernetes resolves defaults, list merge keys and fields shared with other
+// managers. An unavailable preview must not authorize a replacement.
+func (m *Manager) idlePromotion(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, v voterTemplate, desired *appsv1.StatefulSet,
+) (bool, error) {
+	if !v.promotionCandidate(cluster, desired) {
+		return false, nil
 	}
+	if v.sts.Status.CurrentRevision != v.sts.Status.UpdateRevision {
+		return true, nil
+	}
+	admitted, err := m.previewTemplate(ctx, cluster, v.sts, desired)
+	if err != nil {
+		return false, err
+	}
+	return onlyPromotionConfigChanged(v.sts, admitted), nil
+}
+
+func (m *Manager) previewTemplate(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
+) (*corev1.PodTemplateSpec, error) {
+	response, err := m.applyStatefulSet(ctx, client.NewDryRunClient(m.client), cluster, existing, desired.DeepCopy())
+	if err != nil {
+		return nil, fmt.Errorf("preview StatefulSet %s: %w", existing.Name, err)
+	}
+	if response.UID != existing.UID {
+		return nil, fmt.Errorf("StatefulSet %s changed during publication preview", existing.Name)
+	}
+	return &response.Spec.Template, nil
+}
+
+// Reproduce the allowed differences on the observed, already defaulted Pod.
+func onlyPromotionConfigChanged(existing *appsv1.StatefulSet, admitted *corev1.PodTemplateSpec) bool {
 	expected := existing.DeepCopy()
-	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
+	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, admitted.Annotations[configHashAnnotation])
 	// Reproduce the ConfigMap key and init input that bindConfig
 	// derives from the new hash. The running template can already be bound.
 	if volume, ok := statefulSetVolume(existing, configVolumeName); ok && volume.ConfigMap != nil {
@@ -81,124 +105,7 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 		}
 		bindConfig(existing, expected, volume.ConfigMap.Name)
 	}
-	if !retainsPromotionInputs(expected, desired) {
-		return false
-	}
-	// Compare the fields we send to the API. For example, an omitted
-	// probe success threshold is zero in Go and defaults to one on read.
-	next, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired.Spec.Template)
-	if err != nil {
-		return false
-	}
-	current, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&expected.Spec.Template)
-	return err == nil && apiequality.Semantic.DeepDerivative(next, current)
-}
-
-type promotionFieldOwners struct {
-	applied, others *fieldpath.Set
-}
-
-func readPromotionFieldOwners(sts *appsv1.StatefulSet) promotionFieldOwners {
-	owners := promotionFieldOwners{applied: fieldpath.NewSet(), others: fieldpath.NewSet()}
-	for _, entry := range sts.ManagedFields {
-		if entry.Subresource != "" || entry.FieldsV1 == nil {
-			continue
-		}
-		fields := fieldpath.NewSet()
-		if err := fields.FromJSON(entry.FieldsV1.GetRawReader()); err != nil {
-			continue
-		}
-		// If reconciliation stopped after Create, ApplyObserved converts
-		// this manager's Update fields to Apply before removing omissions.
-		if entry.Manager == constants.FieldOwnerOpenBaoOperator {
-			owners.applied = owners.applied.Union(fields)
-		} else {
-			owners.others = owners.others.Union(fields)
-		}
-	}
-	return owners
-}
-
-// A shared merge key can survive while server-side apply removes an
-// operator-owned value. Check each applied leaf under the omitted entry.
-func (owners promotionFieldOwners) retainsEntry(path fieldpath.Path) bool {
-	if !owners.others.Has(path) {
-		return false
-	}
-	applied, others := owners.applied, owners.others
-	for _, part := range path {
-		applied, others = applied.WithPrefix(part), others.WithPrefix(part)
-	}
-	for leaf := range applied.Leaves().All() {
-		if !others.Has(leaf) {
-			return false
-		}
-	}
-	return true
-}
-
-// Only filter the private comparison copy. Other managers can retain
-// fields that Workload omits from its next apply.
-func retainsPromotionInputs(expected, desired *appsv1.StatefulSet) bool {
-	from, to := &expected.Spec.Template, &desired.Spec.Template
-	owners := readPromotionFieldOwners(expected)
-	a, b := &from.Spec, &to.Spec
-	refs := fieldpath.MakePathOrDie("spec", "template", "spec", "imagePullSecrets")
-	volumes := fieldpath.MakePathOrDie("spec", "template", "spec", "volumes")
-	a.ImagePullSecrets = promotionEntries(a.ImagePullSecrets, b.ImagePullSecrets, owners, refs, "name",
-		func(ref corev1.LocalObjectReference) string { return ref.Name })
-	a.Volumes = promotionEntries(a.Volumes, b.Volumes, owners, volumes, "name", func(v corev1.Volume) string { return v.Name })
-	if len(a.ImagePullSecrets) != len(b.ImagePullSecrets) || len(a.Volumes) != len(b.Volumes) ||
-		!retainsContainerInputs(a.Containers, b.Containers, "containers", owners) ||
-		!retainsContainerInputs(a.InitContainers, b.InitContainers, "initContainers", owners) {
-		return false
-	}
-	same := func(field string, current, next map[string]string) bool {
-		for key, value := range next {
-			if old, ok := current[key]; !ok || old != value {
-				return false
-			}
-		}
-		for key := range current {
-			if _, ok := next[key]; !ok && !owners.others.Has(fieldpath.MakePathOrDie("spec", "template", "metadata", field, key)) {
-				return false
-			}
-		}
-		return true
-	}
-	return same("labels", from.Labels, to.Labels) && same("annotations", from.Annotations, to.Annotations)
-}
-
-func retainsContainerInputs(current, desired []corev1.Container, field string, owners promotionFieldOwners) bool {
-	if len(current) != len(desired) {
-		return false
-	}
-	for i := range current {
-		from, to := &current[i], &desired[i]
-		container := fieldpath.KeyByFields("name", from.Name)
-		env := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "env")
-		mounts := fieldpath.MakePathOrDie("spec", "template", "spec", field, container, "volumeMounts")
-		from.Env = promotionEntries(from.Env, to.Env, owners, env, "name", func(e corev1.EnvVar) string { return e.Name })
-		from.VolumeMounts = promotionEntries(from.VolumeMounts, to.VolumeMounts, owners, mounts, "mountPath",
-			func(m corev1.VolumeMount) string { return m.MountPath })
-		if len(from.Env) != len(to.Env) || len(from.VolumeMounts) != len(to.VolumeMounts) || len(from.Args) != len(to.Args) {
-			return false
-		}
-	}
-	return true
-}
-
-// DeepDerivative alone accepts removed entries at the end of a list.
-// Ignore omitted entries only if another manager preserves the full input.
-func promotionEntries[T any](current, desired []T, owners promotionFieldOwners, path fieldpath.Path, key string, id func(T) string) []T {
-	if len(current) <= len(desired) {
-		return current
-	}
-	return slices.DeleteFunc(current, func(entry T) bool {
-		value := id(entry)
-		return !slices.ContainsFunc(desired, func(v T) bool { return id(v) == value }) &&
-			owners.retainsEntry(append(path, fieldpath.PathElement{Key: fieldpath.KeyByFields(key, value)}))
-	})
+	return apiequality.Semantic.DeepEqual(&expected.Spec.Template, admitted)
 }
 
 func sameHandoffRequest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
@@ -320,26 +227,8 @@ func preservePromotedVoterImage(existing, desired *appsv1.StatefulSet) {
 func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
 	if *existing.Spec.Replicas > 1 && existing.Annotations[constants.AnnotationVoterPreviousImage] != "" &&
 		cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired) {
-		if !portworkload.RepairableVoterPromotion(cluster, existing) {
-			return false, portworkload.ErrVoterTemplateRolloutPending
-		}
-		var unavailable bool
-		for ordinal := range *existing.Spec.Replicas {
-			pod, err := m.voterPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
-			if err != nil {
-				return false, err
-			}
-			if !portworkload.MatchesPromotedVoter(existing, pod) {
-				return false, portworkload.ErrVoterTemplateRolloutPending
-			}
-			if !isPodReady(pod) {
-				if unavailable {
-					return false, portworkload.ErrVoterTemplateRolloutPending
-				}
-				unavailable = true
-			}
-		}
-		return true, nil
+		err := m.checkPromotedVoters(ctx, cluster, existing)
+		return err == nil, err
 	}
 	published, requested, err := m.heldVoterImages(ctx, existing, desired)
 	if err != nil {
@@ -349,4 +238,27 @@ func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1al
 		return false, m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 	}
 	return true, nil
+}
+
+func (m *Manager) checkPromotedVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) error {
+	if !portworkload.RepairableVoterPromotion(cluster, existing) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	var unavailable bool
+	for ordinal := range *existing.Spec.Replicas {
+		pod, err := m.voterPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
+		if err != nil {
+			return err
+		}
+		if !portworkload.MatchesPromotedVoter(existing, pod) {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
+		if !isPodReady(pod) {
+			if unavailable {
+				return portworkload.ErrVoterTemplateRolloutPending
+			}
+			unavailable = true
+		}
+	}
+	return nil
 }
