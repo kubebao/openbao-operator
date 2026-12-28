@@ -62,6 +62,9 @@ func TestRestoreTestResultIsIndependentOfTheActiveTest(t *testing.T) {
 	}{
 		{"unobserved", evidence.ObjectUnknown, evidence.Text{State: evidence.ValueUnknown}, "unknown"},
 		{"malformed", evidence.ObjectInvalid, evidence.Text{State: evidence.ValueUnknown}, "unknown"},
+		{"unobserved with outcome", evidence.ObjectUnknown, outcome("Passed"), "unknown"},
+		{"malformed with outcome", evidence.ObjectInvalid, outcome("Failed"), "unknown"},
+		{"zero state with outcome", "", outcome("Passed"), "unknown"},
 		{"omitted", evidence.ObjectAbsent, evidence.Text{State: evidence.ValueUnknown}, "none"},
 		{"null", evidence.ObjectNull, evidence.Text{State: evidence.ValueUnknown}, "none"},
 		{"passed", evidence.ObjectReported, outcome("Passed"), "passed"},

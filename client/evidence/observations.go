@@ -135,7 +135,11 @@ func (v RestoreTest) Validate() error {
 // Result summarizes the last completed test as "passed", "failed", "none" when no test
 // completed, or "unknown". It is independent of an active test.
 func (v RestoreTest) Result() string {
-	if completed := v.Last.Present(); completed != nil && !*completed {
+	completed := v.Last.Present()
+	if completed == nil {
+		return "unknown"
+	}
+	if !*completed {
 		return "none"
 	}
 	switch v.LastOutcome.Reported() {
