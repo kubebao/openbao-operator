@@ -108,11 +108,7 @@ func buildInitContainers(cluster *openbaov1alpha1.OpenBaoCluster, verifiedInitCo
 	}, nil
 }
 
-// buildContainerEnv builds the environment variables for the OpenBao container.
-// It includes standard variables and conditionally adds GCP credentials path
-// when using GCP Cloud KMS seal.
-func buildContainerEnv(cluster *openbaov1alpha1.OpenBaoCluster) []corev1.EnvVar {
-	sealEnv := newSealWiringProvider(cluster).EnvVars()
+func buildContainerEnv(sealEnv []corev1.EnvVar) []corev1.EnvVar {
 	env := make([]corev1.EnvVar, 0, 6+len(sealEnv))
 	env = append(env,
 		corev1.EnvVar{
@@ -177,7 +173,7 @@ func usesACMEMode(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 // buildContainerVolumeMounts builds the volume mounts for the OpenBao container.
 // It conditionally includes the unseal volume mount only when using static seal.
 // It conditionally excludes the TLS volume mount when using ACME mode.
-func buildContainerVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, renderedConfigDir string) []corev1.VolumeMount {
+func buildContainerVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, renderedConfigDir string, seal sealWiring) []corev1.VolumeMount {
 	mounts := []corev1.VolumeMount{
 		{
 			Name:      configVolumeName,
@@ -202,11 +198,7 @@ func buildContainerVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, rendere
 	// automounting at the Pod level and instead use an explicit projected volume
 	// to minimize token exposure.
 	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" {
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      kubeAPIAccessVolumeName,
-			MountPath: serviceAccountMountPath,
-			ReadOnly:  true,
-		})
+		mounts = append(mounts, serviceAccountProjection().mount)
 	}
 
 	// Only mount TLS volume when not using ACME mode (ACME stores certs in OpenBao's
@@ -241,7 +233,9 @@ func buildContainerVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, rendere
 		})
 	}
 
-	mounts = append(mounts, newSealWiringProvider(cluster).VolumeMounts()...)
+	for _, projection := range seal.projections {
+		mounts = append(mounts, projection.mount)
+	}
 
 	// Add utils volume mount (Read-Only for security)
 	mounts = append(mounts, corev1.VolumeMount{
@@ -256,9 +250,9 @@ func buildContainerVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, rendere
 // buildContainers builds the container list for the OpenBao pod.
 // The OpenBao container uses a wrapper binary as the entrypoint that manages
 // the OpenBao process and watches for TLS certificate changes before OpenBao 2.7.
-func buildContainers(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, renderedConfigDir string, probes probeExecActions, resources corev1.ResourceRequirements) []corev1.Container {
+func buildContainers(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, renderedConfigDir string, probes probeExecActions, resources corev1.ResourceRequirements, seal sealWiring) []corev1.Container {
 	// Add utils volume mount (Read-Only for security)
-	mainVolumeMounts := buildContainerVolumeMounts(cluster, renderedConfigDir)
+	mainVolumeMounts := buildContainerVolumeMounts(cluster, renderedConfigDir, seal)
 
 	// Construct the wrapper command
 	// We pass the actual OpenBao command as arguments to the wrapper
@@ -314,7 +308,7 @@ func buildContainers(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSp
 			},
 			Command:      cmd,
 			Args:         args,
-			Env:          buildContainerEnv(cluster),
+			Env:          buildContainerEnv(seal.env),
 			Resources:    resources,
 			Ports:        ports,
 			VolumeMounts: mainVolumeMounts,

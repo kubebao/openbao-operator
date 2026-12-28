@@ -319,20 +319,20 @@ func StatefulSetAzureWorkloadIdentityRequiresRecreate(cluster *openbaov1alpha1.O
 	if cluster == nil || existing == nil {
 		return false
 	}
-	provider := newSealWiringProvider(cluster)
+	wantIdentity := azureWorkloadIdentity(cluster.Spec.Unseal) != nil
 	existingVolume, hasVolume := statefulSetVolume(existing, constants.VolumeAzureIdentityToken)
 	existingMount, hasMount := statefulSetContainerVolumeMount(existing, constants.ContainerBao, constants.VolumeAzureIdentityToken)
-	desiredVolume, wantVolume := findVolume(provider.Volumes(), constants.VolumeAzureIdentityToken)
-	desiredMount, wantMount := findVolumeMount(provider.VolumeMounts(), constants.VolumeAzureIdentityToken)
-	if hasVolume != wantVolume || hasMount != wantMount {
+	if hasVolume != wantIdentity || hasMount != wantIdentity {
 		return true
 	}
-	if !wantVolume {
+	if !wantIdentity {
 		return false
 	}
+	desired := azureTokenProjection()
+	desiredMount := desired.mount
 	return !apiequality.Semantic.DeepEqual(
 		defaultedProjectedVolumeSource(existingVolume.VolumeSource),
-		defaultedProjectedVolumeSource(desiredVolume.VolumeSource),
+		defaultedProjectedVolumeSource(desired.volume.VolumeSource),
 	) ||
 		existingMount.MountPath != desiredMount.MountPath ||
 		existingMount.SubPath != desiredMount.SubPath ||

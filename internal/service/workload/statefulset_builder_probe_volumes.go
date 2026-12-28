@@ -92,7 +92,50 @@ func buildStatefulSetProbeExecActions(cluster *openbaov1alpha1.OpenBaoCluster) p
 	}
 }
 
-func buildStatefulSetVolumes(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) []corev1.Volume {
+// mountedVolume pairs a projection with its mount in the OpenBao container.
+type mountedVolume struct {
+	volume corev1.Volume
+	mount  corev1.VolumeMount
+}
+
+func readOnlyVolume(name, mountPath string, source corev1.VolumeSource) mountedVolume {
+	return mountedVolume{
+		volume: corev1.Volume{Name: name, VolumeSource: source},
+		mount:  corev1.VolumeMount{Name: name, MountPath: mountPath, ReadOnly: true},
+	}
+}
+
+func secretProjection(name, mountPath, secret string, items []corev1.KeyToPath) mountedVolume {
+	return readOnlyVolume(name, mountPath, corev1.VolumeSource{
+		Secret: &corev1.SecretVolumeSource{
+			SecretName: secret, DefaultMode: ptr.To(secretFileMode), Items: items,
+		},
+	})
+}
+
+func serviceAccountProjection() mountedVolume {
+	return readOnlyVolume(kubeAPIAccessVolumeName, serviceAccountMountPath, corev1.VolumeSource{
+		Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: ptr.To(serviceAccountFileMode),
+			Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+					Path: "token", ExpirationSeconds: ptr.To(serviceAccountTokenExpirationSeconds),
+				}},
+				{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: kubeRootCAConfigMapName},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+				}},
+				{DownwardAPI: &corev1.DownwardAPIProjection{
+					Items: []corev1.DownwardAPIVolumeFile{{
+						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
+					}},
+				}},
+			},
+		},
+	})
+}
+
+func buildStatefulSetVolumes(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, seal sealWiring) []corev1.Volume {
 	volumes := []corev1.Volume{
 		{
 			Name: configVolumeName,
@@ -122,56 +165,9 @@ func buildStatefulSetVolumes(cluster *openbaov1alpha1.OpenBaoCluster, spec State
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
-		{
-			Name: kubeAPIAccessVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Projected: &corev1.ProjectedVolumeSource{
-					DefaultMode: ptr.To(serviceAccountFileMode),
-					Sources: []corev1.VolumeProjection{
-						{
-							ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-								Path:              "token",
-								ExpirationSeconds: ptr.To(serviceAccountTokenExpirationSeconds),
-							},
-						},
-						{
-							ConfigMap: &corev1.ConfigMapProjection{
-								LocalObjectReference: corev1.LocalObjectReference{
-									Name: kubeRootCAConfigMapName,
-								},
-								Items: []corev1.KeyToPath{
-									{
-										Key:  "ca.crt",
-										Path: "ca.crt",
-									},
-								},
-							},
-						},
-						{
-							DownwardAPI: &corev1.DownwardAPIProjection{
-								Items: []corev1.DownwardAPIVolumeFile{
-									{
-										Path: "namespace",
-										FieldRef: &corev1.ObjectFieldSelector{
-											FieldPath: "metadata.namespace",
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
 	}
-
-	if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" {
-		for i := range volumes {
-			if volumes[i].Name == kubeAPIAccessVolumeName {
-				volumes = append(volumes[:i], volumes[i+1:]...)
-				break
-			}
-		}
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" {
+		volumes = append(volumes, serviceAccountProjection().volume)
 	}
 
 	// Only add TLS volume when not using ACME mode (ACME stores certs in OpenBao's
@@ -219,9 +215,9 @@ func buildStatefulSetVolumes(cluster *openbaov1alpha1.OpenBaoCluster, spec State
 		})
 	}
 
-	sealVolumes := newSealWiringProvider(cluster).Volumes()
-	overrideStaticUnsealSecret(sealVolumes, spec.staticUnsealSecret)
-	volumes = append(volumes, sealVolumes...)
+	for _, projection := range seal.projections {
+		volumes = append(volumes, projection.volume)
+	}
 
 	// If self-init is enabled, add the self-init ConfigMap volume, unless disabled (Green pods)
 	if cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled && !spec.DisableSelfInit {

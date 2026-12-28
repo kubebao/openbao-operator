@@ -56,7 +56,8 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 
 	probes := buildStatefulSetProbeExecActions(cluster)
 	renderedConfigDir := path.Dir(openBaoRenderedConfig)
-	volumes := buildStatefulSetVolumes(cluster, spec)
+	seal := resolveSealWiring(cluster, spec.staticUnsealSecret)
+	volumes := buildStatefulSetVolumes(cluster, spec, seal)
 
 	initContainers, err := buildInitContainers(cluster, spec.InitContainerImage, spec.DisableSelfInit)
 	if err != nil {
@@ -127,7 +128,7 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 					SecurityContext:              settings.securityContext,
 					InitContainers:               initContainers,
 					Tolerations:                  settings.tolerations,
-					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes, settings.resources),
+					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes, settings.resources, seal),
 					ImagePullSecrets:             cluster.Spec.ImagePullSecrets,
 					TopologySpreadConstraints:    settings.spread,
 					Volumes:                      volumes,

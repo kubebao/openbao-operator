@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"path"
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -60,30 +59,19 @@ func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBa
 	}
 
 	before := sts.DeepCopy()
-	managed := cluster.DeepCopy()
-	delete(managed.Annotations, constants.AnnotationRestoreOrigin)
 	pod := &sts.Spec.Template.Spec
-
-	// Reuse the normal builders for the fixed projection and mount. Keep every
-	// other admission-locked field, including user-provided seal wiring, intact.
-	if !slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == kubeAPIAccessVolumeName }) {
-		for _, volume := range buildStatefulSetVolumes(managed, StatefulSetSpec{}) {
-			if volume.Name == kubeAPIAccessVolumeName {
-				pod.Volumes = append(pod.Volumes, volume)
-			}
-		}
+	// Restore only the managed projection. Preserve all other admission-locked fields.
+	access := serviceAccountProjection()
+	if _, ok := findVolume(pod.Volumes, kubeAPIAccessVolumeName); !ok {
+		pod.Volumes = append(pod.Volumes, access.volume)
 	}
-	container := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == "openbao" })
+	container := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == constants.ContainerBao })
 	if container < 0 {
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires the OpenBao container"}
 	}
 	mounts := &pod.Containers[container].VolumeMounts
-	if !slices.ContainsFunc(*mounts, func(v corev1.VolumeMount) bool { return v.Name == kubeAPIAccessVolumeName }) {
-		for _, mount := range buildContainerVolumeMounts(managed, path.Dir(openBaoRenderedConfig)) {
-			if mount.Name == kubeAPIAccessVolumeName {
-				*mounts = append(*mounts, mount)
-			}
-		}
+	if _, ok := findVolumeMount(*mounts, kubeAPIAccessVolumeName); !ok {
+		*mounts = append(*mounts, access.mount)
 	}
 	pod.EnableServiceLinks = ptr.To(true)
 	if sts.Spec.Template.Annotations == nil {

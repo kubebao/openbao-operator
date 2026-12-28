@@ -196,15 +196,3 @@ func requireStaticUnsealMount(set *appsv1.StatefulSet, selected string) error {
 	return fmt.Errorf("%w: cannot verify the selected static unseal Secret against StatefulSet %s/%s: selected Secret %q, mounted %s",
 		portopenbao.ErrStaticUnsealSourceUnverified, set.Namespace, set.Name, selected, mounted)
 }
-
-// overrideStaticUnsealSecret points the static unseal volume at secretName.
-func overrideStaticUnsealSecret(volumes []corev1.Volume, secretName string) {
-	if secretName == "" {
-		return
-	}
-	for i := range volumes {
-		if volumes[i].Name == unsealVolumeName && volumes[i].Secret != nil {
-			volumes[i].Secret.SecretName = secretName
-		}
-	}
-}
