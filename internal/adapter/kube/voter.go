@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -41,4 +42,31 @@ func ReleaseVoter(ctx context.Context, writer client.Writer, sts *appsv1.Statefu
 func PatchVoterRollout(ctx context.Context, writer client.Writer, before, after *appsv1.StatefulSet) error {
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	return writer.Patch(ctx, after, patch, client.FieldOwner(constants.FieldOwnerVoterRollout))
+}
+
+// DeleteVoter repairs an instance that the StatefulSet controller cannot
+// replace. A Pod precondition alone cannot detect a change of publication.
+func DeleteVoter(ctx context.Context, reader client.Reader, writer client.Writer, sts *appsv1.StatefulSet, pod *corev1.Pod) error {
+	if pod.UID == "" || pod.ResourceVersion == "" || pod.DeletionTimestamp != nil ||
+		!resourceownership.IsStatefulSetPod(pod, sts) {
+		return fmt.Errorf("%w: voter repair requires the observed Pod identity", portworkload.ErrVoterRolloutWaiting)
+	}
+	live := &appsv1.StatefulSet{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(sts), live); err != nil {
+		return fmt.Errorf("%w: recheck StatefulSet: %w", portworkload.ErrVoterRolloutWaiting, err)
+	}
+	if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion || live.DeletionTimestamp != nil {
+		return fmt.Errorf("%w: publication changed before voter repair", portworkload.ErrVoterRolloutWaiting)
+	}
+	err := writer.Delete(ctx, pod, client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
+	if err == nil || apierrors.IsNotFound(err) {
+		return nil
+	}
+	// The API server can commit a deletion before the caller loses the reply.
+	current := &corev1.Pod{}
+	if e := reader.Get(ctx, client.ObjectKeyFromObject(pod), current); e != nil ||
+		current.UID != pod.UID || current.DeletionTimestamp != nil || apierrors.IsConflict(err) {
+		return fmt.Errorf("%w: recheck voter after delete: %w", portworkload.ErrVoterRolloutWaiting, err)
+	}
+	return err
 }

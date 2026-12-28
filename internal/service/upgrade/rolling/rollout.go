@@ -2,13 +2,13 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
@@ -98,17 +98,21 @@ func (m *Manager) replaceUpgradeVoter(
 	}
 	// The partition already allows this revision. Repair only the stale
 	// instance observed before checking leadership and voter health.
-	if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return err
 	}
-	return client.IgnoreNotFound(m.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion}))
+	err = kube.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+		return fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
+	return err
 }
 
 func (m *Manager) releaseUpgradeVoter(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, ordinal int32) error {
-	if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return err
 	}
-	return partitionError(kube.ReleaseVoter(ctx, m.client, sts, ordinal))
+	return m.partitionError(ctx, sts, kube.ReleaseVoter(ctx, m.client, sts, ordinal))
 }
 
 type rolloutTargetPod struct {
@@ -145,7 +149,7 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	if !m.executionTemplateObserved(sts, cluster) {
 		return false, fmt.Errorf("%w: waiting for the accepted voter template before leader transfer", errPartitionRetry)
 	}
-	if err := m.checkReplacementConfig(ctx, cluster, sts); err != nil {
+	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return false, err
 	}
 	leaderPodName, err := m.currentLeaderPodByLabel(ctx, cluster)

@@ -3,6 +3,7 @@ package rolling
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -106,16 +106,14 @@ func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logg
 		return err
 	}
 	if pod != nil {
-		if replicas > 1 {
-			if err := m.guardRetryReset(ctx, logger, cluster, sts, plan, pod); err != nil {
-				return err
-			}
+		if err := m.guardRetryReset(ctx, logger, cluster, sts, plan, pod); err != nil {
+			return err
 		}
-		err := m.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
-		if apierrors.IsConflict(err) {
+		err := kube.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
+		if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("retry voter changed before deletion: %w", err))
 		}
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err != nil {
 			return err
 		}
 		logger.Info("Reset voter Pod for rolling retry", "pod", pod.Name, "uid", pod.UID)
@@ -145,8 +143,7 @@ func (m *Manager) nextRetryResetPod(ctx context.Context, sts *appsv1.StatefulSet
 		if pod.UID != reset.UID || retryPodMatchesTemplate(pod, sts) {
 			continue
 		}
-		owner := metav1.GetControllerOf(pod)
-		if owner == nil || owner.Kind != "StatefulSet" || owner.UID != sts.UID {
+		if !resourceownership.IsStatefulSetPod(pod, sts) {
 			return nil, retryResetWaiting("retry Pod does not match the StatefulSet owner")
 		}
 		if pod.DeletionTimestamp != nil {
@@ -165,16 +162,18 @@ func (m *Manager) nextRetryResetPod(ctx context.Context, sts *appsv1.StatefulSet
 func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, plan retryResetPlan, pod *corev1.Pod,
 ) error {
-	if m.voterRolloutGuard == nil {
-		return retryResetWaiting("authenticated Raft voter rollout guard is unavailable")
-	}
-	if err := m.voterRolloutGuard.CheckVoterRetry(ctx, logger, cluster, sts, pod); err != nil {
-		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
-	}
-	// The mounted ConfigMap can change during the Raft reads without
-	// changing the StatefulSet or the selected Pod.
-	if err := m.voterRolloutGuard.CheckVoterUpgradeConfig(ctx, cluster, sts); err != nil {
-		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
+	if *sts.Spec.Replicas > 1 {
+		if m.voterRolloutGuard == nil {
+			return retryResetWaiting("authenticated Raft voter rollout guard is unavailable")
+		}
+		if err := m.voterRolloutGuard.CheckVoterRetry(ctx, logger, cluster, sts, pod); err != nil {
+			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
+		}
+		// The mounted ConfigMap can change during the Raft reads without
+		// changing the StatefulSet or the selected Pod.
+		if err := m.voterRolloutGuard.CheckVoterConfig(ctx, cluster, sts); err != nil {
+			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
+		}
 	}
 	// The Raft reads can outlive a retry request or its checkpoint. The Pod
 	// preconditions cannot detect a change to either of those objects.
@@ -182,16 +181,9 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), current); err != nil {
 		return err
 	}
-	if current.DeletionTimestamp != nil || current.Spec.Paused || current.Generation != cluster.Generation ||
+	if !currentRollingRequest(cluster, current) ||
 		!upgrade.UpgradeFailed(current.Status.Upgrade) || !upgrade.RetryRequestPending(current) ||
 		retryResetIdentity(current, sts) != plan.Context {
-		return rollingAttemptChanged()
-	}
-	live := &appsv1.StatefulSet{}
-	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(sts), live); err != nil {
-		return err
-	}
-	if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion || live.DeletionTimestamp != nil {
 		return rollingAttemptChanged()
 	}
 	return nil

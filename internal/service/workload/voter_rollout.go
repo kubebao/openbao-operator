@@ -479,24 +479,45 @@ func (m *Manager) activatePublishedVoter(
 	if err != nil {
 		return recon.Result{}, err
 	}
-	// A pending scale request must not change the voter count used for Raft checks.
-	cluster = cluster.DeepCopy()
-	cluster.Spec.Replicas = *sts.Spec.Replicas
-	if target != nil {
-		action := voterDisruption{target: target.Name, targetUID: string(target.UID), replacing: true}
-		if err := m.checkVoterDisruption(ctx, logger, cluster, sts, action); err != nil {
-			return m.voterRolloutHeld(logger, cluster, target.Name, err)
-		}
+	if target == nil && template.repair != "" {
+		return m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
+	}
+	if err := m.checkActivation(ctx, logger, cluster, sts, target); err != nil {
+		return m.voterRolloutHeld(logger, cluster, target, err)
 	}
 	if template.repair != "" {
-		return m.reconcileVoterTemplateRepair(ctx, logger, cluster, sts, target)
-	}
-	if target == nil {
-		if err := m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{}); err != nil {
-			return m.voterRolloutHeld(logger, cluster, "", err)
+		if err := kube.DeleteVoter(ctx, m.reader, m.client, sts, target); err != nil {
+			return m.voterRolloutHeld(logger, cluster, target, err)
 		}
+		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	return m.advanceVoterPartition(ctx, logger, sts, ordinal)
+}
+
+// Check health using the published voter count. Recheck authority using
+// the original request, which can include a pending capacity change.
+func (m *Manager) checkActivation(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target *corev1.Pod,
+) error {
+	observed := cluster.DeepCopy()
+	observed.Spec.Replicas = *sts.Spec.Replicas
+	action := voterDisruption{}
+	if target != nil {
+		action = voterDisruption{target: target.Name, targetUID: string(target.UID), replacing: true}
+	}
+	if err := m.checkVoterDisruption(ctx, logger, observed, sts, action); err != nil {
+		return err
+	}
+	if sts.Spec.Template.Annotations[configHashAnnotation] != "" {
+		if err := m.CheckVoterConfig(ctx, cluster, sts); err != nil {
+			return err
+		}
+	}
+	if m.checkTopology != nil {
+		return m.checkTopology(ctx, cluster)
+	}
+	return nil
 }
 
 func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, ordinal int32) (recon.Result, error) {
@@ -544,9 +565,13 @@ func skipVoterRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate
 }
 
-func (m *Manager) voterRolloutHeld(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, target string, err error) (recon.Result, error) {
+func (m *Manager) voterRolloutHeld(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.Pod, err error) (recon.Result, error) {
 	if !errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return recon.Result{}, err
+	}
+	target := "voter pool"
+	if pod != nil {
+		target = pod.Name
 	}
 	logger.Info("Holding voter template rollout", "target", target, "reason", err.Error())
 	if m.recorder != nil {

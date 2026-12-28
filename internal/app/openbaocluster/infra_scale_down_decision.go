@@ -79,11 +79,7 @@ func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.Operatio
 		return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
 			live.Operation == openbaov1alpha1.ClusterOperationRestore
 	}
-	if before == nil || live == nil {
-		return before == live
-	}
-	return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
-		before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
+	return portworkload.SameOperation(before, live)
 }
 
 // Recheck the decision even when the generation is unchanged. Restore takes

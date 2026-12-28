@@ -144,42 +144,16 @@ func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voter
 }
 
 // Keep OnDelete until all repaired voters pass the final Raft check.
-func (m *Manager) reconcileVoterTemplateRepair(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, target *corev1.Pod,
-) (recon.Result, error) {
-	if target != nil {
-		if err := m.client.Delete(ctx, target, client.Preconditions{UID: &target.UID, ResourceVersion: &target.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) {
-			return recon.Result{}, err
-		}
-		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-	return m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
-}
-
 func (m *Manager) finishVoterTemplateRepair(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
-	// The requested reduction must not change the voter count for the final Raft check.
-	if cluster.Spec.Replicas != *sts.Spec.Replicas {
-		cluster = cluster.DeepCopy()
-		cluster.Spec.Replicas = *sts.Spec.Replicas
+	if err := m.checkActivation(ctx, logger, cluster, sts, nil); err != nil {
+		return m.voterRolloutHeld(logger, cluster, nil, err)
 	}
-	if err := m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{}); err != nil {
-		return m.voterRolloutHeld(logger, cluster, "", err)
-	}
-	live := &appsv1.StatefulSet{}
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(sts), live); err != nil {
-		return recon.Result{}, err
-	}
-	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision {
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-	updated := portworkload.WithPartition(live, 0)
+	updated := portworkload.WithPartition(sts, 0)
 	delete(updated.Annotations, constants.AnnotationVoterTemplateRepair)
 	delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-	if err := kube.PatchVoterRollout(ctx, m.client, live, updated); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return recon.Result{}, err
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil

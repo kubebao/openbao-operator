@@ -74,6 +74,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, appsv1.AddToScheme(scheme))
 			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "ns", Generation: 2},
@@ -108,7 +109,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			patchAttempts := 0
 			patchFailuresRemaining := 1
 			statusWrites := 0
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, cluster).
 				WithInterceptorFuncs(interceptor.Funcs{
 					Patch: func(ctx context.Context, delegate client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 						if _, ok := obj.(*appsv1.StatefulSet); ok {
@@ -121,6 +122,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 						return delegate.Patch(ctx, obj, patch, opts...)
 					},
 				}).Build()
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			recorder := events.NewFakeRecorder(2)
 			m := &Manager{
 				client:   c,

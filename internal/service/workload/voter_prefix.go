@@ -120,6 +120,9 @@ func (m *Manager) reconcileSingleVoterPartition(
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
 		return wait, nil
 	}
+	if err := m.checkActivation(ctx, logger, cluster, sts, pod); err != nil {
+		return m.voterRolloutHeld(logger, cluster, pod, err)
+	}
 	return m.advanceVoterPartition(ctx, logger, sts, 0)
 }
 

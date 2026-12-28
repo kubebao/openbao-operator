@@ -49,7 +49,7 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 }
 
 // WithTopologyCheck revalidates the cluster and operation before a capacity
-// change or a legacy owner update.
+// change, voter replacement or legacy owner update.
 func (m *Manager) WithTopologyCheck(check func(context.Context, *openbaov1alpha1.OpenBaoCluster) error) *Manager {
 	m.checkTopology = check
 	return m

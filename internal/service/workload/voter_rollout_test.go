@@ -979,3 +979,23 @@ func TestInterruptedLegacyDigestHold(t *testing.T) {
 		})
 	}
 }
+
+func TestActivationRechecksWorkloadAfterRaft(t *testing.T) {
+	m, cluster, sts, observer := voterTemplateFixture(t)
+	ctx := t.Context()
+	cluster.Spec.Replicas = 1 // The publication still has three voters.
+	held := fmt.Errorf("workload request changed")
+	m.WithTopologyCheck(func(_ context.Context, request *openbaov1alpha1.OpenBaoCluster) error {
+		require.EqualValues(t, 1, request.Spec.Replicas)
+		return held
+	})
+	_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	peer := observer.state.Servers["bao-2"]
+	peer.LastContact = freshVoterContact
+	observer.state.Servers["bao-2"] = peer
+	_, err = m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.ErrorIs(t, err, held)
+}

@@ -174,8 +174,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 }
 
 func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
-	if live.UID != cluster.UID || live.Generation != cluster.Generation || live.Status.Upgrade != nil ||
-		live.DeletionTimestamp != nil || live.Status.CurrentVersion != cluster.Status.CurrentVersion {
+	if !currentRollingRequest(cluster, live) || live.Status.Upgrade != nil {
 		return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: rolling upgrade request changed before start", errPartitionRetry))
 	}
 	return nil

@@ -76,6 +76,7 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 
 func TestSingleVoterPrefixHoldSurvivesUpgradePreparation(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "ns", Generation: 2}}
 	sts := &appsv1.StatefulSet{
@@ -92,6 +93,8 @@ func TestSingleVoterPrefixHoldSurvivesUpgradePreparation(t *testing.T) {
 	require.NoError(t, m.lockUpgrade(t.Context(), cluster, sts, 1))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, string(sts.UID), sts.Annotations[constants.AnnotationVoterPrefixHold])
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{CurrentPartition: 1}
+	require.NoError(t, c.Create(t.Context(), cluster))
 	require.NoError(t, m.releaseUpgradeVoter(t.Context(), cluster, sts, 0))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPrefixHold)

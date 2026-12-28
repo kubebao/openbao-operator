@@ -27,10 +27,10 @@ func (m *Manager) lockUpgrade(ctx context.Context, cluster *openbaov1alpha1.Open
 	if !m.executionTemplateObserved(sts, cluster) {
 		return fmt.Errorf("%w: waiting for the published voter template", errPartitionRetry)
 	}
-	return partitionError(kube.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, replicas)))
+	return m.partitionError(ctx, sts, kube.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, replicas)))
 }
 
-func partitionError(err error) error {
+func (m *Manager) partitionError(ctx context.Context, observed *appsv1.StatefulSet, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -39,6 +39,15 @@ func partitionError(err error) error {
 	}
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
+	// A lost reply can follow a committed release. Never infer that the
+	// target is ready or retry the old patch against a newer observation.
+	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
+		current := &appsv1.StatefulSet{}
+		if readErr := m.jobReader().Get(ctx, client.ObjectKeyFromObject(observed), current); readErr != nil ||
+			current.UID != observed.UID || current.ResourceVersion != observed.ResourceVersion {
+			return fmt.Errorf("%w: reobserve voter partition after uncertain write: %w", errPartitionRetry, err)
+		}
 	}
 	return fmt.Errorf("failed to update StatefulSet partition: %w", err)
 }

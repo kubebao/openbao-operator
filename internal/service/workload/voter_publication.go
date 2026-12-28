@@ -153,9 +153,9 @@ func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portwork
 	return v.publication(cluster)
 }
 
-// CheckVoterUpgradeConfig only observes the mounted configuration. Workload
+// CheckVoterConfig only observes the mounted configuration. Workload
 // reconciliation owns recovery when the published bytes can be reproduced.
-func (m *Manager) CheckVoterUpgradeConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	name := resourceidentity.ConfigMapNameWithRevision(cluster, portworkload.StableVoterRevision(cluster))
 	_, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, name, nil)
 	if err != nil {

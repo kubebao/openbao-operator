@@ -67,3 +67,13 @@ func SurvivingPoolNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
 	}
 	return names
 }
+
+// SameOperation checks that a workload decision still belongs to the same
+// operation. A renewal can change the expiry. A restore always holds voters.
+func SameOperation(before, live *openbaov1alpha1.OperationLockStatus) bool {
+	if before == nil || live == nil {
+		return before == live
+	}
+	return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
+		before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
+}

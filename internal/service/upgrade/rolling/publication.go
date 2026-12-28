@@ -5,8 +5,11 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -33,14 +36,38 @@ func (m *Manager) newRollingPublicationID(sts *appsv1.StatefulSet, cluster *api.
 	return upgrade.NewRollingPublicationID(cluster, sts, publication, id, publishedReadinessDeadline(cluster, sts))
 }
 
-// The template binds the hash, but a ConfigMap can change independently. Check
-// the mounted bytes again before each disruptive action on a bound attempt.
-func (m *Manager) checkReplacementConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if !upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
-		return nil
+// A partition patch checks the StatefulSet resource version. A pause,
+// restore or superseding operation can change the cluster independently.
+func (m *Manager) checkReplacement(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
+		if err := m.voterRolloutGuard.CheckVoterConfig(ctx, cluster, sts); err != nil {
+			return fmt.Errorf("%w: %w", errPartitionRetry, err)
+		}
 	}
-	if err := m.voterRolloutGuard.CheckVoterUpgradeConfig(ctx, cluster, sts); err != nil {
-		return fmt.Errorf("%w: %w", errPartitionRetry, err)
+	live := &api.OpenBaoCluster{}
+	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return fmt.Errorf("%w: recheck rolling upgrade: %w", errPartitionRetry, err)
+	}
+	if !currentRollingRequest(cluster, live) || !sameRollingStep(cluster.Status.Upgrade, live.Status.Upgrade) {
+		return fmt.Errorf("%w: %w", errPartitionRetry, rollingAttemptChanged())
 	}
 	return nil
+}
+
+func currentRollingRequest(cluster, live *api.OpenBaoCluster) bool {
+	return live.UID == cluster.UID && live.Generation == cluster.Generation &&
+		live.DeletionTimestamp == nil && !live.Spec.Paused && live.Annotations[constants.AnnotationRestoreHold] == "" &&
+		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
+		live.Status.CurrentVersion == cluster.Status.CurrentVersion &&
+		portworkload.SameOperation(cluster.Status.OperationLock, live.Status.OperationLock)
+}
+
+// Step-down can update its timestamp during this pass. It cannot change
+// the attempt, its snapshot or the ordinal that the checkpoint authorizes.
+func sameRollingStep(before, live *api.UpgradeProgress) bool {
+	return before != nil && live != nil && live.CompletedAt == nil && live.Failure == nil &&
+		live.ExecutionID == before.ExecutionID && live.TargetVersion == before.TargetVersion &&
+		live.FromVersion == before.FromVersion && live.StartedAt.Equal(before.StartedAt) &&
+		live.PreUpgradeSnapshotJobName == before.PreUpgradeSnapshotJobName &&
+		live.CurrentPartition == before.CurrentPartition
 }

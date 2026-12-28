@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -218,10 +219,7 @@ func TestActivationObservesReleasedVoter(t *testing.T) {
 	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
 	require.False(t, complete)
 	require.ErrorIs(t, err, errPartitionRetry)
-	for id, peer := range observer.state.Servers {
-		peer.LastContact = refreshedRaftContact
-		observer.state.Servers[id] = peer
-	}
+	observer.refresh()
 	complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
 	require.NoError(t, err)
 	require.False(t, complete)
@@ -239,10 +237,7 @@ func TestActivationRetainsOtherStrategyFields(t *testing.T) {
 	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
 	require.ErrorIs(t, err, errPartitionRetry)
-	for id, peer := range observer.state.Servers {
-		peer.LastContact = refreshedRaftContact
-		observer.state.Servers[id] = peer
-	}
+	observer.refresh()
 	_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
 	require.NoError(t, err)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
@@ -280,5 +275,95 @@ func labelRollingLeader(t *testing.T, m *Manager, leader string) {
 		pod := retryOrderPod(t, m, name)
 		pod.Labels[portopenbao.LabelActive] = strconv.FormatBool(name == leader)
 		require.NoError(t, m.client.Update(t.Context(), pod))
+	}
+}
+
+// Kubernetes accepted the release, but the client never received the reply.
+// A new reconciliation must wait for the released instance, without either
+// rearming it or authorizing its successor.
+func TestActivationObservesLostRelease(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, observer := rollingRaftFixture(t, 3)
+	target := retryOrderPod(t, m, "bao-2")
+	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+	target.Spec.Containers[0].Image = priorVoterImage
+	require.NoError(t, m.client.Update(ctx, target))
+	labelRollingLeader(t, m, "bao-0")
+	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.ErrorIs(t, err, errPartitionRetry)
+	observer.refresh()
+	patches := 0
+	m.client = interceptor.NewClient(m.client.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			require.NoError(t, c.Patch(ctx, obj, patch, opts...))
+			patches++
+			return context.DeadlineExceeded
+		},
+	})
+	result, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster, metrics, string(openbaov1alpha1.UpdateStrategyRollingUpdate))
+	require.NoError(t, err)
+	require.NotZero(t, result.RequeueAfter)
+	require.Nil(t, cluster.Status.Upgrade.Failure)
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.NoError(t, err)
+	require.False(t, complete)
+	require.Equal(t, target.UID, retryOrderPod(t, m, target.Name).UID)
+	require.Equal(t, 1, patches)
+	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
+	require.Empty(t, cluster.Status.Upgrade.CompletedPods)
+}
+
+func (s *rollingMembershipStub) refresh() {
+	for id, peer := range s.state.Servers {
+		peer.LastContact = refreshedRaftContact
+		s.state.Servers[id] = peer
+	}
+}
+
+// A successful Raft read does not preserve the operator's authority to act.
+func TestActivationRechecksRequest(t *testing.T) {
+	for _, change := range []string{"pause", "new attempt", "restore hold", "pod recreated"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, observer := rollingRaftFixture(t, 2)
+			target := retryOrderPod(t, m, "bao-1")
+			target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+			target.Spec.Containers[0].Image = priorVoterImage
+			require.NoError(t, m.client.Update(ctx, target))
+			labelRollingLeader(t, m, "bao-0")
+			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+			_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			require.ErrorIs(t, err, errPartitionRetry)
+			observer.refresh()
+			observer.afterRead = func() {
+				live := &openbaov1alpha1.OpenBaoCluster{}
+				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+				switch change {
+				case "pause":
+					live.Spec.Paused = true
+					require.NoError(t, m.client.Update(ctx, live))
+				case "new attempt":
+					live.Status.Upgrade.ExecutionID = "another-request"
+					require.NoError(t, m.client.Status().Update(ctx, live))
+				case "restore hold":
+					live.Annotations = map[string]string{constants.AnnotationRestoreHold: "restore"}
+					require.NoError(t, m.client.Update(ctx, live))
+				case "pod recreated":
+					pod := retryOrderPod(t, m, target.Name)
+					require.NoError(t, m.client.Delete(ctx, pod))
+					pod.UID, pod.ResourceVersion = "another-pod", ""
+					require.NoError(t, m.client.Create(ctx, pod))
+				}
+			}
+			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			require.Equal(t, 2, observer.observations)
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			require.ErrorIs(t, err, errPartitionRetry)
+			require.False(t, done)
+		})
 	}
 }
