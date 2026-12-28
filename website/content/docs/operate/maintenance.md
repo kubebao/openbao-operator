@@ -100,14 +100,9 @@ Even without a rollout, the operator checks the configuration, self-initializati
 TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
 count and does not remove a voter. The reduction continues after you restore the input.
 
-After Raft confirms removal, a missing startup input no longer blocks the lower replica count. The operator
-plans to write only the count when it reduces a settled cluster from two voters to one or when the voter
-configuration changes during the reduction. In these cases, it skips the second input check.
-
-For other settled voter reductions on initialized clusters, the operator checks the inputs again to decide
-which change to write first. If an input is unavailable, it writes the lower count before other changes. During
-this check, it can restore a missing configuration or the marker of a completed self-initialization. It does not
-recreate an unseal Secret. It cannot repair inputs while a restore holds the operation lock.
+After Raft confirms removal, the operator lowers only the StatefulSet replica count. A missing startup
+input no longer blocks this step. The operator checks pending configuration and Pod template changes
+in a later reconciliation.
 
 If the operator stopped after a voter left Raft and at least two voters should remain, a later attempt reads
 the Raft membership. It finishes the reduction only if every remaining voter Pod is a Raft voter and any other

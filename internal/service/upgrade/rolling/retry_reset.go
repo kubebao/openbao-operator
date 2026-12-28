@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -110,7 +110,7 @@ func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logg
 		if err := m.guardRetryReset(ctx, logger, cluster, sts, plan, pod); err != nil {
 			return err
 		}
-		err := kube.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
+		err := resourceapply.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
 		if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("retry voter changed before deletion: %w", err))
 		}
@@ -170,11 +170,9 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 		if err := m.voterRolloutGuard.CheckVoterRetry(ctx, logger, cluster, sts, pod); err != nil {
 			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 		}
-		// The mounted ConfigMap can change during the Raft reads without
-		// changing the StatefulSet or the selected Pod.
-		if err := m.voterRolloutGuard.CheckVoterConfig(ctx, cluster, sts); err != nil {
-			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
-		}
+	}
+	if err := m.checkVoterConfig(ctx, cluster, sts); err != nil {
+		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 	}
 	// The Raft reads can outlive a retry request or its checkpoint. The Pod
 	// preconditions cannot detect a change to either of those objects.
@@ -206,7 +204,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alph
 	}
 	updated.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	portworkload.RecordVoterRetryPartition(cluster, sts, updated)
-	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return err
 	}
 	*sts = *updated.DeepCopy()
@@ -351,7 +349,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return plan, err
 	}
 	*sts = *updated
@@ -396,7 +394,7 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 		return err
 	}
 	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	err = kube.PatchVoterRollout(ctx, m.client, sts, updated)
+	err = resourceapply.PatchVoterRollout(ctx, m.client, sts, updated)
 	if apierrors.IsConflict(err) {
 		return rollingAttemptChanged()
 	}

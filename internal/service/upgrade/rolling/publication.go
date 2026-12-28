@@ -36,13 +36,21 @@ func (m *Manager) newRollingPublicationID(sts *appsv1.StatefulSet, cluster *api.
 	return upgrade.NewRollingPublicationID(cluster, sts, publication, id, publishedReadinessDeadline(cluster, sts))
 }
 
+// All voters mount a specific configuration, including single-voter
+// upgrades and retries that have no bound publication ID. Read the source
+// again after the Raft checks, just before authorizing replacement.
+func (m *Manager) checkVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if m.voterRolloutGuard == nil {
+		return fmt.Errorf("voter configuration guard is unavailable")
+	}
+	return m.voterRolloutGuard.CheckVoterConfig(ctx, cluster, sts)
+}
+
 // A partition patch checks the StatefulSet resource version. A pause,
 // restore or superseding operation can change the cluster independently.
 func (m *Manager) checkReplacement(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
-		if err := m.voterRolloutGuard.CheckVoterConfig(ctx, cluster, sts); err != nil {
-			return fmt.Errorf("%w: %w", errPartitionRetry, err)
-		}
+	if err := m.checkVoterConfig(ctx, cluster, sts); err != nil {
+		return fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
 	live := &api.OpenBaoCluster{}
 	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {

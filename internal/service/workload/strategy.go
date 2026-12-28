@@ -9,8 +9,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -122,7 +122,7 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 		delete(patched.Annotations, constants.AnnotationVoterHandoffGeneration)
 	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
-	if err := kube.PatchVoterRollout(ctx, m.client, existing, patched); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, patched); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)
 	}
 	patched.DeepCopyInto(existing)

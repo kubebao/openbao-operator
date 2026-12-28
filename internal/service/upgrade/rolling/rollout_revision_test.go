@@ -87,7 +87,7 @@ func TestSingleVoterPrefixHoldSurvivesUpgradePreparation(t *testing.T) {
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 7},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
-	m := &Manager{client: c, reader: c}
+	m := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
 	// Recording upgrade progress can fail after the manager locks the voter.
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.NoError(t, m.lockUpgrade(t.Context(), cluster, sts, 1))

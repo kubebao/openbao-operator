@@ -15,7 +15,6 @@ import (
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // RuntimeKubernetesConfig groups Kubernetes collaborators used to construct
@@ -92,8 +91,40 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}
 	}
 
-	voterManager := workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
-		WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder)
+	infra := NewInfraReconciler(InfraDependencies{
+		InitManager: config.OpenBao.InitManager,
+		Kubernetes: InfraKubernetesRuntime{
+			Client:            config.Kubernetes.Client,
+			APIReader:         config.Kubernetes.APIReader,
+			Scheme:            config.Kubernetes.Scheme,
+			OperatorNamespace: config.Kubernetes.OperatorNamespace,
+			Platform:          config.Kubernetes.Platform,
+		},
+		OIDC: InfraOIDCRuntime{
+			RestConfig:          config.Kubernetes.RestConfig,
+			OIDCIssuer:          config.OIDC.Issuer,
+			OIDCDiscoveryURL:    config.OIDC.DiscoveryURL,
+			OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
+			OIDCJWKSURL:         config.OIDC.JWKSURL,
+			OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
+			OIDCJWTKeys:         config.OIDC.JWTKeys,
+			DiscoverOIDCConfig:  config.OIDC.Discover,
+			DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
+		},
+		ImageVerification: config.ImageVerification.Infra,
+		Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
+		Pods: InfraPodRuntime{
+			ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error) {
+				return clientForPod(ctx, cluster, podName)
+			},
+		},
+		ScaleDown: InfraScaleDownRuntime{
+			Runtime:            config.OpenBao.Raft,
+			ReadReplicaRuntime: config.OpenBao.Raft,
+			Membership:         config.OpenBao.Raft,
+		},
+	})
+	voterManager := infra.newWorkloadManager().WithRecorder(config.Kubernetes.Recorder)
 	workloadReconcilers := []SubReconciler{
 		NewTerminalPodCleanupReconciler(config.Kubernetes.Client, config.Kubernetes.APIReader),
 		NewCertificatesReconciler(CertificatesDependencies{
@@ -101,39 +132,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Scheme:   config.Kubernetes.Scheme,
 			Reloader: config.OpenBao.TLSReload,
 		}),
-		NewInfraReconciler(InfraDependencies{
-			InitManager: config.OpenBao.InitManager,
-			Kubernetes: InfraKubernetesRuntime{
-				Client:            config.Kubernetes.Client,
-				APIReader:         config.Kubernetes.APIReader,
-				Scheme:            config.Kubernetes.Scheme,
-				OperatorNamespace: config.Kubernetes.OperatorNamespace,
-				Platform:          config.Kubernetes.Platform,
-			},
-			OIDC: InfraOIDCRuntime{
-				RestConfig:          config.Kubernetes.RestConfig,
-				OIDCIssuer:          config.OIDC.Issuer,
-				OIDCDiscoveryURL:    config.OIDC.DiscoveryURL,
-				OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
-				OIDCJWKSURL:         config.OIDC.JWKSURL,
-				OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
-				OIDCJWTKeys:         config.OIDC.JWTKeys,
-				DiscoverOIDCConfig:  config.OIDC.Discover,
-				DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
-			},
-			ImageVerification: config.ImageVerification.Infra,
-			Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
-			Pods: InfraPodRuntime{
-				ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error) {
-					return clientForPod(ctx, cluster, podName)
-				},
-			},
-			ScaleDown: InfraScaleDownRuntime{
-				Runtime:            config.OpenBao.Raft,
-				ReadReplicaRuntime: config.OpenBao.Raft,
-				Membership:         config.OpenBao.Raft,
-			},
-		}),
+		infra,
 		NewStorageReconciler(StorageDependencies{
 			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},

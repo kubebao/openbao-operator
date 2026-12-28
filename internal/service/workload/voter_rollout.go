@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -230,7 +230,7 @@ func (m *Manager) restoreFrozenVoterPublication(
 	marked := existing.DeepCopy()
 	marked.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	marked.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-	if err := kube.PatchVoterRollout(ctx, m.client, existing, marked); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, marked); err != nil {
 		return fmt.Errorf("restore frozen voter publication markers: %w", err)
 	}
 	return portworkload.ErrVoterTemplateRolloutPending
@@ -260,7 +260,7 @@ func (m *Manager) lockVoterPartition(
 	prepareLockedVoterAnnotations(locked, desired)
 	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) ||
 		!apiequality.Semantic.DeepEqual(live.Annotations, locked.Annotations) {
-		if err := kube.PatchVoterRollout(ctx, m.client, live, locked); err != nil {
+		if err := resourceapply.PatchVoterRollout(ctx, m.client, live, locked); err != nil {
 			return fmt.Errorf("lock voter partition before changing template: %w", err)
 		}
 		*existing = *locked.DeepCopy()
@@ -282,7 +282,7 @@ func (v voterTemplate) preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenB
 	}
 }
 
-func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string) bool {
+func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
 	current := *v.sts.Spec.Replicas
 	if cluster.Spec.Replicas == current {
 		return true
@@ -299,9 +299,11 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	if v.sts.Status.CurrentRevision == v.sts.Status.UpdateRevision {
 		return true
 	}
-	// Only the next prepared decrement can use the published version template.
-	return cluster.Spec.Replicas < current && desired.Spec.Replicas != nil && *desired.Spec.Replicas == current-1 &&
-		v.fingerprint == fingerprint && v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
+	// Publication can commit before the replica patch conflicts. Resume
+	// growth only while the same upgrade still holds every target ordinal.
+	return cluster.Spec.Replicas > current && desired.Spec.Replicas != nil && *desired.Spec.Replicas == cluster.Spec.Replicas &&
+		!v.deferred && v.version == cluster.Spec.Version && v.publishedUpgrade(cluster) &&
+		v.frozenAtCurrentRevision() && *v.partition >= cluster.Spec.Replicas
 }
 
 // Save the source digest with either partition lock. A retained BlueGreen
@@ -332,7 +334,7 @@ func (m *Manager) deferPromotedVoterTemplate(
 	// Keep the request with the lock until the new template commits.
 	locked.Annotations[constants.AnnotationVoterHandoffGeneration] = strconv.FormatInt(cluster.Generation, 10)
 	prepareLockedVoterAnnotations(locked, desired)
-	if err := kube.PatchVoterRollout(ctx, m.client, existing, locked); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, locked); err != nil {
 		return fmt.Errorf("defer promoted voter template: %w", err)
 	}
 	*existing = *locked.DeepCopy()
@@ -373,7 +375,7 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		delete(held.Annotations, constants.AnnotationVoterPreviousImage)
 	}
 	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, held.Spec.UpdateStrategy) || !apiequality.Semantic.DeepEqual(live.Annotations, held.Annotations) {
-		if err := kube.PatchVoterRollout(ctx, m.client, live, held); err != nil {
+		if err := resourceapply.PatchVoterRollout(ctx, m.client, live, held); err != nil {
 			return err
 		}
 		*existing = *held.DeepCopy()
@@ -486,7 +488,7 @@ func (m *Manager) activatePublishedVoter(
 		return m.voterRolloutHeld(logger, cluster, target, err)
 	}
 	if template.repair != "" {
-		if err := kube.DeleteVoter(ctx, m.reader, m.client, sts, target); err != nil {
+		if err := resourceapply.DeleteVoter(ctx, m.reader, m.client, sts, target); err != nil {
 			return m.voterRolloutHeld(logger, cluster, target, err)
 		}
 		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
@@ -521,7 +523,7 @@ func (m *Manager) checkActivation(ctx context.Context, logger logr.Logger, clust
 }
 
 func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, ordinal int32) (recon.Result, error) {
-	if err := kube.ReleaseVoter(ctx, m.client, sts, ordinal); err != nil {
+	if err := resourceapply.ReleaseVoter(ctx, m.client, sts, ordinal); err != nil {
 		return recon.Result{}, fmt.Errorf("advance voter template partition: %w", err)
 	}
 	logger.Info("Advanced voter template rollout", "statefulset", sts.Name, "partition", ordinal)
@@ -537,7 +539,7 @@ func (m *Manager) nextVoterReplacement(ctx context.Context, template voterTempla
 	var target *corev1.Pod
 	var next int32
 	for ordinal := *sts.Spec.Replicas - 1; ordinal >= 0; ordinal-- {
-		pod, err := kube.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
 		if err != nil {
 			return nil, 0, err
 		}

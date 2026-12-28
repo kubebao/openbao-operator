@@ -11,9 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/net/http2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 )
 
 // ReasonedError wraps an error with a low-cardinality reason string that can be
@@ -332,4 +334,18 @@ func isRuntimeNotRegisteredError(err error) bool {
 		}
 	}
 	return false
+}
+
+// IsInterruptedResponse reports a connection failure that can obscure the outcome of an API request.
+func IsInterruptedResponse(err error) bool {
+	// An API status can quote a connection failure in its message.
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return false
+	}
+	// Once the headers arrive, client-go can return a wrapped stream
+	// reset or a closed connection while reading the response body.
+	var streamErr http2.StreamError
+	return IsTransientConnection(err) || errors.As(err, &streamErr) ||
+		utilnet.IsProbableEOF(err) || utilnet.IsHTTP2ConnectionLost(err)
 }

@@ -37,7 +37,8 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
-	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live) })
+	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, false) })
+	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, true) })
 	testSingleVoterScaleUp(t, live)
 	t.Run("retarget-during-scale-down", func(t *testing.T) { testRetargetDuringScaleDown(t, live) })
 	t.Run("single-voter-handoff", func(t *testing.T) {
@@ -373,10 +374,14 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 // A failed scale must leave a usable publication and an unchanged count.
 // If the response is lost after a successful retry, a fresh observation
 // must suppress any further increase.
-func testSeparateGrowth(t *testing.T, live client.WithWatch) {
+func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 	t.Helper()
 	ctx := t.Context()
-	cluster := newMinimalCluster("growth", "voter-rollout")
+	name := "growth"
+	if upgrade {
+		name = "upgrade-growth"
+	}
+	cluster := newMinimalCluster(name, "voter-rollout")
 	cluster.Spec.TLS.Enabled = false
 	cluster.Generation = 1
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
@@ -402,6 +407,9 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch) {
 		CurrentReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old"}
 	require.NoError(t, live.Status().Update(ctx, before))
 	cluster.Spec.Replicas, spec.Replicas = 5, 5
+	if upgrade {
+		cluster.Spec.Version, cluster.Spec.Image = requestedVoterVersion, "openbao/openbao:"+requestedVoterVersion
+	}
 	cluster.Generation++
 	attempts := 0
 	writer := interceptor.NewClient(live, interceptor.Funcs{
@@ -441,6 +449,15 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch) {
 	require.True(t, apierrors.IsConflict(err), "wanted a guarded replica patch: %v", err)
 	accepted := check(3, "after")
 	require.GreaterOrEqual(t, portworkload.VoterPartition(accepted), int32(3))
+	if upgrade {
+		// The controller can observe the frozen target before the
+		// process that lost the replica write resumes.
+		require.EqualValues(t, 5, portworkload.VoterPartition(accepted))
+		accepted.Status.ObservedGeneration = accepted.Generation
+		accepted.Status.UpdateRevision = "new"
+		accepted.Status.UpdatedReplicas = 0
+		require.NoError(t, live.Status().Update(ctx, accepted))
+	}
 	err = publish()
 	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)
 	scaled := check(5, "after")

@@ -2,12 +2,14 @@ package rolling
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,6 +55,26 @@ func (s *rollingMembershipStub) ReadRaftAutopilotState(context.Context, logr.Log
 	return s.state, nil
 }
 
+func rollingRaftConfig(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) *corev1.ConfigMap {
+	const content = "fixture"
+	config := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resourceidentity.ConfigMapName(cluster), Namespace: cluster.Namespace,
+			OwnerReferences: sts.OwnerReferences,
+			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		},
+		Data: map[string]string{"config.hcl": content},
+	}
+	sts.Spec.Template.Annotations = map[string]string{"openbao.org/config-hash": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}
+	sts.Spec.Template.Spec.Volumes = []corev1.Volume{{
+		Name: constants.VolumeConfig,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: config.Name},
+		}},
+	}}
+	return config
+}
+
 func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
 	t.Helper()
 	scheme := newScheme()
@@ -69,7 +91,7 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}},
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: cluster.Spec.Image}}}}},
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: updatedRaftRevision, UpdateRevision: updatedRaftRevision, ReadyReplicas: 3, UpdatedReplicas: 3}}
-	objects := []client.Object{withoutUpgradeStatus(cluster), sts, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
+	objects := []client.Object{withoutUpgradeStatus(cluster), sts, rollingRaftConfig(cluster, sts), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: testNamespace}, Data: map[string][]byte{"ca.crt": []byte("test-ca")}}}
 	observer := &rollingMembershipStub{configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}}, state: &portopenbao.RaftAutopilotStateResponse{Leader: "bao-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}}}
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		name := fmt.Sprintf("bao-%d", ordinal)
@@ -282,6 +304,14 @@ func labelRollingLeader(t *testing.T, m *Manager, leader string) {
 // A new reconciliation must wait for the released instance, without either
 // rearming it or authorizing its successor.
 func TestActivationObservesLostRelease(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) { checkLostRelease(t, context.DeadlineExceeded) })
+	t.Run("response stream", func(t *testing.T) {
+		checkLostRelease(t, fmt.Errorf("read response: %w", http2.StreamError{StreamID: 7, Code: http2.ErrCodeInternal}))
+	})
+}
+
+func checkLostRelease(t *testing.T, lost error) {
+	t.Helper()
 	ctx := t.Context()
 	m, cluster, sts, observer := rollingRaftFixture(t, 3)
 	target := retryOrderPod(t, m, "bao-2")
@@ -298,7 +328,7 @@ func TestActivationObservesLostRelease(t *testing.T) {
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			require.NoError(t, c.Patch(ctx, obj, patch, opts...))
 			patches++
-			return context.DeadlineExceeded
+			return lost
 		},
 	})
 	result, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster, metrics, string(openbaov1alpha1.UpdateStrategyRollingUpdate))

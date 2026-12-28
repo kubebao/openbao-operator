@@ -14,8 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -202,7 +202,7 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
-		pod, err := kube.ReadVoter(ctx, reader, sts, name)
+		pod, err := resourceapply.ReadVoter(ctx, reader, sts, name)
 		if err != nil {
 			return nil, err
 		}
@@ -299,14 +299,14 @@ func writeVoterObservation(ctx context.Context, c client.Client, sts *appsv1.Sta
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRolloutObservation] = string(data)
-	return kube.PatchVoterRollout(ctx, c, sts, updated)
+	return resourceapply.PatchVoterRollout(ctx, c, sts, updated)
 }
 
 func resetVoterObservation(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, reason error) error {
 	if sts.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
 		updated := sts.DeepCopy()
 		delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-		if err := kube.PatchVoterRollout(ctx, c, sts, updated); err != nil {
+		if err := resourceapply.PatchVoterRollout(ctx, c, sts, updated); err != nil {
 			return err
 		}
 	}

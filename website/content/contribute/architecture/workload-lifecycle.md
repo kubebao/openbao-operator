@@ -515,8 +515,9 @@ controls when the version rollout starts.
 
 ### Coordinate voter and read-replica changes
 
-Before preparing a new Raft peer removal, `planReadPool` compares the live StatefulSets with the replica
-counts selected for this reconciliation.
+Before removing a Raft peer, `assessPools` compares both StatefulSets with the requested replica counts.
+The operator reduces one pool at a time. A reduction writes only the replica count. Template publication
+and growth run in separate steps after the reduction.
 
 For a deferred voter template, `VoterPublicationReplicas` compares the recorded template version with
 `status.currentVersion`. If both identify the same server version, Workload holds the read pool during

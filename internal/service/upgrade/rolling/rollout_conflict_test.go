@@ -125,8 +125,9 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			recorder := events.NewFakeRecorder(2)
 			m := &Manager{
-				client:   c,
-				recorder: recorder,
+				voterRolloutGuard: renderingRetryGuard{},
+				client:            c,
+				recorder:          recorder,
 				adminOpsMutator: func(_ context.Context, obj *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
 					statusWrites++
 					return mutate(obj)

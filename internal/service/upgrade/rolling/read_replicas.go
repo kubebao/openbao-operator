@@ -37,6 +37,19 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
 		return wait, true, nil
 	}
+	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return recon.Result{}, false, err
+	}
+	// A healthy reader pool can still be on the previous publication.
+	// Compare the resolved images, even if the request used a mutable tag.
+	target := portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
+	if !resourceownership.HasOwnerProof(sts, cluster) || !resourceownership.HasOwnerProof(voters, cluster) ||
+		voters.DeletionTimestamp != nil || !m.executionTemplateObserved(voters, cluster) ||
+		target == "" || target != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
+		logger.Info("Waiting for read replicas on the published voter image", "statefulSet", sts.Name)
+		return wait, true, nil
+	}
 	pods := &corev1.PodList{}
 	if err := m.jobReader().List(ctx, pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.ReadReplicaPodSelectorLabels(cluster))); err != nil {
 		return recon.Result{}, false, fmt.Errorf("failed to list read-replica pods: %w", err)

@@ -22,6 +22,7 @@ import (
 
 const (
 	readReplicaTargetRevision = "rev-read-new"
+	staleReaderImage          = "openbao:stale"
 	readReplicaOldRevision    = "rev-read-old"
 )
 
@@ -56,7 +57,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForStatefulSetConverge
 	readSTS.Status.UpdatedReplicas = 1
 	readSTS.Status.CurrentRevision = readReplicaOldRevision
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(readSTS).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 
 	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
@@ -79,7 +80,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForPodHealth(t *testin
 	pod1 := readyReadReplicaTestPod(cluster, 1)
 	caSecret := testClusterCASecret(cluster)
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(readSTS, pod0, pod1, caSecret).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), unhealthyReadReplicaClientFactory(), nil)
 
 	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
@@ -102,7 +103,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_SucceedsWhenReadPoolConverg
 	pod1 := readyReadReplicaTestPod(cluster, 1)
 	caSecret := testClusterCASecret(cluster)
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(readSTS, pod0, pod1, caSecret).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 
 	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
@@ -122,6 +123,7 @@ func readReplicaRollingTestCluster(replicas int32) *openbaov1alpha1.OpenBaoClust
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "upgrade-cluster",
 			Namespace: "ns1",
+			UID:       "upgrade-cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Replicas: 3,
@@ -136,10 +138,11 @@ func convergedReadReplicaStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster) *a
 	replicas := cluster.Spec.ReadReplicas.Replicas
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
-			UID:        "read-set",
-			Name:       resourceidentity.ReadReplicaStatefulSetName(cluster),
-			Namespace:  cluster.Namespace,
-			Generation: 2,
+			UID:             "read-set",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+			Name:            resourceidentity.ReadReplicaStatefulSetName(cluster),
+			Namespace:       cluster.Namespace,
+			Generation:      2,
 		},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &replicas,
@@ -155,6 +158,15 @@ func convergedReadReplicaStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster) *a
 			UpdateRevision:     readReplicaTargetRevision,
 		},
 	}
+}
+
+func publishedVoters(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.StatefulSet {
+	voters := convergedReadReplicaStatefulSet(cluster)
+	voters.Name = cluster.Name
+	voters.UID = "voter-set"
+	voters.Spec.Replicas = &cluster.Spec.Replicas
+	voters.Annotations = map[string]string{constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10)}
+	return voters
 }
 
 func readyReadReplicaTestPod(cluster *openbaov1alpha1.OpenBaoCluster, ordinal int) *corev1.Pod {
@@ -215,7 +227,12 @@ func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
 		name   string
 		change func(*appsv1.StatefulSet, *corev1.Pod)
 	}{
-		{"wrong image on expected revision", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.Spec.Containers[0].Image = "openbao:stale" }},
+		{"wrong image on expected revision", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.Spec.Containers[0].Image = staleReaderImage }},
+		{"healthy reader on previous publication", func(sts *appsv1.StatefulSet, pod *corev1.Pod) {
+			sts.Spec.Template.Spec.Containers[0].Image = staleReaderImage
+			pod.Spec.Containers[0].Image = staleReaderImage
+		}},
+		{"previous cluster owner", func(sts *appsv1.StatefulSet, _ *corev1.Pod) { sts.OwnerReferences[0].UID = "other-cluster" }},
 		{"missing reader UID", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.UID = "" }},
 		{"terminating reader", func(_ *appsv1.StatefulSet, pod *corev1.Pod) {
 			ts := metav1.Now()
@@ -231,7 +248,7 @@ func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
 			sts := convergedReadReplicaStatefulSet(cluster)
 			pod := readyReadReplicaTestPod(cluster, 0)
 			tc.change(sts, pod)
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, testClusterCASecret(cluster)).Build()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), sts, pod, testClusterCASecret(cluster)).Build()
 			mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 			result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(t.Context(), testr.New(t), cluster)
 			if err != nil || !waiting || result.RequeueAfter <= 0 {

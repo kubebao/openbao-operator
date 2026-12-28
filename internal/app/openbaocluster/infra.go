@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"golang.org/x/net/http2"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -115,7 +113,7 @@ type infraReconciler struct {
 }
 
 // NewInfraReconciler creates a SubReconciler that handles infrastructure orchestration.
-func NewInfraReconciler(deps InfraDependencies) SubReconciler {
+func NewInfraReconciler(deps InfraDependencies) *infraReconciler {
 	return &infraReconciler{deps: deps}
 }
 
@@ -330,23 +328,10 @@ func infraReadError(err error) error {
 var errTransientRead = errors.New("temporary Kubernetes read failure")
 
 func classifyReadError(err error) error {
-	if operatorerrors.IsTransientKubernetesAPI(err) || interruptedRead(err) {
+	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsInterruptedResponse(err) {
 		return fmt.Errorf("%w: %w", errTransientRead, err)
 	}
 	return err
-}
-
-func interruptedRead(err error) bool {
-	// An API status can quote a connection failure in its message.
-	var status apierrors.APIStatus
-	if errors.As(err, &status) {
-		return false
-	}
-	// Once the headers arrive, client-go can return a wrapped stream
-	// reset or a closed connection while reading the response body.
-	var streamErr http2.StreamError
-	return operatorerrors.IsTransientConnection(err) || errors.As(err, &streamErr) ||
-		utilnet.IsProbableEOF(err) || utilnet.IsHTTP2ConnectionLost(err)
 }
 
 // guardedStatefulSet pairs the live StatefulSet, if present, with the spec

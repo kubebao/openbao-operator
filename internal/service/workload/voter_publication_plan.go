@@ -33,7 +33,7 @@ func (v voterTemplate) planPublication(
 			return rebindVoterRepair
 		}
 		// A matching template can still need a hold on scale changes.
-		if v.scaleAllowed(cluster, desired, fingerprint) {
+		if v.scaleAllowed(cluster, desired) {
 			return keepVoterTemplate
 		}
 	}

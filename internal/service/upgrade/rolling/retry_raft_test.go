@@ -1,8 +1,6 @@
 package rolling
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -10,7 +8,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,6 +17,8 @@ import (
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
+const retryPreviousImage = "openbao/openbao:2.7.1"
+
 func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
 	t.Helper()
 	m, cluster, sts, observer := rollingRaftFixture(t, 2)
@@ -28,29 +27,12 @@ func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, 
 	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
 	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
 	seedUpgradeStatus(t, m.client, cluster)
-	const content = "fixture"
-	config := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: resourceidentity.ConfigMapName(cluster), Namespace: cluster.Namespace,
-			OwnerReferences: sts.OwnerReferences,
-			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
-		},
-		Data: map[string]string{"config.hcl": content},
-	}
-	require.NoError(t, m.client.Create(t.Context(), config))
-	sts.Spec.Template.Annotations = map[string]string{"openbao.org/config-hash": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}
-	sts.Spec.Template.Spec.Volumes = []corev1.Volume{{
-		Name: constants.VolumeConfig,
-		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: config.Name},
-		}},
-	}}
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	require.NoError(t, m.client.Update(t.Context(), sts))
 	pod := &corev1.Pod{}
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, pod))
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-	pod.Spec.Containers[0].Image = "openbao/openbao:2.7.1"
+	pod.Spec.Containers[0].Image = retryPreviousImage
 	require.NoError(t, m.client.Update(t.Context(), pod))
 	return m, cluster, sts, observer
 }
@@ -126,7 +108,7 @@ func TestRaftRetryRepairsFailedTemplateOneVoterAtATime(t *testing.T) {
 		pod := &corev1.Pod{}
 		require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
 		pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-		pod.Spec.Containers[0].Image = "openbao/openbao:2.7.1"
+		pod.Spec.Containers[0].Image = retryPreviousImage
 		require.NoError(t, m.client.Update(t.Context(), pod))
 		old[name] = pod.DeepCopy()
 	}
@@ -226,4 +208,69 @@ func TestRaftRetryKeepsPodThatRecoversBeforeReset(t *testing.T) {
 	require.NoError(t, m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
 	require.NoError(t, m.client.Get(t.Context(), key, pod))
 	require.Equal(t, originalUID, pod.UID)
+}
+
+func TestSingleVoterReplacementRequiresPublishedConfig(t *testing.T) {
+	for _, step := range []string{"release", "retry"} {
+		for _, source := range []string{"missing", "corrupt", "published"} {
+			t.Run(step+"/"+source, func(t *testing.T) {
+				checkSingleVoterConfig(t, step == "release", source)
+			})
+		}
+	}
+}
+
+func checkSingleVoterConfig(t *testing.T, release bool, source string) {
+	t.Helper()
+	m, cluster, sts, _ := raftRetryFixture(t)
+	ctx := t.Context()
+	cluster.Spec.Replicas = 1
+	require.NoError(t, m.client.Update(ctx, cluster))
+	progress := cluster.Status.Upgrade
+	progress.CurrentPartition = 1
+	progress.CompletedPods = nil
+	sts.Spec.Replicas = ptr.To(int32(1))
+	if release {
+		progress.Failure = nil
+		sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+	} else {
+		sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	}
+	seedUpgradeStatus(t, m.client, cluster)
+	require.NoError(t, m.client.Update(ctx, sts))
+	pod := retryOrderPod(t, m, "bao-0")
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+	pod.Spec.Containers[0].Image = retryPreviousImage
+	require.NoError(t, m.client.Update(ctx, pod))
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}, cm))
+	switch source {
+	case "missing":
+		delete(cm.Data, "config.hcl")
+	case "corrupt":
+		cm.Data["config.hcl"] = "changed"
+	}
+	require.NoError(t, m.client.Update(ctx, cm))
+	var err error
+	if release {
+		err = m.releaseUpgradeVoter(ctx, cluster, sts, 0)
+	} else {
+		err = m.resetRolloutPodsForRetry(ctx, logr.Discard(), cluster)
+	}
+	available := source == "published"
+	if available {
+		require.NoError(t, err)
+	} else {
+		require.ErrorContains(t, err, "to match the published voter template")
+	}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	podErr := m.client.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
+	if !release && available {
+		require.True(t, apierrors.IsNotFound(podErr), "retry did not replace stale Pod: %v", podErr)
+	} else {
+		require.NoError(t, podErr)
+	}
+	if release {
+		require.Equal(t, available, *sts.Spec.UpdateStrategy.RollingUpdate.Partition == 0)
+	}
 }

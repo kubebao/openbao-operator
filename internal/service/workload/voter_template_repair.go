@@ -11,9 +11,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -153,7 +153,7 @@ func (m *Manager) finishVoterTemplateRepair(
 	updated := portworkload.WithPartition(sts, 0)
 	delete(updated.Annotations, constants.AnnotationVoterTemplateRepair)
 	delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return recon.Result{}, err
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil

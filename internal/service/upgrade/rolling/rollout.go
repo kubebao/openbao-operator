@@ -11,7 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -101,7 +101,7 @@ func (m *Manager) replaceUpgradeVoter(
 	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return err
 	}
-	err = kube.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
+	err = resourceapply.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
@@ -112,7 +112,7 @@ func (m *Manager) releaseUpgradeVoter(ctx context.Context, cluster *openbaov1alp
 	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return err
 	}
-	return m.partitionError(ctx, sts, kube.ReleaseVoter(ctx, m.client, sts, ordinal))
+	return m.partitionError(ctx, sts, resourceapply.ReleaseVoter(ctx, m.client, sts, ordinal))
 }
 
 type rolloutTargetPod struct {

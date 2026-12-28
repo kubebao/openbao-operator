@@ -7,11 +7,14 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -231,5 +234,48 @@ func TestTerminalPodCleanupReadErrorsDoNotBlockWorkload(t *testing.T) {
 			require.True(t, continued, "cleanup failure must not block later workload steps")
 			require.Nil(t, cluster.Status.Workload.LastError)
 		})
+	}
+}
+
+func TestRuntimeVoterReleaseRechecksPause(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	observed := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "ns", UID: "cluster", Generation: 1},
+		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Version: "2.7.2", Replicas: 1},
+		Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.7.2"},
+	}
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao/openbao:2.7.2"}}}
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "ns", UID: "set", Generation: 1,
+			Annotations:     map[string]string{constants.AnnotationClusterGeneration: "1"},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(observed, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}},
+		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1)), Template: corev1.PodTemplateSpec{Spec: spec},
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(1))}}},
+		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: "old", UpdateRevision: "new"},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bao-0", Namespace: "ns", UID: "pod",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: spec}
+	live := observed.DeepCopy()
+	live.Spec.Paused = true
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, live).Build()
+	apps := NewRuntimeApplications(RuntimeApplicationsConfig{
+		Kubernetes: RuntimeKubernetesConfig{Client: c, APIReader: c, Scheme: scheme},
+		OpenBao:    RuntimeOpenBaoConfig{InitManager: runtimeInitManagerStub{}, Raft: &runtimeRaftStub{}},
+	})
+	rollout := apps.config.WorkloadReconcilers[6]
+	for _, want := range []int32{1, 0} {
+		_, err := rollout.Reconcile(t.Context(), logr.Discard(), observed)
+		require.NoError(t, err)
+		got := &appsv1.StatefulSet{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), got))
+		require.Equal(t, want, *got.Spec.UpdateStrategy.RollingUpdate.Partition)
+		if want == 1 {
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(observed), live))
+			live.Spec.Paused = false
+			require.NoError(t, c.Update(t.Context(), live))
+		}
 	}
 }
