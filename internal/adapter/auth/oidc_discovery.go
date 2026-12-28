@@ -60,12 +60,19 @@ func buildDiscoveredOIDCConfig(
 ) (*portauth.OIDCConfig, error) {
 	result := &portauth.OIDCConfig{IssuerURL: oidcConfig.Issuer}
 	jwksURL := base.keyRequestURL(oidcConfig.JWKSURI)
-	keys, err := fetchJWKSKeys(ctx, cfg, base.api, jwksURL, portauth.KubernetesJWKS, public)
+	useKubernetesAPI := isKubernetesOIDCEndpoint(base.api, jwksURL)
+	var keys []string
+	var err error
+	if useKubernetesAPI {
+		keys, err = FetchJWKSKeys(ctx, cfg, base.api, jwksURL)
+	} else {
+		keys, err = fetchJWKSKeysWithClient(ctx, public, jwksURL, portauth.ExternalJWKS)
+	}
 	if err == nil {
 		result.JWKSKeys = keys
 		// Publish only keys when the endpoint belongs to a public issuer or
 		// a controller-only API proxy. The Pod might not reach either one.
-		if base.workload != "" && isKubernetesOIDCEndpoint(base.api, jwksURL) {
+		if base.workload != "" && useKubernetesAPI {
 			ca := clusterTransportJWKSConfig(cfg, jwksURL)
 			if ca != "" && isStandardKubernetesJWKSURL(jwksURL) {
 				result.OIDCDiscoveryURL, result.OIDCDiscoveryCAPEM = base.workload, ca

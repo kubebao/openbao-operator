@@ -38,9 +38,7 @@ type jwkKey struct {
 // FetchJWKSKeys fetches supported public keys as PEM. It uses Kubernetes
 // authentication only within the specified API server origin and path prefix.
 func FetchJWKSKeys(ctx context.Context, cfg *rest.Config, apiServerURL, jwksURL string) ([]string, error) {
-	public := newPublicOIDCClient()
-	defer public.CloseIdleConnections()
-	return fetchJWKSKeys(ctx, cfg, apiServerURL, jwksURL, portauth.KubernetesJWKS, public)
+	return fetchJWKSKeys(ctx, cfg, apiServerURL, jwksURL, portauth.KubernetesJWKS, nil)
 }
 
 func fetchJWKSKeys(
@@ -55,6 +53,10 @@ func fetchJWKSKeys(
 	}
 
 	if cfg == nil || !isKubernetesOIDCEndpoint(apiServerURL, jwksURL) {
+		if public == nil {
+			public = newPublicOIDCClient()
+			defer public.CloseIdleConnections()
+		}
 		return fetchJWKSKeysWithClient(ctx, public, jwksURL, portauth.ExternalJWKS)
 	}
 
