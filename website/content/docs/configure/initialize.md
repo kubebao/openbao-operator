@@ -21,6 +21,7 @@ verifiedBy:
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
   - internal/app/openbaocluster/workload.go
+  - internal/controller/openbaocluster/oidc_retry_test.go
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/platform/resourceownership/ownership.go
   - internal/platform/resourceownership/self_init.go
@@ -37,6 +38,7 @@ verifiedBy:
   - internal/service/workload/statefulset_builder_probe_volumes.go
   - internal/service/workload/statefulset_builder_spec.go
   - internal/port/auth/operator_jwt.go
+  - test/integration/selfinit_discovery_test.go
   - test/integration/selfinit_upgrade_test.go
 ---
 
@@ -418,10 +420,13 @@ Review [operator authentication](../operator-authentication/) and
 
 ### Recover from an OIDC discovery denial
 
-Before the operator publishes the self-init requests and creates the first voter StatefulSet, it needs valid issuer
-and signing key information. If discovery reports HTTP 401 or 403, check `status.workload.lastError.message` for the
-failed request. The operator schedules another lookup after five seconds. An unchanged denial keeps its original
-timestamp.
+If discovery reports HTTP 401 or 403, check `status.workload.lastError.message` for the failed request. Before the
+first voter StatefulSet exists, the operator schedules another lookup after five seconds. An unchanged denial keeps
+its original timestamp.
+
+An interruption can leave a self-init ConfigMap without a voter StatefulSet. The operator also retries in this
+case if it can verify that the pending requests belong to this cluster. Leave the ConfigMap and its ownership
+metadata intact. While discovery fails, the operator keeps those requests unchanged and waits to create the voter.
 
 If another key source succeeds, bootstrap can proceed. If a public key request returns HTTP 403 and the Kubernetes
 API fallback returns HTTP 404, the operator reports the public denial and retries. A denial from an optional issuer
@@ -433,9 +438,13 @@ metadata lookup alone does not trigger this retry.
 - For HTTP 403 from a public JWKS publisher, check the publisher's access policy. This includes a public key
   lookup after issuer rediscovery. Kubernetes RBAC grants do not control that request.
 
-After you restore access, the operator repeats discovery and continues initialization without a change to the
-`OpenBaoCluster`. If the endpoint returns invalid content, correct the discovery document or key set before
-reconciling again.
+After you restore access, wait for the next lookup. You do not need to edit the `OpenBaoCluster` to trigger it.
+Check that the operator creates the voter StatefulSet and that initialization completes. If the endpoint returns
+invalid content, correct the discovery document or key set before reconciling again.
+
+If the voter StatefulSet already exists, the operator can still check whether the first voter completed the
+published requests. A discovery outage alone does not establish completion. Leave the voter and its requests in
+place while you restore access.
 
 ## Create initial recovery keys
 

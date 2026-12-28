@@ -6,8 +6,10 @@ import (
 
 	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -126,6 +128,50 @@ func TestSelfInitConfigWhenRequestsAreWithdrawn(t *testing.T) {
 			require.Equal(t, cm.ResourceVersion, got.ResourceVersion)
 			require.Equal(t, cm.Data, got.Data)
 			require.Equal(t, cm.Annotations, got.Annotations)
+		})
+	}
+}
+
+func TestSelfInitJWTVerificationMatchesRenderedKeys(t *testing.T) {
+	const issuer = "https://issuer.example"
+	const publisher = "https://publisher.example"
+	for _, tt := range []struct {
+		name, override, jwksCA string
+		restore, static        bool
+	}{
+		{name: "JWKS has its own CA", jwksCA: "publisher-ca"},
+		{name: "issuer override matches JWKS", override: publisher},
+		{name: "issuer differs from JWKS", static: true},
+		{name: "fresh restore pins observed keys", jwksCA: "publisher-ca", restore: true, static: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newMinimalCluster("bao", "default")
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+				Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true, Issuer: tt.override},
+			}
+			if tt.restore {
+				cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "source"}
+			}
+			manager := NewManagerWithReaderAndOIDCConfig(nil, nil, nil, "operator", &portauth.OIDCConfig{
+				IssuerURL: issuer, OIDCDiscoveryURL: "https://kubernetes.default.svc", OIDCDiscoveryCAPEM: "discovery-ca",
+				JWKSURL: publisher + "/keys", JWKSCAPEM: tt.jwksCA, JWKSKeys: []string{"current-key"},
+			})
+			require.Equal(t, tt.static, manager.UsesStaticJWTKeys(cluster))
+			content, err := manager.selfInitContent(cluster)
+			require.NoError(t, err)
+			require.NotContains(t, content, "oidc_discovery_url")
+			if tt.static {
+				require.Contains(t, content, "jwt_validation_pubkeys")
+				require.Contains(t, content, "current-key")
+				require.NotContains(t, content, "jwks_url")
+			} else {
+				require.Contains(t, content, "jwks_url")
+				require.Contains(t, content, publisher+"/keys")
+				require.NotContains(t, content, "jwt_validation_pubkeys")
+			}
+			if tt.override != "" {
+				require.NotContains(t, content, issuer)
+			}
 		})
 	}
 }

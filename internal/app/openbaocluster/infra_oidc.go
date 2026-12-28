@@ -134,14 +134,25 @@ func (r *infraReconciler) resolveOIDC(
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	// A static key set from controller startup may be stale when a new cluster bootstraps.
-	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
-	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL)) {
+	if !shouldBootstrapJWTAuth(cluster) {
 		return effective, nil, nil
 	}
 
-	published, completed, err := r.newBootstrapManager(nil).SelfInitState(ctx, cluster)
+	// A discovery URL can still render as static keys. Refresh on every
+	// pending publication, including while the first voter starts, so a later
+	// reconciliation cannot overwrite fresh keys with the startup snapshot.
+	manager := r.newBootstrapManager(effective)
+	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
+	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
+	if strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL) {
+		hasCA := (hasDiscoveryURL && strings.TrimSpace(effective.OIDCDiscoveryCAPEM) != "") ||
+			(hasJWKSURL && strings.TrimSpace(effective.JWKSCAPEM) != "")
+		if !hasCA || !manager.UsesStaticJWTKeys(cluster) {
+			return effective, nil, nil
+		}
+	}
+
+	published, completed, err := manager.SelfInitState(ctx, cluster)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -177,13 +188,17 @@ func (r *infraReconciler) handleOIDCFailure(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	voters *appsv1.StatefulSet, input *corev1.ConfigMap, discoveryErr error,
 ) (recon.Result, error) {
-	if voters == nil && input == nil {
-		return retryInitialDiscovery(discoveryErr)
+	if voters == nil {
+		// Publication can stop after writing the requests but before creating the voter.
+		if input == nil || resourceownership.HasOwnedSelfInitRequests(cluster, input) {
+			return retryInitialDiscovery(discoveryErr)
+		}
+		return recon.Result{}, discoveryErr
 	}
 
 	// Published requests need a matching voter before recovery can retire them.
 	owner := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
-	if r.deps.InitManager == nil || voters == nil || input == nil ||
+	if r.deps.InitManager == nil || input == nil ||
 		!input.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(input, cluster, owner) ||
 		!voters.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(voters, cluster, owner) ||
 		voters.Name != portworkload.StableVoterStatefulSetName(cluster) {

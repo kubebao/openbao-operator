@@ -1,6 +1,8 @@
 package resourceownership
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -18,6 +20,14 @@ func CheckSelfInitCompletionMarker(action string, configMap *corev1.ConfigMap, c
 
 	err := RequirePublishedInputOwnerProof(action, configMap, cluster)
 	return err == nil, err
+}
+
+// HasOwnedSelfInitRequests checks the identity, ownership and payload of a
+// pending self-init ConfigMap. Check the completion marker first.
+func HasOwnedSelfInitRequests(cluster *openbaov1alpha1.OpenBaoCluster, cm *corev1.ConfigMap) bool {
+	return cm != nil && cm.DeletionTimestamp.IsZero() && cm.UID != "" && cm.ResourceVersion != "" &&
+		len(cm.Data) == 1 && len(cm.BinaryData) == 0 && strings.TrimSpace(cm.Data[constants.OpenBaoConfigFileName]) != "" &&
+		HasManagedControllerOwnerProof(cm, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 // RequirePublishedInputOwnerProof accepts legacy managed inputs for read-only

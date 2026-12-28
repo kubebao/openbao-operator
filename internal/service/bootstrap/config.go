@@ -221,6 +221,26 @@ func (m *Manager) ensureSelfInitConfigMap(ctx context.Context, logger logr.Logge
 	return nil
 }
 
+// UsesStaticJWTKeys reports whether the pending requests will pin the observed keys.
+func (m *Manager) UsesStaticJWTKeys(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return m.jwtValidationConfig(cluster).UsesStaticJWTKeys(cluster)
+}
+
+func (m *Manager) jwtValidationConfig(cluster *openbaov1alpha1.OpenBaoCluster) *configbuilder.OperatorBootstrapConfig {
+	issuer := m.oidcIssuer
+	if shouldBootstrapJWTAuth(cluster) && cluster.Spec.SelfInit.OIDC.Issuer != "" {
+		issuer = cluster.Spec.SelfInit.OIDC.Issuer
+	}
+	return &configbuilder.OperatorBootstrapConfig{
+		OIDCIssuerURL:      issuer,
+		OIDCDiscoveryURL:   m.oidcDiscoveryURL,
+		OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
+		OIDCJWKSURL:        m.oidcJWKSURL,
+		OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
+		JWTKeysPEM:         m.oidcJWTKeys,
+	}
+}
+
 func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	if selfInitCompletedInStatus(cluster) {
 		return completedSelfInitConfig, nil
@@ -251,24 +271,10 @@ func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (stri
 			operatorSA = "openbao-operator-controller"
 		}
 
-		// Allow overrides from Spec
-		issuer := m.oidcIssuer
-		if cluster.Spec.SelfInit.OIDC.Issuer != "" {
-			issuer = cluster.Spec.SelfInit.OIDC.Issuer
-		}
-		audience := portauth.OperatorJWTAudience(operatorAudience)
-
-		bootstrapConfig = &configbuilder.OperatorBootstrapConfig{
-			OIDCIssuerURL:      issuer,
-			OIDCDiscoveryURL:   m.oidcDiscoveryURL,
-			OIDCDiscoveryCAPEM: m.oidcDiscoveryCAPEM,
-			OIDCJWKSURL:        m.oidcJWKSURL,
-			OIDCJWKSCAPEM:      m.oidcJWKSCAPEM,
-			JWTKeysPEM:         m.oidcJWTKeys,
-			OperatorNS:         operatorNS,
-			OperatorSA:         operatorSA,
-			JWTAuthAudience:    audience,
-		}
+		bootstrapConfig = m.jwtValidationConfig(cluster)
+		bootstrapConfig.OperatorNS = operatorNS
+		bootstrapConfig.OperatorSA = operatorSA
+		bootstrapConfig.JWTAuthAudience = portauth.OperatorJWTAudience(operatorAudience)
 	}
 
 	// Render self-init stanzas

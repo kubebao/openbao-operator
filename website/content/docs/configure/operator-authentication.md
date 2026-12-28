@@ -16,11 +16,15 @@ verifiedBy:
   - internal/adapter/auth/oidc_server_test.go
   - internal/adapter/config/builder.go
   - internal/adapter/config/selfinit_gohcl.go
+  - internal/adapter/config/selfinit_render.go
   - internal/app/openbaocluster/infra_oidc.go
   - internal/app/openbaocluster/infra_oidc_test.go
+  - internal/service/bootstrap/config.go
+  - internal/service/bootstrap/selfinit_inputs_test.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - test/integration/controller_jwt_creation_test.go
+  - test/integration/selfinit_discovery_test.go
 ---
 
 The controller, OpenBao Pods, and lifecycle Jobs use different identities. Keep each Kubernetes ServiceAccount aligned
@@ -219,11 +223,22 @@ fetch the keys from the selected Kubernetes API server. With no CA bundle config
 bootstrap now uses the fetched keys as `jwt_validation_pubkeys` and preserves the advertised `bound_issuer`.
 OpenBao does not need to reach the Kubernetes discovery URL or the public publisher for this fallback.
 
-When the controller has only static keys from startup, it repeats discovery before publishing new self-init requests.
-If that lookup fails, it waits for fresh keys.
-See [Recover from an OIDC discovery denial](../initialize/#recover-from-an-oidc-discovery-denial).
-
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).
+
+### Upgrade while self-init is pending
+
+Before upgrading, check that the controller can read the issuer metadata and current signing keys. The signer
+can rotate between controller startup and cluster creation. If automatic bootstrap uses `jwt_validation_pubkeys`,
+the operator repeats discovery before it renders each set of pending requests. This includes keys fetched from
+the Kubernetes API directly or through the fallback when the API server has a configured CA.
+
+A JWKS URL with its own CA still supports dynamic verification for ordinary clusters. A fresh restore requires
+observed public keys.
+
+If the lookup fails before the first voter exists, the operator waits for successful discovery before it creates
+the voter. It leaves any pending requests intact. While the first voter starts, the operator checks for fresh
+keys before updating those requests. Once it observes completion, it stops refreshing bootstrap keys.
+See [Recover from an OIDC discovery denial](../initialize/#recover-from-an-oidc-discovery-denial).
 
 ### Maintain signing keys after bootstrap
 

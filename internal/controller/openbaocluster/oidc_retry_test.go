@@ -27,6 +27,15 @@ import (
 )
 
 func TestWorkloadRetriesDiscoveryBeforePublication(t *testing.T) {
+	testWorkloadRetriesDiscovery(t, false)
+}
+
+func TestWorkloadRetriesDiscoveryWithPendingConfigMap(t *testing.T) {
+	testWorkloadRetriesDiscovery(t, true)
+}
+
+func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
+	t.Helper()
 	scheme := newOpenBaoClusterTestScheme(t)
 	cluster := &api.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "original", ResourceVersion: "1"},
@@ -60,6 +69,19 @@ func TestWorkloadRetriesDiscoveryBeforePublication(t *testing.T) {
 	}}
 	key := client.ObjectKeyFromObject(cluster)
 	input := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster)}
+	var original corev1.ConfigMap
+	if pending {
+		original = corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: input.Name, Namespace: input.Namespace, UID: "pending",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))},
+				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+			},
+			Data: map[string]string{constants.OpenBaoConfigFileName: "pending self-init configuration"},
+		}
+		require.NoError(t, c.Create(t.Context(), &original))
+		require.NotEmpty(t, original.ResourceVersion)
+	}
 	reconcile := func() *api.ControllerErrorStatus {
 		t.Helper()
 		var recorded error
@@ -76,7 +98,13 @@ func TestWorkloadRetriesDiscoveryBeforePublication(t *testing.T) {
 		require.NotContains(t, last.Message, "secret")
 		require.False(t, cluster.Status.Initialized || cluster.Status.SelfInitialized)
 		require.True(t, apierrors.IsNotFound(c.Get(t.Context(), key, &appsv1.StatefulSet{})))
-		require.True(t, apierrors.IsNotFound(c.Get(t.Context(), input, &corev1.ConfigMap{})))
+		if pending {
+			var current corev1.ConfigMap
+			require.NoError(t, c.Get(t.Context(), input, &current))
+			require.Equal(t, original, current)
+		} else {
+			require.True(t, apierrors.IsNotFound(c.Get(t.Context(), input, &corev1.ConfigMap{})))
+		}
 		require.Empty(t, recorder.Events)
 		return last
 	}
@@ -101,5 +129,9 @@ func TestWorkloadRetriesDiscoveryBeforePublication(t *testing.T) {
 	require.True(t, changed.At.After(earlier.Time))
 	require.Contains(t, changed.Message, "Kubernetes API issuer discovery returned HTTP 403")
 	require.Contains(t, changed.Message, "RBAC")
-	require.Equal(t, 3, calls)
+
+	require.NoError(t, c.Get(t.Context(), key, cluster))
+	failure = &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, StatusCode: http.StatusUnauthorized}
+	require.Contains(t, reconcile().Message, "HTTP 401")
+	require.Equal(t, 4, calls)
 }

@@ -25,6 +25,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	"github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	initmanager "github.com/kubebao/openbao-operator/internal/service/init"
 )
 
@@ -215,4 +217,122 @@ func testThrottledSelfInitRead(
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(input), &unchanged))
 	require.Equal(t, input.UID, unchanged.UID)
 	require.Equal(t, input.ResourceVersion, unchanged.ResourceVersion)
+}
+
+func TestSelfInitDiscoveryBeforeFirstVoter(t *testing.T) {
+	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
+		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
+	})
+	for _, tt := range []struct {
+		name            string
+		pending, cached bool
+		denial          int
+	}{
+		{name: "rotated signer", cached: true},
+		{name: "outage before publication", cached: true, denial: http.StatusUnauthorized},
+		{name: "interrupted publication", pending: true, denial: http.StatusForbidden},
+		{name: "interrupted with cached keys", pending: true, cached: true, denial: http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := newMinimalClusterObj(createNamespace(t, ctx, c), "bootstrap")
+			require.NoError(t, c.Create(ctx, cluster))
+			input := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigInitMapName(cluster)}
+			var before corev1.ConfigMap
+			if tt.pending {
+				// Stop after the real bootstrap manager writes the requests, before the voter exists.
+				_, err := bootstrap.NewManagerWithReaderAndOIDCConfig(c, c, scheme, testDefaultOperatorNS,
+					&portauth.OIDCConfig{IssuerURL: config.Host, JWKSKeys: []string{"previous-key"}},
+				).PrepareWorkload(ctx, discardLogger(), cluster)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, input, &before))
+				requireIntegrationOwnerProof(t, &before, cluster)
+				require.Contains(t, before.Data[constants.OpenBaoConfigFileName], "previous-key")
+			}
+
+			denial := tt.denial
+			calls := 0
+			oidc := app.RuntimeOIDCConfig{
+				Discover: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+					calls++
+					if denial != 0 {
+						return nil, &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, StatusCode: denial}
+					}
+					return &app.OIDCConfig{IssuerURL: config.Host, OIDCDiscoveryURL: config.Host,
+						OIDCDiscoveryCAPEM: string(config.CAData), JWKSKeys: []string{"current-key"}}, nil
+				},
+			}
+			if tt.cached {
+				oidc.Issuer, oidc.DiscoveryURL, oidc.DiscoveryCAPEM = config.Host, config.Host, string(config.CAData)
+				oidc.JWTKeys = []string{"startup-key"}
+			}
+			typed, err := kubernetes.NewForConfig(config)
+			require.NoError(t, err)
+			manager, err := initmanager.NewManager(config, typed, nil, bootstrapPodRaftRuntime{})
+			require.NoError(t, err)
+			apps := app.NewRuntimeApplications(app.RuntimeApplicationsConfig{
+				Kubernetes: app.RuntimeKubernetesConfig{
+					Client: c, APIReader: c, Scheme: scheme, RestConfig: config, OperatorNamespace: testDefaultOperatorNS,
+				},
+				OpenBao: app.RuntimeOpenBaoConfig{InitManager: manager},
+				OIDC:    oidc,
+			})
+			key := client.ObjectKeyFromObject(cluster)
+			reconcile := func() {
+				t.Helper()
+				live := &api.OpenBaoCluster{}
+				require.NoError(t, c.Get(ctx, key, live))
+				previous := calls
+				result, err := apps.ReconcileWorkload(ctx, discardLogger(), live.DeepCopy(), live, nil)
+				require.NoError(t, err)
+				require.Equal(t, previous+1, calls)
+				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+				require.False(t, live.Status.Initialized || live.Status.SelfInitialized)
+			}
+			if denial != 0 {
+				reconcile()
+				require.True(t, apierrors.IsNotFound(c.Get(ctx, key, &appsv1.StatefulSet{})))
+				var current corev1.ConfigMap
+				if tt.pending {
+					require.NoError(t, c.Get(ctx, input, &current))
+					require.Equal(t, before.ResourceVersion, current.ResourceVersion)
+					require.Equal(t, before.Data, current.Data)
+				} else {
+					require.True(t, apierrors.IsNotFound(c.Get(ctx, input, &current)))
+				}
+			}
+
+			denial = 0
+			reconcile()
+			var sts appsv1.StatefulSet
+			require.NoError(t, c.Get(ctx, key, &sts))
+			requirePendingSelfInitFiles(t, &sts.Spec.Template.Spec, input.Name)
+			readKeys := func() *corev1.ConfigMap {
+				t.Helper()
+				var current corev1.ConfigMap
+				require.NoError(t, c.Get(ctx, input, &current))
+				content := current.Data[constants.OpenBaoConfigFileName]
+				require.Contains(t, content, "jwt_validation_pubkeys")
+				require.Contains(t, content, "current-key")
+				require.NotContains(t, content, "startup-key")
+				require.NotContains(t, content, "previous-key")
+				require.NotContains(t, content, "oidc_discovery_url")
+				require.NotContains(t, content, "jwks_url")
+				require.Contains(t, content, config.Host)
+				return &current
+			}
+			published := readKeys()
+			if tt.pending {
+				require.Equal(t, before.UID, published.UID)
+			}
+
+			// While the first Pod is pending, neither an outage nor a later successful
+			// reconciliation may replace the refreshed keys with the startup snapshot.
+			denial = http.StatusForbidden
+			reconcile()
+			require.Equal(t, published.ResourceVersion, readKeys().ResourceVersion)
+			denial = 0
+			reconcile()
+			require.Equal(t, published.UID, readKeys().UID)
+		})
+	}
 }
