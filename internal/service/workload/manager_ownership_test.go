@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -97,7 +98,7 @@ func workloadOwnershipStatefulSet(name, namespace string, ownerRef *metav1.Owner
 			Namespace: namespace,
 		},
 		Spec: appsv1.StatefulSetSpec{
-			Replicas: int32Ptr(replicas),
+			Replicas: ptr.To(replicas),
 		},
 	}
 	if ownerRef != nil {
@@ -130,7 +131,7 @@ func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
 				return changed
 			})
 			desired := live.DeepCopy()
-			desired.Spec.Replicas = int32Ptr(2)
+			desired.Spec.Replicas = ptr.To(int32(2))
 			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))

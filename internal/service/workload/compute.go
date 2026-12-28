@@ -138,18 +138,17 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	spec.staticUnsealSecret = staticUnsealSecret
 
 	initialized := cluster.Status.Initialized
-	desiredReplicas := desiredStatefulSetReplicas(cluster, initialized, spec)
-
+	desired, buildErr := buildStatefulSetForSpec(cluster, configContent, initialized, spec, m.platform)
+	if buildErr != nil {
+		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, buildErr)
+	}
+	desiredReplicas := *desired.Spec.Replicas
 	if !initialized {
 		logger.Info("Cluster not yet initialized; applying staged replica count", "statefulset", name, "desiredReplicas", desiredReplicas, "pool", spec.Pool)
 	} else {
 		logger.V(1).Info("Cluster initialized; ensuring StatefulSet has desired replicas", "statefulset", name, "desiredReplicas", desiredReplicas, "pool", spec.Pool)
 	}
 
-	desired, buildErr := buildStatefulSetForSpec(cluster, configContent, initialized, spec, m.platform)
-	if buildErr != nil {
-		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, buildErr)
-	}
 	if existingFound {
 		if id := existingSTS.Annotations[constants.AnnotationBootstrapCreationID]; id != "" {
 			desired.Annotations[constants.AnnotationBootstrapCreationID] = id
@@ -209,9 +208,6 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, name, err)
 	}
-
-	// Set the desired replica count (SSA will handle create/update)
-	desired.Spec.Replicas = int32Ptr(desiredReplicas)
 
 	// Set TypeMeta for SSA
 	desired.TypeMeta = metav1.TypeMeta{

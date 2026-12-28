@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
@@ -146,4 +147,38 @@ func TestRenderPodTemplateUsesResolvedInputs(t *testing.T) {
 	next, err := renderPodTemplate(in)
 	require.NoError(t, err)
 	require.Equal(t, *want, next)
+}
+
+func TestStatefulSetChangesStayOutsidePodTemplate(t *testing.T) {
+	cluster := newMinimalCluster("bao", "tenant")
+	cluster.Generation = 1
+	spec := StatefulSetSpec{Image: "mirror.example.org/bao:verified"}
+	initial, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)
+	require.NoError(t, err)
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, initial.Spec.UpdateStrategy.Type)
+	require.Equal(t, spec.Image, initial.Spec.Template.Spec.Containers[0].Image)
+	require.Equal(t, spec.Image, initial.Annotations[constants.AnnotationResolvedMainImage])
+
+	// Workload generation, scale, claim size and strategy belong to the StatefulSet.
+	cluster.Generation++
+	cluster.Spec.Replicas = 5
+	cluster.Spec.Storage.Size = "20Gi"
+	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	updated, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)
+	require.NoError(t, err)
+	require.Equal(t, initial.Spec.Template, updated.Spec.Template)
+	require.Equal(t, "2", updated.Annotations[constants.AnnotationClusterGeneration])
+	require.Equal(t, "2", updated.Annotations[constants.AnnotationVoterHandoffGeneration])
+	require.Equal(t, maintenanceAnnotationEnabledValue, updated.Annotations[constants.AnnotationMaintenance])
+	require.Equal(t, cluster.Spec.Replicas, *updated.Spec.Replicas)
+	require.Equal(t, "20Gi", updated.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String())
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, updated.Spec.UpdateStrategy.Type)
+
+	spec.Pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	reader, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)
+	require.NoError(t, err)
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, reader.Spec.UpdateStrategy.Type)
+	require.NotContains(t, reader.Annotations, constants.AnnotationVoterHandoffGeneration)
+	require.NotContains(t, reader.Annotations, constants.AnnotationVoterTemplateVersion)
 }

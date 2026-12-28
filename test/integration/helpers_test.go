@@ -295,7 +295,6 @@ func newTestStatefulSetSpec(cluster *openbaov1alpha1.OpenBaoCluster) workloadsvc
 		Image:              cluster.Spec.Image,
 		InitContainerImage: "",
 		Replicas:           cluster.Spec.Replicas,
-		ConfigHash:         "",
 		DisableSelfInit:    false,
 		SkipReconciliation: false,
 	}
