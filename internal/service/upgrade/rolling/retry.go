@@ -7,13 +7,11 @@ import (
 	"slices"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -119,18 +117,6 @@ func retryResetOrdinals(cluster *openbaov1alpha1.OpenBaoCluster) []int32 {
 	return slices.DeleteFunc(attemptOrdinals(cluster.Status.Upgrade), func(ordinal int32) bool {
 		return cluster.Spec.Replicas > 0 && ordinal >= cluster.Spec.Replicas
 	})
-}
-
-func baoContainerImage(containers []corev1.Container) string {
-	for i := range containers {
-		if containers[i].Name == constants.ContainerBao {
-			return containers[i].Image
-		}
-	}
-	if len(containers) == 0 {
-		return ""
-	}
-	return containers[0].Image
 }
 
 func clearUpgradeFailureForRetry(cluster *openbaov1alpha1.OpenBaoCluster) {

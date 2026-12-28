@@ -20,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -191,7 +192,7 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 
 func retryTemplateCurrent(sts *appsv1.StatefulSet, cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	resolved := strings.TrimSpace(sts.Annotations[constants.AnnotationResolvedMainImage])
-	return statefulSetTemplateCurrent(sts, cluster) && resolved != "" && strings.TrimSpace(baoContainerImage(sts.Spec.Template.Spec.Containers)) == resolved
+	return statefulSetTemplateCurrent(sts, cluster) && resolved != "" && strings.TrimSpace(portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)) == resolved
 }
 
 func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
@@ -214,7 +215,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alph
 
 func retryResetIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) retryResetContext {
 	identity := retryResetContext{Cluster: cluster.UID, StatefulSet: sts.UID, Revision: sts.Status.UpdateRevision,
-		Image: baoContainerImage(sts.Spec.Template.Spec.Containers), Attempt: cluster.Status.Upgrade.ExecutionID, Request: upgrade.RetryRequestValue(cluster)}
+		Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec), Attempt: cluster.Status.Upgrade.ExecutionID, Request: upgrade.RetryRequestValue(cluster)}
 	if started := cluster.Status.Upgrade.StartedAt; started != nil {
 		identity.StartedAt = started.UTC().Format(time.RFC3339Nano)
 	}
@@ -313,10 +314,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		}
 	}
 	sort.Slice(ordinals, func(i, j int) bool { return ordinals[i] > ordinals[j] })
-	partition := int32(0)
-	if update := sts.Spec.UpdateStrategy.RollingUpdate; update != nil && update.Partition != nil {
-		partition = *update.Partition
-	}
+	partition := portworkload.VoterPartition(sts)
 	for _, ordinal := range ordinals {
 		if !held && ordinal < partition {
 			continue
@@ -361,21 +359,18 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 }
 
 func retryPodMatchesTemplate(pod *corev1.Pod, sts *appsv1.StatefulSet) bool {
-	return portworkload.PodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision &&
-		baoContainerImage(pod.Spec.Containers) == baoContainerImage(sts.Spec.Template.Spec.Containers)
+	return portworkload.PodReady(pod) && portworkload.AtPublishedRevision(sts, pod)
 }
 
 func validateRetryResetPlan(sts *appsv1.StatefulSet, plan retryResetPlan) error {
-	allowed := map[string]bool{}
-	if sts.Spec.Replicas != nil {
-		for n := int32(0); n < *sts.Spec.Replicas; n++ {
-			allowed[fmt.Sprintf("%s-%d", sts.Name, n)] = true
-		}
+	if sts.Spec.Replicas == nil {
+		return retryResetWaiting("retry reset requires the observed voter count")
 	}
 	seen := map[string]bool{}
 	seenUIDs := map[types.UID]bool{}
 	for _, pod := range plan.Pods {
-		if !allowed[pod.Name] || pod.UID == "" || seen[pod.Name] || seenUIDs[pod.UID] {
+		ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, pod.Name)
+		if !ok || ordinal >= int64(*sts.Spec.Replicas) || pod.UID == "" || seen[pod.Name] || seenUIDs[pod.UID] {
 			return retryResetWaiting("retry reset checkpoint has invalid voter identities")
 		}
 		seen[pod.Name] = true

@@ -102,6 +102,7 @@ func TestWaitForFinalizationConverged_WaitsForStatefulSetConvergence(t *testing.
 			Namespace: cluster.Namespace,
 		},
 		Spec: appsv1.StatefulSetSpec{
+			Replicas: &cluster.Spec.Replicas,
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 				Type: appsv1.RollingUpdateStatefulSetStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{

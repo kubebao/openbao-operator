@@ -23,13 +23,18 @@ func VoterPartition(sts *appsv1.StatefulSet) int32 {
 // OnDelete during a repair or promotion.
 func WithPartition(sts *appsv1.StatefulSet, partition int32) *appsv1.StatefulSet {
 	updated := sts.DeepCopy()
-	strategy := &updated.Spec.UpdateStrategy
-	strategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
-	if strategy.RollingUpdate == nil {
-		strategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{}
-	}
-	strategy.RollingUpdate.Partition = &partition
+	updated.Spec.UpdateStrategy = PartitionedStrategy(sts, partition)
 	return updated
+}
+
+// PartitionedStrategy sets the same rolling policy for a freeze and a release.
+func PartitionedStrategy(sts *appsv1.StatefulSet, partition int32) appsv1.StatefulSetUpdateStrategy {
+	rolling := sts.Spec.UpdateStrategy.RollingUpdate.DeepCopy()
+	if rolling == nil {
+		rolling = &appsv1.RollingUpdateStatefulSetStrategy{}
+	}
+	rolling.Partition = &partition
+	return appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: rolling}
 }
 
 // ReleaseVoter prepares the guarded write after the caller has checked the
@@ -70,9 +75,9 @@ func PodReady(pod *corev1.Pod) bool {
 	return false
 }
 
-// AtVoterRevision compares the observed revision and image with the actual
+// AtPublishedRevision compares the observed revision and image with the actual
 // publication. A desired tag can differ from its published digest.
-func AtVoterRevision(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+func AtPublishedRevision(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	if pod == nil || pod.DeletionTimestamp != nil || sts.Status.UpdateRevision == "" ||
 		pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision {
 		return false
@@ -100,7 +105,7 @@ func AssessVoter(sts *appsv1.StatefulSet, pod *corev1.Pod, ordinal int32) VoterA
 		sts.Status.UpdateRevision == "" || sts.Status.ObservedGeneration < sts.Generation {
 		return WaitForVoter
 	}
-	if AtVoterRevision(sts, pod) {
+	if AtPublishedRevision(sts, pod) {
 		if PodReady(pod) {
 			return ConfirmVoter
 		}

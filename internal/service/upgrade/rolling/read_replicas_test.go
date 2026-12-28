@@ -136,9 +136,16 @@ func convergedReadReplicaStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster) *a
 	replicas := cluster.Spec.ReadReplicas.Replicas
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
+			UID:        "read-set",
 			Name:       resourceidentity.ReadReplicaStatefulSetName(cluster),
 			Namespace:  cluster.Namespace,
 			Generation: 2,
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "desired"}},
+			}},
 		},
 		Status: appsv1.StatefulSetStatus{
 			ObservedGeneration: 2,
@@ -155,11 +162,15 @@ func readyReadReplicaTestPod(cluster *openbaov1alpha1.OpenBaoCluster, ordinal in
 	labels[appsv1.StatefulSetRevisionLabel] = readReplicaTargetRevision
 	labels["statefulset.kubernetes.io/pod-name"] = readReplicaPodName(cluster, ordinal)
 
+	sts := convergedReadReplicaStatefulSet(cluster)
 	return &corev1.Pod{
+		Spec: sts.Spec.Template.Spec,
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      readReplicaPodName(cluster, ordinal),
-			Namespace: cluster.Namespace,
-			Labels:    labels,
+			UID:             "read-instance",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+			Name:            readReplicaPodName(cluster, ordinal),
+			Namespace:       cluster.Namespace,
+			Labels:          labels,
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
@@ -196,5 +207,36 @@ func unhealthyReadReplicaClientFactory() raftops.OpenBaoClientFactory {
 				return !strings.Contains(config.BaseURL, "-read-1."), nil
 			},
 		}, nil
+	}
+}
+
+func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet, *corev1.Pod)
+	}{
+		{"wrong image on expected revision", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.Spec.Containers[0].Image = "openbao:stale" }},
+		{"missing reader UID", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.UID = "" }},
+		{"terminating reader", func(_ *appsv1.StatefulSet, pod *corev1.Pod) {
+			ts := metav1.Now()
+			pod.DeletionTimestamp = &ts
+			pod.Finalizers = []string{"example.org/hold"}
+		}},
+		{"recreated reader pool", func(sts *appsv1.StatefulSet, _ *corev1.Pod) { sts.UID = "recreated" }},
+		{"unrelated ready pod", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.Name += "-other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := newScheme()
+			cluster := readReplicaRollingTestCluster(1)
+			sts := convergedReadReplicaStatefulSet(cluster)
+			pod := readyReadReplicaTestPod(cluster, 0)
+			tc.change(sts, pod)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, testClusterCASecret(cluster)).Build()
+			mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
+			result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(t.Context(), testr.New(t), cluster)
+			if err != nil || !waiting || result.RequeueAfter <= 0 {
+				t.Fatalf("expected to hold voters, got result %+v waiting %v error %v", result, waiting, err)
+			}
+		})
 	}
 }

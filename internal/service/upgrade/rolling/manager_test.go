@@ -660,70 +660,30 @@ func TestIsPodReady(t *testing.T) {
 	}
 }
 
-func TestExtractOrdinal(t *testing.T) {
-	tests := []struct {
-		name    string
-		podName string
-		want    int
-	}{
-		{
-			name:    "simple pod name",
-			podName: "cluster-0",
-			want:    0,
-		},
-		{
-			name:    "second pod",
-			podName: "cluster-1",
-			want:    1,
-		},
-		{
-			name:    "third pod",
-			podName: "cluster-2",
-			want:    2,
-		},
-		{
-			name:    "high ordinal",
-			podName: "cluster-99",
-			want:    99,
-		},
-		{
-			name:    "complex name",
-			podName: "my-openbao-cluster-5",
-			want:    5,
-		},
-		{
-			name:    "name with hyphens",
-			podName: "prod-bao-cluster-3",
-			want:    3,
-		},
-		{
-			name:    "single part name",
-			podName: "cluster",
-			want:    0,
-		},
-		{
-			name:    "non-numeric suffix",
-			podName: "cluster-abc",
-			want:    0,
-		},
-		{
-			name:    "empty string",
-			podName: "",
-			want:    0,
-		},
-		{
-			name:    "just a number",
-			podName: "5",
-			want:    0,
-		},
+func TestStablePoolOrdinalSelection(t *testing.T) {
+	cluster := readReplicaRollingTestCluster(2)
+	scheme := newScheme()
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	for _, suffix := range []string{"0", "01", "2", "10", "-1", "1", "read-0", "backup", "3"} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-" + suffix, Namespace: cluster.Namespace, Labels: map[string]string{
+			constants.LabelAppInstance: cluster.Name, constants.LabelAppName: constants.LabelValueAppNameOpenBao, constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
+		}}}
+		if suffix == "3" {
+			pod.Labels[constants.LabelOpenBaoComponent] = constants.ComponentBackup
+		}
+		if err := c.Create(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := extractOrdinal(tt.podName); got != tt.want {
-				t.Errorf("extractOrdinal(%q) = %v, want %v", tt.podName, got, tt.want)
-			}
-		})
+	m := &Manager{client: c, reader: c}
+	pods, err := m.getClusterPods(t.Context(), cluster)
+	if err != nil || len(pods) != 4 {
+		t.Fatalf("got %d pods, %v", len(pods), err)
+	}
+	for i, want := range []string{"10", "2", "1", "0"} {
+		if pods[i].Name != cluster.Name+"-"+want {
+			t.Errorf("position %d = %s, expected ordinal %s", i, pods[i].Name, want)
+		}
 	}
 }
 

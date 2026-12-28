@@ -6,10 +6,8 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
-	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
@@ -142,84 +140,26 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	if err := failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)); err != nil {
 		return false, err
 	}
-	sts := &appsv1.StatefulSet{}
-	stsKey := types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      portworkload.StableVoterStatefulSetName(cluster),
+	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return false, err
 	}
-	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
-		return false, fmt.Errorf("failed to get StatefulSet while checking upgrade convergence: %w", err)
-	}
-	if !m.executionTemplateObserved(sts, cluster) {
+	if !m.executionTemplateObserved(sts, cluster) || !poolConverged(sts, cluster.Spec.Replicas) {
+		logger.Info("Waiting for the published StatefulSet to converge before finalizing the rolling upgrade",
+			"readyReplicas", sts.Status.ReadyReplicas, "updatedReplicas", sts.Status.UpdatedReplicas,
+			"desiredReplicas", cluster.Spec.Replicas, "currentRevision", sts.Status.CurrentRevision, "updateRevision", sts.Status.UpdateRevision)
 		return false, nil
 	}
-
 	partition := portworkload.VoterPartition(sts)
-
-	statefulSetRevisionsConverged := sts.Status.ReadyReplicas == cluster.Spec.Replicas &&
-		sts.Status.UpdatedReplicas == cluster.Spec.Replicas &&
-		sts.Status.CurrentRevision != "" &&
-		sts.Status.CurrentRevision == sts.Status.UpdateRevision
-	if statefulSetRevisionsConverged && partition != 0 && cluster.Status.Upgrade != nil && cluster.Status.Upgrade.CurrentPartition == 0 {
-		logger.Info("Repairing stale StatefulSet partition before finalizing rolling upgrade",
-			"partition", partition)
-		if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
-			if errors.Is(err, errPartitionRetry) {
-				return false, nil
-			}
-			return false, err
-		}
-		if err := m.releaseUpgradeVoter(ctx, cluster, sts, 0); err != nil {
-			return false, fmt.Errorf("failed to repair stale StatefulSet partition before finalization: %w", err)
-		}
+	if partition != 0 && (cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CurrentPartition != 0) {
 		return false, nil
 	}
-
-	rolloutComplete := statefulSetRevisionsConverged && partition == 0
-	if !rolloutComplete {
-		logger.Info("Waiting for StatefulSet convergence before finalizing rolling upgrade",
-			"readyReplicas", sts.Status.ReadyReplicas,
-			"updatedReplicas", sts.Status.UpdatedReplicas,
-			"desiredReplicas", cluster.Spec.Replicas,
-			"currentRevision", sts.Status.CurrentRevision,
-			"updateRevision", sts.Status.UpdateRevision,
-			"partition", partition)
-		return false, nil
-	}
-
 	pods, err := m.getClusterPods(ctx, cluster)
 	if err != nil {
 		return false, fmt.Errorf("failed to list cluster pods while checking upgrade convergence: %w", err)
 	}
-	if len(pods) != int(cluster.Spec.Replicas) {
-		logger.Info("Waiting for expected number of pods before finalizing rolling upgrade",
-			"foundPods", len(pods),
-			"desiredReplicas", cluster.Spec.Replicas)
-		return false, nil
-	}
-
-	for i := range pods {
-		pod := &pods[i]
-		if !portworkload.PodReady(pod) {
-			logger.Info("Waiting for pod readiness before finalizing rolling upgrade", "pod", pod.Name, "phase", pod.Status.Phase)
-			return false, nil
-		}
-
-		if !portworkload.AtVoterRevision(sts, pod) {
-			logger.Info("Waiting for pod revision convergence before finalizing rolling upgrade",
-				"pod", pod.Name,
-				"podRevision", pod.Labels[appsv1.StatefulSetRevisionLabel],
-				"targetRevision", sts.Status.UpdateRevision)
-			return false, nil
-		}
-
-		healthy, err := m.podHealthy(ctx, logger, cluster, pod.Name)
-		if err != nil {
-			return false, err
-		}
-		if !healthy {
-			return false, nil
-		}
+	if ready, err := m.poolHealthy(ctx, logger, cluster, sts, pods); err != nil || !ready {
+		return false, err
 	}
 
 	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
@@ -229,20 +169,26 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 		}
 		return false, err
 	}
+	// A stale partition may remain after the final checkpoint. Repair it
+	// only after the same convergence and health checks as completion.
+	if partition != 0 {
+		logger.Info("Releasing a stale partition after voter convergence", "partition", partition)
+		return false, m.releaseUpgradeVoter(ctx, cluster, sts, 0)
+	}
 	return true, nil
 }
 
 func (m *Manager) podHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
 	caCert, err := raftops.LoadClusterCACert(ctx, m.client, cluster)
 	if err != nil {
-		logger.V(1).Info("CA certificate not available yet while checking voter health", "pod", podName, "error", err)
+		logger.V(1).Info("CA certificate not available yet while checking Pod health", "pod", podName, "error", err)
 		return false, nil
 	}
 
 	apiClient, err := raftops.NewClusterPodClient(cluster, podName, caCert, m.clientFactory, raftops.ClusterPodClientOptions{})
 	if err != nil {
 		if operatorerrors.IsTransientConnection(err) {
-			logger.V(1).Info("Transient connection error creating client while checking voter health", "pod", podName, "error", err)
+			logger.V(1).Info("Transient connection error creating client while checking Pod health", "pod", podName, "error", err)
 			return false, nil
 		}
 		return false, fmt.Errorf("failed to create OpenBao client for health check on pod %s: %w", podName, err)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -222,4 +223,26 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 	// Creation has no existing strategy to patch.
 	require.Equal(t, statefulSetStrategyDecision{}, decideStatefulSetUpdateStrategy(
 		workloadOwnershipCluster(), constants.LabelValueOpenBaoWorkloadPoolVoter, nil))
+}
+
+func TestFreezePreservesOtherStrategyFields(t *testing.T) {
+	cluster := workloadOwnershipCluster()
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = "2.5.5"
+	maxUnavailable := intstr.FromInt32(1)
+	sts := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{
+		Replicas: ptr.To(int32(3)),
+		UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+			Type: appsv1.RollingUpdateStatefulSetStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{
+				Partition:      ptr.To(int32(0)),
+				MaxUnavailable: &maxUnavailable,
+			},
+		},
+	}}
+	before := sts.DeepCopy()
+	decision := decideStatefulSetUpdateStrategy(cluster, constants.LabelValueOpenBaoWorkloadPoolVoter, sts)
+	require.Equal(t, lockStatefulSetPartition, decision.action)
+	require.Equal(t, &maxUnavailable, decision.strategy.RollingUpdate.MaxUnavailable)
+	require.Equal(t, before, sts)
 }

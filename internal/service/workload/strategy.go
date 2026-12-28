@@ -7,9 +7,9 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
@@ -59,11 +59,8 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 			return statefulSetStrategyDecision{}
 		}
 		return statefulSetStrategyDecision{
-			action: lockStatefulSetPartition,
-			strategy: appsv1.StatefulSetUpdateStrategy{
-				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
-			},
+			action:   lockStatefulSetPartition,
+			strategy: portworkload.PartitionedStrategy(existing, partition),
 		}
 	}
 
@@ -88,11 +85,8 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		partition = frozenVoterPartition(cluster, existing)
 	}
 	return statefulSetStrategyDecision{
-		action: transitionStatefulSetStrategy,
-		strategy: appsv1.StatefulSetUpdateStrategy{
-			Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-			RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
-		},
+		action:   transitionStatefulSetStrategy,
+		strategy: portworkload.PartitionedStrategy(existing, partition),
 	}
 }
 
@@ -128,7 +122,7 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 		delete(patched.Annotations, constants.AnnotationVoterHandoffGeneration)
 	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
-	if err := m.client.Patch(ctx, patched, client.MergeFromWithOptions(existing, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, existing, patched); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)
 	}
 	patched.DeepCopyInto(existing)
