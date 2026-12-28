@@ -8,7 +8,7 @@ import (
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func TestPlanReadPool(t *testing.T) {
+func TestAssessPools(t *testing.T) {
 	pool := func(current, observed, requested int32) guardedStatefulSet {
 		return guardedStatefulSet{
 			sts: &appsv1.StatefulSet{
@@ -28,24 +28,26 @@ func TestPlanReadPool(t *testing.T) {
 		name          string
 		voters, reads guardedStatefulSet
 		refreshOnly   bool
-		want          readPoolAction
+		want          poolChange
 	}{
-		{"refresh before reader recovery", stable, shrinkReads, true, holdReadPool},
-		{"refresh before reader creation", stable, guardedStatefulSet{}, true, holdReadPool},
-		{"refresh before draining readers", stable, drainReads, true, holdReadPool},
-		{"both pools shrinking", reducing, shrinkReads, false, resumeReadScaleDownOnly},
-		{"unobserved voter decrement", pending, shrinkReads, false, resumeReadScaleDownOnly},
-		{"drain after voter decrement", pending, drainReads, false, resumeReadScaleDownOnly},
-		{"voter decrement observed", stable, shrinkReads, false, reconcileReads},
-		{"read pool unchanged", reducing, pool(2, 2, 2), false, reconcileReads},
-		{"read pool growing", reducing, pool(1, 1, 2), false, reconcileReads},
-		{"read pool absent", reducing, guardedStatefulSet{}, false, reconcileReads},
-		{"voter pool absent", guardedStatefulSet{}, shrinkReads, false, reconcileReads},
-		{"voters still scaling up", pool(5, 3, 5), shrinkReads, false, reconcileReads},
+		{"stable pools", stable, pool(2, 2, 2), false, publishPools},
+		{"initial installation", guardedStatefulSet{}, guardedStatefulSet{}, false, publishPools},
+		{"refresh before reader recovery", stable, shrinkReads, true, refreshVoters},
+		{"refresh before reader creation", stable, guardedStatefulSet{}, true, refreshVoters},
+		{"refresh before draining readers", stable, drainReads, true, refreshVoters},
+		{"both pools shrinking", reducing, shrinkReads, false, reduceVoters},
+		{"unobserved voter decrement", pending, shrinkReads, false, observeVoterDecrement},
+		{"drain after voter decrement", pending, drainReads, false, observeVoterDecrement},
+		{"voter decrement observed", stable, shrinkReads, false, reduceReaders},
+		{"read pool unchanged", reducing, pool(2, 2, 2), false, reduceVoters},
+		{"read pool growing", reducing, pool(1, 1, 2), false, reduceVoters},
+		{"read pool absent", reducing, guardedStatefulSet{}, false, reduceVoters},
+		{"voter pool absent", guardedStatefulSet{}, shrinkReads, false, reduceReaders},
+		{"voters still scaling up", pool(5, 3, 5), shrinkReads, false, reduceReaders},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := planReadPool(tt.voters, tt.reads, tt.refreshOnly); got != tt.want {
-				t.Fatalf("planReadPool() = %v, want %v", got, tt.want)
+			if got := assessPools(tt.voters, tt.reads, tt.refreshOnly); got != tt.want {
+				t.Fatalf("assessPools() = %v, want %v", got, tt.want)
 			}
 		})
 	}

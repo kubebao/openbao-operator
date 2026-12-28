@@ -2,7 +2,6 @@ package openbaocluster
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -105,7 +104,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 			return false, fmt.Errorf("scale-down victim changed during observation")
 		}
 	}
-	if err := patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
+	if err := workloadsvc.PatchReplicas(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
 		return false, err
 	}
 	logger.Info("Finished interrupted scale-down decrement", "statefulset", sts.Name, "victim", victim, "replicas", next)
@@ -371,30 +370,6 @@ func validateScaleDownResumeMemberHealth(
 	if !ok || health.ID != server.NodeID || !health.Healthy || err != nil || healthHost != host ||
 		(server.Leader && (!voter || autopilot.Leader != server.NodeID)) {
 		return fmt.Errorf("retained Raft member %s lacks current health or leadership proof", server.NodeID)
-	}
-	return nil
-}
-
-func patchReplicaDecrement(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, replicas int32) error {
-	// UID is immutable, and resourceVersion makes this replica-only merge patch
-	// conditional on the exact observed workload. No template fields are applied.
-	var patch struct {
-		Metadata struct {
-			UID             types.UID `json:"uid"`
-			ResourceVersion string    `json:"resourceVersion"`
-		} `json:"metadata"`
-		Spec struct {
-			Replicas int32 `json:"replicas"`
-		} `json:"spec"`
-	}
-	patch.Metadata.UID, patch.Metadata.ResourceVersion = sts.UID, sts.ResourceVersion
-	patch.Spec.Replicas = replicas
-	payload, err := json.Marshal(patch)
-	if err != nil {
-		return fmt.Errorf("encode replica decrement: %w", err)
-	}
-	if err := c.Patch(ctx, sts.DeepCopy(), client.RawPatch(types.MergePatchType, payload)); err != nil {
-		return fmt.Errorf("apply replica decrement: %w", err)
 	}
 	return nil
 }

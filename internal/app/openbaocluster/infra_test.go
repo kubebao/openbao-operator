@@ -206,7 +206,9 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, _, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.prepareReduction(t.Context(), cluster, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tt.desiredReplicas},
+			})
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -237,7 +239,9 @@ func TestHandleScaleDownSafetyWithAbsentVoter(t *testing.T) {
 			r := &infraReconciler{}
 			// The stub reports success without a removal in this call.
 			r.deps.ScaleDown.Runtime = scaleDownRuntimeStub{}
-			next, removed, err := r.handleScaleDownSafety(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, 1, sts)
+			next, removed, err := r.prepareReduction(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1},
+			})
 			assert.Equal(t, tc.want, next)
 			assert.False(t, removed)
 			if tc.err == "" {
@@ -304,7 +308,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 			generation:      2,
 			observedGen:     2,
 			expectedApplied: 2,
-			expectedError:   "waiting for StatefulSet default/test-cluster-read to settle at 2 replicas before next read-replica scale-down step",
+			expectedError:   "waiting for StatefulSet default/test-cluster-read to settle at 2 replicas before next scale-down step",
 		},
 		{
 			name:            "scale down requeues when runtime blocks",
@@ -388,7 +392,9 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, err := r.handleReadReplicaScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.prepareReduction(t.Context(), cluster, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica, Replicas: tt.desiredReplicas},
+			})
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -543,7 +549,7 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, updatedSTS)
 	assert.NoError(t, err)
 	if assert.NotNil(t, updatedSTS.Spec.Replicas) {
-		assert.EqualValues(t, 0, *updatedSTS.Spec.Replicas)
+		assert.EqualValues(t, currentReplicas, *updatedSTS.Spec.Replicas, "cleanup cannot bypass Raft removal")
 	}
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readConfig.Name}, &corev1.ConfigMap{})

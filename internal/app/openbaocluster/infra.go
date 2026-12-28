@@ -221,37 +221,24 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	readAction := planReadPool(voters, reads, refreshOnly)
-	if readAction != holdReadPool && reads.shrinking() &&
+	change := assessPools(voters, reads, refreshOnly)
+	if change != refreshVoters && reads.shrinking() &&
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	step, err := r.planScaleDown(ctx, cluster, &voters, &reads, readAction)
-	if err != nil {
+	if err := r.guardAuditFileStorageScaleDown(cluster, voters, reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	if target := step.target; target != nil {
-		var voterRemoved bool
-		if target == &reads {
-			target.spec.Replicas, err = r.handleReadReplicaScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
-		} else {
-			target.spec.Replicas, voterRemoved, err = r.handleScaleDownSafety(ctx, cluster, target.spec.Replicas, target.sts)
-		}
-		if err != nil {
-			return r.waitForScaleDown(ctx, logger, cluster, err, target == &reads)
-		}
-		if r.writeCountFirst(ctx, logger, cluster, step, voters.sts) {
-			action := requireSameOperation
-			if voterRemoved && target.spec.Replicas == 1 {
-				action = finishTwoToOne
-			}
-			return r.applyReplicaOnlyDecrement(ctx, cluster, *target, action)
-		}
-		// Stop before reconciling other resources if a restore started
-		// during peer removal. The writer also checks at the decrement.
-		if err := r.checkScaleDown(ctx, cluster); err != nil {
-			return recon.Result{}, err
-		}
+	if err := r.recordLegacyReadOwner(ctx, cluster, voters, reads); err != nil {
+		return recon.Result{}, r.mapManagerReconcileError(err)
+	}
+	switch change {
+	case reduceVoters:
+		return r.reducePool(ctx, logger, cluster, voters)
+	case reduceReaders:
+		return r.reducePool(ctx, logger, cluster, reads)
+	case publishPools, refreshVoters, observeVoterDecrement:
+		// Reconcile the voter template before any reader publication.
 	}
 
 	stagedRestartOrdering := applyReadFirstRestartOrdering(cluster, &voters, &reads)
@@ -278,7 +265,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err := r.newWorkloadManager().Reconcile(ctx, logger, cluster, configContent, voters.spec); err != nil {
 		return r.handleVoterWorkloadError(ctx, logger, cluster, err)
 	}
-	if readAction != reconcileReads {
+	if change != publishPools {
 		// Observe the voter publication before preparing a read removal.
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
@@ -289,20 +276,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	if voters.staged(cluster, cluster.Spec.Replicas) {
-		logger.Info(
-			"Staged scale down step applied; requeueing to continue safe replica reduction",
-			"appliedStatefulSetReplicas", voters.spec.Replicas,
-			"desiredReplicas", cluster.Spec.Replicas,
-		)
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if reads.staged(cluster, readSpec.Replicas) {
-		logger.Info(
-			"Staged read-replica scale down step applied; requeueing to continue safe replica reduction",
-			"appliedStatefulSetReplicas", reads.spec.Replicas,
-			"desiredReplicas", readCurrentDesiredReplicas(cluster),
-		)
+	if cluster.Status.Initialized && voters.sts != nil && voters.spec.Replicas > cluster.Spec.Replicas {
+		// A retry can retain the published count across a reduction request.
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	if stagedRestartOrdering {

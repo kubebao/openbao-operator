@@ -32,108 +32,60 @@ func (s guardedStatefulSet) shrinking() bool {
 
 var errRemovalUnconfirmed = errors.New("cannot confirm voter removal")
 
-type readPoolAction uint8
+type poolChange uint8
 
 const (
-	holdReadPool readPoolAction = iota
-	resumeReadScaleDownOnly
-	reconcileReads
+	publishPools poolChange = iota
+	refreshVoters
+	observeVoterDecrement
+	reduceVoters
+	reduceReaders
 )
 
-// Decide before either pool prepares a new removal. A voter refresh must
-// finish first. During a voter decrement we can still finish a reader write
-// for an absent peer, but voter recovery needs every remaining read peer.
-func planReadPool(voters, reads guardedStatefulSet, refreshOnly bool) readPoolAction {
+// assessPools orders changes to both pools without authorizing a Raft action.
+// A frozen template must be revalidated at its published count. Otherwise
+// recover interrupted removals before starting a new one, voters first.
+func assessPools(voters, reads guardedStatefulSet, refreshOnly bool) poolChange {
 	switch {
 	case refreshOnly:
-		return holdReadPool
-	case !reads.shrinking() || voters.sts == nil || voters.sts.Spec.Replicas == nil:
-		return reconcileReads
-	case voters.shrinking() || voters.sts.Status.Replicas > *voters.sts.Spec.Replicas:
-		return resumeReadScaleDownOnly
-	default:
-		return reconcileReads
-	}
-}
-
-func (s guardedStatefulSet) staged(cluster *openbaov1alpha1.OpenBaoCluster, requested int32) bool {
-	return cluster.Status.Initialized && s.sts != nil && s.spec.Replicas > requested
-}
-
-type scaleDownStep struct {
-	target      *guardedStatefulSet
-	replicaOnly bool
-}
-
-// Select one pool for the Raft step and the corresponding replica write.
-func (r *infraReconciler) planScaleDown(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, reads *guardedStatefulSet, action readPoolAction,
-) (scaleDownStep, error) {
-	if err := r.guardAuditFileStorageScaleDown(cluster, *voters, *reads); err != nil {
-		return scaleDownStep{}, err
-	}
-	if err := r.recordLegacyReadOwner(ctx, cluster, *voters, *reads); err != nil {
-		return scaleDownStep{}, err
-	}
-	var step scaleDownStep
-	switch {
+		return refreshVoters
 	case voters.shrinking():
-		step.target = voters
-	case action == reconcileReads && reads.shrinking():
-		step.target = reads
+		return reduceVoters
+	case !reads.shrinking():
+		return publishPools
+	case voters.sts != nil && voters.sts.Spec.Replicas != nil && voters.sts.Status.Replicas > *voters.sts.Spec.Replicas:
+		return observeVoterDecrement
 	default:
-		return step, nil
+		return reduceReaders
 	}
-	if err := r.checkScaleDown(ctx, cluster); err != nil {
-		return scaleDownStep{}, err
-	}
-	target := step.target.sts
-	if !cluster.Status.Initialized || voters.sts == nil || voters.spec.SkipReconciliation ||
-		!statefulSetSettledAtReplicas(target, *target.Spec.Replicas) {
-		return step, nil
-	}
-	content, err := configuration.Render(cluster, configuration.RenderOptions{})
-	if err != nil {
-		return scaleDownStep{}, err
-	}
-	// A later pass cannot prove the old majority with one voter left. Commit
-	// that count first, just as when staging new HCL could block the write.
-	twoToOne := step.target == voters && *target.Spec.Replicas == 2 && voters.spec.Replicas == 1
-	if twoToOne || workloadsvc.VoterConfigChanged(voters.sts, content) {
-		if err := validateScaleDownWorkloadIdentity(cluster, target); err != nil {
-			return scaleDownStep{}, err
-		}
-		step.replicaOnly = true
-	}
-	return step, nil
 }
 
-// writeCountFirst reports whether the count must precede other changes. Raft
-// no longer has the peer, so this check only orders the writes. A missing input,
-// an unverified static key, or lost authority selects the count patch, which
-// checks authority again.
-// If an input disappears after this check, the next pass repeats it.
-func (r *infraReconciler) writeCountFirst(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, step scaleDownStep, voters *appsv1.StatefulSet,
-) bool {
-	if step.replicaOnly || voters == nil || !cluster.Status.Initialized {
-		return step.replicaOnly
-	}
-	err := r.checkVoterStartupInputs(ctx, cluster, voters)
-	if err == nil {
-		err = r.checkStaticUnsealSource(ctx, cluster, step.target.sts)
-	}
-	if err != nil {
-		logger.Info("Writing the replica count before other changes", "statefulset", step.target.sts.Name, "reason", err.Error())
-	}
-	return err != nil
-}
-
-// Commit the prepared count on the accepted template. The next pass can
-// stage the new configuration without stranding a removed peer.
-func (r *infraReconciler) applyReplicaOnlyDecrement(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet, action scaleDownAction,
+// An acknowledged removal commits only the count. Reassess the template
+// and the other pool from fresh observations on the next pass.
+func (r *infraReconciler) reducePool(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	target guardedStatefulSet,
 ) (recon.Result, error) {
+	if err := r.checkScaleDown(ctx, cluster); err != nil {
+		return recon.Result{}, err
+	}
+	if cluster.Status.Initialized && statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
+		if _, err := configuration.Render(cluster, configuration.RenderOptions{}); err != nil {
+			return recon.Result{}, r.mapManagerReconcileError(err)
+		}
+		if err := validateScaleDownWorkloadIdentity(cluster, target.sts); err != nil {
+			return recon.Result{}, err
+		}
+	}
+	next, voterRemoved, err := r.prepareReduction(ctx, cluster, target)
+	if err != nil {
+		return r.waitForScaleDown(ctx, logger, cluster, err, target.isReader())
+	}
+	target.spec.Replicas = next
+	action := requireSameOperation
+	if voterRemoved && target.spec.Replicas == 1 {
+		action = finishTwoToOne
+	}
 	if err := r.patchPreparedDecrement(ctx, cluster, target, action); err != nil {
 		return recon.Result{}, err
 	}
@@ -202,7 +154,7 @@ func (r *infraReconciler) patchPreparedDecrement(
 		if _, err := r.currentScaleDownCluster(ctx, cluster, action); err != nil {
 			return err
 		}
-		return patchReplicaDecrement(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
+		return workloadsvc.PatchReplicas(ctx, r.deps.Kubernetes.Client, live.sts, target.spec.Replicas)
 	})
 }
 
@@ -328,62 +280,61 @@ func (r *infraReconciler) guardAuditFileStorageScaleDown(cluster *openbaov1alpha
 	return nil
 }
 
-func (r *infraReconciler) handleScaleDownSafety(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet,
+func (s guardedStatefulSet) isReader() bool {
+	return s.spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica
+}
+
+// prepareReduction returns the count we can commit and whether this pass
+// confirmed removal of a voting peer. Only the second voter needs that proof.
+func (r *infraReconciler) prepareReduction(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
 ) (int32, bool, error) {
-	if currentSTS.Spec.Replicas == nil {
-		return desiredReplicas, false, nil
+	if !target.shrinking() || (target.isReader() && !cluster.Status.Initialized) {
+		return target.spec.Replicas, false, nil
 	}
-	currentReplicas := *currentSTS.Spec.Replicas
-	if desiredReplicas >= currentReplicas {
-		return desiredReplicas, false, nil
-	}
-	if !statefulSetSettledAtReplicas(currentSTS, currentReplicas) {
-		return currentReplicas, false, fmt.Errorf(
+	sts := target.sts
+	current := *sts.Spec.Replicas
+	if !statefulSetSettledAtReplicas(sts, current) {
+		return current, false, fmt.Errorf(
 			"waiting for StatefulSet %s/%s to settle at %d replicas before next scale-down step",
-			currentSTS.Namespace,
-			currentSTS.Name,
-			currentReplicas,
-		)
+			sts.Namespace, sts.Name, current)
 	}
-
-	if r.deps.ScaleDown.Runtime == nil {
-		return currentReplicas, false, fmt.Errorf("scale-down runtime is not configured")
-	}
-
-	nextReplicas := currentReplicas - 1
-	if nextReplicas < desiredReplicas {
-		nextReplicas = desiredReplicas
-	}
-
-	victimOrdinal := currentReplicas - 1
-	victimPodName := fmt.Sprintf("%s-%d", currentSTS.Name, victimOrdinal)
-
+	next := current - 1
+	victim := fmt.Sprintf("%s-%d", sts.Name, next)
 	logger := log.FromContext(ctx).WithValues(
-		"victim", victimPodName,
-		"currentReplicas", currentReplicas,
-		"desiredReplicas", desiredReplicas,
-		"appliedReplicas", nextReplicas,
-	)
-	logger.Info("Detected scale down operation; preparing safe replica decrement")
-
-	removed, err := r.deps.ScaleDown.Runtime.PrepareScaleDown(
-		ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
-		func(ctx context.Context) error { return r.checkVoterRemoval(ctx, cluster, currentSTS) },
-	)
+		"victim", victim, "currentReplicas", current, "desiredReplicas", target.spec.Replicas, "appliedReplicas", next)
+	logger.Info("Preparing to remove one Raft peer")
+	removed, err := r.removePeer(ctx, logger, cluster, target, current, next)
 	if err != nil {
-		return currentReplicas, false, err
+		return current, false, err
 	}
-	// One retained voter is not a majority of two. An absent peer cannot show
-	// that an earlier pass committed the removal.
-	if !removed && currentReplicas == 2 && nextReplicas == 1 {
-		return currentReplicas, false, fmt.Errorf(
+	// One retained voter is not a majority of two. An absent peer cannot
+	// show that an earlier pass committed the removal.
+	if !target.isReader() && !removed && current == 2 {
+		return current, false, fmt.Errorf(
 			"%w: voter %s is absent, but the original two-voter majority is not confirmed; manual recovery is required",
-			errRemovalUnconfirmed, victimPodName)
+			errRemovalUnconfirmed, victim)
 	}
+	return next, removed, nil
+}
 
-	logger.Info("Safe scale down step prepared")
-	return nextReplicas, removed, nil
+func (r *infraReconciler) removePeer(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	target guardedStatefulSet, current, next int32,
+) (bool, error) {
+	runtime := r.deps.ScaleDown
+	if target.isReader() {
+		if runtime.ReadReplicaRuntime == nil {
+			return false, fmt.Errorf("read-replica scale-down runtime is not configured")
+		}
+		return false, runtime.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
+			func(ctx context.Context) error { return r.checkRemovalTarget(ctx, cluster, target.sts) })
+	}
+	if runtime.Runtime == nil {
+		return false, fmt.Errorf("scale-down runtime is not configured")
+	}
+	return runtime.Runtime.PrepareScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
+		func(ctx context.Context) error { return r.checkVoterRemoval(ctx, cluster, target.sts) })
 }
 
 // checkVoterRemoval runs immediately before each Raft change.
@@ -466,56 +417,6 @@ func (r *infraReconciler) recordLegacyReadOwner(
 		return err
 	}
 	return errScaleDownChanged
-}
-
-func (r *infraReconciler) handleReadReplicaScaleDownSafety(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desiredReplicas int32, currentSTS *appsv1.StatefulSet) (int32, error) {
-	if currentSTS.Spec.Replicas == nil {
-		return desiredReplicas, nil
-	}
-	currentReplicas := *currentSTS.Spec.Replicas
-	if desiredReplicas >= currentReplicas {
-		return desiredReplicas, nil
-	}
-	if !cluster.Status.Initialized {
-		return desiredReplicas, nil
-	}
-	if !statefulSetSettledAtReplicas(currentSTS, currentReplicas) {
-		return currentReplicas, fmt.Errorf(
-			"waiting for StatefulSet %s/%s to settle at %d replicas before next read-replica scale-down step",
-			currentSTS.Namespace,
-			currentSTS.Name,
-			currentReplicas,
-		)
-	}
-
-	if r.deps.ScaleDown.ReadReplicaRuntime == nil {
-		return currentReplicas, fmt.Errorf("read-replica scale-down runtime is not configured")
-	}
-
-	nextReplicas := currentReplicas - 1
-	if nextReplicas < desiredReplicas {
-		nextReplicas = desiredReplicas
-	}
-
-	victimOrdinal := currentReplicas - 1
-	victimPodName := fmt.Sprintf("%s-%d", currentSTS.Name, victimOrdinal)
-
-	logger := log.FromContext(ctx).WithValues(
-		"victim", victimPodName,
-		"currentReplicas", currentReplicas,
-		"desiredReplicas", desiredReplicas,
-		"appliedReplicas", nextReplicas,
-	)
-	logger.Info("Detected read-replica scale down operation; preparing safe replica decrement")
-
-	if err := r.deps.ScaleDown.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, currentSTS.Name, currentReplicas, nextReplicas,
-		func(ctx context.Context) error { return r.checkRemovalTarget(ctx, cluster, currentSTS) },
-	); err != nil {
-		return currentReplicas, err
-	}
-
-	logger.Info("Safe read-replica scale down step prepared")
-	return nextReplicas, nil
 }
 
 func statefulSetSettledAtReplicas(sts *appsv1.StatefulSet, replicas int32) bool {

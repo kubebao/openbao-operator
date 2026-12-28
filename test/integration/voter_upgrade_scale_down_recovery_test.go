@@ -138,7 +138,7 @@ func TestInterruptedReadScaleDownBeforeVoterRemoval(t *testing.T) {
 
 	cluster.Spec.ReadReplicas.Replicas = 1
 	require.NoError(t, k8sClient.Update(ctx, cluster))
-	f.failStatefulSetApply(t, reader.Name)
+	f.failReplicaPatch(t, reader.Name)
 	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
 	f.raft.readers = 1
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
@@ -246,7 +246,7 @@ func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			f.reconcile(t) // Revalidate the voter publication at the new generation.
 			require.Empty(t, reads.steps)
-			f.failStatefulSetApply(t, reader.Name)
+			f.failReplicaPatch(t, reader.Name)
 			require.Equal(t, [][2]int32{{tc.readers, next}}, reads.steps)
 			f.raft.readers = int(next)
 			frozen := &appsv1.StatefulSet{}
@@ -327,6 +327,29 @@ func testWithdrawalAfterReadUpgrade(t *testing.T, live, desired int32) {
 	resumed := f.reconcile(t)
 	require.Equal(t, strconv.FormatInt(cluster.Generation, 10), resumed.Annotations[constants.AnnotationClusterGeneration])
 	require.Equal(t, frozen.Spec.Template, resumed.Spec.Template)
+}
+
+// Stop exactly at the prepared count change. An apply failure would exercise
+// template publication, which now runs separately from Raft removal.
+func (f *voterScaleDownFixture) failReplicaPatch(t *testing.T, name string) {
+	t.Helper()
+	failure := apierrors.NewServiceUnavailable("injected StatefulSet replica patch failure")
+	blocked := f.deps
+	blocked.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			sts, ok := obj.(*appsv1.StatefulSet)
+			if !ok || sts.Name != name {
+				return c.Patch(ctx, obj, patch, opts...)
+			}
+			payload, err := patch.Data(sts)
+			require.NoError(t, err)
+			require.JSONEq(t, fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"spec":{"replicas":%d}}`,
+				sts.UID, sts.ResourceVersion, *sts.Spec.Replicas-1), string(payload))
+			return failure
+		},
+	})
+	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.ErrorIs(t, err, failure)
 }
 
 func (f *voterScaleDownFixture) failStatefulSetApply(t *testing.T, name string) {
@@ -476,7 +499,7 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 
 	// Fail only the apply after Raft removed voter 3. Preserve any partition
 	// change made by the operator before that request.
-	f.failStatefulSetApply(t, key.Name)
+	f.failReplicaPatch(t, key.Name)
 	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
 	raft.voters = 3
 	interrupted := &appsv1.StatefulSet{}
