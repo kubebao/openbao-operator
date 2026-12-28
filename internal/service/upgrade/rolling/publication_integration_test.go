@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -96,11 +97,11 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 		require.NoError(t, live.Update(ctx, sts))
 		interleaved := interceptor.NewClient(live, interceptor.Funcs{
-			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-				if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if err := c.Apply(ctx, obj, opts...); err != nil {
 					return err
 				}
-				if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) > 0 {
+				if len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0 {
 					sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold = 99
 					return c.Update(ctx, sts)
 				}
@@ -607,6 +608,7 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 				require.Equal(t, original, sts.Annotations[constants.AnnotationVoterDigestSource])
 				require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 				require.NoError(t, live.Get(ctx, key, sts))
+				require.Equal(t, tc.voters, *sts.Spec.Replicas, "growth resumes after cleanup")
 				require.Equal(t, original, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 				require.Equal(t, initial, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 				require.False(t, portworkload.HasVoterPrefixHold(sts))
@@ -727,7 +729,7 @@ func conflictDigestCleanup(t *testing.T, live client.WithWatch, sts *appsv1.Stat
 			if obj.GetUID() == sts.UID && obj.GetAnnotations()[constants.AnnotationVoterDigestSource] == "" {
 				current := &appsv1.StatefulSet{}
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), current))
-				require.Equal(t, int32(3), *current.Spec.Replicas)
+				require.Equal(t, *sts.Spec.Replicas, *current.Spec.Replicas, "cleanup precedes growth")
 				current.Status.ObservedGeneration = current.Generation
 				require.NoError(t, c.Status().Update(ctx, current))
 			}
