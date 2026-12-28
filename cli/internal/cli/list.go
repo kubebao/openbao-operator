@@ -8,11 +8,11 @@ import (
 	"github.com/spf13/cobra"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/cli/internal/status"
 )
 
@@ -94,7 +94,7 @@ func newListCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 		term.result = commandResult{code: report.ExitCode, message: "list result: " + report.ResultCode}
 		return report.ExitCode
 	}, func(writer io.Writer, report listReport) error {
-		out := render.NewOutput(writer, term.mode(), term.environ)
+		out := ui.NewOutput(writer, term.mode(), term.environ)
 		view := listView(report, out.Width())
 		view.Verbose = verbose
 		return status.WriteList(out, view)

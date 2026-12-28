@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
@@ -31,7 +33,7 @@ type ListView struct {
 	Width         int
 }
 
-// WriteList writes a human-readable table of clusters. Styling reaches the destination only through a render.Output.
+// WriteList writes a human-readable table of clusters. Use a terminal.Output to adapt styling to the destination.
 func WriteList(writer io.Writer, view ListView) error {
 	var b strings.Builder
 	scope := "namespace " + view.Target.Namespace
@@ -45,36 +47,36 @@ func WriteList(writer io.Writer, view ListView) error {
 	if view.Target.APIGroup != "" {
 		context = append(context, view.Target.APIGroup)
 	}
-	b.WriteString(render.Bold("OpenBaoClusters") + "  " + render.Faint(strings.Join(context, " · ")) + "\n")
+	b.WriteString(ui.Bold("OpenBaoClusters") + "  " + ui.Faint(strings.Join(context, " · ")) + "\n")
 	switch view.ResultCode {
 	case "completed", "incomplete":
 		writeRows(&b, view)
 	case "not_found":
 		if view.Target.APIGroup != "" {
 			b.WriteString(
-				"\n" + render.Status(render.Bad, "The selected API group "+view.Target.APIGroup+" does not serve OpenBaoCluster") + "\n",
+				"\n" + ui.Status(ui.Bad, "The selected API group "+view.Target.APIGroup+" does not serve OpenBaoCluster") + "\n",
 			)
 			b.WriteString("  Check --api-group, the context and the operator installation.\n")
 			break
 		}
-		b.WriteString("\n" + render.Status(render.Bad, "The OpenBaoCluster API is not served by this Kubernetes cluster") + "\n")
+		b.WriteString("\n" + ui.Status(ui.Bad, "The OpenBaoCluster API is not served by this Kubernetes cluster") + "\n")
 		b.WriteString("  Neither kubebao.org nor openbao.org serves OpenBaoCluster. Check the context and the operator installation.\n")
 	case "ambiguous_api_group":
-		b.WriteString("\n" + render.Status(render.Bad, "Both kubebao.org and openbao.org serve OpenBaoCluster") + "\n")
+		b.WriteString("\n" + ui.Status(ui.Bad, "Both kubebao.org and openbao.org serve OpenBaoCluster") + "\n")
 		b.WriteString("  Choose one with --api-group.\n")
 	default:
-		b.WriteString("\n" + render.Status(render.Bad, "Clusters could not be listed") + "\n")
-		b.WriteString("  The list " + render.Humanize(view.ResultCode) + ".\n")
+		b.WriteString("\n" + ui.Status(ui.Bad, "Clusters could not be listed") + "\n")
+		b.WriteString("  The list " + ui.Humanize(view.ResultCode) + ".\n")
 	}
 	if table := render.CollectionTable(view.Collection, view.Verbose, "  "); table != "" {
 		title := "Collection problems"
 		if view.Verbose {
 			title = "Collection"
 		}
-		b.WriteString("\n" + render.Heading(title) + "\n" + table)
+		b.WriteString("\n" + ui.Heading(title) + "\n" + table)
 	}
 	if view.ResultCode == "incomplete" {
-		b.WriteString(render.Status(render.Unknown, "Incomplete list · unreadable clusters are omitted.") + "\n")
+		b.WriteString(ui.Status(ui.Unknown, "Incomplete list · unreadable clusters are omitted.") + "\n")
 		b.WriteString(render.ListAccessHint(view.Collection, view.AllNamespaces))
 	}
 	if _, err := io.WriteString(writer, b.String()); err != nil {
@@ -92,7 +94,7 @@ func writeRows(b *strings.Builder, view ListView) {
 		if !view.AllNamespaces {
 			target := view.Target
 			target.Namespace = ""
-			b.WriteString(render.NextCommand("Search every namespace:", render.ClusterCommand(target, "list", "-A"), "  "))
+			b.WriteString(ui.NextCommand("Search every namespace:", render.ClusterCommand(target, "list", "-A"), "  "))
 		}
 		return
 	}
@@ -129,7 +131,7 @@ func writeRows(b *strings.Builder, view ListView) {
 		}
 		rows = append(rows, row)
 	}
-	b.WriteString("\n" + render.Inventory(headers, rows, "  ", view.Width))
+	b.WriteString("\n" + ui.Inventory(headers, rows, "  ", view.Width))
 	first := view.Rows[0]
 	for _, row := range view.Rows {
 		if row.Observation == nil || row.Rejected {
@@ -145,7 +147,7 @@ func writeRows(b *strings.Builder, view ListView) {
 	target := view.Target
 	target.Namespace = first.Namespace
 	example := render.ClusterCommand(target, "status", first.Name)
-	b.WriteString("\n" + render.NextCommand("Show one cluster in detail:", example, "  "))
+	b.WriteString("\n" + ui.NextCommand("Show one cluster in detail:", example, "  "))
 }
 
 func controlsSummary(o *evidence.Observation) string {
@@ -171,17 +173,17 @@ func controlsSummary(o *evidence.Observation) string {
 func listRow(r ListRow) []string {
 	o := r.Observation
 	if o == nil {
-		return []string{r.Name, "", "", "", "", "", render.Paint(render.Unknown, "? not observed")}
+		return []string{r.Name, "", "", "", "", "", ui.Paint(ui.Unknown, "? not observed")}
 	}
-	available := render.Paint(render.Unknown, "unknown")
+	available := ui.Paint(ui.Unknown, "unknown")
 	if o.Available != nil {
 		available = conditionStatus(o.Available.Status)
 	}
-	maintenanceValue := render.Faint("unknown")
+	maintenanceValue := ui.Faint("unknown")
 	if o.MaintenanceEnabled != nil {
 		maintenanceValue = "disabled"
 		if *o.MaintenanceEnabled {
-			maintenanceValue = render.Paint(render.Warn, "enabled")
+			maintenanceValue = ui.Paint(ui.Warn, "enabled")
 		}
 	}
 	return []string{r.Name, shortVersion(o), shortReplicas(o.Voters), available, reconciliation(o.Paused), maintenanceValue, attention(r)}
@@ -190,40 +192,40 @@ func listRow(r ListRow) []string {
 func shortVersion(o *evidence.Observation) string {
 	switch {
 	case o.ObservedVersion == "" && o.DesiredVersion == "":
-		return render.Faint("unknown")
+		return ui.Faint("unknown")
 	case o.ObservedVersion == "":
-		return o.DesiredVersion + render.Faint(" (desired)")
+		return o.DesiredVersion + ui.Faint(" (desired)")
 	case o.DesiredVersion == "" || o.DesiredVersion == o.ObservedVersion:
 		return o.ObservedVersion
 	default:
-		return o.ObservedVersion + " → " + render.Paint(render.Info, o.DesiredVersion)
+		return o.ObservedVersion + " → " + ui.Paint(ui.Info, o.DesiredVersion)
 	}
 }
 
 func shortReplicas(r evidence.Replicas) string {
 	if r.Ready == nil || r.Desired == nil {
-		return render.Faint("unknown")
+		return ui.Faint("unknown")
 	}
-	tone := render.Good
+	tone := ui.Good
 	if *r.Ready != *r.Desired {
-		tone = render.Warn
+		tone = ui.Warn
 	}
-	return render.Paint(tone, fmt.Sprintf("%d/%d", *r.Ready, *r.Desired))
+	return ui.Paint(tone, fmt.Sprintf("%d/%d", *r.Ready, *r.Desired))
 }
 
 func attention(r ListRow) string {
 	if r.Rejected {
-		return render.Paint(render.Bad, "✗ cannot interpret")
+		return ui.Paint(ui.Bad, "✗ cannot interpret")
 	}
 	issueItems, _, gapItems := splitAttention(r.Observation.Attention)
 	issues, gaps := len(issueItems), len(gapItems)
 	switch {
 	case issues == 1:
-		return render.Paint(render.Warn, "! 1 issue")
+		return ui.Paint(ui.Warn, "! 1 issue")
 	case issues > 1:
-		return render.Paint(render.Warn, fmt.Sprintf("! %d issues", issues))
+		return ui.Paint(ui.Warn, fmt.Sprintf("! %d issues", issues))
 	case gaps > 0:
-		return render.Paint(render.Unknown, "? evidence incomplete")
+		return ui.Paint(ui.Unknown, "? evidence incomplete")
 	default:
 		return "—"
 	}

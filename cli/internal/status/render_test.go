@@ -6,8 +6,9 @@ import (
 	"testing"
 	"time"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
 
 func ptr[T any](value T) *T { return &value }
@@ -38,7 +39,7 @@ func snapshot() evidence.Snapshot {
 func text(t *testing.T, report evidence.Snapshot, options TextOptions) string {
 	t.Helper()
 	var buffer bytes.Buffer
-	if err := WriteText(render.Plain(&buffer), report, options); err != nil {
+	if err := WriteText(ui.Plain(&buffer), report, options); err != nil {
 		t.Fatal(err)
 	}
 	return buffer.String()

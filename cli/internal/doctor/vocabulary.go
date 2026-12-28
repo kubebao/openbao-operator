@@ -3,8 +3,9 @@ package doctor
 import (
 	"strings"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
@@ -65,7 +66,7 @@ func CoverageState(state string) string {
 	case "insufficient_evidence":
 		return "not enough evidence"
 	default:
-		return render.Humanize(state)
+		return ui.Humanize(state)
 	}
 }
 
@@ -99,7 +100,7 @@ func MissingReason(reason string) string {
 	case diagnose.ReasonNotRequested:
 		return "the evidence was not requested"
 	default:
-		return render.Humanize(reason)
+		return ui.Humanize(reason)
 	}
 }
 

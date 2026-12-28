@@ -10,7 +10,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
+
 	"github.com/kubebao/openbao-operator/client/adapter"
 )
 
@@ -71,7 +72,7 @@ func TestSharedProjectionMapsUnknownAndReportedFields(t *testing.T) {
 
 func TestLocalKubeconfigDisplayMetadataIsBounded(t *testing.T) {
 	for _, value := range []string{"Bearer PRIVATE_VALUE", "password=PRIVATE_VALUE", "line\nPRIVATE_VALUE"} {
-		got := evidence.Clean(value)
+		got := commandline.Clean(value)
 		if strings.Contains(got, "\n") || strings.Contains(got, "password=PRIVATE_VALUE") || strings.Contains(got, "Bearer PRIVATE_VALUE") {
 			t.Fatal("unbounded local metadata")
 		}

@@ -17,10 +17,9 @@ import (
 
 	"github.com/kubebao/openbao-operator-cli/clikit"
 	"github.com/kubebao/openbao-operator-cli/clikit/command"
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
-	local "github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
 
 // Execute receives an invocation already decoded by the Kit. Build a fresh tree
@@ -41,7 +40,7 @@ func Execute(ctx context.Context, inv clikit.Invocation, args []string, out, std
 	var diagnostic strings.Builder
 	root.SetErr(&diagnostic)
 	root.SetFlagErrorFunc(flagError)
-	prefix := strings.Join(render.Invocation(inv.Entry, term.targetName()), " ")
+	prefix := strings.Join(commandline.Prefix(inv.Entry, "cluster", term.targetName()), " ")
 	term.prepare(root, prefix)
 	code := command.Execute(ctx, root, inv, args)
 	if diagnostic.Len() > 0 {
@@ -91,7 +90,7 @@ func selectedBinding(target *clikit.Target) (*binding, error) {
 	}
 	contextName := fields["context"]
 	if contextName == "" || len(contextName) > 512 || strings.TrimSpace(contextName) != contextName ||
-		local.Clean(contextName) != contextName ||
+		commandline.Clean(contextName) != contextName ||
 		strings.ContainsFunc(contextName, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return nil, errors.New("invalid Cluster target context")
 	}

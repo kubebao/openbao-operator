@@ -12,6 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
@@ -65,8 +68,8 @@ func New(snapshot evidence.Snapshot, policy diagnose.Policy, info buildinfo.Info
 // Live display projections are not deserialized.
 func (b Bundle) Snapshot() evidence.Snapshot {
 	target := b.Manifest.Target
-	target.Context = evidence.Clean(target.Context)
-	target.KubernetesCluster = evidence.Clean(target.KubernetesCluster)
+	target.Context = commandline.Clean(target.Context)
+	target.KubernetesCluster = commandline.Clean(target.KubernetesCluster)
 	return evidence.Snapshot{
 		SchemaVersion: "v1", ResultCode: b.Manifest.CollectionResult,
 		StartedAt: b.Manifest.StartedAt, CompletedAt: b.Manifest.CompletedAt,
@@ -245,7 +248,7 @@ func validateMetadata(m Manifest) error {
 			step.Outcome, step.UID, step.ResourceVersion)
 	}
 	for _, value := range values {
-		if len(value) > 4096 || evidence.Clean(value) != value {
+		if len(value) > 4096 || commandline.Clean(value) != value {
 			return errors.New("invalid bundle display metadata")
 		}
 	}
@@ -266,7 +269,7 @@ func (b Bundle) entries() (map[string][]byte, error) {
 	}
 	var summary bytes.Buffer
 	// The summary is a file: it never contains terminal escape sequences.
-	plain := render.Plain(&summary)
+	plain := ui.Plain(&summary)
 	if _, err := fmt.Fprintf(plain, "Support bundle summary\nCaptured %s to %s · the cluster %s\n\n",
 		b.Manifest.StartedAt.Format(time.RFC3339Nano), b.Manifest.CompletedAt.Format(time.RFC3339Nano),
 		render.TargetResult(b.Manifest.CollectionResult)); err != nil {

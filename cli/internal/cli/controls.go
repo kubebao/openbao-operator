@@ -7,13 +7,13 @@ import (
 	"time"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/operations"
 )
 
@@ -67,7 +67,8 @@ func newRestartCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 }
 
 func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options control.Options) {
-	access, output := term.access(info), "text"
+	access := term.access(info)
+	var output string
 	verb := cmd.Name()
 	if cmd.HasParent() {
 		verb = cmd.Parent().Name() + " " + verb
@@ -89,7 +90,7 @@ func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options
 		selection = ""
 		cmd.Long += "\nSelect --target NAME before cluster. Any supplied identity must match that target."
 		if term.binding == nil {
-			prefix = strings.Join(render.Invocation(term.entry, "NAME"), " ") + " "
+			prefix = strings.Join(commandline.Prefix(term.entry, "cluster", "NAME"), " ") + " "
 		}
 	} else {
 		cmd.Long += "\nSpecify the cluster name, --context, --namespace, --api-group and --kubeconfig."
@@ -100,7 +101,7 @@ func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options
 	flags := cmd.Flags()
 	flags.Lookup("kubeconfig").Usage = "Path to a trusted kubeconfig file (required)"
 	flags.Lookup("api-group").Usage = "Cluster API group (kubebao.org or openbao.org)"
-	kit.StringOnce(cmd, &output, "output", "o", "Output format", "text", "json")
+	kit.OutputFlag(cmd, &output)
 	kit.StringOnce(cmd, &options.RequestFile, "request-file", "", "New private file for later observation (required with --submit)")
 	flags.BoolVar(&options.DryRun, "dry-run", false, "Ask the API server to validate the change without persisting it")
 	flags.BoolVar(&options.Submit, "submit", false, "Save the plan and submit one guarded change")

@@ -8,18 +8,18 @@ import (
 	"github.com/spf13/cobra"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/operations"
 )
 
 func newObserveCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	access := term.access(info)
 	options := control.Options{WaitTimeout: defaultWaitTimeout, PollInterval: defaultPollInterval}
-	output := "text"
+	var output string
 	command := &cobra.Command{
 		Use: "observe --request-file FILE", Short: "Verify a saved control request with reads only",
 		Long: "Read later evidence for a request saved before submission with --request-file.\n" +
@@ -67,7 +67,7 @@ func newObserveCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	flags.Lookup("namespace").Usage = "Namespace from the saved request; supplied values must match"
 	flags.Lookup("api-group").Usage = "API group from the saved request; supplied values must match"
 	kit.StringOnce(command, &options.RequestFile, "request-file", "", "Original request file created before submission")
-	kit.StringOnce(command, &output, "output", "o", "Output format", "text", "json")
+	kit.OutputFlag(command, &output)
 	flags.BoolVar(&options.Wait, "wait", false, "Poll with reads until the saved request is observed or blocked")
 	flags.DurationVar(&options.WaitTimeout, "wait-timeout", options.WaitTimeout, "Maximum duration of observation")
 	addPollInterval(command, &options.PollInterval)
@@ -95,16 +95,16 @@ func validateWait(options control.Options) error {
 }
 
 // waitProgress shows a transient line on an interactive standard error while --wait polls.
-func waitProgress(stderr *render.Output, options *control.Options) *render.Progress {
+func waitProgress(stderr *ui.Output, options *control.Options) *ui.Progress {
 	if !options.Wait || !stderr.Terminal() || !stderr.Styled() {
 		return nil
 	}
-	progress, started := render.NewProgress(stderr), time.Now()
+	progress, started := ui.NewProgress(stderr), time.Now()
 	options.Observe = func(assessment operations.Assessment) {
 		text := fmt.Sprintf(
 			"Waiting for the operator (%s of %s)",
-			render.Duration(time.Since(started)),
-			render.Duration(options.WaitTimeout),
+			ui.Duration(time.Since(started)),
+			ui.Duration(options.WaitTimeout),
 		)
 		if reasons := control.Reasons(&assessment); reasons != "" {
 			text += ": " + reasons

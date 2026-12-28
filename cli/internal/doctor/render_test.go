@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/diagnose"
 )
 
@@ -39,7 +40,7 @@ func TestConditionFindingsAreTitledByConditionWithATargetedCommand(t *testing.T)
 		Coverage: []RuleCoverage{{RuleID: "KBAO-CONDITION-001", State: "evaluated"}},
 	}
 	var buffer bytes.Buffer
-	if err := WriteText(render.Plain(&buffer), report, "findings", TextOptions{}); err != nil {
+	if err := WriteText(ui.Plain(&buffer), report, "findings", TextOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	text := buffer.String()
@@ -74,7 +75,7 @@ func TestIncompleteBeforeNotesAndMissingChildren(t *testing.T) {
 			Coverage: []RuleCoverage{{State: "insufficient_evidence", RuleID: "KBAO-POD-001"}},
 		}
 		var out bytes.Buffer
-		if err := WriteText(render.Plain(&out), report, "incomplete", TextOptions{Offline: offline}); err != nil {
+		if err := WriteText(ui.Plain(&out), report, "incomplete", TextOptions{Offline: offline}); err != nil {
 			t.Fatal(err)
 		}
 		text := out.String()

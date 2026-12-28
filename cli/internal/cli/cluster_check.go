@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
@@ -81,12 +83,12 @@ func numberOrUnknown(n *int64) string {
 	return strconv.FormatInt(*n, 10)
 }
 
-func clusterCheckFields(r checkReport, verbose bool) []render.Field {
+func clusterCheckFields(r checkReport, verbose bool) []ui.Field {
 	o := r.Observation
 	if o == nil {
 		return nil
 	}
-	fields := []render.Field{{Label: "Generation", Value: numberOrUnknown(o.Generation) +
+	fields := []ui.Field{{Label: "Generation", Value: numberOrUnknown(o.Generation) +
 		" · operator observed " + numberOrUnknown(o.ObservedGeneration)}}
 	if r.Requirement == diagnose.RequireAvailable {
 		status := "not reported"
@@ -96,58 +98,58 @@ func clusterCheckFields(r checkReport, verbose bool) []render.Field {
 				status += " · " + c.Reason
 			}
 		}
-		fields = append(fields, render.Field{Label: "Available", Value: status})
+		fields = append(fields, ui.Field{Label: "Available", Value: status})
 	} else if o.Backup != nil {
 		fields = append(fields, render.RestoreTestFields(o.Backup.RestoreTest)...)
 		if verbose && r.Selected.SnapshotDigest != "" {
-			fields = append(fields, render.Field{Label: "Selected digest", Value: r.Selected.SnapshotDigest})
+			fields = append(fields, ui.Field{Label: "Selected digest", Value: r.Selected.SnapshotDigest})
 		}
 	}
 	if verbose {
-		fields = append(fields, render.Field{Label: "Cluster UID", Value: r.Target.UID})
+		fields = append(fields, ui.Field{Label: "Cluster UID", Value: r.Target.UID})
 	}
 	return fields
 }
 
-func writeCheckText(out *render.Output, r checkReport, verbose bool) error {
+func writeCheckText(out *ui.Output, r checkReport, verbose bool) error {
 	var b strings.Builder
 	b.WriteString(render.TargetHeading(firstNonEmpty(r.Target.Kind, "OpenBaoCluster"), r.Target.Target) + "\n")
-	tone, word := render.Unknown, "Incomplete"
+	tone, word := ui.Unknown, "Incomplete"
 	switch r.ExitCode {
 	case 0:
-		tone, word = render.Good, "Satisfied"
+		tone, word = ui.Good, "Satisfied"
 	case 1:
-		tone, word = render.Bad, "Target unavailable"
+		tone, word = ui.Bad, "Target unavailable"
 	case 2:
-		tone, word = render.Bad, "Unmet"
+		tone, word = ui.Bad, "Unmet"
 	}
 	reason := checkReason(r)
 	title := word + " · " + string(r.Requirement)
-	b.WriteString("\n" + render.Wrap(render.Status(tone, title), out.Width(), "") + "\n")
+	b.WriteString("\n" + ui.Wrap(ui.Status(tone, title), out.Width(), "") + "\n")
 	if reason != "" {
-		b.WriteString(render.Wrap(reason, out.Width(), "  ") + "\n")
+		b.WriteString(ui.Wrap(reason, out.Width(), "  ") + "\n")
 	}
 	if r.WaitResult == "timeout" {
-		b.WriteString(render.Wrap("The wait deadline expired. This is the last observation.", out.Width(), "  ") + "\n")
+		b.WriteString(ui.Wrap("The wait deadline expired. This is the last observation.", out.Width(), "  ") + "\n")
 	}
 	writeGaps(&b, r.MissingEvidence, out.Width())
 	writeCheckFindings(&b, r.Findings, out.Width(), verbose)
-	b.WriteString("\n" + render.Fields(clusterCheckFields(r, verbose), "  "))
+	b.WriteString("\n" + ui.Fields(clusterCheckFields(r, verbose), "  "))
 	b.WriteString(render.CollectionTable(r.Collection, verbose, "  "))
 	if verbose {
 		b.WriteString(
-			render.Wrap("This check uses the cluster report. It does not test serving health, backup age, or application recovery.",
+			ui.Wrap("This check uses the cluster report. It does not test serving health, backup age, or application recovery.",
 				out.Width(), "  ") + "\n",
 		)
 	}
 	switch {
 	case r.Reason == "not_found" || r.Reason == "resource_deleted" || r.Reason == "resource_replaced":
-		b.WriteString(render.NextCommand("Check the namespace and list clusters", render.ClusterCommand(r.Target.Target, "list"), "  "))
+		b.WriteString(ui.NextCommand("Check the namespace and list clusters", render.ClusterCommand(r.Target.Target, "list"), "  "))
 	case strings.HasSuffix(r.Reason, "_denied"):
-		b.WriteString(render.Wrap("Check -n [NAME] or ask the administrator for read access.", out.Width(), "  ") + "\n")
+		b.WriteString(ui.Wrap("Check -n [NAME] or ask the administrator for read access.", out.Width(), "  ") + "\n")
 	case r.ExitCode > 1:
 		next := render.ClusterCommand(r.Target.Target, "doctor", r.Target.Name)
-		b.WriteString(render.NextCommand("Diagnose the cluster and its workloads", next, "  "))
+		b.WriteString(ui.NextCommand("Diagnose the cluster and its workloads", next, "  "))
 	}
 	if _, err := out.WriteString(b.String()); err != nil {
 		return fmt.Errorf("write check: %w", err)
@@ -186,25 +188,25 @@ func checkReason(r checkReport) string {
 	case "interrupted":
 		return "Observation was interrupted."
 	default:
-		return render.Humanize(r.Reason)
+		return ui.Humanize(r.Reason)
 	}
 }
 
 func writeCheckFindings(b *strings.Builder, findings []doctor.Finding, width int, verbose bool) {
 	for _, f := range findings {
-		tone := render.Warn
+		tone := ui.Warn
 		if f.Severity == doctor.Error {
-			tone = render.Bad
+			tone = ui.Bad
 		}
-		item := render.Item(tone, f.Description, width, "  ")
-		if render.Width(item)+2+render.Width(f.RuleID) <= width {
-			item += "  " + render.Faint(f.RuleID)
+		item := ui.Item(tone, f.Description, width, "  ")
+		if ui.Width(item)+2+ui.Width(f.RuleID) <= width {
+			item += "  " + ui.Faint(f.RuleID)
 		} else {
-			item += "\n    " + render.Faint(f.RuleID)
+			item += "\n    " + ui.Faint(f.RuleID)
 		}
 		b.WriteString(item + "\n")
 		if verbose && len(f.Evidence) > 0 {
-			b.WriteString(render.Indent(render.Parts(width-4, f.Summary, f.Evidence[0].Field), "    ") + "\n")
+			b.WriteString(ui.Indent(ui.Parts(width-4, f.Summary, f.Evidence[0].Field), "    ") + "\n")
 		}
 	}
 }
@@ -215,7 +217,7 @@ func writeGaps(b *strings.Builder, missing []string, width int) {
 	}
 	labels := make([]string, len(missing))
 	for index, reason := range missing {
-		labels[index] = render.Humanize(reason)
+		labels[index] = ui.Humanize(reason)
 	}
-	b.WriteString(render.Wrap("Gaps · "+strings.Join(labels, ", "), width, "  ") + "\n")
+	b.WriteString(ui.Wrap("Gaps · "+strings.Join(labels, ", "), width, "  ") + "\n")
 }

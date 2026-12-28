@@ -10,12 +10,13 @@ import (
 	"github.com/spf13/cobra"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/bundle"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
-	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
 
@@ -29,7 +30,7 @@ type bundleResult struct {
 
 func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	options := term.access(info)
-	output, outputFile := "text", ""
+	var output, outputFile string
 	overwrite := false
 	var maxBackupAge time.Duration
 	command := &cobra.Command{
@@ -93,7 +94,7 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 				result.ResultCode, result.ExitCode = "partial", 3
 			}
 			if output == "json" {
-				if err := writeJSON(command.OutOrStdout(), result); err != nil {
+				if err := kit.WriteJSON(command.OutOrStdout(), result); err != nil {
 					return err
 				}
 			} else if err := writeBundleText(term.stdout(command), result, term.entry); err != nil {
@@ -109,34 +110,34 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	addBackupAgeFlag(command, &maxBackupAge)
 	kit.StringOnce(command, &outputFile, "output-file", "", "Local archive destination (required)")
 	command.Flags().BoolVar(&overwrite, "overwrite", false, "Replace an existing regular output file")
-	kit.StringOnce(command, &output, "output", "o", "Output format", "text", "json")
+	kit.OutputFlag(command, &output)
 	return command
 }
 
-func writeBundleText(output *render.Output, result bundleResult, entry string) error {
+func writeBundleText(output *ui.Output, result bundleResult, entry string) error {
 	var b strings.Builder
 	if result.ExitCode == 0 {
-		b.WriteString(render.Status(render.Good, "Support bundle written") + "\n")
+		b.WriteString(ui.Status(ui.Good, "Support bundle written") + "\n")
 	} else {
-		b.WriteString(render.Status(render.Warn, "Partial support bundle written") + "\n")
+		b.WriteString(ui.Status(ui.Warn, "Partial support bundle written") + "\n")
 		b.WriteString("  The cluster " + render.TargetResult(result.CollectionResult) + ". The bundle keeps the evidence that was read.\n")
 	}
 	if result.Target.DeclaredTarget != "" {
-		b.WriteString(render.Faint("  Target "+result.Target.DeclaredTarget) + "\n")
+		b.WriteString(ui.Faint("  Target "+result.Target.DeclaredTarget) + "\n")
 	}
 	diagnosis := "complete"
 	if !result.DiagnosticComplete {
 		diagnosis = "incomplete"
 	}
-	b.WriteString("\n" + render.Fields([]render.Field{
-		{Label: "File", Value: evidence.Clean(result.OutputFile)},
-		{Label: "Collection", Value: render.Humanize(result.CollectionResult)},
+	b.WriteString("\n" + ui.Fields([]ui.Field{
+		{Label: "File", Value: commandline.Clean(result.OutputFile)},
+		{Label: "Collection", Value: ui.Humanize(result.CollectionResult)},
 		{Label: "Diagnosis", Value: diagnosis},
 	}, "  "))
-	b.WriteString("\n" + render.Wrap("Logs and Secrets are not included. Review resource names and metadata before sharing.",
+	b.WriteString("\n" + ui.Wrap("Logs and Secrets are not included. Review resource names and metadata before sharing.",
 		output.Width(), "  ") + "\n")
 	b.WriteString(
-		render.NextCommand("Diagnose offline:", render.FileCommand(entry, "doctor", "--bundle", result.OutputFile), "  "),
+		ui.NextCommand("Diagnose offline:", render.FileCommand(entry, "doctor", "--bundle", result.OutputFile), "  "),
 	)
 	if _, err := output.WriteString(b.String()); err != nil {
 		return fmt.Errorf("write support bundle result: %w", err)

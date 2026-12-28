@@ -4,10 +4,8 @@ go 1.27.5
 
 require (
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/charmbracelet/x/term v0.2.2
-	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261227231908-89e0cdf7d747
+	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228100232-b423bb15ce26
+	github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228100232-b423bb15ce26
 	github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
@@ -16,7 +14,10 @@ require (
 )
 
 require (
+	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20260811164956-006e29f97886 // indirect
+	github.com/charmbracelet/x/ansi v0.12.0 // indirect
+	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect

@@ -7,9 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
+
 	"github.com/kubebao/openbao-operator/cli/internal/control"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/operations"
 )
 
@@ -43,7 +45,7 @@ func controlInfo(command *cobra.Command, started time.Time, result string, code 
 
 func writeControlJSON(command *cobra.Command, started time.Time, report control.Report) error {
 	metadata := controlInfo(command, started, report.ResultCode, report.ExitCode, report.Collection, report.Assessment)
-	return writeJSON(command.OutOrStdout(), struct {
+	return kit.WriteJSON(command.OutOrStdout(), struct {
 		controlMetadata
 		control.Report
 	}{metadata, report})
@@ -67,7 +69,7 @@ func writeRestartJSON(command *cobra.Command, started time.Time, report control.
 			}
 		}
 	}
-	return writeJSON(command.OutOrStdout(), struct {
+	return kit.WriteJSON(command.OutOrStdout(), struct {
 		controlMetadata
 		control.RestartReport
 	}{metadata, report})
@@ -112,7 +114,7 @@ func (t *terminal) controlOutputError(err error, submission *control.Result) err
 	if submission == nil || submission.DryRun || submission.Requests == 0 {
 		return err
 	}
-	prefix := strings.Join(render.Invocation(t.entry, t.targetName()), " ")
+	prefix := strings.Join(commandline.Prefix(t.entry, "cluster", t.targetName()), " ")
 	flags := "--request-file REQUEST --kubeconfig FILE"
 	if t.binding == nil {
 		flags += " --context CONTEXT"

@@ -8,8 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
-
-	"github.com/kubebao/openbao-operator/cli/internal/render"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 )
 
 const (
@@ -24,8 +23,7 @@ type displayOptions struct {
 }
 
 func (d *displayOptions) addFlags(command *cobra.Command) {
-	d.output = "text"
-	kit.StringOnce(command, &d.output, "output", "o", "Output format", "text", "json")
+	kit.OutputFlag(command, &d.output)
 	command.Flags().BoolVarP(&d.verbose, "verbose", "v", false, "Include identities, evidence fields, and interpretation limits")
 }
 
@@ -56,7 +54,7 @@ func (w watchOptions) validate(command *cobra.Command) error {
 
 // stream samples immediately and never starts another read after a failed
 // report. Only styled, interactive text is redrawn. Pipes receive full frames.
-func stream[T any](ctx context.Context, w watchOptions, out *render.Output, format string,
+func stream[T any](ctx context.Context, w watchOptions, out *ui.Output, format string,
 	sample func(context.Context) T, write func(T) error,
 ) error {
 	redraw := w.watch && format == "text" && out.Terminal() && out.Styled()
@@ -66,27 +64,16 @@ func stream[T any](ctx context.Context, w watchOptions, out *render.Output, form
 			return nil
 		}
 		if redraw {
-			if err := writeWatchHeader(out, w.interval); err != nil {
+			if err := out.WatchHeader(w.interval); err != nil {
 				return err
 			}
 		}
 		if err := write(report); err != nil {
 			return err
 		}
-		if !w.watch || !nextSample(ctx, w.interval) {
+		if !w.watch || !kit.NextSample(ctx, w.interval) {
 			return nil
 		}
-	}
-}
-
-func nextSample(ctx context.Context, interval time.Duration) bool {
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return ctx.Err() == nil
 	}
 }
 

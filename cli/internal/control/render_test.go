@@ -5,10 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/client/operations"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
 
 func TestMaintenanceAcceptanceDoesNotClaimPropagation(t *testing.T) {
@@ -20,7 +21,7 @@ func TestMaintenanceAcceptanceDoesNotClaimPropagation(t *testing.T) {
 			Target: evidence.Target{Name: "prod", Namespace: "team"}, Warnings: []string{"maintenance_propagation_blocked_paused"},
 		}
 		options := Options{Control: operations.ControlMaintenance, Enabled: enabled}
-		if err := WriteText(render.Plain(&out), report, options, TextOptions{}); err != nil {
+		if err := WriteText(ui.Plain(&out), report, options, TextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "Maintenance change requested for prod") ||
@@ -60,7 +61,7 @@ func TestEveryResultCodeHasPlainWording(t *testing.T) {
 		var buffer bytes.Buffer
 		report := Report{Target: target, ResultCode: tc.result, Submission: tc.submission}
 		options := Options{Control: operations.ControlPause, Enabled: true}
-		if err := WriteText(render.Plain(&buffer), report, options, TextOptions{}); err != nil {
+		if err := WriteText(ui.Plain(&buffer), report, options, TextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := buffer.String(); !strings.Contains(got, tc.want) ||
@@ -87,7 +88,7 @@ func TestRestartTextSeparatesMarkerAndRollout(t *testing.T) {
 			Reasons: []operations.AssessmentReason{operations.ReasonRolloutRevision, operations.ReasonRolloutReadiness},
 		},
 	}
-	if err := WriteRestartText(render.Plain(&buffer), report, TextOptions{}); err != nil {
+	if err := WriteRestartText(ui.Plain(&buffer), report, TextOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got := buffer.String()
@@ -116,7 +117,7 @@ func TestRejectedControlExplainsAdmissionWithoutInferringCause(t *testing.T) {
 			Submission: &Result{Outcome: OutcomeInvalid, StatusCode: status},
 		}
 		options := Options{Control: operations.ControlPause, Enabled: true}
-		if err := WriteText(render.Plain(&buffer), report, options, TextOptions{}); err != nil {
+		if err := WriteText(ui.Plain(&buffer), report, options, TextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		output := strings.Join(strings.Fields(buffer.String()), " ")
@@ -155,7 +156,7 @@ func TestRestartTextPrioritizesRestrictionsAndPendingPartition(t *testing.T) {
 			},
 		}
 		var buffer bytes.Buffer
-		if err := WriteRestartText(render.Plain(&buffer), report, TextOptions{}); err != nil {
+		if err := WriteRestartText(ui.Plain(&buffer), report, TextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		text := strings.Join(strings.Fields(buffer.String()), " ")

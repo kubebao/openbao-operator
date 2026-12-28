@@ -1,9 +1,10 @@
 package render
 
 import (
-	"strconv"
 	"strings"
 	"time"
+
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
@@ -34,7 +35,7 @@ func TargetResult(code string) string {
 	case "invalid_input":
 		return "could not be selected because the input is invalid"
 	default:
-		return "returned " + Humanize(code)
+		return "returned " + ui.Humanize(code)
 	}
 }
 
@@ -68,19 +69,19 @@ func CollectionOutcome(outcome string) string {
 	case "failed":
 		return "request failed"
 	default:
-		return Humanize(outcome)
+		return ui.Humanize(outcome)
 	}
 }
 
 // CollectionTone classifies a read outcome.
-func CollectionTone(outcome string) Tone {
+func CollectionTone(outcome string) ui.Tone {
 	switch outcome {
 	case "collected", "complete", "not_applicable", "not_found":
-		return Good
+		return ui.Good
 	case "denied", "invalid", "failed":
-		return Bad
+		return ui.Bad
 	default:
-		return Warn
+		return ui.Warn
 	}
 }
 
@@ -103,17 +104,17 @@ func CollectionInventory(steps []evidence.Step, all bool, indent string, width i
 		}
 		rows = append(rows, []string{
 			Resource(step.APIGroup, step.Resource),
-			Humanize(step.Action),
-			Symbol(CollectionTone(step.Outcome)) + " " + CollectionOutcome(step.Outcome),
+			ui.Humanize(step.Action),
+			ui.Symbol(CollectionTone(step.Outcome)) + " " + CollectionOutcome(step.Outcome),
 		})
 	}
-	table := Table([]string{"RESOURCE", "ACTION", "RESULT"}, rows, indent)
-	if width <= 0 || Width(table) <= width {
+	table := ui.Table([]string{"RESOURCE", "ACTION", "RESULT"}, rows, indent)
+	if width <= 0 || ui.Width(table) <= width {
 		return table
 	}
 	var b strings.Builder
 	for _, row := range rows {
-		b.WriteString(Indent(Parts(width-Width(indent), row...), indent) + "\n")
+		b.WriteString(ui.Indent(ui.Parts(width-ui.Width(indent), row...), indent) + "\n")
 	}
 	return b.String()
 }
@@ -132,11 +133,6 @@ func Resource(group, resource string) string {
 	}
 }
 
-// Humanize turns a snake_case code into words.
-func Humanize(code string) string {
-	return strings.ReplaceAll(code, "_", " ")
-}
-
 // Since describes the age of an RFC 3339 timestamp relative to reference, such as "3h ago".
 // Unparseable or future values return an empty string.
 func Since(value string, reference time.Time) string {
@@ -144,32 +140,7 @@ func Since(value string, reference time.Time) string {
 	if err != nil || reference.IsZero() || at.After(reference) {
 		return ""
 	}
-	return Duration(reference.Sub(at)) + " ago"
-}
-
-// Duration formats a duration with at most two units, such as "2d 4h" or "45s".
-func Duration(d time.Duration) string {
-	d = d.Round(time.Second)
-	days := int(d.Hours()) / 24
-	hours := int(d.Hours()) % 24
-	minutes := int(d.Minutes()) % 60
-	seconds := int(d.Seconds()) % 60
-	switch {
-	case days > 0 && hours > 0:
-		return strconv.Itoa(days) + "d " + strconv.Itoa(hours) + "h"
-	case days > 0:
-		return strconv.Itoa(days) + "d"
-	case hours > 0 && minutes > 0:
-		return strconv.Itoa(hours) + "h " + strconv.Itoa(minutes) + "m"
-	case hours > 0:
-		return strconv.Itoa(hours) + "h"
-	case minutes > 0 && seconds > 0:
-		return strconv.Itoa(minutes) + "m " + strconv.Itoa(seconds) + "s"
-	case minutes > 0:
-		return strconv.Itoa(minutes) + "m"
-	default:
-		return strconv.Itoa(seconds) + "s"
-	}
+	return ui.Duration(reference.Sub(at)) + " ago"
 }
 
 // Timestamp shows an RFC 3339 value with its age relative to reference when known.
@@ -178,7 +149,7 @@ func Timestamp(value string, reference time.Time) string {
 		return "not reported"
 	}
 	if age := Since(value, reference); age != "" {
-		return value + " " + Faint("("+age+")")
+		return value + " " + ui.Faint("("+age+")")
 	}
 	return value
 }
@@ -195,22 +166,22 @@ func TargetHeading(kind string, target evidence.Target) string {
 	if target.APIGroup != "" {
 		parts = append(parts, target.APIGroup)
 	}
-	return kind + " " + Bold(target.Name) + "  " + Faint(strings.Join(parts, " · "))
+	return kind + " " + ui.Bold(target.Name) + "  " + ui.Faint(strings.Join(parts, " · "))
 }
 
 // StrategyFields keeps a missing declaration distinct from the strategy the
 // operator accepted. A defaulted status cannot prove the requested value.
-func StrategyFields(requested, accepted shared.Text) []Field {
+func StrategyFields(requested, accepted shared.Text) []ui.Field {
 	value := func(v shared.Text) string {
 		if v.State == shared.ValueReported && v.Value != nil {
 			return *v.Value
 		}
 		if v.State == shared.ValueInvalid {
-			return Paint(Unknown, "unrecognized")
+			return ui.Paint(ui.Unknown, "unrecognized")
 		}
-		return Paint(Unknown, "not reported")
+		return ui.Paint(ui.Unknown, "not reported")
 	}
-	return []Field{
+	return []ui.Field{
 		{Label: "Requested strategy", Value: value(requested)},
 		{Label: "Accepted strategy", Value: value(accepted)},
 	}

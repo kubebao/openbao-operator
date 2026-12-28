@@ -15,7 +15,8 @@ import (
 
 func newDoctorCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 	options := term.access(info)
-	output, failOn := "text", "warning"
+	var output string
+	failOn := "warning"
 	verbose := false
 	bundlePath := ""
 	var maxBackupAge time.Duration
@@ -67,7 +68,7 @@ func newDoctorCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 		},
 	}
 	addKubernetesFlags(command, &options)
-	kit.StringOnce(command, &output, "output", "o", "Output format", "text", "json")
+	kit.OutputFlag(command, &output)
 	command.Flags().
 		BoolVarP(&verbose, "verbose", "v", verbose, "Include evidence references, rule coverage, and successful collection steps")
 	kit.StringOnce(command, &failOn, "fail-on", "", "Finding threshold for exit code 2", "info", "warning", "error", "none")

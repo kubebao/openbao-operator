@@ -14,6 +14,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	clientcollect "github.com/kubebao/openbao-operator/client/collect"
@@ -166,8 +168,8 @@ func connect(options Options) (*ControlClient, error) {
 		target: evidence.Target{
 			Selection:         selection,
 			DeclaredTarget:    options.TargetName,
-			Context:           evidence.Clean(contextName),
-			KubernetesCluster: evidence.Clean(selected.Cluster),
+			Context:           commandline.Clean(contextName),
+			KubernetesCluster: commandline.Clean(selected.Cluster),
 			Namespace:         namespace,
 			Name:              options.Name,
 			APIGroup:          options.APIGroup,

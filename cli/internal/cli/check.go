@@ -11,10 +11,10 @@ import (
 	"github.com/spf13/cobra"
 
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/diagnose"
 )
 
@@ -127,13 +127,13 @@ func (r *checkReport) assess(result diagnose.RequirementResult) {
 // Revision checks also run before a later result can satisfy the requirement.
 func (o checkOptions) run(command *cobra.Command, term *terminal, sample func(context.Context) checkReport) error {
 	ctx := command.Context()
-	var progress *render.Progress
+	var progress *ui.Progress
 	if o.wait {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, o.timeout)
 		defer cancel()
 		if out := term.stderr(); o.output == "text" && out.Terminal() && out.Styled() {
-			progress = render.NewProgress(out)
+			progress = ui.NewProgress(out)
 		}
 	}
 	report := o.evaluate(ctx, progress, sample)
@@ -141,7 +141,7 @@ func (o checkOptions) run(command *cobra.Command, term *terminal, sample func(co
 	out := term.stdout(command)
 	var err error
 	if o.output == "json" {
-		err = writeJSON(out.Unstyled(), report)
+		err = kit.WriteJSON(out.Unstyled(), report)
 	} else {
 		err = writeCheckText(out, report, o.verbose)
 	}
@@ -151,7 +151,7 @@ func (o checkOptions) run(command *cobra.Command, term *terminal, sample func(co
 	return term.delivered(reportResult("check", report.Reason, report.ExitCode))
 }
 
-func (o checkOptions) evaluate(ctx context.Context, progress *render.Progress, sample func(context.Context) checkReport) checkReport {
+func (o checkOptions) evaluate(ctx context.Context, progress *ui.Progress, sample func(context.Context) checkReport) checkReport {
 	var selected selectedRevision
 	for attempt := 1; ; attempt++ {
 		r := sample(ctx)
@@ -182,8 +182,8 @@ func (o checkOptions) evaluate(ctx context.Context, progress *render.Progress, s
 			}
 			return r
 		}
-		progress.Update(fmt.Sprintf("Waiting for %s · %s", r.Requirement, render.Humanize(r.Reason)))
-		if !nextSample(ctx, o.interval) {
+		progress.Update(fmt.Sprintf("Waiting for %s · %s", r.Requirement, ui.Humanize(r.Reason)))
+		if !kit.NextSample(ctx, o.interval) {
 			return stoppedCheck(ctx, r)
 		}
 	}

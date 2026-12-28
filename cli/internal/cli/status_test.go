@@ -346,3 +346,53 @@ func TestInterruptedStatusWatchCancelsTheRead(t *testing.T) {
 		t.Fatal("interruption did not cancel the read")
 	}
 }
+
+// Interrupt the watch as it writes its first sample, or accept only part of it.
+type watchSink struct {
+	cancel context.CancelFunc
+	writes int
+}
+
+func (w *watchSink) Write(p []byte) (int, error) {
+	w.writes++
+	if w.cancel != nil {
+		w.cancel()
+		return len(p), nil
+	}
+	return max(0, len(p)-1), nil
+}
+
+func TestStatusWatchStopsAfterFirstWrite(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"text", "json"} {
+		for _, interrupt := range []bool{false, true} {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			var out watchSink
+			var diag bytes.Buffer
+			if interrupt {
+				out.cancel = cancel
+			}
+			var reads atomic.Int32
+			server := statusServer(t, "context-namespace", func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				writeStatusFixture(w, "context-namespace", "original")
+			})
+			args := []string{
+				"status", "prod", "--api-group", "openbao.org", "--watch", "--poll-interval", "100ms",
+				"--kubeconfig", statusConfig(t, server.URL), "-o", format, "--color", "always",
+			}
+			code := direct(ctx, args, &out, &diag)
+			cancel()
+			if out.writes != 1 || reads.Load() != 1 {
+				t.Fatalf("%s interrupt=%v: %d writes, %d reads, %s", format, interrupt, out.writes, reads.Load(), &diag)
+			}
+			if interrupt {
+				if code != 0 || diag.Len() != 0 {
+					t.Fatalf("%s interruption: exit %d, %s", format, code, &diag)
+				}
+			} else if code != 1 || !strings.Contains(diag.String(), "short write") {
+				t.Fatalf("%s partial write: exit %d, %s", format, code, &diag)
+			}
+		}
+	}
+}

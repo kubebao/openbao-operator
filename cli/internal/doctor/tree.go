@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
@@ -16,9 +18,9 @@ func ownershipTree(snapshot evidence.Snapshot, verbose bool) string {
 	if related == nil || snapshot.Target.UID == "" {
 		return ""
 	}
-	root := render.Node{Label: "OpenBaoCluster " + render.Bold(snapshot.Target.Name)}
+	root := render.Node{Label: "OpenBaoCluster " + ui.Bold(snapshot.Target.Name)}
 	if verbose {
-		root.Label += "  " + render.Faint("uid "+snapshot.Target.UID)
+		root.Label += "  " + ui.Faint("uid "+snapshot.Target.UID)
 	}
 	placed := map[string]bool{}
 	for _, set := range related.StatefulSets {
@@ -42,17 +44,17 @@ func ownershipTree(snapshot evidence.Snapshot, verbose bool) string {
 	for _, restore := range related.Restores {
 		label := "OpenBaoRestore " + restore.Name + "  " + restoreState(restore)
 		if verbose && restore.Association.Basis != "" {
-			label += "  " + render.Faint("via "+restore.Association.Basis)
+			label += "  " + ui.Faint("via "+restore.Association.Basis)
 		}
 		root.Children = append(root.Children, render.Node{Label: label})
 	}
 	addCollectionGaps(&root, snapshot)
 	if verbose && len(related.Omissions) > 0 {
-		omitted := render.Node{Label: render.Paint(render.Unknown, "Unverified candidates") + "  " +
-			render.Faint("matched by label or name; ownership not confirmed")}
+		omitted := render.Node{Label: ui.Paint(ui.Unknown, "Unverified candidates") + "  " +
+			ui.Faint("matched by label or name; ownership not confirmed")}
 		for _, o := range related.Omissions {
 			omitted.Children = append(omitted.Children, render.Node{Label: fmt.Sprintf("%s %s  %s", o.Reference.Kind, o.Reference.Name,
-				render.Faint(render.Humanize(o.Reason)))})
+				ui.Faint(ui.Humanize(o.Reason)))})
 		}
 		root.Children = append(root.Children, omitted)
 	}
@@ -63,18 +65,18 @@ func statefulSetState(set evidence.StatefulSet) string {
 	parts := []string{}
 	switch {
 	case set.Deleting:
-		parts = append(parts, render.Paint(render.Warn, "deleting"))
+		parts = append(parts, ui.Paint(ui.Warn, "deleting"))
 	case set.Ready != nil && set.Desired != nil:
-		tone := render.Good
+		tone := ui.Good
 		if *set.Ready != *set.Desired {
-			tone = render.Warn
+			tone = ui.Warn
 		}
-		parts = append(parts, render.Paint(tone, fmt.Sprintf("%d/%d ready", *set.Ready, *set.Desired)))
+		parts = append(parts, ui.Paint(tone, fmt.Sprintf("%d/%d ready", *set.Ready, *set.Desired)))
 	default:
-		parts = append(parts, render.Paint(render.Unknown, "readiness unknown"))
+		parts = append(parts, ui.Paint(ui.Unknown, "readiness unknown"))
 	}
 	if set.Generation != nil && set.ObservedGeneration != nil && *set.Generation != *set.ObservedGeneration {
-		parts = append(parts, render.Paint(render.Warn, "generation "+strconv.FormatInt(*set.Generation, 10)+" not yet observed"))
+		parts = append(parts, ui.Paint(ui.Warn, "generation "+strconv.FormatInt(*set.Generation, 10)+" not yet observed"))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -86,17 +88,17 @@ func podNode(pod evidence.Pod, verbose bool) render.Node {
 	}
 	switch {
 	case pod.Deleting:
-		state = append(state, render.Paint(render.Warn, "terminating"))
+		state = append(state, ui.Paint(ui.Warn, "terminating"))
 	case pod.Ready == nil:
-		state = append(state, render.Paint(render.Unknown, "readiness unknown"))
+		state = append(state, ui.Paint(ui.Unknown, "readiness unknown"))
 	case *pod.Ready:
-		state = append(state, render.Paint(render.Good, "ready"))
+		state = append(state, ui.Paint(ui.Good, "ready"))
 	default:
 		notReady := "not ready"
 		if pod.ReadyReason != "" {
 			notReady += " (" + pod.ReadyReason + ")"
 		}
-		state = append(state, render.Paint(render.Warn, notReady))
+		state = append(state, ui.Paint(ui.Warn, notReady))
 	}
 	node := render.Node{Label: "Pod " + pod.Name + "  " + strings.Join(state, " · ")}
 	if verbose {
@@ -111,21 +113,21 @@ func containerState(c evidence.ContainerState) string {
 	parts := []string{}
 	switch {
 	case c.Ready == nil:
-		parts = append(parts, render.Paint(render.Unknown, "readiness unknown"))
+		parts = append(parts, ui.Paint(ui.Unknown, "readiness unknown"))
 	case *c.Ready:
-		parts = append(parts, render.Paint(render.Good, "ready"))
+		parts = append(parts, ui.Paint(ui.Good, "ready"))
 	default:
-		parts = append(parts, render.Paint(render.Warn, "not ready"))
+		parts = append(parts, ui.Paint(ui.Warn, "not ready"))
 	}
 	if c.RestartCount != nil {
-		tone := render.Neutral
+		tone := ui.Neutral
 		if *c.RestartCount > 0 {
-			tone = render.Warn
+			tone = ui.Warn
 		}
-		parts = append(parts, render.Paint(tone, fmt.Sprintf("%d restarts", *c.RestartCount)))
+		parts = append(parts, ui.Paint(tone, fmt.Sprintf("%d restarts", *c.RestartCount)))
 	}
 	if c.WaitingReason != "" {
-		parts = append(parts, render.Paint(render.Warn, "waiting: "+c.WaitingReason))
+		parts = append(parts, ui.Paint(ui.Warn, "waiting: "+c.WaitingReason))
 	}
 	if c.TerminatedReason != "" {
 		parts = append(parts, "last terminated: "+c.TerminatedReason)
@@ -134,7 +136,7 @@ func containerState(c evidence.ContainerState) string {
 	if c.Kind == "init" {
 		kind = "init container"
 	}
-	return render.Faint(kind) + " " + c.Name + "  " + strings.Join(parts, " · ")
+	return ui.Faint(kind) + " " + c.Name + "  " + strings.Join(parts, " · ")
 }
 
 func restoreState(restore evidence.Restore) string {
@@ -142,16 +144,16 @@ func restoreState(restore evidence.Restore) string {
 	if phase == "" {
 		phase = "phase not reported"
 	}
-	tone := render.Neutral
+	tone := ui.Neutral
 	switch phase {
 	case "Completed":
-		tone = render.Good
+		tone = ui.Good
 	case "Failed":
-		tone = render.Bad
+		tone = ui.Bad
 	case "Unknown":
-		tone = render.Unknown
+		tone = ui.Unknown
 	}
-	parts := []string{render.Paint(tone, phase)}
+	parts := []string{ui.Paint(tone, phase)}
 	if restore.ExecutionStage != "" && restore.ExecutionStage != phase {
 		parts = append(parts, "stage "+restore.ExecutionStage)
 	}
@@ -164,12 +166,12 @@ func addCollectionGaps(root *render.Node, snapshot evidence.Snapshot) {
 			continue
 		}
 		label := step.Resource + " · " + render.CollectionOutcome(step.Outcome)
-		root.Children = append(root.Children, render.Node{Label: render.Paint(render.Unknown, label)})
+		root.Children = append(root.Children, render.Node{Label: ui.Paint(ui.Unknown, label)})
 	}
 	if len(root.Children) == 0 && snapshot.ResultCode != "completed" {
-		root.Children = append(root.Children, render.Node{Label: render.Paint(render.Unknown, "Resource coverage incomplete")})
+		root.Children = append(root.Children, render.Node{Label: ui.Paint(ui.Unknown, "Resource coverage incomplete")})
 	}
 	if len(root.Children) == 0 {
-		root.Children = append(root.Children, render.Node{Label: render.Faint("no owned StatefulSets, Pods, or restores observed")})
+		root.Children = append(root.Children, render.Node{Label: ui.Faint("no owned StatefulSets, Pods, or restores observed")})
 	}
 }

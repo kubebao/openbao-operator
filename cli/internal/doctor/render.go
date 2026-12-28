@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
 )
@@ -20,7 +22,7 @@ type TextOptions struct {
 	Width   int
 }
 
-// WriteText writes a human-readable diagnosis. Styling reaches the destination only through a render.Output.
+// WriteText writes a human-readable diagnosis. Use a terminal.Output to adapt styling to the destination.
 func WriteText(writer io.Writer, report Report, resultCode string, options TextOptions) error {
 	if options.Width <= 0 {
 		options.Width = 100
@@ -33,7 +35,7 @@ func WriteText(writer io.Writer, report Report, resultCode string, options TextO
 	incomplete := report.Evidence.NormalizedEvidence != nil && writeIncomplete(&b, report, resultCode, options.Width)
 	b.WriteString(heading(target, options.Offline) + "\n")
 	if options.Offline {
-		b.WriteString(render.Faint(fmt.Sprintf("Captured %s to %s · analysed as of %s",
+		b.WriteString(ui.Faint(fmt.Sprintf("Captured %s to %s · analysed as of %s",
 			report.Evidence.StartedAt.Format(time.RFC3339), report.Evidence.CompletedAt.Format(time.RFC3339),
 			report.AnalysisTime.Format(time.RFC3339))) + "\n")
 	}
@@ -42,19 +44,19 @@ func WriteText(writer io.Writer, report Report, resultCode string, options TextO
 	} else {
 		writeSummary(&b, report, incomplete)
 		if fields := render.RestoreTestFields(report.RestoreTest); len(fields) > 0 {
-			b.WriteString("\n" + render.Heading("Restore test") + "\n" + render.Fields(fields, "  "))
+			b.WriteString("\n" + ui.Heading("Restore test") + "\n" + ui.Fields(fields, "  "))
 		}
 		writeFindings(&b, report, target, options)
 		writeGaps(&b, report)
 	}
 	if tree := ownershipTree(report.Evidence, options.Verbose); tree != "" {
-		b.WriteString("\n" + render.Heading("Resources") + "\n" + tree)
+		b.WriteString("\n" + ui.Heading("Resources") + "\n" + tree)
 	}
 	writeCollection(&b, report.Evidence.Collection, options.Verbose)
 	if options.Verbose {
 		writeCoverage(&b, report.Coverage)
 	}
-	b.WriteString("\n" + render.Faint("Findings describe collected Kubernetes evidence, not live OpenBao health probes.") + "\n")
+	b.WriteString("\n" + ui.Faint("Findings describe collected Kubernetes evidence, not live OpenBao health probes.") + "\n")
 	if _, err := io.WriteString(writer, b.String()); err != nil {
 		return fmt.Errorf("write diagnosis: %w", err)
 	}
@@ -62,9 +64,9 @@ func WriteText(writer io.Writer, report Report, resultCode string, options TextO
 }
 
 func heading(target evidence.Target, offline bool) string {
-	title := "Diagnosis of " + render.Bold(target.Name)
+	title := "Diagnosis of " + ui.Bold(target.Name)
 	if offline {
-		title = "Offline diagnosis of " + render.Bold(target.Name)
+		title = "Offline diagnosis of " + ui.Bold(target.Name)
 	}
 	context := []string{"namespace " + target.Namespace}
 	if target.DeclaredTarget != "" {
@@ -73,19 +75,19 @@ func heading(target evidence.Target, offline bool) string {
 	if target.Context != "" {
 		context = append(context, "context "+target.Context)
 	}
-	return title + "  " + render.Faint(strings.Join(context, " · "))
+	return title + "  " + ui.Faint(strings.Join(context, " · "))
 }
 
 func writeUnavailable(b *strings.Builder, report Report, target evidence.Target, width int) {
 	if report.ValidationPath != "" {
-		b.WriteString("\n" + render.Status(render.Bad, "Evidence rejected") + "\n")
-		b.WriteString(render.Wrap("The field "+report.ValidationPath+" cannot be interpreted, so no rules ran.", width, "  ") + "\n")
+		b.WriteString("\n" + ui.Status(ui.Bad, "Evidence rejected") + "\n")
+		b.WriteString(ui.Wrap("The field "+report.ValidationPath+" cannot be interpreted, so no rules ran.", width, "  ") + "\n")
 		return
 	}
-	b.WriteString("\n" + render.Status(render.Bad, "Diagnosis not possible") + "\n")
+	b.WriteString("\n" + ui.Status(ui.Bad, "Diagnosis not possible") + "\n")
 	b.WriteString("  OpenBaoCluster " + target.Name + " " + render.TargetResult(report.Evidence.ResultCode) + ".\n")
 	if report.Evidence.ResultCode == "not_found" {
-		b.WriteString(render.NextCommand("Check the namespace and context, or list clusters:", render.ClusterCommand(target, "list"), "  "))
+		b.WriteString(ui.NextCommand("Check the namespace and context, or list clusters:", render.ClusterCommand(target, "list"), "  "))
 	}
 }
 
@@ -103,7 +105,7 @@ func writeIncomplete(b *strings.Builder, report Report, resultCode string, width
 	if gaps > 0 {
 		detail += " · " + plural(gaps, "rule") + " could not be evaluated"
 	}
-	b.WriteString(render.Wrap(render.Status(render.Unknown, detail), width, "") + "\n")
+	b.WriteString(ui.Wrap(ui.Status(ui.Unknown, detail), width, "") + "\n")
 	var denied []string
 	for _, step := range report.Evidence.Collection {
 		if step.Action == "list" && step.Outcome == "denied" {
@@ -113,7 +115,7 @@ func writeIncomplete(b *strings.Builder, report Report, resultCode string, width
 	if len(denied) > 0 {
 		msg := "Kubernetes denied list access to " + strings.Join(denied, ", ") +
 			". A denied list cannot establish absence."
-		b.WriteString(render.Wrap(msg, width, "  ") + "\n")
+		b.WriteString(ui.Wrap(msg, width, "  ") + "\n")
 	}
 	return true
 }
@@ -131,17 +133,17 @@ func writeSummary(b *strings.Builder, report Report, incomplete bool) {
 	}
 	b.WriteString("\n")
 	if len(parts) != 0 {
-		tone := render.Info
+		tone := ui.Info
 		if counts[Error] > 0 {
-			tone = render.Bad
+			tone = ui.Bad
 		} else if counts[Warning] > 0 {
-			tone = render.Warn
+			tone = ui.Warn
 		}
-		b.WriteString(render.Status(tone, strings.Join(parts, ", ")) + "\n")
+		b.WriteString(ui.Status(tone, strings.Join(parts, ", ")) + "\n")
 	} else if !incomplete {
-		b.WriteString(render.Status(render.Good, "No issues found") + "\n")
+		b.WriteString(ui.Status(ui.Good, "No issues found") + "\n")
 	}
-	b.WriteString(render.Faint(coverageSummary(report.Coverage)) + "\n")
+	b.WriteString(ui.Faint(coverageSummary(report.Coverage)) + "\n")
 }
 
 func coverageSummary(coverage []RuleCoverage) string {
@@ -167,22 +169,22 @@ func writeFindings(b *strings.Builder, report Report, target evidence.Target, op
 		if f.RuleID == "KBAO-CONDITION-001" && f.Subsubject != "" {
 			subject = f.Subsubject
 		}
-		b.WriteString("\n" + render.Status(tone, strings.ToUpper(string(f.Severity))) + "  " +
-			render.Bold(RuleTitle(f.RuleID)+": "+subject) + "  " + render.Faint(f.RuleID) + "\n")
-		b.WriteString(render.Wrap(f.Description, options.Width, "  ") + "\n")
+		b.WriteString("\n" + ui.Status(tone, strings.ToUpper(string(f.Severity))) + "  " +
+			ui.Bold(RuleTitle(f.RuleID)+": "+subject) + "  " + ui.Faint(f.RuleID) + "\n")
+		b.WriteString(ui.Wrap(f.Description, options.Width, "  ") + "\n")
 		for _, check := range f.SuggestedChecks {
-			b.WriteString(render.Wrap(check, options.Width, "  ") + "\n")
+			b.WriteString(ui.Wrap(check, options.Width, "  ") + "\n")
 		}
 		if command := kubectlCommand(f.Evidence, target); command != "" {
 			label := "Inspect it:"
 			if strings.Contains(command, "jsonpath=") {
 				label = "Show the condition with the operator's message:"
 			}
-			b.WriteString(render.NextCommand(label, command, "  "))
+			b.WriteString(ui.NextCommand(label, command, "  "))
 		}
 		if options.Verbose {
 			for _, ref := range f.Evidence {
-				b.WriteString(render.Faint(fmt.Sprintf("  evidence: %s %s/%s · %s · uid %s", ref.Kind, ref.Namespace, ref.Name,
+				b.WriteString(ui.Faint(fmt.Sprintf("  evidence: %s %s/%s · %s · uid %s", ref.Kind, ref.Namespace, ref.Name,
 					orNone(ref.Field), ref.UID)) + "\n")
 			}
 		}
@@ -220,14 +222,14 @@ func writeGaps(b *strings.Builder, report Report) {
 	for _, c := range report.Coverage {
 		if c.State == "insufficient_evidence" {
 			rows = append(rows, []string{
-				render.Symbol(render.Unknown) + " " + RuleTitle(c.RuleID), gapReason(report.Evidence, c),
-				render.Faint(c.RuleID),
+				ui.Symbol(ui.Unknown) + " " + RuleTitle(c.RuleID), gapReason(report.Evidence, c),
+				ui.Faint(c.RuleID),
 			})
 		}
 	}
 	if len(rows) > 0 {
-		b.WriteString("\n" + render.Heading("Evidence gaps") + "\n")
-		b.WriteString(render.Table([]string{"CHECK", "WHY IT COULD NOT BE EVALUATED", "RULE"}, rows, "  "))
+		b.WriteString("\n" + ui.Heading("Evidence gaps") + "\n")
+		b.WriteString(ui.Table([]string{"CHECK", "WHY IT COULD NOT BE EVALUATED", "RULE"}, rows, "  "))
 	}
 }
 
@@ -240,27 +242,27 @@ func writeCollection(b *strings.Builder, steps []evidence.Step, verbose bool) {
 	if verbose {
 		title = "Collection"
 	}
-	b.WriteString("\n" + render.Heading(title) + "\n" + table)
+	b.WriteString("\n" + ui.Heading(title) + "\n" + table)
 }
 
 func writeCoverage(b *strings.Builder, coverage []RuleCoverage) {
 	rows := [][]string{}
 	for _, c := range coverage {
-		tone := render.Good
+		tone := ui.Good
 		switch c.State {
 		case "insufficient_evidence":
-			tone = render.Unknown
+			tone = ui.Unknown
 		case "not_applicable", "excluded", "not_requested":
-			tone = render.Neutral
+			tone = ui.Neutral
 		}
 		rows = append(
 			rows,
-			[]string{c.RuleID, RuleTitle(c.RuleID), render.Paint(tone, CoverageState(c.State)), MissingReasons(c.MissingEvidence)},
+			[]string{c.RuleID, RuleTitle(c.RuleID), ui.Paint(tone, CoverageState(c.State)), MissingReasons(c.MissingEvidence)},
 		)
 	}
 	if len(rows) > 0 {
-		b.WriteString("\n" + render.Heading("Rule coverage") + "\n")
-		b.WriteString(render.Table([]string{"RULE", "CHECK", "RESULT", "MISSING EVIDENCE"}, rows, "  "))
+		b.WriteString("\n" + ui.Heading("Rule coverage") + "\n")
+		b.WriteString(ui.Table([]string{"RULE", "CHECK", "RESULT", "MISSING EVIDENCE"}, rows, "  "))
 	}
 }
 
@@ -277,14 +279,14 @@ func severityRank(s Severity) int {
 	}
 }
 
-func severityTone(s Severity) render.Tone {
+func severityTone(s Severity) ui.Tone {
 	switch s {
 	case Error:
-		return render.Bad
+		return ui.Bad
 	case Warning:
-		return render.Warn
+		return ui.Warn
 	default:
-		return render.Info
+		return ui.Info
 	}
 }
 

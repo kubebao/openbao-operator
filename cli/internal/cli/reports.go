@@ -1,15 +1,14 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"time"
+
+	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
+	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/cli/internal/status"
 	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
@@ -82,34 +81,18 @@ func diagnosticPolicy(snapshot evidence.Snapshot, maxBackupAge time.Duration) di
 	return doctor.WithBackupAge(doctor.Policy(snapshot), maxBackupAge)
 }
 
-func writeJSON(writer io.Writer, value any) error {
-	if err := json.NewEncoder(writer).Encode(value); err != nil {
-		return fmt.Errorf("write command JSON: %w", err)
-	}
-	return nil
-}
-
-func writeStatus(output *render.Output, report statusReport, format string, verbose bool) error {
+func writeStatus(output *ui.Output, report statusReport, format string, verbose bool) error {
 	if format == "json" {
-		return writeJSON(output.Unstyled(), report)
+		return kit.WriteJSON(output.Unstyled(), report)
 	}
 	return status.WriteText(output, report.Snapshot, status.TextOptions{
 		Verbose: verbose, Incomplete: report.ExitCode == 3, ValidationPath: report.ValidationPath, Width: output.Width(),
 	})
 }
 
-func writeWatchHeader(output *render.Output, interval time.Duration) error {
-	if err := output.ClearScreen(); err != nil {
-		return err
-	}
-	_, err := output.WriteString(render.Faint(fmt.Sprintf("Every %s · %s · Ctrl+C to stop", interval,
-		time.Now().Format(time.TimeOnly))) + "\n\n")
-	return err
-}
-
-func writeDiagnostic(output *render.Output, report diagnosticReport, format string, verbose bool) error {
+func writeDiagnostic(output *ui.Output, report diagnosticReport, format string, verbose bool) error {
 	if format == "json" {
-		return writeJSON(output.Unstyled(), report)
+		return kit.WriteJSON(output.Unstyled(), report)
 	}
 	return doctor.WriteText(output, report.Report, report.ResultCode, doctor.TextOptions{
 		Verbose: verbose, Offline: report.Source == "bundle", Width: output.Width(),
