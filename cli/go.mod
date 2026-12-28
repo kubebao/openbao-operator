@@ -6,7 +6,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228102238-5d8ca633a8ae
 	github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228102238-5d8ca633a8ae
-	github.com/kubebao/openbao-operator/client v0.0.0-20261228134532-0c557449f85f
+	github.com/kubebao/openbao-operator/client v0.0.0-20261228140950-4a05e0abab08
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	k8s.io/apimachinery v0.37.3
