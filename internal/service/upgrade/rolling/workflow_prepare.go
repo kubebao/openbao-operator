@@ -132,7 +132,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	fromVersion, toVersion := cluster.Status.CurrentVersion, cluster.Spec.Version
 	logger.Info("Initializing upgrade", "from", fromVersion, "to", toVersion, "replicas", replicas)
-	if err := m.updateStatefulSetPartition(ctx, cluster, sts, replicas); err != nil {
+	if err := m.lockUpgrade(ctx, cluster, sts, replicas); err != nil {
 		return fmt.Errorf("failed to lock StatefulSet partition: %w", err)
 	}
 	if m.adminOpsMutator == nil {

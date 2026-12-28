@@ -246,7 +246,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Contains(t, sts.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: portopenbao.EnvLDLibraryPath})
 		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-		require.Zero(t, voterPartition(sts))
+		require.Zero(t, portworkload.VoterPartition(sts))
 		return
 	}
 	if scenario == removedPullSecret || scenario == pendingPullRemoval {
@@ -256,7 +256,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
 		require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-		require.Zero(t, voterPartition(sts))
+		require.Zero(t, portworkload.VoterPartition(sts))
 		return
 	}
 	publishedTemplate := sts.Spec.Template.DeepCopy()
@@ -428,7 +428,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 			_, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
 			require.NoError(t, err)
 			require.NoError(t, live.Get(ctx, key, sts))
-			require.EqualValues(t, 1, voterPartition(sts))
+			require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 		}
 	}
 	// A later request must not inherit the promotion hold. Act only
@@ -460,7 +460,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	}
 	require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.EqualValues(t, 1, voterPartition(sts))
+	require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 	require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
 	if scenario == editBeforeObservation || scenario == editAfterObservation || scenario == imageThenEdit || scenario == imageResolutionChange {
 		first := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
@@ -482,7 +482,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 		restarted = NewManager(live, testScheme, "")
 		require.NoError(t, restarted.EnsureStatefulSet(ctx, logger, cluster, content, spec))
 		require.NoError(t, live.Get(ctx, key, sts))
-		require.EqualValues(t, 1, voterPartition(sts))
+		require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 		require.Less(t, sts.Status.ObservedGeneration, sts.Generation)
 		latest := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 		require.Len(t, latest, 64)
@@ -499,7 +499,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	_, err := restarted.ReconcileVoterRollout(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.EqualValues(t, 1, voterPartition(sts))
+	require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 	sts.Status.ObservedGeneration = sts.Generation
 	sts.Status.UpdateRevision = "new-request"
 	require.NoError(t, live.Status().Update(ctx, sts))
@@ -515,7 +515,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.EqualValues(t, 1, voterPartition(sts))
+	require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 	if scenario == unreadyCorrection {
 		// Once both observations agree, release the partition for the
 		// corrected template. Kubernetes manages Pod replacement.
@@ -530,7 +530,7 @@ func testSingleVoterRequest(t *testing.T, live client.WithWatch, cluster *api.Op
 	_, err = restarted.ReconcileVoterRollout(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.Zero(t, voterPartition(sts))
+	require.Zero(t, portworkload.VoterPartition(sts))
 	if scenario == unreadyCorrection {
 		// The operator must not delete the only Pod, even if the
 		// StatefulSet controller waits for it to become ready.
@@ -561,7 +561,7 @@ func testUnexpectedVoterImage(t *testing.T, live client.Client, cluster *api.Ope
 	_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	require.EqualValues(t, 1, voterPartition(sts), "an unrelated image is not the previous publication")
+	require.EqualValues(t, 1, portworkload.VoterPartition(sts), "an unrelated image is not the previous publication")
 	pod.Spec.Containers[0].Image = before
 	require.NoError(t, live.Update(ctx, pod))
 }
@@ -593,7 +593,7 @@ func testRepeatedHandoff(t *testing.T, live client.WithWatch, cluster *api.OpenB
 				require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 				sts.Status.UpdateRevision = "blue-template"
 			} else {
-				require.EqualValues(t, 3, voterPartition(sts))
+				require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 				require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 				sts.Status.UpdateRevision = "rolling-template"
 			}
@@ -650,7 +650,7 @@ func testRestartAfterPoolResolution(t *testing.T, live client.WithWatch, cluster
 	require.NoError(t, live.Update(ctx, pod))
 	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logger, cluster, rollingHandoffConfig, spec), portworkload.ErrVoterTemplateRolloutPending)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.EqualValues(t, 3, voterPartition(sts))
+	require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 
 	pod.Spec.Containers[0].Image = previous

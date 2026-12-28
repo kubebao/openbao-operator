@@ -16,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
@@ -68,7 +69,7 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 
 	for i := range pods {
 		pod := &pods[i]
-		if !isPodReady(pod) {
+		if !portworkload.PodReady(pod) {
 			logger.Info("Waiting for read-replica pod readiness before rolling voter upgrade",
 				"pod", pod.Name,
 				"phase", pod.Status.Phase)
@@ -82,7 +83,7 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 		}
 
-		healthy, err := m.isPodHealthyForFinalization(ctx, logger, cluster, pod.Name)
+		healthy, err := m.podHealthy(ctx, logger, cluster, pod.Name)
 		if err != nil {
 			return recon.Result{}, false, err
 		}

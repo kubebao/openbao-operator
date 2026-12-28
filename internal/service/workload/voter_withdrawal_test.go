@@ -296,7 +296,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 			require.NoError(t, m.client.Status().Update(ctx, live))
 			require.NoError(t, prepare())
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(voters), live))
-			require.EqualValues(t, 3, voterPartition(live))
+			require.EqualValues(t, 3, portworkload.VoterPartition(live))
 			require.EqualValues(t, 3, *live.Spec.Replicas)
 		})
 	}

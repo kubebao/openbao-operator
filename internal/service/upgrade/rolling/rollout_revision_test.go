@@ -3,7 +3,6 @@ package rolling
 import (
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +14,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
@@ -44,6 +44,7 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 7, Annotations: map[string]string{constants.AnnotationClusterGeneration: tc.sourceGeneration}},
 				Spec:   appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao:new"}}}}},
 				Status: appsv1.StatefulSetStatus{ObservedGeneration: tc.observed, UpdateRevision: "same-revision"}}
+			sts.UID = "voters"
 			if tc.templateImage != "" {
 				sts.Spec.Template.Spec.Containers[0].Image = tc.templateImage
 			}
@@ -51,6 +52,8 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 				Labels: map[string]string{appsv1.StatefulSetRevisionLabel: "same-revision"}},
 				Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: tc.podImage}}},
 				Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+			pod.UID = "target"
+			pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 			if tc.terminating {
 				now := metav1.Now()
 				pod.DeletionTimestamp = &now
@@ -58,8 +61,13 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
 			m := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
-			done, err := m.targetPodUpdatedAndReady(t.Context(), logr.Discard(), cluster, pod.Name)
-			require.NoError(t, err)
+			observed, err := m.observeTarget(t.Context(), cluster, sts, pod.Name)
+			done := portworkload.AssessVoter(sts, observed, 2) == portworkload.ConfirmVoter
+			if tc.sourceGeneration != "2" || tc.observed < sts.Generation {
+				require.ErrorIs(t, err, errPartitionRetry)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tc.want, done)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{}), "observation must not delete a Pod")
 		})
@@ -80,15 +88,16 @@ func TestSingleVoterPrefixHoldSurvivesUpgradePreparation(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
 	m := &Manager{client: c, reader: c}
 	// Recording upgrade progress can fail after the manager locks the voter.
-	require.NoError(t, m.setStatefulSetPartition(t.Context(), cluster, 1))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, m.lockUpgrade(t.Context(), cluster, sts, 1))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, string(sts.UID), sts.Annotations[constants.AnnotationVoterPrefixHold])
-	require.NoError(t, m.setStatefulSetPartition(t.Context(), cluster, 0))
+	require.NoError(t, m.releaseUpgradeVoter(t.Context(), cluster, sts, 0))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPrefixHold)
 }
 
-func TestSetStatefulSetPartitionWaitsForDesiredTemplate(t *testing.T) {
+func TestLockUpgradeWaitsForDesiredTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		name, generation string
 		observed         int64
@@ -103,20 +112,21 @@ func TestSetStatefulSetPartitionWaitsForDesiredTemplate(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, appsv1.AddToScheme(scheme))
 			cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "ns", Generation: 2}}
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 7, Annotations: map[string]string{constants.AnnotationClusterGeneration: tc.generation}}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))}}}, Status: appsv1.StatefulSetStatus{ObservedGeneration: tc.observed}}
+			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Generation: 7, Annotations: map[string]string{constants.AnnotationClusterGeneration: tc.generation}}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(2))}}}, Status: appsv1.StatefulSetStatus{ObservedGeneration: tc.observed}}
 			require.NoError(t, corev1.AddToScheme(scheme))
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
 			m := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
-			err := m.setStatefulSetPartition(t.Context(), cluster, 2)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			err := m.lockUpgrade(t.Context(), cluster, sts, 3)
 			if tc.ready {
 				require.NoError(t, err)
 			} else {
 				require.Error(t, err)
 			}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			want := int32(3)
+			want := int32(2)
 			if tc.ready {
-				want = 2
+				want = 3
 			}
 			require.Equal(t, want, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		})

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -259,8 +260,7 @@ func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired, app
 	if before == nil {
 		return nil
 	}
-	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-	if err := m.client.Patch(ctx, applied, patch, client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, before, applied); err != nil {
 		return fmt.Errorf("clear retired voter annotations: %w", err)
 	}
 	return nil

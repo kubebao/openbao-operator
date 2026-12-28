@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -13,20 +14,12 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func (m *Manager) checkRaftVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, target string, replacing bool) error {
-	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
-	if err != nil {
-		return err
-	}
-	return m.checkRaftVoterRolloutForStatefulSet(ctx, logger, cluster, sts, target, replacing)
-}
-
-func (m *Manager) checkRaftVoterRolloutForStatefulSet(
+func (m *Manager) checkRaftVoterRollout(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet,
-	target string,
+	target *corev1.Pod,
 	replacing bool,
 ) error {
 	replicas, err := portworkload.VoterReplicaCount(sts)

@@ -17,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const previousVoterVersion = "2.4.3"
@@ -621,7 +622,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				return
 			}
 			require.Equal(t, deferredVoterTemplate+fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-			require.EqualValues(t, 3, voterPartition(sts))
+			require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 		})
 	}
 }

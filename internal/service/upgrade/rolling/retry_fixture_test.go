@@ -27,7 +27,7 @@ func (renderingRetryGuard) CheckVoterUpgradeConfig(context.Context, *openbaov1al
 	return nil
 }
 
-func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error {
+func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, bool) error {
 	return nil
 }
 

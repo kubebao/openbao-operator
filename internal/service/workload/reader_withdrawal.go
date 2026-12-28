@@ -67,7 +67,7 @@ func previousReaderRevision(reads *appsv1.StatefulSet, pod *corev1.Pod) bool {
 }
 
 func readerNeedsRegistration(pod *corev1.Pod) bool {
-	if isPodReady(pod) {
+	if portworkload.PodReady(pod) {
 		return true
 	}
 	for _, status := range pod.Status.ContainerStatuses {

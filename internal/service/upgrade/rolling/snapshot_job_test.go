@@ -1889,9 +1889,9 @@ func TestLegacySnapshotRestartsReadinessWithoutStepDown(t *testing.T) {
 			require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 			require.Empty(t, cluster.Status.Upgrade.ExecutionID)
 			// A missing update revision means wait for the first voter, not a timeout.
-			ready, err := m.podRevisionAlreadyUpdated(ctx, testLogger(), cluster, pod)
+			target, err := m.observeTarget(ctx, cluster, sts, pod)
 			require.NoError(t, err)
-			require.False(t, ready)
+			require.Nil(t, target)
 		})
 	}
 }

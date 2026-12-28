@@ -340,7 +340,7 @@ func (m *Manager) currentVotersMatchPublication(
 		if image == "" {
 			return false, nil
 		}
-		if template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !isPodReady(pod)) {
+		if template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !portworkload.PodReady(pod)) {
 			return false, nil
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
@@ -372,5 +372,5 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 		(version != "" && !portopenbao.MatchesVersionLabel(version, currentVersion)) {
 		return "", false
 	}
-	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && isPodReady(pod)
+	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && portworkload.PodReady(pod)
 }

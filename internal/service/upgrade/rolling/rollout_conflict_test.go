@@ -104,6 +104,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "example-0", Namespace: "ns", Labels: map[string]string{appsv1.StatefulSetRevisionLabel: "source-revision"}},
 				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao/openbao:2.6.1"}}},
 			}
+			adoptRetryResetObjects(cluster, sts, pod)
 			patchAttempts := 0
 			patchFailuresRemaining := 1
 			statusWrites := 0

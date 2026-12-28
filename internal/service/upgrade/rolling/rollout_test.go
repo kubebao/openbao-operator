@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -480,8 +481,8 @@ func TestEnsureTargetPodLeadershipTransferred_SkipsSingleReplicaStepDown(t *test
 	ok, err := mgr.ensureTargetPodLeadershipTransferred(
 		context.Background(),
 		testr.New(t),
-		cluster,
-		rolloutTargetPod{CurrentPartition: 1, NextPartition: 0, Ordinal: 0, Name: name + "-0"},
+		cluster, sts,
+		rolloutTargetPod{Ordinal: 0, Name: name + "-0"},
 		upgrade.NewMetrics(ns, name),
 	)
 	if err != nil {
@@ -534,273 +535,53 @@ func TestPerformPodByPodUpgrade_ResumesWhenTargetAlreadyRolledOut(t *testing.T) 
 	}
 }
 
-func TestWaitForPodRevisionUpdated_WaitsUntilRevisionMatches(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	ns := testNamespace
-	name := "c1"
-	podName := name + "-0"
-	startedAt := metav1.Now()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				StartedAt: &startedAt,
-			},
-		},
-	}
-
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"},
-			Name:      name,
-			Namespace: ns,
-		},
-		Status: appsv1.StatefulSetStatus{
-			UpdateRevision: "rev-new",
-		},
-	}
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: ns,
-			Labels: map[string]string{
-				appsv1.StatefulSetRevisionLabel: "rev-old",
-			},
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		return &openbaoapi.MockClusterActions{}, nil
-	}, nil)
-
-	ok, err := mgr.waitForPodRevisionUpdated(context.Background(), testr.New(t), cluster, podName)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if ok {
-		t.Fatalf("expected revision check to wait while pod revision is old")
-	}
-}
-
-func TestWaitForPodRevisionUpdated_SucceedsWhenRevisionMatches(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	ns := testNamespace
-	name := "c1"
-	podName := name + "-0"
-	startedAt := metav1.Now()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				StartedAt: &startedAt,
-			},
-		},
-	}
-
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"},
-			Name:      name,
-			Namespace: ns,
-		},
-		Status: appsv1.StatefulSetStatus{
-			UpdateRevision: "rev-new",
-		},
-	}
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: ns,
-			Labels: map[string]string{
-				appsv1.StatefulSetRevisionLabel: "rev-new",
-			},
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		return &openbaoapi.MockClusterActions{}, nil
-	}, nil)
-
-	ok, err := mgr.waitForPodRevisionUpdated(context.Background(), testr.New(t), cluster, podName)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected revision check to succeed when revisions match")
-	}
-}
-
-func TestWaitForPodRevisionUpdated_DeletesStalePodWhenImageMismatchesTemplate(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	ns := testNamespace
-	name := "c1"
-	podName := name + "-0"
-	startedAt := metav1.Now()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				StartedAt: &startedAt,
-			},
-		},
-	}
-
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"},
-			Name:      name,
-			Namespace: ns,
-		},
-		Spec: appsv1.StatefulSetSpec{
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{
-						{
-							Name:  constants.ContainerBao,
-							Image: "openbao/openbao:2.5.0",
-						},
-					},
-				},
-			},
-		},
-		Status: appsv1.StatefulSetStatus{
-			UpdateRevision: "rev-new",
-		},
-	}
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: ns,
-			Labels: map[string]string{
-				appsv1.StatefulSetRevisionLabel: "rev-bad",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{
-				{
-					Name:  constants.ContainerBao,
-					Image: "openbao/openbao:retry-image-does-not-exist",
-				},
-			},
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		return &openbaoapi.MockClusterActions{}, nil
-	}, nil)
-
-	ok, err := mgr.waitForPodRevisionUpdated(context.Background(), testr.New(t), cluster, podName)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if ok {
-		t.Fatalf("expected revision check to wait after deleting stale pod")
-	}
-
-	deletedPod := &corev1.Pod{}
-	getErr := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: podName}, deletedPod)
-	if !apierrors.IsNotFound(getErr) {
-		t.Fatalf("expected stale pod to be deleted, got err=%v", getErr)
-	}
-}
-
-func TestTargetPodAlreadyRolledOut_DoesNotDeletePodBeforePartitionAdvance(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	ns := testNamespace
-	name := "c1"
-	podName := name + "-0"
-	startedAt := metav1.Now()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				StartedAt:        &startedAt,
-				CurrentPartition: 1,
-			},
-		},
-	}
-
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"}, Name: name, Namespace: ns},
-		Spec: appsv1.StatefulSetSpec{
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{{
-						Name:  constants.ContainerBao,
-						Image: "openbao/openbao:2.6.2",
-					}},
-				},
-			},
-		},
-		Status: appsv1.StatefulSetStatus{UpdateRevision: "rev-new"},
-	}
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: ns,
-			Labels: map[string]string{
-				appsv1.StatefulSetRevisionLabel: "rev-old",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{
-				Name:  constants.ContainerBao,
-				Image: "openbao/openbao:2.5.5",
-			}},
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		return &openbaoapi.MockClusterActions{}, nil
-	}, nil)
-
-	rolledOut, err := mgr.targetPodUpdatedAndReady(
-		context.Background(),
-		testr.New(t),
-		cluster,
-		podName,
-	)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if rolledOut {
-		t.Fatal("expected the pre-partition resume check to report the old pod as pending")
-	}
-
-	remainingPod := &corev1.Pod{}
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: podName}, remainingPod); err != nil {
-		t.Fatalf("expected the pre-partition resume check to preserve the pod, got %v", err)
+// Only stale, released images need deletion. Readiness on a different
+// revision, or a lagging cached observation, cannot confirm a replacement.
+func TestActivationObservesOnePod(t *testing.T) {
+	for _, tc := range []struct {
+		name, revision                       string
+		partition                            int32
+		wrongImage, ready, deleted, complete bool
+	}{
+		{name: "old revision", revision: oldRaftRevision, ready: true},
+		{name: "new revision", revision: updatedRaftRevision, ready: true, complete: true},
+		{name: "starting", revision: updatedRaftRevision},
+		{name: "failed old image", revision: oldRaftRevision, wrongImage: true, deleted: true},
+		{name: "wrong image on new revision", revision: updatedRaftRevision, wrongImage: true, ready: true, deleted: true},
+		{name: "normal replacement", revision: oldRaftRevision, wrongImage: true, ready: true},
+		{name: "locked voter", revision: oldRaftRevision, wrongImage: true, partition: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, _ := rollingRaftFixture(t, 1)
+			cluster.Spec.Replicas = 1
+			sts.Spec.Replicas = ptr.To(int32(1))
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = &tc.partition
+			require.NoError(t, m.client.Update(ctx, sts))
+			pod := &corev1.Pod{}
+			key := client.ObjectKey{Namespace: sts.Namespace, Name: "bao-0"}
+			require.NoError(t, m.client.Get(ctx, key, pod))
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = tc.revision
+			if tc.wrongImage {
+				pod.Spec.Containers[0].Image = priorVoterImage
+			}
+			require.NoError(t, m.client.Update(ctx, pod))
+			if !tc.ready {
+				pod.Status.Conditions = nil
+				require.NoError(t, m.client.Status().Update(ctx, pod))
+			}
+			complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+			require.NoError(t, err)
+			require.Equal(t, tc.complete, complete)
+			err = m.client.Get(ctx, key, pod)
+			if tc.deleted {
+				require.True(t, apierrors.IsNotFound(err))
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Zero(t, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
 	}
 }
 
@@ -816,7 +597,8 @@ func TestRollingWaitStages_TimeoutsMarkUpgradeFailed(t *testing.T) {
 			name:       "revision update timeout",
 			startedAgo: upgrade.DefaultPodReadyTimeout + time.Minute,
 			wait: func(m *Manager, ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
-				return m.waitForPodRevisionUpdated(ctx, logger, cluster, podName)
+				cluster.Status.Upgrade.CurrentPartition = 1
+				return m.performPodByPodUpgrade(ctx, logger, cluster, nil)
 			},
 			wantReason: upgrade.ReasonPodNotReady,
 			wantMsg:    fmt.Sprintf(upgrade.MessagePodNotReady, "c1-0", upgrade.DefaultPodReadyTimeout),
@@ -825,7 +607,7 @@ func TestRollingWaitStages_TimeoutsMarkUpgradeFailed(t *testing.T) {
 			name:       "pod ready timeout",
 			startedAgo: upgrade.DefaultPodReadyTimeout + time.Minute,
 			wait: func(m *Manager, ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
-				return m.waitForPodReady(ctx, logger, cluster, podName)
+				return false, markResumeUpgradeTimeout(cluster, podName)
 			},
 			wantReason: upgrade.ReasonPodNotReady,
 			wantMsg:    fmt.Sprintf(upgrade.MessagePodNotReady, "c1-0", upgrade.DefaultPodReadyTimeout),

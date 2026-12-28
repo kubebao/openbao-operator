@@ -26,7 +26,7 @@ import (
 // label state is unambiguous.
 func (m *Manager) currentLeaderPodByLabel(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	podList := &corev1.PodList{}
-	if err := m.client.List(ctx, podList,
+	if err := m.jobReader().List(ctx, podList,
 		client.InNamespace(cluster.Namespace),
 		client.MatchingLabels(map[string]string{
 			constants.LabelAppInstance: cluster.Name,

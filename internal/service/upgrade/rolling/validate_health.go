@@ -227,7 +227,7 @@ func (m *Manager) verifyNonTargetPodsReadyAndHealthy(
 		if pod == nil {
 			return resumePodReadyBlocker(cluster, podName, "rolling upgrade cannot continue while non-target pod %s is missing; current target is %s", podName, targetPodName)
 		}
-		if !isPodReady(pod) {
+		if !portworkload.PodReady(pod) {
 			return resumePodReadyBlocker(cluster, podName, "rolling upgrade cannot continue while non-target pod %s is not ready; current target is %s", podName, targetPodName)
 		}
 

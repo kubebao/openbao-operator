@@ -8,6 +8,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // A replacement after a frozen promotion requires currentRevision on every
@@ -33,7 +34,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 			return voterRevisionRule{}, fmt.Errorf("waiting for the voter retry hold and checkpoint")
 		}
 		// An unavailable original voter can be repaired before higher ordinals.
-		ordered = isPodReady(action.retryPod)
+		ordered = portworkload.PodReady(action.retryPod)
 	}
 	if action.target == "" {
 		return voterRevisionRule{firstUpdated: 0}, nil
@@ -48,6 +49,9 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	if !ordered {
 		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
 	}
+	if !action.replacing && action.targetUID != "" {
+		return voterRevisionRule{firstUpdated: ordinal}, nil
+	}
 	return voterRevisionRule{firstUpdated: ordinal + 1}, nil
 }
 
@@ -57,8 +61,12 @@ func (rule voterRevisionRule) check(sts *appsv1.StatefulSet, ordinal int32, name
 		if revision != sts.Status.CurrentRevision {
 			return fmt.Errorf("waiting for the retained revision on voter Pod %s", name)
 		}
-	case int64(ordinal) >= rule.firstUpdated && revision != sts.Status.UpdateRevision:
+	case rule.requiresUpdate(ordinal) && revision != sts.Status.UpdateRevision:
 		return fmt.Errorf("waiting for the updated revision on voter Pod %s", name)
 	}
 	return nil
+}
+
+func (rule voterRevisionRule) requiresUpdate(ordinal int32) bool {
+	return !rule.retainCurrent && int64(ordinal) >= rule.firstUpdated
 }

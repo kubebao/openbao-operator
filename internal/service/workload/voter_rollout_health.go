@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -42,14 +43,27 @@ type voterPodObservation struct {
 
 type voterDisruption struct {
 	target         string
+	targetUID      string
 	replacing      bool
 	expectedLeader *bool
 	retryPod       *corev1.Pod
 }
 
-// CheckVoterRollout gates template rollouts and managed upgrades.
-func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{target: target, replacing: replacing})
+// CheckVoterRollout confirms the observed upgrade target after leadership
+// transfer. Workload-only replacements have no authority to run step-down.
+func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod, replacing bool) error {
+	action := voterDisruption{replacing: replacing}
+	if pod != nil {
+		action.target, action.targetUID = pod.Name, string(pod.UID)
+	}
+	if replacing {
+		if pod == nil || pod.UID == "" {
+			return fmt.Errorf("%w: replacement requires a voter identity", portworkload.ErrVoterRolloutWaiting)
+		}
+		leader := false
+		action.expectedLeader = &leader
+	}
+	return m.checkVoterDisruption(ctx, logger, cluster, sts, action)
 }
 
 // CheckVoterRetry verifies the selected Pod on both sides of the Raft reads.
@@ -188,26 +202,28 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
-		pod := &corev1.Pod{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
+		pod, err := kube.ReadVoter(ctx, reader, sts, name)
+		if err != nil {
 			return nil, err
 		}
-		observation, err := action.observePod(sts, pod)
+		observation, err := action.observePod(pod)
 		if err != nil {
 			return nil, err
 		}
 		if err := rule.check(sts, ordinal, name, pod.Labels[appsv1.StatefulSetRevisionLabel]); err != nil {
 			return nil, err
 		}
+		if rule.requiresUpdate(ordinal) && !portworkload.AtVoterRevision(sts, pod) {
+			return nil, fmt.Errorf("waiting for the published image on voter Pod %s", name)
+		}
 		pods = append(pods, observation)
 	}
 	return pods, nil
 }
 
-func (action voterDisruption) observePod(sts *appsv1.StatefulSet, pod *corev1.Pod) (voterPodObservation, error) {
-	owner := metav1.GetControllerOf(pod)
-	if owner == nil || owner.UID != sts.UID || owner.Kind != "StatefulSet" || pod.UID == "" {
-		return voterPodObservation{}, fmt.Errorf("voter Pod %s does not match the StatefulSet identity", pod.Name)
+func (action voterDisruption) observePod(pod *corev1.Pod) (voterPodObservation, error) {
+	if pod.Name == action.target && action.targetUID != "" && (string(pod.UID) != action.targetUID || pod.DeletionTimestamp != nil) {
+		return voterPodObservation{}, fmt.Errorf("voter Pod %s changed before activation", pod.Name)
 	}
 	observation, ready := observeVoterReadiness(pod)
 	if selected := action.retryPod; selected != nil && pod.Name == action.target &&
@@ -283,14 +299,14 @@ func writeVoterObservation(ctx context.Context, c client.Client, sts *appsv1.Sta
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRolloutObservation] = string(data)
-	return c.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout))
+	return kube.PatchVoterRollout(ctx, c, sts, updated)
 }
 
 func resetVoterObservation(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, reason error) error {
 	if sts.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
 		updated := sts.DeepCopy()
 		delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-		if err := c.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+		if err := kube.PatchVoterRollout(ctx, c, sts, updated); err != nil {
 			return err
 		}
 	}

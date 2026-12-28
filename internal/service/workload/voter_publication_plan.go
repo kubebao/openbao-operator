@@ -81,7 +81,7 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 func (v voterTemplate) needsHeldImageCheck(action voterPublicationAction) bool {
 	switch action {
 	case activateDeferredVoterTemplate, repairVoterTemplate, withdrawVoterUpgrade:
-		return v.deferred && !v.hasReplacementHold() && voterPartition(v.sts) >= *v.sts.Spec.Replicas
+		return v.deferred && !v.hasReplacementHold() && portworkload.VoterPartition(v.sts) >= *v.sts.Spec.Replicas
 	default:
 		return false
 	}

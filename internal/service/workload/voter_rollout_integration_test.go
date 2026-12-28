@@ -247,11 +247,11 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	if !tc.rolling && !tc.onDelete {
 		for range 2 {
 			publish(rolloutNewRevision)
-			require.EqualValues(t, 1, voterPartition(sts))
+			require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 			_, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
 			require.NoError(t, err)
 			require.NoError(t, live.Get(ctx, key, sts))
-			require.EqualValues(t, 1, voterPartition(sts), "a strategy transition must retain the only voter")
+			require.EqualValues(t, 1, portworkload.VoterPartition(sts), "a strategy transition must retain the only voter")
 		}
 	}
 	if tc.current == tc.requested && !tc.changeImage {
@@ -279,7 +279,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		cluster.Generation++
 		publish(rolloutNewRevision)
 		require.Equal(t, next, sts.Spec.Template.Spec.Containers[0].Image)
-		require.EqualValues(t, 1, voterPartition(sts))
+		require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 		spec.Image = ""
 	}
 	cluster.Spec.Replicas = 3
@@ -316,7 +316,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	require.True(t, apierrors.IsServiceUnavailable(err), "publication failed: %v", err)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.Equal(t, partition, voterPartition(sts))
+	require.Equal(t, partition, portworkload.VoterPartition(sts))
 	require.EqualValues(t, 1, *sts.Spec.Replicas)
 	require.Equal(t, previous.Spec.Template, sts.Spec.Template)
 	require.Equal(t, previous.Annotations[constants.AnnotationClusterGeneration], sts.Annotations[constants.AnnotationClusterGeneration])
@@ -326,7 +326,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		cluster.Generation++
 		err = NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec)
 		require.NoError(t, live.Get(ctx, key, sts))
-		require.EqualValues(t, 3, voterPartition(sts), "an image change must not release the new voters")
+		require.EqualValues(t, 3, portworkload.VoterPartition(sts), "an image change must not release the new voters")
 		require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
 		require.EqualValues(t, 1, *sts.Spec.Replicas)
 		require.Equal(t, previous.Spec.Template, sts.Spec.Template)
@@ -346,7 +346,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		require.NoError(t, NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.EqualValues(t, 3, *sts.Spec.Replicas)
-		require.Equal(t, partition, voterPartition(sts))
+		require.Equal(t, partition, portworkload.VoterPartition(sts))
 		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
 		require.Equal(t, tc.name, sts.Spec.Template.Annotations["example.org/change"])
 		require.Equal(t, expectedImage, sts.Spec.Template.Spec.Containers[0].Image)
@@ -363,7 +363,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 			require.Equal(t, constants.RequeueShort, result.RequeueAfter, "wait for the restored template to be observed")
 		}
 		require.NoError(t, live.Get(ctx, key, sts))
-		require.Equal(t, partition, voterPartition(sts))
+		require.Equal(t, partition, portworkload.VoterPartition(sts))
 	}
 	if spec.Image != "" && tc.current != tc.requested {
 		testWithdrawExpandedImage(t, live, cluster, spec, sts, pod)
@@ -440,7 +440,7 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch) {
 	err = publish()
 	require.True(t, apierrors.IsConflict(err), "wanted a guarded replica patch: %v", err)
 	accepted := check(3, "after")
-	require.GreaterOrEqual(t, voterPartition(accepted), int32(3))
+	require.GreaterOrEqual(t, portworkload.VoterPartition(accepted), int32(3))
 	err = publish()
 	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)
 	scaled := check(5, "after")
@@ -488,7 +488,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "v"+requestedVoterVersion, "openbao/openbao:v"+requestedVoterVersion
 	publish("superseded")
-	require.EqualValues(t, 5, voterPartition(sts))
+	require.EqualValues(t, 5, portworkload.VoterPartition(sts))
 	require.Contains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 
 	// A count edit invalidates the source generation before infrastructure
@@ -513,7 +513,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	require.EqualValues(t, 5, count)
 	spec.Replicas = count
 	publish("retargeted")
-	require.Equal(t, count, voterPartition(sts))
+	require.Equal(t, count, portworkload.VoterPartition(sts))
 	for _, next := range []int32{4, 3} {
 		before := sts.DeepCopy()
 		fail := interceptor.NewClient(live, interceptor.Funcs{
@@ -528,14 +528,14 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, next, *sts.Spec.Replicas)
 		require.Equal(t, before.Spec.Template, sts.Spec.Template)
-		require.EqualValues(t, 5, voterPartition(sts))
+		require.EqualValues(t, 5, portworkload.VoterPartition(sts))
 		spec.Replicas = next
 		sts.Status.ObservedGeneration = sts.Generation
 		sts.Status.ReadyReplicas, sts.Status.CurrentReplicas, sts.Status.Replicas = next, next, next
 		require.NoError(t, live.Status().Update(ctx, sts))
 	}
 	publish("retargeted")
-	require.EqualValues(t, 3, voterPartition(sts))
+	require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 
 	// Withdrawing the target must not turn a rolling configuration change
 	// into a retained handoff merely because the cluster once used BlueGreen.
@@ -544,7 +544,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	cluster.Spec.PodMetadata = &openbaov1alpha1.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "restored"}}
 	publish("restored")
 	require.NotContains(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-	require.EqualValues(t, 3, voterPartition(sts))
+	require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 }
 
 // Model the expanded StatefulSet before AdminOps has completed the snapshot.
@@ -582,7 +582,7 @@ func testWithdrawExpandedImage(t *testing.T, live client.WithWatch, cluster *ope
 			require.NoError(t, rolloutErr)
 			require.NoError(t, live.Get(ctx, key, sts))
 		}
-		require.Equal(t, want, voterPartition(sts), "check the partition after two healthy observations")
+		require.Equal(t, want, portworkload.VoterPartition(sts), "check the partition after two healthy observations")
 	}
 	observe(3)
 	require.True(t, apierrors.IsServiceUnavailable(err), "restoring the template failed: %v", err)
@@ -591,7 +591,7 @@ func testWithdrawExpandedImage(t *testing.T, live client.WithWatch, cluster *ope
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, original.Spec.Containers[0].Image, sts.Spec.Template.Spec.Containers[0].Image)
 		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
-		require.EqualValues(t, 3, voterPartition(sts))
+		require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 		require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 	}
 	sts.Status.ObservedGeneration = sts.Generation

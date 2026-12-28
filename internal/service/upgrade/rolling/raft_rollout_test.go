@@ -3,6 +3,7 @@ package rolling
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -26,6 +28,7 @@ import (
 )
 
 const (
+	priorVoterImage      = "openbao:previous"
 	oldRaftRevision      = "old"
 	updatedRaftRevision  = "new"
 	refreshedRaftContact = "500us"
@@ -104,7 +107,9 @@ func TestRollingPartitionDoesNotReleaseNextVoterWhilePreviousVoterLags(t *testin
 	peer.Healthy = false
 	peer.LastIndex = 10
 	observer.state.Servers["bao-2"] = peer
-	require.ErrorIs(t, m.setStatefulSetPartition(t.Context(), cluster, 1), errPartitionRetry)
+	labelRollingLeader(t, m, "bao-0")
+	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	require.ErrorIs(t, err, errPartitionRetry)
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Empty(t, cluster.Status.Upgrade.CompletedPods[1:])
@@ -199,5 +204,81 @@ func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
 			}
 			reconcile(true)
 		})
+	}
+}
+
+// A controller can restart after the patch committed but before its own
+// checkpoint. Re-reading a ready voter must not re-arm an earlier partition.
+func TestActivationObservesReleasedVoter(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, observer := rollingRaftFixture(t, 3)
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
+	require.NoError(t, m.client.Update(ctx, sts))
+	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.False(t, complete)
+	require.ErrorIs(t, err, errPartitionRetry)
+	for id, peer := range observer.state.Servers {
+		peer.LastContact = refreshedRaftContact
+		observer.state.Servers[id] = peer
+	}
+	complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.NoError(t, err)
+	require.False(t, complete)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, []int32{2}, cluster.Status.Upgrade.CompletedPods)
+}
+
+func TestActivationRetainsOtherStrategyFields(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, observer := rollingRaftFixture(t, 2)
+	one := intstr.FromInt32(1)
+	sts.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable = &one
+	require.NoError(t, m.client.Update(ctx, sts))
+	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.ErrorIs(t, err, errPartitionRetry)
+	for id, peer := range observer.state.Servers {
+		peer.LastContact = refreshedRaftContact
+		observer.state.Servers[id] = peer
+	}
+	_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, &one, sts.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable)
+}
+
+// A stale active label can outlive a transfer. The authenticated membership
+// must agree that the target is no longer leader before it can be released.
+func TestActivationRequiresTransferredLeadership(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, observer := rollingRaftFixture(t, 1)
+	target := retryOrderPod(t, m, "bao-0")
+	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+	target.Spec.Containers[0].Image = priorVoterImage
+	require.NoError(t, m.client.Update(ctx, target))
+	labelRollingLeader(t, m, "bao-1")
+	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
+	for _, contact := range []string{"1ms", refreshedRaftContact} {
+		for name, peer := range observer.state.Servers {
+			peer.LastContact = contact
+			observer.state.Servers[name] = peer
+		}
+		done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.ErrorIs(t, err, errPartitionRetry)
+		require.False(t, done)
+	}
+}
+
+func labelRollingLeader(t *testing.T, m *Manager, leader string) {
+	t.Helper()
+	for _, name := range []string{"bao-0", "bao-1", "bao-2"} {
+		pod := retryOrderPod(t, m, name)
+		pod.Labels[portopenbao.LabelActive] = strconv.FormatBool(name == leader)
+		require.NoError(t, m.client.Update(t.Context(), pod))
 	}
 }

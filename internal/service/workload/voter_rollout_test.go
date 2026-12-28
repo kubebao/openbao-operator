@@ -407,7 +407,7 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 				desired.Spec.Template.Spec.Containers[0].Image = ""
 			}
 			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
-			partition := voterPartition(sts)
+			partition := portworkload.VoterPartition(sts)
 			err := m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired)
 			switch name {
 			case "same image", imageOnly:
@@ -423,7 +423,7 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 				require.Equal(t, sts.Annotations, desired.Annotations)
 			}
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-			require.Equal(t, partition, voterPartition(sts))
+			require.Equal(t, partition, portworkload.VoterPartition(sts))
 			require.EqualValues(t, 1, *sts.Spec.Replicas)
 		})
 	}
@@ -450,7 +450,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			desired := sts.DeepCopy()
 			desired.Spec.Template.Spec.Containers[0].Image = "pending"
 			require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired))
-			require.EqualValues(t, 3, voterPartition(sts))
+			require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 			held := desired.Annotations[constants.AnnotationVoterRolloutTemplate]
 			require.Contains(t, held, deferredVoterTemplate)
 			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = held
@@ -515,7 +515,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
 			}
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-			require.Equal(t, partition, voterPartition(sts))
+			require.Equal(t, partition, portworkload.VoterPartition(sts))
 			require.Equal(t, held, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 			require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 		})
@@ -600,7 +600,7 @@ func TestFailedUpgradeRetryPreservesSnapshotGate(t *testing.T) {
 			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			if tc.keepFrozen {
-				require.EqualValues(t, 3, voterPartition(sts))
+				require.EqualValues(t, 3, portworkload.VoterPartition(sts))
 				require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 			} else {
 				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
@@ -652,7 +652,7 @@ func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
 				live.Status.ReadyReplicas = 0
 			}
 			require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, live, desired.DeepCopy()), portworkload.ErrVoterTemplateRolloutPending)
-			require.Zero(t, voterPartition(live))
+			require.Zero(t, portworkload.VoterPartition(live))
 			require.Equal(t, old, portworkload.OpenBaoContainerImage(&live.Spec.Template.Spec))
 			// A configuration repair that keeps the original image can proceed.
 			repair := live.DeepCopy()
@@ -665,7 +665,7 @@ func TestVersionPrefixRemovalBeforeStatusCorrection(t *testing.T) {
 	cluster.Status.CurrentVersion = declared
 	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.EqualValues(t, 1, voterPartition(sts))
+	require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 	require.Equal(t, old, sts.Spec.Template.Spec.Containers[0].Image)
 }
 
@@ -715,7 +715,7 @@ func TestVersionPrefixRemovalDuringPartitionedConfiguration(t *testing.T) {
 				_, err = m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
 				require.NoError(t, err)
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-				require.EqualValues(t, 1, voterPartition(sts))
+				require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 				require.Equal(t, before.Spec.Template, sts.Spec.Template)
 			}
 		})
@@ -905,13 +905,13 @@ func TestLegacyVoterDigestHandoff(t *testing.T) {
 			require.Equal(t, tc.retained, portworkload.RetainedBlueVoter(cluster, sts))
 			if tc.hold {
 				require.Equal(t, old, desired.Annotations[constants.AnnotationVoterDigestSource])
-				require.Equal(t, tc.voters, voterPartition(sts))
+				require.Equal(t, tc.voters, portworkload.VoterPartition(sts))
 				if tc.voters > 1 {
 					require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
 				}
 			} else {
 				require.Empty(t, desired.Annotations[constants.AnnotationVoterDigestSource])
-				require.Zero(t, voterPartition(sts))
+				require.Zero(t, portworkload.VoterPartition(sts))
 			}
 		})
 	}

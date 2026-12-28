@@ -6,6 +6,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -96,6 +97,10 @@ func TestVoterReplacementOwnership(t *testing.T) {
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 			sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
 			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
+			updated := &corev1.Pod{}
+			require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: "bao-2"}, updated))
+			updated.Spec.Containers[0].Image = cluster.Spec.Image
+			require.NoError(t, m.client.Update(t.Context(), updated))
 			tt.change(cluster, sts)
 			status := sts.Status
 			require.NoError(t, m.client.Update(t.Context(), sts))

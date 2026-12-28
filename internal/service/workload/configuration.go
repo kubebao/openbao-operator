@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 var configKeyPattern = regexp.MustCompile(`^config-[a-f0-9]{64}\.hcl$`)
@@ -147,7 +148,7 @@ func (m *Manager) podsUseConfig(ctx context.Context, sts *appsv1.StatefulSet) (b
 
 func podUsesConfig(pod *corev1.Pod, sts *appsv1.StatefulSet, expected *corev1.ConfigMapVolumeSource) bool {
 	volume, found := findVolume(pod.Spec.Volumes, configVolumeName)
-	return resourceownership.IsStatefulSetPod(pod, sts) && pod.UID != "" && pod.DeletionTimestamp == nil && isPodReady(pod) &&
+	return resourceownership.IsStatefulSetPod(pod, sts) && pod.UID != "" && pod.DeletionTimestamp == nil && portworkload.PodReady(pod) &&
 		pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision &&
 		pod.Annotations[configHashAnnotation] == sts.Spec.Template.Annotations[configHashAnnotation] &&
 		found && apiequality.Semantic.DeepEqual(volume.ConfigMap, expected)

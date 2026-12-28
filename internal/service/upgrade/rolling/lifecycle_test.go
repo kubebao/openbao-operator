@@ -149,13 +149,24 @@ func TestWaitForFinalizationConverged_SucceedsWhenStatefulSetPodsAndHealthConver
 }
 
 func TestWaitForFinalizationConverged_RepairsStalePartitionWhenStatusIsAlreadyComplete(t *testing.T) {
-	m, cluster, sts, _ := rollingRaftFixture(t, 0)
+	m, cluster, sts, observer := rollingRaftFixture(t, 0)
 	partition := int32(3)
 	sts.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
 	if err := m.client.Update(t.Context(), sts); err != nil {
 		t.Fatal(err)
 	}
 	converged, err := m.waitForFinalizationConverged(t.Context(), logr.Discard(), cluster)
+	if err != nil || converged {
+		t.Fatalf("initial catch-up observation: converged=%v err=%v", converged, err)
+	}
+	if err := m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts); err != nil || *sts.Spec.UpdateStrategy.RollingUpdate.Partition != 3 {
+		t.Fatalf("partition changed before fresh evidence: %v", err)
+	}
+	for name, peer := range observer.state.Servers {
+		peer.LastContact = refreshedRaftContact
+		observer.state.Servers[name] = peer
+	}
+	converged, err = m.waitForFinalizationConverged(t.Context(), logr.Discard(), cluster)
 	if err != nil || converged {
 		t.Fatalf("partition repair: converged=%v err=%v", converged, err)
 	}

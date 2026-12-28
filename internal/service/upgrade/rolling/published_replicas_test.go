@@ -16,6 +16,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestRollingRaftGateUsesPublishedReplicasDuringScaleDown(t *testing.T) {
@@ -28,8 +29,10 @@ func TestRollingRaftGateUsesPublishedReplicasDuringScaleDown(t *testing.T) {
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, pod))
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
 	require.NoError(t, m.client.Update(t.Context(), pod))
-	require.ErrorIs(t, m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, pod.Name, true), errPartitionRetry)
-	require.ErrorIs(t, m.setStatefulSetPartition(t.Context(), cluster, 1), errPartitionRetry)
+	require.ErrorIs(t, m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, sts, pod, true), errPartitionRetry)
+	labelRollingLeader(t, m, "bao-0")
+	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	require.ErrorIs(t, err, errPartitionRetry)
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 }
@@ -72,12 +75,12 @@ func TestRollingRaftGateSkipsOnlyPublishedSingleVoter(t *testing.T) {
 			m.voterRolloutGuard = nil
 			sts.Spec.Replicas = actual
 			require.NoError(t, m.client.Update(t.Context(), sts))
-			err := m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, "bao-0", true)
+			err := m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, sts, retryOrderPod(t, m, "bao-0"), true)
 			if actual != nil && *actual == 1 {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, errPartitionRetry)
-				err = m.setStatefulSetPartition(t.Context(), cluster, 0)
+				_, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
 				require.ErrorIs(t, err, errPartitionRetry)
 				require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 				require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

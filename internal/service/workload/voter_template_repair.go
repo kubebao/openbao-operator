@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -112,7 +113,7 @@ func (m *Manager) readersOnImage(
 		}
 		pods[ordinal] = pod
 		actual, registered := observedPodImage(reads, pod, version)
-		if actual != image || !isPodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision ||
+		if actual != image || !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision ||
 			(requireRegistration && !registered) {
 			return nil, nil
 		}
@@ -135,7 +136,7 @@ func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voter
 			}
 			return err
 		}
-		if pod.DeletionTimestamp != nil || !isPodReady(pod) {
+		if pod.DeletionTimestamp != nil || !portworkload.PodReady(pod) {
 			return nil
 		}
 	}
@@ -165,7 +166,7 @@ func (m *Manager) finishVoterTemplateRepair(
 		cluster = cluster.DeepCopy()
 		cluster.Spec.Replicas = *sts.Spec.Replicas
 	}
-	if err := m.CheckVoterRollout(ctx, logger, cluster, sts, "", false); err != nil {
+	if err := m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{}); err != nil {
 		return m.voterRolloutHeld(logger, cluster, "", err)
 	}
 	live := &appsv1.StatefulSet{}
@@ -175,13 +176,10 @@ func (m *Manager) finishVoterTemplateRepair(
 	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-	updated := live.DeepCopy()
-	partition := int32(0)
-	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
-		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+	updated := portworkload.WithPartition(live, 0)
 	delete(updated.Annotations, constants.AnnotationVoterTemplateRepair)
 	delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(live, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, live, updated); err != nil {
 		return recon.Result{}, err
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil

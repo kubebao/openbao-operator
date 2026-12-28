@@ -245,6 +245,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			pod := objects[1].(*corev1.Pod)
 			pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "old"}}
 			pod.Labels[portopenbao.LabelActive] = "false"
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
 			for ordinal := 1; ordinal < 3; ordinal++ {
 				sibling := pod.DeepCopy()
 				sibling.Name = fmt.Sprintf("%s-%d", cluster.Name, ordinal)
@@ -253,6 +254,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 				}
 				objects = append(objects, sibling)
 			}
+			adoptRetryResetObjects(cluster, sts, objects[1:]...)
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 				WithObjects(append(objects, cluster)...).WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 			writeErr := errors.New("injected execution checkpoint failure")

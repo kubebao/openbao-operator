@@ -103,6 +103,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				if tc.changed && (tc.retained || i == int(tc.voters)-1) {
 					pod.Spec.Containers[0].Image = original
 				}
+				adoptRetryResetObjects(cluster, sts, pod)
 				objects = append(objects, pod)
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).
@@ -161,7 +162,14 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 		pod.Labels[appsv1.StatefulSetPodNameLabel] = pod.Name
 		pod.Labels[appsv1.StatefulSetRevisionLabel] = "rev-b"
 		pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: constants.GetOpenBaoImage(cluster.Spec.Version)}}
-		require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})), "expected stale voter replacement")
+		sts := &appsv1.StatefulSet{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
+		require.Zero(t, portworkload.VoterPartition(sts))
+		old := &corev1.Pod{}
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), old), "a partition release must not also delete the Pod")
+		require.NoError(t, c.Delete(ctx, old))
+		adoptRetryResetObjects(cluster, sts, pod)
+		pod.UID = "replaced"
 		require.NoError(t, c.Create(ctx, pod))
 	}
 	require.NoError(t, c.Get(ctx, jobKey, job))

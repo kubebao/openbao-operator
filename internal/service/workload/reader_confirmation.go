@@ -42,7 +42,7 @@ func (m *Manager) verifyReaderVersions(
 		}
 		// Restoring the confirmed voter digest leaves this reader's image
 		// unchanged. It still has to recover before the pool can shrink.
-		if digestErr == nil && !isPodReady(pod) && portworkload.OpenBaoContainerImage(&pod.Spec) == original {
+		if digestErr == nil && !portworkload.PodReady(pod) && portworkload.OpenBaoContainerImage(&pod.Spec) == original {
 			continue
 		}
 		if m.readPodVersion == nil {

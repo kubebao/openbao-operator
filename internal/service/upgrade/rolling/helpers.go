@@ -65,16 +65,6 @@ func (m *Manager) getClusterPods(ctx context.Context, cluster *openbaov1alpha1.O
 	return filteredPods, nil
 }
 
-// isPodReady checks if a pod has the Ready condition set to True.
-func isPodReady(pod *corev1.Pod) bool {
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
 // extractOrdinal extracts the ordinal number from a StatefulSet pod name.
 // For example, "cluster-2" returns 2.
 func extractOrdinal(podName string) int {

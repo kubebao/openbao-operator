@@ -26,6 +26,7 @@ import (
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -652,8 +653,8 @@ func TestIsPodReady(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isPodReady(tt.pod); got != tt.want {
-				t.Errorf("isPodReady() = %v, want %v", got, tt.want)
+			if got := portworkload.PodReady(tt.pod); got != tt.want {
+				t.Errorf("portworkload.PodReady() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1511,8 +1512,8 @@ func TestNextRolloutTargetPod(t *testing.T) {
 			if target.Name != tt.wantPodName {
 				t.Fatalf("target.Name = %q, want %q", target.Name, tt.wantPodName)
 			}
-			if target.NextPartition != tt.wantPartition {
-				t.Fatalf("target.NextPartition = %d, want %d", target.NextPartition, tt.wantPartition)
+			if target.Ordinal != tt.wantPartition {
+				t.Fatalf("target.Ordinal = %d, want %d", target.Ordinal, tt.wantPartition)
 			}
 		})
 	}

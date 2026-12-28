@@ -253,7 +253,7 @@ func (m *Manager) checkPromotedVoters(ctx context.Context, cluster *openbaov1alp
 		if !portworkload.MatchesPromotedVoter(existing, pod) {
 			return portworkload.ErrVoterTemplateRolloutPending
 		}
-		if !isPodReady(pod) {
+		if !portworkload.PodReady(pod) {
 			if unavailable {
 				return portworkload.ErrVoterTemplateRolloutPending
 			}

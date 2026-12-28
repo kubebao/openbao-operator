@@ -154,10 +154,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 		return false, nil
 	}
 
-	partition := int32(0)
-	if sts.Spec.UpdateStrategy.RollingUpdate != nil && sts.Spec.UpdateStrategy.RollingUpdate.Partition != nil {
-		partition = *sts.Spec.UpdateStrategy.RollingUpdate.Partition
-	}
+	partition := portworkload.VoterPartition(sts)
 
 	statefulSetRevisionsConverged := sts.Status.ReadyReplicas == cluster.Spec.Replicas &&
 		sts.Status.UpdatedReplicas == cluster.Spec.Replicas &&
@@ -166,7 +163,13 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	if statefulSetRevisionsConverged && partition != 0 && cluster.Status.Upgrade != nil && cluster.Status.Upgrade.CurrentPartition == 0 {
 		logger.Info("Repairing stale StatefulSet partition before finalizing rolling upgrade",
 			"partition", partition)
-		if err := m.setStatefulSetPartition(ctx, cluster, 0); err != nil {
+		if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
+			if errors.Is(err, errPartitionRetry) {
+				return false, nil
+			}
+			return false, err
+		}
+		if err := m.releaseUpgradeVoter(ctx, cluster, sts, 0); err != nil {
 			return false, fmt.Errorf("failed to repair stale StatefulSet partition before finalization: %w", err)
 		}
 		return false, nil
@@ -197,12 +200,12 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 
 	for i := range pods {
 		pod := &pods[i]
-		if !isPodReady(pod) {
+		if !portworkload.PodReady(pod) {
 			logger.Info("Waiting for pod readiness before finalizing rolling upgrade", "pod", pod.Name, "phase", pod.Status.Phase)
 			return false, nil
 		}
 
-		if pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.UpdateRevision {
+		if !portworkload.AtVoterRevision(sts, pod) {
 			logger.Info("Waiting for pod revision convergence before finalizing rolling upgrade",
 				"pod", pod.Name,
 				"podRevision", pod.Labels[appsv1.StatefulSetRevisionLabel],
@@ -210,7 +213,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 			return false, nil
 		}
 
-		healthy, err := m.isPodHealthyForFinalization(ctx, logger, cluster, pod.Name)
+		healthy, err := m.podHealthy(ctx, logger, cluster, pod.Name)
 		if err != nil {
 			return false, err
 		}
@@ -219,7 +222,7 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 		}
 	}
 
-	if err := m.checkRaftVoterRolloutForStatefulSet(ctx, logger, cluster, sts, "", false); err != nil {
+	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
 		if errors.Is(err, errPartitionRetry) {
 			logger.Info("Waiting for Raft catch-up before finalizing rolling upgrade", "reason", err.Error())
 			return false, nil
@@ -229,29 +232,29 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	return true, nil
 }
 
-func (m *Manager) isPodHealthyForFinalization(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
+func (m *Manager) podHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
 	caCert, err := raftops.LoadClusterCACert(ctx, m.client, cluster)
 	if err != nil {
-		logger.V(1).Info("CA certificate not available yet while checking finalization health", "pod", podName, "error", err)
+		logger.V(1).Info("CA certificate not available yet while checking voter health", "pod", podName, "error", err)
 		return false, nil
 	}
 
 	apiClient, err := raftops.NewClusterPodClient(cluster, podName, caCert, m.clientFactory, raftops.ClusterPodClientOptions{})
 	if err != nil {
 		if operatorerrors.IsTransientConnection(err) {
-			logger.V(1).Info("Transient connection error creating client while checking finalization health", "pod", podName, "error", err)
+			logger.V(1).Info("Transient connection error creating client while checking voter health", "pod", podName, "error", err)
 			return false, nil
 		}
-		return false, fmt.Errorf("failed to create OpenBao client for finalization health check on pod %s: %w", podName, err)
+		return false, fmt.Errorf("failed to create OpenBao client for health check on pod %s: %w", podName, err)
 	}
 
 	healthy, err := apiClient.IsHealthy(ctx)
 	if err != nil {
-		logger.V(1).Info("Health check error while finalizing rolling upgrade; will retry", "pod", podName, "error", err)
+		logger.V(1).Info("Health check error for voter", "pod", podName, "error", err)
 		return false, nil
 	}
 	if !healthy {
-		logger.V(1).Info("Waiting for pod health before finalizing rolling upgrade", "pod", podName)
+		logger.V(1).Info("Waiting for pod health on voter", "pod", podName)
 		return false, nil
 	}
 

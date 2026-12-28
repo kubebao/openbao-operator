@@ -169,7 +169,7 @@ func TestRaftRetryLimitsTheOrderingException(t *testing.T) {
 	lower.Status.Conditions[0].Status = corev1.ConditionFalse
 	require.NoError(t, m.client.Status().Update(ctx, lower))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	require.ErrorContains(t, m.voterRolloutGuard.CheckVoterRollout(ctx, logger, cluster, sts, lower.Name, true),
+	require.ErrorContains(t, m.voterRolloutGuard.CheckVoterRollout(ctx, logger, cluster, sts, lower, true),
 		"updated revision on voter Pod bao-2", "a normal rollout cannot use the retry exception")
 
 	higher := retryOrderPod(t, m, "bao-2")

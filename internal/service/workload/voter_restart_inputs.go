@@ -38,7 +38,7 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 	if status.CurrentRevision == status.UpdateRevision || sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
 		return sts, nil
 	}
-	if voterPartition(sts) < status.Replicas || status.UpdatedReplicas != 0 {
+	if portworkload.VoterPartition(sts) < status.Replicas || status.UpdatedReplicas != 0 {
 		return nil, fmt.Errorf("waiting for the voter rollout on StatefulSet %s/%s", sts.Namespace, sts.Name)
 	}
 	name := sts.Name + "-0"
@@ -46,7 +46,7 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 	if err != nil {
 		return nil, fmt.Errorf("read retained voter %s/%s: %w", sts.Namespace, name, err)
 	}
-	if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil || !isPodReady(pod) ||
+	if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil || !portworkload.PodReady(pod) ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) ||
 		pod.Labels[appsv1.StatefulSetRevisionLabel] != status.CurrentRevision {
 		return nil, fmt.Errorf("cannot confirm the revision of retained voter %s/%s", sts.Namespace, name)

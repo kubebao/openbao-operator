@@ -24,7 +24,7 @@ func (v voterTemplate) expandingHeldVoter(cluster *openbaov1alpha1.OpenBaoCluste
 	// A strategy switch can precede the conversion from OnDelete. A failed
 	// expansion can also leave a full partition above the original voter.
 	return *sts.Spec.Replicas == 1 && cluster.Spec.Replicas > 1 && !v.hasReplacementHold() &&
-		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || voterPartition(sts) > 0) &&
+		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || portworkload.VoterPartition(sts) > 0) &&
 		(portworkload.RetainedBlueVoter(cluster, sts) || portworkload.VersionPrefixDiffers(cluster) || portworkload.HasVoterPrefixHold(sts))
 }
 
@@ -56,7 +56,7 @@ func (m *Manager) prepareHeldVoterTemplate(
 	// new voters unless an interrupted expansion already locked them.
 	sameVersion := cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired)
 	keepOriginal := retained && *existing.Spec.Replicas == 1 &&
-		(requested == portworkload.PrefixUnchanged || (sameVersion && voterPartition(existing) <= 1))
+		(requested == portworkload.PrefixUnchanged || (sameVersion && portworkload.VoterPartition(existing) <= 1))
 	if requested == portworkload.PrefixUpgrade && sameVersion && !keepOriginal {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
@@ -72,20 +72,13 @@ func (m *Manager) prepareHeldVoterTemplate(
 	return m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 }
 
-func voterPartition(sts *appsv1.StatefulSet) int32 {
-	if rolling := sts.Spec.UpdateStrategy.RollingUpdate; rolling != nil && rolling.Partition != nil {
-		return *rolling.Partition
-	}
-	return 0
-}
-
 // An interrupted scale-up or image change can leave the only voter locked
 // before publication. After withdrawal, wait for the requested generation
 // and matching images. A pending prefix edit still belongs to AdminOps.
 func (m *Manager) reconcileSingleVoterPartition(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
-	if voterPartition(sts) <= 0 ||
+	if portworkload.VoterPartition(sts) <= 0 ||
 		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
 		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
 		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" ||
@@ -123,7 +116,7 @@ func (m *Manager) reconcileSingleVoterPartition(
 	}
 	// Require consistent observations before releasing the partition.
 	// OrderedReady can still wait for an unready Pod after release.
-	if retained && (pod.UID == "" || isPodReady(pod) != (sts.Status.ReadyReplicas == 1) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
+	if retained && (pod.UID == "" || portworkload.PodReady(pod) != (sts.Status.ReadyReplicas == 1) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
 		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
 		return wait, nil
 	}
@@ -306,7 +299,7 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		// An older controller could lock the default image before saving
 		// its source. Only a hold for this StatefulSet can recover that
 		// handoff after the user pins the target.
-		locked := portworkload.HasVoterPrefixHold(existing) && voterPartition(existing) >= *existing.Spec.Replicas
+		locked := portworkload.HasVoterPrefixHold(existing) && portworkload.VoterPartition(existing) >= *existing.Spec.Replicas
 		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
 			(current != "" && current != cluster.Spec.Version) {
 			return nil
@@ -315,7 +308,7 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		if previous != portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) {
 			return nil
 		}
-	} else if voterPartition(existing) < *existing.Spec.Replicas {
+	} else if portworkload.VoterPartition(existing) < *existing.Spec.Replicas {
 		return nil
 	}
 	if !strings.Contains(previous, "@sha256:") || previous == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {

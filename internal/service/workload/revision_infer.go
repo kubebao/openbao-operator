@@ -70,7 +70,7 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 			continue
 		}
 		entry.total++
-		if pod.Status.Phase == corev1.PodRunning && isPodReady(pod) {
+		if pod.Status.Phase == corev1.PodRunning && portworkload.PodReady(pod) {
 			entry.ready++
 		}
 	}
@@ -174,16 +174,4 @@ func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *apps
 		}
 	}
 	return "", ""
-}
-
-func isPodReady(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
 }

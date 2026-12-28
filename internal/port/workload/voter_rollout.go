@@ -44,8 +44,9 @@ type VoterRolloutGuard interface {
 	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
 	// CheckVoterUpgradeConfig verifies the live ConfigMap against the accepted template.
 	CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
-	// When replacing is true, only the target is excluded from the health check.
-	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error
+	// A nil target confirms all voters. Before releasing an upgrade target,
+	// verify its identity and that it has relinquished leadership.
+	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, bool) error
 	// CheckVoterRetry checks the original Pod selected from a validated retry
 	// checkpoint. Only an unavailable target can precede a stale higher ordinal.
 	CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error

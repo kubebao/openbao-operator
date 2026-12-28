@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
@@ -151,7 +152,7 @@ func (m *Manager) nextRetryResetPod(ctx context.Context, sts *appsv1.StatefulSet
 		if pod.DeletionTimestamp != nil {
 			return nil, retryResetWaiting("waiting for a previously requested Pod deletion")
 		}
-		if !isPodReady(pod) {
+		if !portworkload.PodReady(pod) {
 			return pod, nil
 		}
 		if candidate == nil {
@@ -212,7 +213,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alph
 	}
 	updated.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	portworkload.RecordVoterRetryPartition(cluster, sts, updated)
-	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return err
 	}
 	*sts = *updated.DeepCopy()
@@ -360,7 +361,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	if err := m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+	if err := kube.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
 		return plan, err
 	}
 	*sts = *updated
@@ -368,7 +369,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 }
 
 func retryPodMatchesTemplate(pod *corev1.Pod, sts *appsv1.StatefulSet) bool {
-	return isPodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision &&
+	return portworkload.PodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision &&
 		baoContainerImage(pod.Spec.Containers) == baoContainerImage(sts.Spec.Template.Spec.Containers)
 }
 
@@ -395,14 +396,11 @@ func validateRetryResetPlan(sts *appsv1.StatefulSet, plan retryResetPlan) error 
 // RollingUpdate at partition zero then changes no Pod and lets Kubernetes converge
 // its revision counters before the existing managed finalization checks run.
 func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, plan retryResetPlan) error {
-	if err := m.checkRaftVoterRolloutForStatefulSet(ctx, logger, cluster, sts, "", false); err != nil {
+	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("wait for repaired voter templates: %w", err))
 	}
 	// Bind completion to the same checkpoint that selected the last reset.
-	updated := sts.DeepCopy()
-	partition := int32(0)
-	updated.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
-		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+	updated := portworkload.WithPartition(sts, 0)
 	delete(updated.Annotations, constants.AnnotationVoterRetryHold)
 	delete(updated.Annotations, constants.AnnotationVoterRetryPartition)
 	plan.Complete = true
@@ -411,7 +409,7 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 		return err
 	}
 	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	err = m.client.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout))
+	err = kube.PatchVoterRollout(ctx, m.client, sts, updated)
 	if apierrors.IsConflict(err) {
 		return rollingAttemptChanged()
 	}
