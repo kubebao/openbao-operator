@@ -46,50 +46,78 @@ func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return portauth.OperatorJWTBootstrapEnabled(cluster)
 }
 
-func (r *infraReconciler) oidcDiscoveryStatusCode(err error) (int, bool) {
-	if r == nil || r.deps.OIDC.DiscoveryStatusCode == nil {
-		return 0, false
-	}
-	return r.deps.OIDC.DiscoveryStatusCode(err)
-}
-
 func (r *infraReconciler) oidcDiscoveryError(err error) error {
 	if err == nil {
 		return nil
 	}
 
-	if statusCode, ok := r.oidcDiscoveryStatusCode(err); ok {
-		switch statusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return r.oidcBootstrapConfigurationError(fmt.Errorf(
-				"OIDC discovery blocked by Kubernetes API RBAC (%d). Ensure the operator ServiceAccount can GET %q and %q on the Kubernetes API server (nonResourceURLs RBAC): %w",
-				statusCode,
-				"/.well-known/openid-configuration",
-				"/openid/v1/jwks",
-				err,
-			))
-		case http.StatusNotFound:
-			return r.oidcBootstrapConfigurationError(fmt.Errorf(
-				"OIDC discovery endpoint not found (404). Ensure the Kubernetes API server exposes OIDC discovery and JWKS endpoints: %w",
-				err,
-			))
-		default:
-			if statusCode == http.StatusTooManyRequests || statusCode >= 500 {
-				return operatorerrors.WrapTransientKubernetesAPI(err)
+	// Only the discovery client knows which transport made the request.
+	// A status alone cannot identify a Kubernetes permission failure.
+	var failure *portauth.DiscoveryError
+	if !errors.As(err, &failure) {
+		failure = &portauth.DiscoveryError{Err: err}
+		if status := r.deps.OIDC.DiscoveryStatusCode; status != nil {
+			if code, ok := status(err); ok {
+				failure.StatusCode = code
 			}
-			return r.oidcBootstrapConfigurationError(err)
 		}
 	}
-
-	if operatorerrors.IsTransientConnection(err) {
-		return operatorerrors.WrapTransientKubernetesAPI(operatorerrors.WrapTransientConnection(err))
+	code := failure.StatusCode
+	switch {
+	case isDiscoveryAccessStatus(code):
+		return r.oidcBootstrapConfigurationError(oidcAccessAdvice(failure))
+	case code != 0 && code != http.StatusTooManyRequests && code < 500:
+		return r.oidcBootstrapConfigurationError(failure)
+	case code == 0 && errors.Is(failure, portauth.ErrDiscoveryServerInvalid):
+		return r.oidcBootstrapConfigurationError(failure)
+	case code == 0 && !operatorerrors.IsTransientConnection(failure) &&
+		errors.Is(failure, portauth.ErrDiscoveryContentInvalid):
+		return r.oidcBootstrapConfigurationError(failure)
 	}
-
-	if errors.Is(err, portauth.ErrDiscoveryContentInvalid) {
-		return r.oidcBootstrapConfigurationError(err)
+	if failure.Endpoint.UsesKubernetesAuth() {
+		return operatorerrors.WrapTransientKubernetesAPI(failure)
 	}
+	return operatorerrors.WrapTransientConnection(failure)
+}
 
-	return operatorerrors.WrapTransientKubernetesAPI(operatorerrors.WrapTransientConnection(err))
+func isDiscoveryAccessStatus(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
+}
+
+func oidcAccessAdvice(failure *portauth.DiscoveryError) error {
+	if failure.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w. Check authentication at this endpoint", failure)
+	}
+	if failure.Endpoint.UsesKubernetesAuth() {
+		return fmt.Errorf("%w. Check the operator ServiceAccount's RBAC permission to GET this non-resource URL", failure)
+	}
+	return fmt.Errorf("%w. Check the endpoint's access policy", failure)
+}
+
+// Before publication, neither permission changes nor publisher recovery
+// trigger a watch. Keep the error visible while waiting for fresh discovery.
+type initialDiscoveryRetry struct {
+	failure *portauth.DiscoveryError
+}
+
+func (e *initialDiscoveryRetry) Error() string {
+	return fmt.Sprintf("%s. Retrying discovery in %s", oidcAccessAdvice(e.failure), infraRequeueShort)
+}
+
+func (e *initialDiscoveryRetry) Unwrap() error { return e.failure }
+
+func retryInitialDiscovery(err error) (recon.Result, error) {
+	var failure *portauth.DiscoveryError
+	if !errors.As(err, &failure) || !isDiscoveryAccessStatus(failure.StatusCode) {
+		return recon.Result{}, err
+	}
+	return recon.Result{RequeueAfter: infraRequeueShort}, operatorerrors.WithReason(
+		constants.ReasonOIDCBootstrapConfigurationInvalid, &initialDiscoveryRetry{failure: failure})
+}
+
+func isInitialDiscoveryRetry(err error) bool {
+	var retry *initialDiscoveryRetry
+	return errors.As(err, &retry)
 }
 
 // A failed refresh returns the input observed before discovery. A later
@@ -106,14 +134,25 @@ func (r *infraReconciler) resolveOIDC(
 		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
 	}
 
-	// A static key set from controller startup may be stale when a new cluster bootstraps.
-	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
-	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
-	if !shouldBootstrapJWTAuth(cluster) || (strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL)) {
+	if !shouldBootstrapJWTAuth(cluster) {
 		return effective, nil, nil
 	}
 
-	published, completed, err := r.newBootstrapManager(nil).SelfInitState(ctx, cluster)
+	// A discovery URL can still render as static keys. Refresh on every
+	// pending publication, including while the first voter starts, so a later
+	// reconciliation cannot overwrite fresh keys with the startup snapshot.
+	manager := r.newBootstrapManager(effective)
+	hasDiscoveryURL := strings.TrimSpace(effective.OIDCDiscoveryURL) != ""
+	hasJWKSURL := strings.TrimSpace(effective.JWKSURL) != ""
+	if strings.TrimSpace(effective.IssuerURL) != "" && (hasDiscoveryURL || hasJWKSURL) {
+		hasCA := (hasDiscoveryURL && strings.TrimSpace(effective.OIDCDiscoveryCAPEM) != "") ||
+			(hasJWKSURL && strings.TrimSpace(effective.JWKSCAPEM) != "")
+		if !hasCA || !manager.UsesStaticJWTKeys(cluster) {
+			return effective, nil, nil
+		}
+	}
+
+	published, completed, err := manager.SelfInitState(ctx, cluster)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,12 +184,21 @@ func (r *infraReconciler) resolveOIDC(
 	return discovered, nil, nil
 }
 
-func (r *infraReconciler) recoverPublishedSelfInit(
+func (r *infraReconciler) handleOIDCFailure(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	voters *appsv1.StatefulSet, input *corev1.ConfigMap, discoveryErr error,
 ) (recon.Result, error) {
+	if voters == nil {
+		// Publication can stop after writing the requests but before creating the voter.
+		if input == nil || resourceownership.HasOwnedSelfInitRequests(cluster, input) {
+			return retryInitialDiscovery(discoveryErr)
+		}
+		return recon.Result{}, discoveryErr
+	}
+
+	// Published requests need a matching voter before recovery can retire them.
 	owner := openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")
-	if r.deps.InitManager == nil || voters == nil || input == nil ||
+	if r.deps.InitManager == nil || input == nil ||
 		!input.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(input, cluster, owner) ||
 		!voters.DeletionTimestamp.IsZero() || !resourceownership.HasManagedControllerOwnerProof(voters, cluster, owner) ||
 		voters.Name != portworkload.StableVoterStatefulSetName(cluster) {

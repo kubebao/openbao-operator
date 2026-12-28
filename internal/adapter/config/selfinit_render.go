@@ -24,6 +24,19 @@ type autopilotRequestConfig struct {
 	ServerStabilizationTime        string `json:"server_stabilization_time"`
 }
 
+// UsesStaticJWTKeys reports whether self-init will publish jwt_validation_pubkeys.
+// Use the same selection as the renderer, including fresh restore targets.
+func (config OperatorBootstrapConfig) UsesStaticJWTKeys(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return jwtConfigData(config.forSelfInit(cluster)).JWTValidationPubkeys != nil
+}
+
+func (config OperatorBootstrapConfig) forSelfInit(cluster *openbaov1alpha1.OpenBaoCluster) OperatorBootstrapConfig {
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" {
+		config.OIDCDiscoveryURL, config.OIDCJWKSURL = "", ""
+	}
+	return config
+}
+
 // RenderSelfInitHCL renders only the self-initialization stanzas as a separate
 // HCL configuration. This is stored in a separate ConfigMap that is only mounted
 // for pod-0, since only the first pod needs to execute initialization requests.
@@ -61,13 +74,10 @@ func RenderSelfInitHCL(cluster *openbaov1alpha1.OpenBaoCluster, bootstrapConfig 
 		if err != nil {
 			return nil, err
 		}
-		config := *bootstrapConfig
+		config := bootstrapConfig.forSelfInit(cluster)
 		config.ControllerJWTAudience = audience
-		if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" {
-			if len(config.JWTKeysPEM) == 0 {
-				return nil, fmt.Errorf("fresh restore bootstrap requires observed JWT public keys")
-			}
-			config.OIDCDiscoveryURL, config.OIDCJWKSURL = "", ""
+		if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" && len(config.JWTKeysPEM) == 0 {
+			return nil, fmt.Errorf("fresh restore bootstrap requires observed JWT public keys")
 		}
 		body.AppendBlock(buildSelfInitBootstrapInitializeBlock(cluster, config))
 	}

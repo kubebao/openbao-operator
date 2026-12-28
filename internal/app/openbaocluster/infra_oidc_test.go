@@ -3,7 +3,12 @@ package openbaocluster
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -19,9 +24,98 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
+func TestInitialDiscoveryFailurePolicy(t *testing.T) {
+	const retry = 5 * time.Second
+	for _, tt := range []struct {
+		name     string
+		endpoint portauth.DiscoveryEndpoint
+		status   int
+		delay    time.Duration
+		advice   string
+		cause    error
+	}{
+		{"issuer authentication", portauth.KubernetesIssuer, http.StatusUnauthorized, retry, "authentication", nil},
+		{"key authentication", portauth.ExternalJWKS, http.StatusUnauthorized, retry, "authentication", nil},
+		{"issuer authorization", portauth.KubernetesIssuer, http.StatusForbidden, retry, "RBAC", nil},
+		{"API keys", portauth.KubernetesJWKS, http.StatusForbidden, retry, "RBAC", nil},
+		{"fallback", portauth.KubernetesJWKSFallback, http.StatusForbidden, retry, "RBAC", nil},
+		{"external keys", portauth.ExternalJWKS, http.StatusForbidden, retry, "access policy", nil},
+		{"rediscovered keys", portauth.RediscoveredJWKS, http.StatusForbidden, retry, "access policy", nil},
+		{"unidentified endpoint", 0, http.StatusForbidden, retry, "access policy", nil},
+		{"not found", portauth.ExternalJWKS, http.StatusNotFound, 0, "HTTP 404", nil},
+		{"throttled", portauth.ExternalJWKS, http.StatusTooManyRequests, retry, "HTTP 429", nil},
+		{"unavailable", portauth.ExternalJWKS, http.StatusServiceUnavailable, retry, "HTTP 503", nil},
+		{"invalid API", portauth.KubernetesIssuer, 0, 0, "HTTPS", portauth.ErrDiscoveryServerInvalid},
+		{"invalid keys", portauth.ExternalJWKS, 0, 0, "invalid content", fmt.Errorf("%w: private response", portauth.ErrDiscoveryContentInvalid)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			failure := &portauth.DiscoveryError{Endpoint: tt.endpoint, StatusCode: tt.status, Err: tt.cause}
+			r := &infraReconciler{}
+			result, err := retryInitialDiscovery(r.oidcDiscoveryError(fmt.Errorf("private URL: %w", failure)))
+			require.ErrorIs(t, err, failure)
+			last := controllerErrorStatus(err)
+			handled, ok := workloadResultForError(err, last, DefaultWorkloadResultPolicy())
+			require.True(t, ok)
+			require.Equal(t, tt.delay, earlierWorkloadRetry(handled, result).RequeueAfter)
+			require.Contains(t, last.Message, tt.endpoint.String())
+			require.Contains(t, last.Message, tt.advice)
+			require.Equal(t, tt.advice == "RBAC", strings.Contains(last.Message, "RBAC"))
+			require.NotContains(t, last.Message, "private")
+			if tt.delay == 0 {
+				assertOIDCBootstrapConfigurationError(t, err)
+			}
+		})
+	}
+}
+
+func TestInitialDiscoveryInterruptedResponse(t *testing.T) {
+	for _, tt := range []struct {
+		endpoint portauth.DiscoveryEndpoint
+		cause    error
+		status   int
+		delay    time.Duration
+	}{
+		{portauth.KubernetesIssuer, io.ErrUnexpectedEOF, 0, infraRequeueShort},
+		{portauth.ExternalJWKS, context.DeadlineExceeded, 0, infraRequeueShort},
+		{portauth.KubernetesJWKSFallback, io.EOF, 0, infraRequeueShort},
+		{portauth.KubernetesJWKS, io.ErrUnexpectedEOF, http.StatusNotFound, 0},
+		{portauth.RediscoveredJWKS, io.ErrUnexpectedEOF, http.StatusServiceUnavailable, infraRequeueShort},
+	} {
+		t.Run(tt.endpoint.String(), func(t *testing.T) {
+			failure := &portauth.DiscoveryError{
+				Endpoint: tt.endpoint, StatusCode: tt.status,
+				Err: fmt.Errorf("%w: private response: %w", portauth.ErrDiscoveryContentInvalid, tt.cause),
+			}
+			r := &infraReconciler{}
+			result, err := retryInitialDiscovery(r.oidcDiscoveryError(fmt.Errorf("discover: %w", failure)))
+			require.ErrorIs(t, err, tt.cause)
+			last := controllerErrorStatus(err)
+			handled, ok := workloadResultForError(err, last, DefaultWorkloadResultPolicy())
+			require.True(t, ok)
+			require.Equal(t, tt.delay, earlierWorkloadRetry(handled, result).RequeueAfter)
+			require.NotContains(t, last.Message, "private")
+			if tt.delay == 0 {
+				assertOIDCBootstrapConfigurationError(t, err)
+			} else {
+				require.NotEqual(t, constants.ReasonOIDCBootstrapConfigurationInvalid, last.Reason)
+			}
+		})
+	}
+}
+
 func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
+	testResolveOIDCCompletion(t, false)
+}
+
+func TestResolveOIDCConfiguredCAStopsAtCompletion(t *testing.T) {
+	testResolveOIDCCompletion(t, true)
+}
+
+func testResolveOIDCCompletion(t *testing.T, configuredCA bool) {
+	t.Helper()
 	discoveryError := errors.New("JWKS unavailable")
 	for _, tt := range []struct {
 		name            string
@@ -96,6 +190,10 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 				},
 			}}
 
+			if configuredCA {
+				r.deps.OIDC.OIDCDiscoveryURL = "https://kubernetes.default.svc"
+				r.deps.OIDC.OIDCDiscoveryCAPEM = "configured-ca"
+			}
 			oidc, _, err := r.resolveOIDC(t.Context(), cluster)
 			require.Equal(t, tt.wantDiscovery, called)
 			switch {
@@ -113,6 +211,8 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 
 func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 	const issuer = "https://issuer.example"
+	denied := &portauth.DiscoveryError{Endpoint: portauth.ExternalJWKS, StatusCode: http.StatusForbidden}
+	calls := 0
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "new-bao", Namespace: "tenant", UID: "new-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -129,14 +229,90 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 			OIDCIssuer:  issuer,
 			OIDCJWTKeys: []string{"startup-key"},
 			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				calls++
+				if calls == 1 {
+					return nil, denied
+				}
 				return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"rotated-key"}}, nil
 			},
 		},
 	}}
 
-	oidc, _, err := r.resolveOIDC(t.Context(), cluster)
+	// A prior API fallback at startup does not authorize publishing stale keys.
+	oidc, published, err := r.resolveOIDC(t.Context(), cluster)
+	require.ErrorIs(t, err, denied)
+	require.Nil(t, oidc)
+	require.Nil(t, published)
+	retry, cause := retryInitialDiscovery(err)
+	require.ErrorIs(t, cause, denied)
+	require.Equal(t, infraRequeueShort, retry.RequeueAfter)
+
+	oidc, published, err = r.resolveOIDC(t.Context(), cluster)
 	require.NoError(t, err)
+	require.Nil(t, published)
+	require.Equal(t, 2, calls)
+	require.Equal(t, issuer, oidc.IssuerURL)
 	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
+}
+
+func TestResolveOIDCRefreshesConfiguredCAKeys(t *testing.T) {
+	const issuer = "https://issuer.example"
+	const discovery = "https://kubernetes.default.svc"
+	const publisher = "https://publisher.example/keys"
+	for _, tt := range []struct {
+		name, discoveryURL, discoveryCA, jwksURL, jwksCA string
+		restore, refresh                                 bool
+	}{
+		{name: "discovery with CA", discoveryURL: discovery, discoveryCA: "ca", refresh: true},
+		{name: "dynamic discovery", discoveryURL: discovery},
+		{name: "dynamic JWKS with CA", jwksURL: publisher, jwksCA: "ca"},
+		{name: "dynamic JWKS takes precedence over static keys", discoveryURL: discovery, discoveryCA: "ca",
+			jwksURL: publisher, jwksCA: "ca"},
+		{name: "same issuer JWKS takes precedence over static keys", discoveryURL: discovery, discoveryCA: "ca",
+			jwksURL: issuer + "/keys"},
+		{name: "cross-origin JWKS leaves static keys", discoveryURL: discovery, discoveryCA: "ca",
+			jwksURL: publisher, refresh: true},
+		{name: "fresh restore with JWKS CA", jwksURL: publisher, jwksCA: "ca", restore: true, refresh: true},
+		{name: "fresh restore with discovery CA", discoveryURL: discovery, discoveryCA: "ca", restore: true, refresh: true},
+		{name: "fresh restore without configured CA", discoveryURL: discovery, restore: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "new-bao", Namespace: "tenant", UID: "cluster-uid"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{SelfInit: &openbaov1alpha1.SelfInitConfig{
+					Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				}},
+			}
+			if tt.restore {
+				cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "source"}
+			}
+			calls := 0
+			r := &infraReconciler{deps: InfraDependencies{
+				Kubernetes: InfraKubernetesRuntime{APIReader: fake.NewClientBuilder().Build()},
+				OIDC: InfraOIDCRuntime{
+					RestConfig: &rest.Config{}, OIDCIssuer: issuer, OIDCJWTKeys: []string{"startup-key"},
+					OIDCDiscoveryURL: tt.discoveryURL, OIDCDiscoveryCAPEM: tt.discoveryCA,
+					OIDCJWKSURL: tt.jwksURL, OIDCJWKSCAPEM: tt.jwksCA,
+					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+						calls++
+						return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"current-key"}}, nil
+					},
+				},
+			}}
+			got, _, err := r.resolveOIDC(t.Context(), cluster)
+			require.NoError(t, err)
+			if tt.refresh {
+				require.Equal(t, []string{"current-key"}, got.JWKSKeys)
+				require.Equal(t, 1, calls)
+			} else {
+				require.Zero(t, calls)
+				require.Equal(t, tt.discoveryURL, got.OIDCDiscoveryURL)
+				require.Equal(t, tt.jwksURL, got.JWKSURL)
+				require.Equal(t, tt.jwksCA, got.JWKSCAPEM)
+			}
+			require.Equal(t, []string{"startup-key"}, r.deps.OIDC.OIDCJWTKeys)
+		})
+	}
 }
 
 func TestInfraReconcileKeepsPendingBootstrapConfigWhenDiscoveryFails(t *testing.T) {
@@ -168,26 +344,84 @@ func TestInfraReconcileKeepsPendingBootstrapConfigWhenDiscoveryFails(t *testing.
 	}
 	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
 	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(bootstrap, cluster))
-	k8sClient := fake.NewClientBuilder().WithObjects(sts, bootstrap).Build()
-	discoveryErr := errors.New("JWKS unavailable")
-	r := &infraReconciler{deps: InfraDependencies{
-		Kubernetes: InfraKubernetesRuntime{Client: k8sClient},
-		OIDC: InfraOIDCRuntime{
-			RestConfig: &rest.Config{},
-			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
-				return nil, discoveryErr
-			},
+	denied := &portauth.DiscoveryError{Endpoint: portauth.ExternalJWKS, StatusCode: http.StatusForbidden}
+	for _, tt := range []struct {
+		name    string
+		objects []client.Object
+		failure error
+	}{
+		{"unavailable", []client.Object{sts, bootstrap}, errors.New("JWKS unavailable")},
+		{"published without voter", []client.Object{bootstrap}, denied},
+		{"voter without request", []client.Object{sts}, denied},
+		{"published without recovery manager", []client.Object{sts, bootstrap}, denied},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithObjects(tt.objects...).Build()
+			r := &infraReconciler{deps: InfraDependencies{
+				Kubernetes: InfraKubernetesRuntime{Client: c},
+				OIDC: InfraOIDCRuntime{
+					RestConfig: &rest.Config{},
+					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+						return nil, tt.failure
+					},
+				},
+			}}
+			current := cluster.DeepCopy()
+			result, err := r.Reconcile(t.Context(), logr.Discard(), current)
+			require.ErrorIs(t, err, tt.failure)
+			require.Zero(t, result.RequeueAfter)
+			require.False(t, isInitialDiscoveryRetry(err))
+			require.False(t, current.Status.Initialized || current.Status.SelfInitialized)
+
+			for _, obj := range tt.objects {
+				got := obj.DeepCopyObject().(client.Object)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), got))
+				require.Equal(t, obj, got)
+			}
+		})
+	}
+}
+
+func TestPendingSelfInitRequiresManagedInput(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "owner"},
+	}
+	input := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resourceidentity.ConfigInitMapName(cluster), Namespace: cluster.Namespace, UID: "pending", ResourceVersion: "3",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
 		},
-	}}
-
-	_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
-	require.ErrorIs(t, err, discoveryErr)
-	require.False(t, cluster.Status.Initialized)
-	require.False(t, cluster.Status.SelfInitialized)
-
-	got := &corev1.ConfigMap{}
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(bootstrap), got))
-	require.Equal(t, bootstrap.Data, got.Data)
+		Data: map[string]string{constants.OpenBaoConfigFileName: "pending self-init configuration"},
+	}
+	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(input, cluster))
+	for _, tt := range []struct {
+		name   string
+		change func(*corev1.ConfigMap)
+	}{
+		{"deleting", func(cm *corev1.ConfigMap) { now := metav1.Now(); cm.DeletionTimestamp = &now }},
+		{"no UID", func(cm *corev1.ConfigMap) { cm.UID = "" }},
+		{"no version", func(cm *corev1.ConfigMap) { cm.ResourceVersion = "" }},
+		{"no controller", func(cm *corev1.ConfigMap) { cm.OwnerReferences = nil }},
+		{"foreign controller", func(cm *corev1.ConfigMap) { cm.OwnerReferences[0].UID = "foreign-owner" }},
+		{"no owner annotation", func(cm *corev1.ConfigMap) { cm.Annotations = nil }},
+		{"wrong owner annotation", func(cm *corev1.ConfigMap) { cm.Annotations[constants.AnnotationOpenBaoOwnerUID] = "different-owner" }},
+		{"empty payload", func(cm *corev1.ConfigMap) { cm.Data[constants.OpenBaoConfigFileName] = " " }},
+		{"extra payload", func(cm *corev1.ConfigMap) { cm.Data["extra"] = "unexpected" }},
+		{"binary payload", func(cm *corev1.ConfigMap) { cm.BinaryData = map[string][]byte{"binary": {1}} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := input.DeepCopy()
+			tt.change(cm)
+			before := cm.DeepCopy()
+			r := &infraReconciler{}
+			denied := &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, StatusCode: http.StatusForbidden}
+			result, err := r.handleOIDCFailure(t.Context(), logr.Discard(), cluster, nil, cm, r.oidcDiscoveryError(denied))
+			require.ErrorIs(t, err, denied)
+			require.False(t, isInitialDiscoveryRetry(err))
+			require.Zero(t, result.RequeueAfter)
+			require.Equal(t, before, cm)
+		})
+	}
 }
 
 func TestSelfInitRecoveryRequiresCurrentCluster(t *testing.T) {

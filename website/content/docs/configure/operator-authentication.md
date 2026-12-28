@@ -8,13 +8,25 @@ aliases:
 verifiedBy:
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/values.yaml
+  - cmd/bao-config-init/render.go
+  - cmd/controller/runtime_setup.go
   - internal/port/openbao/client_config.go
   - internal/port/auth/operator_jwt.go
   - internal/adapter/openbao/auth.go
+  - internal/adapter/auth/oidc_discovery.go
+  - internal/adapter/auth/oidc_urls.go
+  - internal/adapter/auth/oidc_server_test.go
   - internal/adapter/config/builder.go
+  - internal/adapter/config/selfinit_gohcl.go
+  - internal/adapter/config/selfinit_render.go
+  - internal/app/openbaocluster/infra_oidc.go
+  - internal/app/openbaocluster/infra_oidc_test.go
+  - internal/service/bootstrap/config.go
+  - internal/service/bootstrap/selfinit_inputs_test.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - test/integration/controller_jwt_creation_test.go
+  - test/integration/selfinit_discovery_test.go
 ---
 
 The controller, OpenBao Pods, and lifecycle Jobs use different identities. Keep each Kubernetes ServiceAccount aligned
@@ -178,7 +190,7 @@ Check these values together:
 2. The selected `controllerJWTMode`; omission means Shared.
 3. For Shared mode, the projected audience and `OPENBAO_JWT_AUDIENCE`; for Target, the cluster UID audience and token issuance RBAC.
 4. The JWT role's `bound_audiences` and `bound_subject`.
-5. OpenBao's reachability to the configured OIDC discovery or JWKS endpoint.
+5. The public keys on the JWT auth mount, or OpenBao's access to the configured discovery or JWKS endpoint.
 6. The separate ServiceAccounts and JWT roles generated for lifecycle Jobs.
 
 ## Troubleshoot authentication
@@ -190,18 +202,73 @@ Check these values together:
 | Backup or restore auth fails while the controller works | Job-specific identity or role is missing | The Job's ServiceAccount and JWT role |
 | A custom namespace or prefix breaks auth | OpenBao still trusts the default subject | All rendered identity references and `bound_subject` |
 
-When Kubernetes discovery advertises a JWKS endpoint on a different origin, the operator fetches the public keys
-without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain to a root trusted by the operator's
-system trust store. The operator does not use the Kubernetes API server CA for that request. Bootstrap uses the
-fetched keys as static validation material, so the OpenBao workload does not need to reach the external endpoint.
-These keys do not refresh automatically. Update the OpenBao JWT auth configuration when the signing keys rotate.
-After self-init, you can [migrate to dynamic JWKS verification](../../operate/operator-jwks-migration/).
-If both external discovery attempts fail and Kubernetes advertises a standard JWKS path, the operator can fetch
-the keys from the Kubernetes API server. If bootstrap uses those keys as static validation material, the workload
-does not need to reach the external endpoint. Without a Kubernetes CA bundle, bootstrap uses the Kubernetes OIDC
-discovery URL. The workload must then reach both that URL and the JWKS endpoint advertised in its discovery document.
+### Check issuer discovery and signing keys
 
-When pending self-init needs fresh OIDC discovery, the operator waits for discovery to succeed before continuing.
-Clusters that have completed self-init no longer need discovery for bootstrap.
+The controller uses the Kubernetes API server selected at startup for both initial and subsequent discovery.
+Configure an HTTPS server URL and a trusted certificate chain. A kubeconfig can specify a CA bundle or CA file.
+If the server uses a proxy path prefix, include the prefix in the server URL. Authenticated requests and redirects
+must stay on that server and within that prefix. The controller does not use a mounted ServiceAccount CA as a
+fallback for another API server.
+
+The operator preserves the advertised issuer. When the selected server matches the in-cluster Service IP and
+port and has no path prefix, the controller requests keys advertised at `https://kubernetes.default.svc`
+through that IP. OpenBao can still use the Service DNS name. For an API address specific to the controller,
+bootstrap uses the fetched keys so OpenBao does not need to reach a kubeconfig proxy.
+
+For a JSON Web Key Set (JWKS) publisher outside the selected API, the controller fetches the public keys without
+Kubernetes credentials. For HTTPS, the certificate must chain to a root in the controller's system trust store.
+The controller does not use the Kubernetes API server CA for that request. If the lookup succeeds, bootstrap
+uses the fetched keys for static verification.
+
+If the public lookups fail and the advertised key URL uses a standard Kubernetes JWKS path, the controller can
+fetch the keys from the selected Kubernetes API server. With no CA bundle configured for that server, automatic
+bootstrap now uses the fetched keys as `jwt_validation_pubkeys` and preserves the advertised `bound_issuer`.
+OpenBao does not need to reach the Kubernetes discovery URL or the public publisher for this fallback.
 
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).
+
+### Upgrade while self-init is pending
+
+Before upgrading, check that the controller can read the issuer metadata and current signing keys.
+Defer planned signer changes until self-init finishes.
+
+After successful automatic discovery at startup, the controller repeats discovery before each render of
+pending requests in two cases.
+
+- Discovery returned keys without an OIDC discovery or JWKS URL. This includes a successful Kubernetes API
+  fallback without a configured CA.
+- Discovery retained an OIDC discovery or JWKS URL with a CA configured for that URL, and self-init uses
+  `jwt_validation_pubkeys`. Ordinary clusters can still use a JWKS URL with its own CA for dynamic verification.
+
+In both cases, a failed lookup before the first voter StatefulSet exists leaves pending requests unchanged
+and blocks voter creation. The [five-second retry](../initialize/#recover-from-an-oidc-discovery-denial)
+applies only to HTTP 401 or 403 when the self-init ConfigMap is absent or the controller can verify that the
+pending requests belong to this cluster. Correct a permanent 404 or invalid response before trying again.
+
+If discovery retains the issuer and a URL without a corresponding configured CA, the controller skips this
+refresh. Self-init can reuse startup keys when the JWKS URL uses the Kubernetes Service alias
+`kubernetes.default.svc` and the issuer uses a different host. A fresh restore target requires static keys
+and can also reuse startup keys.
+
+If the signer changed after startup, verify that the issuer publishes the current keys. Restart the controller
+and confirm successful discovery before creating or restoring the cluster.
+
+The controller can still refresh the ConfigMap while the first voter starts. An update does not replace the
+file that `bao-config-init` already wrote or prove which keys OpenBao used. Refresh stops when the controller
+observes self-init completion or initialization.
+
+### Maintain signing keys after bootstrap
+
+Upgrading the operator does not change the JWT auth mount of an initialized cluster. Check
+`auth/jwt-operator/config` through an independent administrator session. If the mount uses
+`jwt_validation_pubkeys`, OpenBao does not refresh those keys automatically.
+
+Before a planned signer change,
+[rotate the static keys](../../operate/restore/authentication/#rotate-static-jwt-signing-keys).
+Install the replacement public key alongside the current key. Preserve the issuer and role restrictions.
+After the switch, verify fresh controller and lifecycle Job logins. Retire the old key after its JWTs expire,
+including any expiration leeway.
+
+To let OpenBao fetch keys after self-init,
+[migrate to dynamic JWKS verification](../../operate/operator-jwks-migration/).
+First verify that OpenBao can reach the trusted endpoint and load the issuer's full key set.

@@ -3,7 +3,6 @@ package init
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -66,7 +65,7 @@ func (m *Manager) reconcile(
 		return recon.Result{}, err
 	}
 	if published != nil {
-		if !completed && !ownedSelfInitRequests(cluster, cm) {
+		if !completed && !resourceownership.HasOwnedSelfInitRequests(cluster, cm) {
 			return recon.Result{}, nil
 		}
 		if completed || cm.UID != published.ConfigMapUID || cm.ResourceVersion != published.ConfigMapVersion {
@@ -127,12 +126,6 @@ func (m *Manager) reconcile(
 		m.recordSelfInitCompletion(ctx, logger, cluster)
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
-
-func ownedSelfInitRequests(cluster *openbaov1alpha1.OpenBaoCluster, cm *corev1.ConfigMap) bool {
-	return cm != nil && cm.DeletionTimestamp.IsZero() && cm.UID != "" && cm.ResourceVersion != "" &&
-		len(cm.Data) == 1 && len(cm.BinaryData) == 0 && strings.TrimSpace(cm.Data[constants.OpenBaoConfigFileName]) != "" &&
-		resourceownership.HasManagedControllerOwnerProof(cm, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 func usesPublishedSelfInit(pod *corev1.Pod, name string, published *initmanagerport.PublishedSelfInit) bool {

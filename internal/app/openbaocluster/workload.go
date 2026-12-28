@@ -155,8 +155,13 @@ func runWorkloadSteps(
 			if recordError != nil {
 				recordError(err)
 			}
-			cluster.Status.Workload.LastError = controllerErrorStatus(err)
-			if handled, ok := workloadResultForError(err, cluster.Status.Workload.LastError, policy); ok {
+			last, current := cluster.Status.Workload.LastError, controllerErrorStatus(err)
+			// An unchanged discovery denial does not need a timestamp-only write.
+			if last != nil && last.At != nil && last.Reason == current.Reason && last.Message == current.Message && isInitialDiscoveryRetry(err) {
+				current.At = last.At
+			}
+			cluster.Status.Workload.LastError = current
+			if handled, ok := workloadResultForError(err, current, policy); ok {
 				// A maintenance warning can coincide with an Autopilot retry.
 				return earlierWorkloadRetry(handled, result), nil
 			}
