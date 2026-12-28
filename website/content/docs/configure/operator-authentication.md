@@ -8,6 +8,8 @@ aliases:
 verifiedBy:
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/values.yaml
+  - cmd/bao-config-init/render.go
+  - cmd/controller/runtime_setup.go
   - internal/port/openbao/client_config.go
   - internal/port/auth/operator_jwt.go
   - internal/adapter/openbao/auth.go
@@ -227,18 +229,33 @@ If JWT login succeeds but a specific request is denied, continue with [operator 
 
 ### Upgrade while self-init is pending
 
-Before upgrading, check that the controller can read the issuer metadata and current signing keys. The signer
-can rotate between controller startup and cluster creation. If automatic bootstrap uses `jwt_validation_pubkeys`,
-the operator repeats discovery before it renders each set of pending requests. This includes keys fetched from
-the Kubernetes API directly or through the fallback when the API server has a configured CA.
+Before upgrading, check that the controller can read the issuer metadata and current signing keys.
+Defer planned signer changes until self-init finishes.
 
-A JWKS URL with its own CA still supports dynamic verification for ordinary clusters. A fresh restore requires
-observed public keys.
+After successful automatic discovery at startup, the controller repeats discovery before each render of
+pending requests in two cases.
 
-If the lookup fails before the first voter exists, the operator waits for successful discovery before it creates
-the voter. It leaves any pending requests intact. While the first voter starts, the operator checks for fresh
-keys before updating those requests. Once it observes completion, it stops refreshing bootstrap keys.
-See [Recover from an OIDC discovery denial](../initialize/#recover-from-an-oidc-discovery-denial).
+- Discovery returned keys without an OIDC discovery or JWKS URL. This includes a successful Kubernetes API
+  fallback without a configured CA.
+- Discovery retained an OIDC discovery or JWKS URL with a CA configured for that URL, and self-init uses
+  `jwt_validation_pubkeys`. Ordinary clusters can still use a JWKS URL with its own CA for dynamic verification.
+
+In both cases, a failed lookup before the first voter StatefulSet exists leaves pending requests unchanged
+and blocks voter creation. The [five-second retry](../initialize/#recover-from-an-oidc-discovery-denial)
+applies only to HTTP 401 or 403 when the self-init ConfigMap is absent or the controller can verify that the
+pending requests belong to this cluster. Correct a permanent 404 or invalid response before trying again.
+
+If discovery retains the issuer and a URL without a corresponding configured CA, the controller skips this
+refresh. Self-init can reuse startup keys when the JWKS URL uses the Kubernetes Service alias
+`kubernetes.default.svc` and the issuer uses a different host. A fresh restore target requires static keys
+and can also reuse startup keys.
+
+If the signer changed after startup, verify that the issuer publishes the current keys. Restart the controller
+and confirm successful discovery before creating or restoring the cluster.
+
+The controller can still refresh the ConfigMap while the first voter starts. An update does not replace the
+file that `bao-config-init` already wrote or prove which keys OpenBao used. Refresh stops when the controller
+observes self-init completion or initialization.
 
 ### Maintain signing keys after bootstrap
 
