@@ -1,7 +1,9 @@
 package workload
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -34,67 +36,6 @@ func desiredStatefulSetReplicas(cluster *openbaov1alpha1.OpenBaoCluster, initial
 		replicas = 1
 	}
 	return replicas
-}
-
-func buildStatefulSetPodSecurityContext(cluster *openbaov1alpha1.OpenBaoCluster, platform string) *corev1.PodSecurityContext {
-	securityContext := &corev1.PodSecurityContext{
-		RunAsNonRoot: ptr.To(true),
-		// Enforce a secure seccomp profile to limit available system calls
-		SeccompProfile: &corev1.SeccompProfile{
-			Type: corev1.SeccompProfileTypeRuntimeDefault,
-		},
-	}
-
-	// For OpenShift, we must NOT set RunAsUser, RunAsGroup, or FSGroup.
-	// OpenShift assigns these dynamically via Security Context Constraints (SCC).
-	// For standard Kubernetes (default), we pin them to ensure file ownership matches the image.
-	if platform != constants.PlatformOpenShift {
-		securityContext.RunAsUser = ptr.To(openBaoUserID)
-		securityContext.RunAsGroup = ptr.To(openBaoGroupID)
-		securityContext.FSGroup = ptr.To(openBaoGroupID)
-	}
-
-	// Apply configured overrides from CRD if any.
-	// This allows users to set specific IDs (e.g. for custom SCCs or specific security requirements)
-	// regardless of the platform default.
-	if cluster.Spec.SecurityContext != nil {
-		override := cluster.Spec.SecurityContext
-		if override.RunAsUser != nil {
-			securityContext.RunAsUser = override.RunAsUser
-		}
-		if override.RunAsGroup != nil {
-			securityContext.RunAsGroup = override.RunAsGroup
-		}
-		if override.FSGroup != nil {
-			securityContext.FSGroup = override.FSGroup
-		}
-		if override.RunAsNonRoot != nil {
-			securityContext.RunAsNonRoot = override.RunAsNonRoot
-		}
-		if override.SeccompProfile != nil {
-			securityContext.SeccompProfile = override.SeccompProfile
-		}
-		if override.FSGroupChangePolicy != nil {
-			securityContext.FSGroupChangePolicy = override.FSGroupChangePolicy
-		}
-		if override.SupplementalGroups != nil {
-			securityContext.SupplementalGroups = override.SupplementalGroups
-		}
-		if override.Sysctls != nil {
-			securityContext.Sysctls = override.Sysctls
-		}
-		if override.WindowsOptions != nil {
-			securityContext.WindowsOptions = override.WindowsOptions
-		}
-	}
-
-	if cluster.Spec.WorkloadHardening != nil && cluster.Spec.WorkloadHardening.AppArmorEnabled {
-		securityContext.AppArmorProfile = &corev1.AppArmorProfile{
-			Type: corev1.AppArmorProfileTypeRuntimeDefault,
-		}
-	}
-
-	return securityContext
 }
 
 func buildStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) appsv1.StatefulSetUpdateStrategy {
@@ -178,62 +119,147 @@ func buildStatefulSetPVC(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulS
 	return pvc, nil
 }
 
-func buildStatefulSetPodLabelsAndAnnotations(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, configContent string) (map[string]string, map[string]string) {
-	podLabels := resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision)
+// podSettings contains the effective Pod customization for one pool.
+type podSettings struct {
+	labels          map[string]string
+	annotations     map[string]string
+	resources       corev1.ResourceRequirements
+	securityContext *corev1.PodSecurityContext
+	nodeSelector    map[string]string
+	affinity        *corev1.Affinity
+	tolerations     []corev1.Toleration
+	spread          []corev1.TopologySpreadConstraint
+}
 
-	if podLabels == nil {
-		podLabels = make(map[string]string)
-	}
-	mergeLabels := func(metadata *openbaov1alpha1.PodMetadataConfig) {
-		if metadata == nil {
-			return
-		}
-		for key, value := range metadata.Labels {
-			if isReservedOpenBaoPodLabel(key) {
-				continue
-			}
-			if _, exists := podLabels[key]; exists {
-				continue
-			}
-			podLabels[key] = value
-		}
-	}
-	mergeLabels(cluster.Spec.PodMetadata)
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Template != nil {
-		mergeLabels(cluster.Spec.ReadReplicas.Template.Metadata)
-	}
-	podLabels[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
-
-	annotations := map[string]string{}
-	mergeAnnotations := func(metadata *openbaov1alpha1.PodMetadataConfig) {
-		if metadata == nil {
-			return
-		}
-		for key, value := range metadata.Annotations {
-			annotations[key] = value
+func resolvePodSettings(
+	cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, platform string,
+) podSettings {
+	c := &cluster.Spec
+	var reader openbaov1alpha1.ReadReplicaTemplateConfig
+	var resources *corev1.ResourceRequirements
+	switch spec.Pool {
+	case constants.LabelValueOpenBaoWorkloadPoolVoter:
+		resources = c.Resources
+	case constants.LabelValueOpenBaoWorkloadPoolReadReplica:
+		// Readers only get the resources specified on their own template.
+		if c.ReadReplicas != nil && c.ReadReplicas.Template != nil {
+			reader = *c.ReadReplicas.Template
+			resources = reader.Resources
 		}
 	}
-	mergeAnnotations(cluster.Spec.PodMetadata)
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Template != nil {
-		mergeAnnotations(cluster.Spec.ReadReplicas.Template.Metadata)
+
+	labels := resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision)
+	labels[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+	appArmor := c.WorkloadHardening != nil && c.WorkloadHardening.AppArmorEnabled
+	settings := podSettings{
+		labels:          labels,
+		annotations:     make(map[string]string),
+		securityContext: resolvePodSecurity(c.SecurityContext, platform, appArmor),
 	}
-	delete(annotations, constants.AnnotationBootstrapCreationID)
+	if resources != nil {
+		resources.DeepCopyInto(&settings.resources)
+	}
+	settings.mergeMetadata(c.PodMetadata)
+	settings.mergeMetadata(reader.Metadata)
+	delete(settings.annotations, constants.AnnotationBootstrapCreationID)
 
-	// Preserve the annotation owned by earlier operator releases. Omitting it
-	// from SSA would change the Pod template and trigger an uncoordinated rollout.
-	if cluster.Status.Restore != nil && strings.TrimSpace(cluster.Status.Restore.UID) != "" {
-		annotations[constants.AnnotationRestoreRevision] = strings.TrimSpace(cluster.Status.Restore.UID)
+	// A restore revision owned by an earlier release must survive the next apply.
+	if restore := cluster.Status.Restore; restore != nil && strings.TrimSpace(restore.UID) != "" {
+		settings.annotations[constants.AnnotationRestoreRevision] = strings.TrimSpace(restore.UID)
+	}
+	if restart := effectiveRestartAt(cluster, spec); restart != "" {
+		settings.annotations[constants.AnnotationRestartAt] = restart
 	}
 
-	// Compute config hash and add to annotations to trigger rollout on config changes
-	annotations[configHashAnnotation] = computeConfigHash(configContent)
+	// Spread all revisions of the same pool together. User labels never narrow placement.
+	placement := resourceidentity.PodSelectorLabelsForPool(cluster, spec.Pool)
+	placement[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+	settings.resolvePlacement(placement, reader.Scheduling)
+	return settings
+}
 
-	restartAt := effectiveRestartAt(cluster, spec)
-	if restartAt != "" {
-		annotations[constants.AnnotationRestartAt] = restartAt
+// Shared labels win collisions. Reader annotations override shared annotations.
+func (s *podSettings) mergeMetadata(metadata *openbaov1alpha1.PodMetadataConfig) {
+	if metadata == nil {
+		return
 	}
+	for key, value := range metadata.Labels {
+		if _, exists := s.labels[key]; !exists && !isReservedOpenBaoPodLabel(key) {
+			s.labels[key] = value
+		}
+	}
+	maps.Copy(s.annotations, metadata.Annotations)
+}
 
-	return podLabels, annotations
+func (s *podSettings) resolvePlacement(
+	labels map[string]string, override *openbaov1alpha1.ReadReplicaSchedulingConfig,
+) {
+	if override != nil {
+		scheduling := override.DeepCopy()
+		s.affinity = scheduling.Affinity
+		if len(scheduling.NodeSelector) > 0 {
+			s.nodeSelector = scheduling.NodeSelector
+		}
+		if len(scheduling.Tolerations) > 0 {
+			s.tolerations = scheduling.Tolerations
+		}
+		if len(scheduling.TopologySpreadConstraints) > 0 {
+			s.spread = scheduling.TopologySpreadConstraints
+		}
+	}
+	// Prefer distinct hosts and zones without requiring them in small clusters.
+	if s.affinity == nil {
+		s.affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+				Weight: statefulSetPlacementPreferredWeight,
+				PodAffinityTerm: corev1.PodAffinityTerm{
+					LabelSelector: &metav1.LabelSelector{MatchLabels: labels},
+					TopologyKey:   statefulSetTopologyKeyHostname,
+				},
+			}},
+		}}
+	}
+	// An empty list disables spreading. An omitted list uses the defaults.
+	if override == nil || override.TopologySpreadConstraints == nil {
+		for _, key := range []string{statefulSetTopologyKeyHostname, statefulSetTopologyKeyZone} {
+			s.spread = append(s.spread, corev1.TopologySpreadConstraint{
+				MaxSkew: 1, TopologyKey: key, WhenUnsatisfiable: corev1.ScheduleAnyway,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: maps.Clone(labels)},
+			})
+		}
+	}
+}
+
+func resolvePodSecurity(
+	override *corev1.PodSecurityContext, platform string, appArmor bool,
+) *corev1.PodSecurityContext {
+	// Copy only the supported fields. Workload hardening controls AppArmor.
+	sc := &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	// OpenShift assigns these IDs through Security Context Constraints.
+	if platform != constants.PlatformOpenShift {
+		sc.RunAsUser = ptr.To(openBaoUserID)
+		sc.RunAsGroup = ptr.To(openBaoGroupID)
+		sc.FSGroup = ptr.To(openBaoGroupID)
+	}
+	if override != nil {
+		o := override.DeepCopy()
+		sc.RunAsUser = cmp.Or(o.RunAsUser, sc.RunAsUser)
+		sc.RunAsGroup = cmp.Or(o.RunAsGroup, sc.RunAsGroup)
+		sc.FSGroup = cmp.Or(o.FSGroup, sc.FSGroup)
+		sc.RunAsNonRoot = cmp.Or(o.RunAsNonRoot, sc.RunAsNonRoot)
+		sc.SeccompProfile = cmp.Or(o.SeccompProfile, sc.SeccompProfile)
+		sc.FSGroupChangePolicy = o.FSGroupChangePolicy
+		sc.SupplementalGroups = o.SupplementalGroups
+		sc.Sysctls = o.Sysctls
+		sc.WindowsOptions = o.WindowsOptions
+	}
+	if appArmor {
+		sc.AppArmorProfile = &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeRuntimeDefault}
+	}
+	return sc
 }
 
 func isReservedOpenBaoPodLabel(key string) bool {

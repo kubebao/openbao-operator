@@ -51,7 +51,8 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 		return nil, err
 	}
 
-	podLabels, annotations := buildStatefulSetPodLabelsAndAnnotations(cluster, spec, configContent)
+	settings := resolvePodSettings(cluster, spec, platform)
+	settings.annotations[configHashAnnotation] = computeConfigHash(configContent)
 
 	probes := buildStatefulSetProbeExecActions(cluster)
 	renderedConfigDir := path.Dir(openBaoRenderedConfig)
@@ -105,8 +106,8 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 			UpdateStrategy: buildStatefulSetUpdateStrategy(cluster, spec),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
-					Annotations: annotations,
+					Labels:      settings.labels,
+					Annotations: settings.annotations,
 				},
 				Spec: corev1.PodSpec{
 					EnableServiceLinks: enableServiceLinks,
@@ -117,18 +118,18 @@ func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configCont
 					ShareProcessNamespace: ptr.To(false),
 					// Use soft spread defaults so production clusters distribute Raft members
 					// across nodes/zones without making small dev clusters unschedulable.
-					Affinity: buildStatefulSetAffinity(cluster, spec),
+					Affinity: settings.affinity,
 					// SECURITY: Explicitly disable automount for all containers, then mount
 					// ServiceAccount token only where needed (OpenBao container for Kubernetes Auth)
 					AutomountServiceAccountToken: ptr.To(false),
 					ServiceAccountName:           resourceidentity.ServiceAccountName(cluster),
-					NodeSelector:                 buildStatefulSetNodeSelector(cluster, spec),
-					SecurityContext:              buildStatefulSetPodSecurityContext(cluster, platform),
+					NodeSelector:                 settings.nodeSelector,
+					SecurityContext:              settings.securityContext,
 					InitContainers:               initContainers,
-					Tolerations:                  buildStatefulSetTolerations(cluster, spec),
-					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes),
+					Tolerations:                  settings.tolerations,
+					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes, settings.resources),
 					ImagePullSecrets:             cluster.Spec.ImagePullSecrets,
-					TopologySpreadConstraints:    buildStatefulSetTopologySpreadConstraints(cluster, spec),
+					TopologySpreadConstraints:    settings.spread,
 					Volumes:                      volumes,
 				},
 			},
@@ -152,103 +153,4 @@ func buildStatefulSetPVCRetentionPolicy() *appsv1.StatefulSetPersistentVolumeCla
 		WhenDeleted: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
 		WhenScaled:  appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
 	}
-}
-
-func buildStatefulSetAffinity(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) *corev1.Affinity {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.Affinity != nil {
-		return cluster.Spec.ReadReplicas.Template.Scheduling.Affinity.DeepCopy()
-	}
-
-	return &corev1.Affinity{
-		PodAntiAffinity: &corev1.PodAntiAffinity{
-			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
-				{
-					Weight: statefulSetPlacementPreferredWeight,
-					PodAffinityTerm: corev1.PodAffinityTerm{
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: statefulSetPlacementLabels(cluster, spec),
-						},
-						TopologyKey: statefulSetTopologyKeyHostname,
-					},
-				},
-			},
-		},
-	}
-}
-
-func buildStatefulSetTopologySpreadConstraints(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) []corev1.TopologySpreadConstraint {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.TopologySpreadConstraints != nil {
-		return append([]corev1.TopologySpreadConstraint(nil), cluster.Spec.ReadReplicas.Template.Scheduling.TopologySpreadConstraints...)
-	}
-
-	placementLabels := statefulSetPlacementLabels(cluster, spec)
-
-	return []corev1.TopologySpreadConstraint{
-		{
-			MaxSkew:           1,
-			TopologyKey:       statefulSetTopologyKeyHostname,
-			WhenUnsatisfiable: corev1.ScheduleAnyway,
-			LabelSelector: &metav1.LabelSelector{
-				MatchLabels: placementLabels,
-			},
-		},
-		{
-			MaxSkew:           1,
-			TopologyKey:       statefulSetTopologyKeyZone,
-			WhenUnsatisfiable: corev1.ScheduleAnyway,
-			LabelSelector: &metav1.LabelSelector{
-				MatchLabels: placementLabels,
-			},
-		},
-	}
-}
-
-func buildStatefulSetNodeSelector(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) map[string]string {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.NodeSelector != nil {
-		return mapClone(cluster.Spec.ReadReplicas.Template.Scheduling.NodeSelector)
-	}
-	return nil
-}
-
-func buildStatefulSetTolerations(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) []corev1.Toleration {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.Tolerations != nil {
-		return append([]corev1.Toleration(nil), cluster.Spec.ReadReplicas.Template.Scheduling.Tolerations...)
-	}
-	return nil
-}
-
-func mapClone(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func statefulSetPlacementLabels(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) map[string]string {
-	labels := resourceidentity.PodSelectorLabelsForPool(cluster, spec.Pool)
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
-	return labels
 }
