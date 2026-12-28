@@ -25,9 +25,10 @@ const (
 // Only the controller can assume that its configured API address is reachable.
 // A workload in the cluster uses the Kubernetes Service instead.
 type oidcDiscoveryBase struct {
-	api      string
-	workload string
-	explicit bool
+	api         string
+	workload    string
+	explicit    bool
+	proxyPrefix bool // The selected REST server includes a path prefix.
 }
 
 func discoveryBase(cfg *rest.Config, baseURL string) (oidcDiscoveryBase, error) {
@@ -43,13 +44,16 @@ func discoveryBase(cfg *rest.Config, baseURL string) (oidcDiscoveryBase, error) 
 		api.RawQuery != "" || api.ForceQuery || api.Fragment != "" || !validOIDCPath(api) {
 		return oidcDiscoveryBase{}, portauth.ErrDiscoveryServerInvalid
 	}
-	base := oidcDiscoveryBase{api: strings.TrimRight(api.String(), "/")}
+	base := oidcDiscoveryBase{
+		api:         strings.TrimRight(api.String(), "/"),
+		proxyPrefix: api.Path != "" && api.Path != "/",
+	}
 	// InClusterConfig uses the Service IP and port. Never select an API
 	// from the environment or send controller requests to an assumed alias.
 	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 	inCluster := host != "" && port != "" && api.Host == net.JoinHostPort(host, port)
 	service := inCluster || sameOIDCOrigin(base.api, defaultKubernetesOIDCDiscoveryBaseURL)
-	if service && (api.Path == "" || api.Path == "/") {
+	if service && !base.proxyPrefix {
 		base.workload = defaultKubernetesOIDCDiscoveryBaseURL
 	}
 	return base, nil
@@ -62,8 +66,8 @@ func validOIDCPath(u *url.URL) bool {
 	return u.RawPath == "" && !strings.ContainsAny(u.Path, "%\\") && path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/")
 }
 
-// Keep the advertised issuer and workload URL intact. Route a Service alias
-// or an unprefixed standard API path through the selected server.
+// A proxy can advertise a public key URL outside its API prefix or a URL that
+// already includes the prefix. Classify that URL before trying the API fallback.
 func (base oidcDiscoveryBase) keyRequestURL(advertised string) string {
 	keys, err := url.Parse(advertised)
 	if err != nil {
@@ -71,6 +75,9 @@ func (base oidcDiscoveryBase) keyRequestURL(advertised string) string {
 	}
 	if base.workload != "" && base.api != base.workload && sameOIDCOrigin(base.workload, advertised) {
 		return base.api + keys.RequestURI()
+	}
+	if base.proxyPrefix && validOIDCPath(keys) {
+		return advertised
 	}
 	if sameOIDCOrigin(base.api, advertised) && isStandardKubernetesJWKSURL(advertised) {
 		return base.api + keys.RequestURI()
@@ -135,7 +142,9 @@ func kubernetesJWKSFallbackURL(baseURL, jwksURL string) (string, bool) {
 	if err != nil || jwks.Scheme == "" || jwks.Host == "" {
 		return "", false
 	}
-	if sameOIDCOrigin(baseURL, jwksURL) {
+	// On the same origin, only a canonical path outside the API prefix can
+	// have a distinct fallback. Never reinterpret an escaped path as an API URL.
+	if sameOIDCOrigin(baseURL, jwksURL) && (!validOIDCPath(jwks) || matchesKubernetesAPI(base, jwks)) {
 		return "", false
 	}
 	if !isStandardKubernetesJWKSURL(jwksURL) {

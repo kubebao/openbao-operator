@@ -26,9 +26,11 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 	const (
 		service = defaultKubernetesOIDCDiscoveryBaseURL
 		ip      = "https://192.0.2.1:443"
-		proxy   = "https://api.example/cluster/a"
+		origin  = "https://api.example"
+		proxy   = origin + "/cluster/a"
 		issuer  = "https://issuer.example"
 		keys    = kubernetesOIDCJWKSPath + "?version=1"
+		legacy  = legacyOIDCJWKSPath + "?version=2"
 		custom  = "/custom/keys"
 	)
 	t.Setenv("KUBERNETES_SERVICE_HOST", "192.0.2.1")
@@ -39,6 +41,11 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 	roots := x509.NewCertPool()
 	require.True(t, roots.AppendCertsFromPEM([]byte(ca)))
 	keySet, err := json.Marshal(jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}})
+	require.NoError(t, err)
+	publicKey := jwkKey{Kty: "EC", Crv: "P-256", X: validECX, Y: validECY}
+	publicSet, err := json.Marshal(jwksDocument{Keys: []jwkKey{publicKey}})
+	require.NoError(t, err)
+	publicPEM, err := pemPublicKeyFromJWK(publicKey)
 	require.NoError(t, err)
 
 	for _, tt := range []struct {
@@ -58,8 +65,23 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			wantAPI: []string{ip + custom}, jwks: service + custom},
 		{name: "service DNS", server: service, advertised: service + legacyOIDCJWKSPath,
 			wantAPI: []string{service + legacyOIDCJWKSPath}, discovery: service},
-		{name: "proxy prefix", server: proxy + "/", advertised: "https://api.example" + keys,
-			wantAPI: []string{proxy + keys}},
+		{name: "public keys outside proxy prefix", server: proxy + "/", advertised: origin + keys,
+			wantPublic: []string{origin + keys}},
+		{name: "public legacy keys outside proxy prefix", server: proxy, advertised: origin + ":443" + legacy,
+			noCA: true, wantPublic: []string{origin + ":443" + legacy}},
+		{name: "proxy serves keys after public failure", server: proxy + "/", advertised: origin + keys, fallback: true,
+			wantPublic: []string{origin + keys, issuer + oidcWellKnownConfigurationPath}, wantAPI: []string{proxy + keys}},
+		{name: "proxy serves legacy keys after public failure", server: proxy, advertised: origin + legacy,
+			noCA: true, fallback: true, wantPublic: []string{origin + legacy, issuer + oidcWellKnownConfigurationPath},
+			wantAPI: []string{proxy + legacy}},
+		{name: "standard path within API prefix", server: origin + "/openid", advertised: origin + keys,
+			wantAPI: []string{origin + keys}},
+		{name: "legacy path within API prefix", server: origin + "/.well-known/", advertised: origin + legacy,
+			wantAPI: []string{origin + legacy}},
+		{name: "explicit proxy base", server: ip, explicitBase: proxy + "/", advertised: origin + keys,
+			wantAPI: []string{proxy + keys}, jwks: origin + keys},
+		{name: "sibling proxy path", server: proxy, advertised: proxy + "b" + keys,
+			wantPublic: []string{proxy + "b" + keys}},
 		{name: "custom proxy keys", server: proxy, advertised: proxy + custom,
 			wantAPI: []string{proxy + custom}},
 		{name: "public publisher", server: proxy, advertised: issuer + custom,
@@ -123,6 +145,7 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 				})
 			})
 			public := &http.Client{Transport: oidcRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Empty(t, req.Header.Get("Authorization"))
 				publicRequests = append(publicRequests, req.URL.String())
 				if tt.rediscover && req.URL.Path == oidcWellKnownConfigurationPath {
 					doc, err := json.Marshal(oidcWellKnownDocument{Issuer: issuer, JWKSURI: proxy + custom})
@@ -132,7 +155,7 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 				if tt.fallback || tt.rediscover && req.URL.String() == tt.advertised {
 					return oidcTestResponse(http.StatusNotFound, ""), nil
 				}
-				return oidcTestResponse(http.StatusOK, string(keySet)), nil
+				return oidcTestResponse(http.StatusOK, string(publicSet)), nil
 			})}
 			base, err := discoveryBase(cfg, tt.explicitBase)
 			require.NoError(t, err)
@@ -143,7 +166,8 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			require.Equal(t, tt.wantPublic, publicRequests)
 			require.Equal(t, issuer, result.IssuerURL)
 			require.Len(t, result.JWKSKeys, 1)
-			if tt.fallback {
+			require.Equal(t, len(tt.wantAPI) == 0, result.JWKSKeys[0] == publicPEM)
+			if len(tt.wantPublic) > 0 {
 				checkFallbackBootstrap(t, result, tt.explicitBase != "" && tt.noCA)
 			}
 			require.Equal(t, tt.discovery, result.OIDCDiscoveryURL)
