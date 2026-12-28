@@ -8,13 +8,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/rest"
 
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/config"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -39,6 +43,7 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 
 	for _, tt := range []struct {
 		name, server, advertised   string
+		explicitBase               string
 		noCA, fallback, rediscover bool
 		wantAPI, wantPublic        []string
 		discovery, jwks            string
@@ -47,6 +52,8 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			wantAPI: []string{ip + keys}, discovery: service},
 		{name: "service alias", server: ip, advertised: service + keys,
 			wantAPI: []string{ip + keys}, discovery: service},
+		{name: "service alias without CA", server: ip, advertised: service + keys, noCA: true,
+			wantAPI: []string{ip + keys}, jwks: service + keys},
 		{name: "custom service alias", server: ip, advertised: service + custom,
 			wantAPI: []string{ip + custom}, jwks: service + custom},
 		{name: "service DNS", server: service, advertised: service + legacyOIDCJWKSPath,
@@ -74,9 +81,22 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath, proxy + custom}},
 		{name: "proxy fallback", server: proxy, advertised: issuer + keys, fallback: true,
 			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath}, wantAPI: []string{proxy + keys}},
-		{name: "fallback without CA", server: proxy, advertised: issuer + keys, fallback: true, noCA: true,
+		{name: "proxy fallback without CA", server: proxy, advertised: issuer + keys, fallback: true, noCA: true,
 			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath},
-			wantAPI:    []string{proxy + keys}, discovery: service},
+			wantAPI:    []string{proxy + keys}},
+		{name: "service IP fallback without CA", server: ip, advertised: issuer + keys, fallback: true, noCA: true,
+			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath},
+			wantAPI:    []string{ip + keys}},
+		{name: "service DNS fallback without CA", server: service, advertised: issuer + keys, fallback: true, noCA: true,
+			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath},
+			wantAPI:    []string{service + keys}},
+		{name: "legacy fallback without CA", server: proxy, advertised: issuer + legacyOIDCJWKSPath, fallback: true, noCA: true,
+			wantPublic: []string{issuer + legacyOIDCJWKSPath, issuer + oidcWellKnownConfigurationPath},
+			wantAPI:    []string{proxy + legacyOIDCJWKSPath}},
+		{name: "explicit service fallback without CA", server: proxy, explicitBase: service + "/",
+			advertised: issuer + keys, fallback: true, noCA: true,
+			wantPublic: []string{issuer + keys, issuer + oidcWellKnownConfigurationPath},
+			wantAPI:    []string{service + keys}, discovery: service},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var apiRequests, publicRequests []string
@@ -114,7 +134,7 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 				}
 				return oidcTestResponse(http.StatusOK, string(keySet)), nil
 			})}
-			base, err := discoveryBase(cfg, "")
+			base, err := discoveryBase(cfg, tt.explicitBase)
 			require.NoError(t, err)
 			doc := &oidcWellKnownDocument{Issuer: issuer, JWKSURI: tt.advertised}
 			result, err := buildDiscoveredOIDCConfig(t.Context(), cfg, base, doc, public)
@@ -123,6 +143,9 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			require.Equal(t, tt.wantPublic, publicRequests)
 			require.Equal(t, issuer, result.IssuerURL)
 			require.Len(t, result.JWKSKeys, 1)
+			if tt.fallback {
+				checkFallbackBootstrap(t, result, tt.explicitBase != "" && tt.noCA)
+			}
 			require.Equal(t, tt.discovery, result.OIDCDiscoveryURL)
 			require.Equal(t, tt.jwks, result.JWKSURL)
 			if tt.discovery != "" && !tt.noCA {
@@ -130,13 +153,34 @@ func TestDiscoverySelectedAPI(t *testing.T) {
 			} else {
 				require.Empty(t, result.OIDCDiscoveryCAPEM)
 			}
-			if tt.jwks != "" {
+			if tt.jwks != "" && !tt.noCA {
 				require.Equal(t, ca, result.JWKSCAPEM)
 			} else {
 				require.Empty(t, result.JWKSCAPEM)
 			}
 		})
 	}
+}
+
+func checkFallbackBootstrap(t *testing.T, result *portauth.OIDCConfig, wantDiscovery bool) {
+	t.Helper()
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant"},
+		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.5", Replicas: 1},
+	}
+	rendered, err := config.RenderSelfInitHCL(cluster, &config.OperatorBootstrapConfig{
+		OIDCIssuerURL: result.IssuerURL, OIDCDiscoveryURL: result.OIDCDiscoveryURL,
+		OIDCDiscoveryCAPEM: result.OIDCDiscoveryCAPEM, OIDCJWKSURL: result.JWKSURL,
+		OIDCJWKSCAPEM: result.JWKSCAPEM, JWTKeysPEM: result.JWKSKeys,
+		OperatorNS: "operator", OperatorSA: "controller",
+	})
+	require.NoError(t, err)
+	hcl := string(rendered)
+	require.True(t, strings.Contains(hcl, strconv.Quote(result.IssuerURL)))
+	require.False(t, strings.Contains(hcl, "jwks_url"))
+	require.Equal(t, wantDiscovery, strings.Contains(hcl, "oidc_discovery_url"))
+	require.Equal(t, !wantDiscovery, strings.Contains(hcl, "jwt_validation_pubkeys"))
+	require.Equal(t, !wantDiscovery, strings.Contains(hcl, strconv.Quote(result.JWKSKeys[0])))
 }
 
 func oidcTestResponse(code int, body string) *http.Response {

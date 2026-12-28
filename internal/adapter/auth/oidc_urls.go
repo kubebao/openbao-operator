@@ -27,6 +27,7 @@ const (
 type oidcDiscoveryBase struct {
 	api      string
 	workload string
+	explicit bool
 }
 
 func discoveryBase(cfg *rest.Config, baseURL string) (oidcDiscoveryBase, error) {
@@ -35,7 +36,7 @@ func discoveryBase(cfg *rest.Config, baseURL string) (oidcDiscoveryBase, error) 
 	}
 	if baseURL != "" {
 		baseURL = strings.TrimRight(baseURL, "/")
-		return oidcDiscoveryBase{api: baseURL, workload: baseURL}, nil
+		return oidcDiscoveryBase{api: baseURL, workload: baseURL, explicit: true}, nil
 	}
 	api, _, err := rest.DefaultServerUrlFor(cfg)
 	if err != nil || api.Scheme != oidcHTTPSScheme || oidcOrigin(api) == "" ||

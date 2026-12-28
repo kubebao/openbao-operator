@@ -198,6 +198,8 @@ func TestResolveOIDCRequiresDiscoveryOnlyBeforeSelfInitCompletes(t *testing.T) {
 
 func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 	const issuer = "https://issuer.example"
+	denied := &portauth.DiscoveryError{Endpoint: portauth.ExternalJWKS, StatusCode: http.StatusForbidden}
+	calls := 0
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "new-bao", Namespace: "tenant", UID: "new-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -214,13 +216,29 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 			OIDCIssuer:  issuer,
 			OIDCJWTKeys: []string{"startup-key"},
 			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				calls++
+				if calls == 1 {
+					return nil, denied
+				}
 				return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"rotated-key"}}, nil
 			},
 		},
 	}}
 
-	oidc, _, err := r.resolveOIDC(t.Context(), cluster)
+	// A prior API fallback at startup does not authorize publishing stale keys.
+	oidc, published, err := r.resolveOIDC(t.Context(), cluster)
+	require.ErrorIs(t, err, denied)
+	require.Nil(t, oidc)
+	require.Nil(t, published)
+	retry, cause := retryInitialDiscovery(err)
+	require.ErrorIs(t, cause, denied)
+	require.Equal(t, infraRequeueShort, retry.RequeueAfter)
+
+	oidc, published, err = r.resolveOIDC(t.Context(), cluster)
 	require.NoError(t, err)
+	require.Nil(t, published)
+	require.Equal(t, 2, calls)
+	require.Equal(t, issuer, oidc.IssuerURL)
 	require.Equal(t, []string{"rotated-key"}, oidc.JWKSKeys)
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/client-go/rest"
 
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
@@ -83,28 +84,54 @@ func buildDiscoveredOIDCConfig(
 		return result, nil
 	}
 
-	// Keep the advertised key failure unless rediscovery supplies another key endpoint.
+	// Only key requests can supply validation material. Optional issuer
+	// rediscovery contributes a failure only if it yields another key URL.
+	failures := []error{err}
 	if fallbackURL, ok := issuerJWKSRediscoveryURL(ctx, public, result.IssuerURL); ok {
 		keys, err = fetchJWKSKeysWithClient(ctx, public, fallbackURL, portauth.RediscoveredJWKS)
 		if err == nil {
 			result.JWKSKeys = keys
 			return result, nil
 		}
+		failures = append(failures, err)
 	}
 	if fallbackURL, ok := kubernetesJWKSFallbackURL(base.api, jwksURL); ok {
 		keys, err = fetchJWKSKeys(ctx, cfg, base.api, fallbackURL, portauth.KubernetesJWKSFallback, public)
 		if err == nil {
 			result.JWKSKeys = keys
 			ca := clusterTransportJWKSConfig(cfg, fallbackURL)
-			if base.workload != "" {
+			// Without a configured CA, automatic bootstrap uses the fetched keys.
+			// A discovery URL would send OpenBao back to the unavailable publisher
+			// and prevent a fresh lookup before the first publication.
+			if base.workload != "" && (ca != "" || base.explicit) {
 				result.OIDCDiscoveryURL, result.OIDCDiscoveryCAPEM = base.workload, ca
-			} else if ca == "" {
-				result.OIDCDiscoveryURL = defaultKubernetesOIDCDiscoveryBaseURL
 			}
 			return result, nil
 		}
+		failures = append(failures, err)
 	}
-	return result, fmt.Errorf("failed to fetch JWKS keys: %w", err)
+	return result, fmt.Errorf("failed to fetch JWKS keys: %w", selectJWKSFailure(failures))
+}
+
+// A permanent fallback error must not stop retries when restoring access
+// to an earlier key source could unblock bootstrap.
+func selectJWKSFailure(failures []error) error {
+	last := failures[len(failures)-1]
+	if code, ok := portauth.DiscoveryStatusCode(last); ok {
+		if code == http.StatusTooManyRequests || code >= http.StatusInternalServerError {
+			return last
+		}
+	} else if !errors.Is(last, portauth.ErrDiscoveryContentInvalid) || operatorerrors.IsTransientConnection(last) {
+		return last
+	}
+
+	for i := len(failures) - 1; i >= 0; i-- {
+		code, _ := portauth.DiscoveryStatusCode(failures[i])
+		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			return failures[i]
+		}
+	}
+	return last
 }
 
 func fetchOIDCWellKnown(ctx context.Context, httpClient *http.Client, wellKnownURL string, endpoint portauth.DiscoveryEndpoint) (*oidcWellKnownDocument, error) {

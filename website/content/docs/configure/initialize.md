@@ -8,6 +8,8 @@ verifiedBy:
   - cmd/bao-config-init/render.go
   - cmd/bao-config-init/main_test.go
   - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/adapter/auth/oidc_discovery.go
+  - internal/adapter/auth/oidc_failure_test.go
   - internal/adapter/config/builder.go
   - internal/adapter/openbao/client_health.go
   - internal/adapter/config/selfinit_render.go
@@ -15,6 +17,7 @@ verifiedBy:
   - internal/app/openbaocluster/deletionops/handler.go
   - internal/app/openbaocluster/deletionops/retention.go
   - internal/app/openbaocluster/infra.go
+  - internal/app/openbaocluster/infra_oidc.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/statusops/user_access_bootstrap.go
   - internal/app/openbaocluster/workload.go
@@ -416,9 +419,13 @@ Review [operator authentication](../operator-authentication/) and
 ### Recover from an OIDC discovery denial
 
 Before the operator publishes the self-init requests and creates the first voter StatefulSet, it needs valid issuer
-and signing key information. If discovery returns HTTP 401 or 403, check `status.workload.lastError.message` for the
+and signing key information. If discovery reports HTTP 401 or 403, check `status.workload.lastError.message` for the
 failed request. The operator schedules another lookup after five seconds. An unchanged denial keeps its original
 timestamp.
+
+If another key source succeeds, bootstrap can proceed. If a public key request returns HTTP 403 and the Kubernetes
+API fallback returns HTTP 404, the operator reports the public denial and retries. A denial from an optional issuer
+metadata lookup alone does not trigger this retry.
 
 - For HTTP 401, check authentication at the named endpoint.
 - For HTTP 403 from the Kubernetes API, check the operator ServiceAccount's permission to read the indicated

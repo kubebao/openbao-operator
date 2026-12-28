@@ -15,6 +15,9 @@ verifiedBy:
   - internal/adapter/auth/oidc_urls.go
   - internal/adapter/auth/oidc_server_test.go
   - internal/adapter/config/builder.go
+  - internal/adapter/config/selfinit_gohcl.go
+  - internal/app/openbaocluster/infra_oidc.go
+  - internal/app/openbaocluster/infra_oidc_test.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - test/integration/controller_jwt_creation_test.go
@@ -181,7 +184,7 @@ Check these values together:
 2. The selected `controllerJWTMode`; omission means Shared.
 3. For Shared mode, the projected audience and `OPENBAO_JWT_AUDIENCE`; for Target, the cluster UID audience and token issuance RBAC.
 4. The JWT role's `bound_audiences` and `bound_subject`.
-5. OpenBao's reachability to the configured OIDC discovery or JWKS endpoint.
+5. The public keys on the JWT auth mount, or OpenBao's access to the configured discovery or JWKS endpoint.
 6. The separate ServiceAccounts and JWT roles generated for lifecycle Jobs.
 
 ## Troubleshoot authentication
@@ -206,18 +209,34 @@ port and has no path prefix, the controller requests keys advertised at `https:/
 through that IP. OpenBao can still use the Service DNS name. For an API address specific to the controller,
 bootstrap uses the fetched keys so OpenBao does not need to reach a kubeconfig proxy.
 
-For a JWKS publisher outside the selected API, the operator fetches the public keys
-without Kubernetes credentials. For HTTPS, the endpoint's certificate must chain to a root trusted by the operator's
-system trust store. The operator does not use the Kubernetes API server CA for that request. Bootstrap uses the
-fetched keys as static validation material, so the OpenBao workload does not need to reach the external endpoint.
-These keys do not refresh automatically. Update the OpenBao JWT auth configuration when the signing keys rotate.
-After self-init, you can [migrate to dynamic JWKS verification](../../operate/operator-jwks-migration/).
-If both external discovery attempts fail and Kubernetes advertises a standard JWKS path, the operator can fetch
-the keys from the Kubernetes API server. If bootstrap uses those keys as static validation material, the workload
-does not need to reach the external endpoint. Without a Kubernetes CA bundle, bootstrap uses the Kubernetes OIDC
-discovery URL. The workload must then reach both that URL and the JWKS endpoint advertised in its discovery document.
+For a JSON Web Key Set (JWKS) publisher outside the selected API, the controller fetches the public keys without
+Kubernetes credentials. For HTTPS, the certificate must chain to a root in the controller's system trust store.
+The controller does not use the Kubernetes API server CA for that request. If the lookup succeeds, bootstrap
+uses the fetched keys for static verification.
 
-When pending self-init needs fresh OIDC discovery, the operator waits for discovery to succeed before continuing.
-Clusters that have completed self-init no longer need discovery for bootstrap.
+If the public lookups fail and the advertised key URL uses a standard Kubernetes JWKS path, the controller can
+fetch the keys from the selected Kubernetes API server. With no CA bundle configured for that server, automatic
+bootstrap now uses the fetched keys as `jwt_validation_pubkeys` and preserves the advertised `bound_issuer`.
+OpenBao does not need to reach the Kubernetes discovery URL or the public publisher for this fallback.
+
+When the controller has only static keys from startup, it repeats discovery before publishing new self-init requests.
+If that lookup fails, it waits for fresh keys.
+See [Recover from an OIDC discovery denial](../initialize/#recover-from-an-oidc-discovery-denial).
 
 If JWT login succeeds but a specific request is denied, continue with [operator authorization](../operator-authorization/).
+
+### Maintain signing keys after bootstrap
+
+Upgrading the operator does not change the JWT auth mount of an initialized cluster. Check
+`auth/jwt-operator/config` through an independent administrator session. If the mount uses
+`jwt_validation_pubkeys`, OpenBao does not refresh those keys automatically.
+
+Before a planned signer change,
+[rotate the static keys](../../operate/restore/authentication/#rotate-static-jwt-signing-keys).
+Install the replacement public key alongside the current key. Preserve the issuer and role restrictions.
+After the switch, verify fresh controller and lifecycle Job logins. Retire the old key after its JWTs expire,
+including any expiration leeway.
+
+To let OpenBao fetch keys after self-init,
+[migrate to dynamic JWKS verification](../../operate/operator-jwks-migration/).
+First verify that OpenBao can reach the trusted endpoint and load the issuer's full key set.

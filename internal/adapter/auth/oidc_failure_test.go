@@ -165,3 +165,97 @@ func TestDiscoverConfigReportsFailingRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestJWKSFailureSelection(t *testing.T) {
+	const (
+		api       = "https://api.example/cluster/a"
+		issuer    = "https://issuer.example"
+		alternate = "https://alternate.example/keys"
+		standard  = kubernetesOIDCJWKSPath + "?version=1"
+		malformed = -1
+	)
+	keys, err := json.Marshal(jwksDocument{Keys: []jwkKey{{Kty: "RSA", X5c: []string{validJWKSX5C}}}})
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name                               string
+		advertised, rediscovered, fallback int
+		wantEndpoint                       portauth.DiscoveryEndpoint
+		wantStatus                         int
+	}{
+		{"missing fallback", 403, 0, 404, portauth.ExternalJWKS, 403},
+		{"malformed fallback", 401, 404, malformed, portauth.ExternalJWKS, 401},
+		{"intermediate outage", 403, 503, 404, portauth.ExternalJWKS, 403},
+		{"latest denial", 401, 403, 404, portauth.RediscoveredJWKS, 403},
+		{"rediscovered denial", 404, 401, 404, portauth.RediscoveredJWKS, 401},
+		{"fallback denial", 403, 401, 403, portauth.KubernetesJWKSFallback, 403},
+		{"throttled fallback", 403, 0, 429, portauth.KubernetesJWKSFallback, 429},
+		{"unavailable fallback", 403, 0, 503, portauth.KubernetesJWKSFallback, 503},
+		{"interrupted fallback", 403, 0, 0, portauth.KubernetesJWKSFallback, 0},
+		{"denied metadata only", 404, 0, 404, portauth.KubernetesJWKSFallback, 404},
+		{"all keys missing", 404, 404, 404, portauth.KubernetesJWKSFallback, 404},
+		{"rediscovered keys succeed", 403, 200, 0, 0, 0},
+		{"fallback succeeds", 403, 401, 200, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := &oidcWellKnownDocument{Issuer: issuer, JWKSURI: issuer + standard}
+			var requests []string
+			public := &http.Client{Transport: oidcRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.URL.String())
+				switch req.URL.String() {
+				case doc.JWKSURI:
+					return oidcTestResponse(tt.advertised, ""), nil
+				case issuer + oidcWellKnownConfigurationPath:
+					if tt.rediscovered == 0 {
+						return oidcTestResponse(http.StatusForbidden, ""), nil
+					}
+					body, err := json.Marshal(oidcWellKnownDocument{Issuer: issuer, JWKSURI: alternate})
+					require.NoError(t, err)
+					return oidcTestResponse(http.StatusOK, string(body)), nil
+				default:
+					require.Equal(t, alternate, req.URL.String())
+					return oidcTestResponse(tt.rediscovered, string(keys)), nil
+				}
+			})}
+			cfg := &rest.Config{Host: api}
+			cfg.Wrap(func(http.RoundTripper) http.RoundTripper {
+				return oidcRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					requests = append(requests, req.URL.String())
+					switch tt.fallback {
+					case 0:
+						return nil, io.ErrUnexpectedEOF
+					case malformed:
+						return oidcTestResponse(http.StatusOK, "{"), nil
+					default:
+						return oidcTestResponse(tt.fallback, string(keys)), nil
+					}
+				})
+			})
+
+			base, err := discoveryBase(cfg, "")
+			require.NoError(t, err)
+			result, err := buildDiscoveredOIDCConfig(t.Context(), cfg, base, doc, public)
+			want := []string{doc.JWKSURI, issuer + oidcWellKnownConfigurationPath}
+			if tt.rediscovered != 0 {
+				want = append(want, alternate)
+			}
+			if tt.rediscovered != http.StatusOK {
+				want = append(want, api+standard)
+			}
+			require.Equal(t, want, requests)
+			require.Equal(t, issuer, result.IssuerURL)
+			if tt.wantEndpoint == 0 {
+				require.NoError(t, err)
+				require.Len(t, result.JWKSKeys, 1)
+				return
+			}
+			require.Empty(t, result.JWKSKeys)
+			var failure *portauth.DiscoveryError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tt.wantEndpoint, failure.Endpoint)
+			require.Equal(t, tt.wantStatus, failure.StatusCode)
+			if tt.wantStatus == 0 {
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			}
+		})
+	}
+}
