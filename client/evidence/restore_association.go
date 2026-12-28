@@ -29,10 +29,10 @@ func AssociateRestore(target Cluster, request Restore) (Association, error) {
 			return result, nil
 		}
 	}
-	name := textValue(request.TargetName)
-	bound := textValue(request.Target.UID)
-	execution := textValue(request.Execution.TargetUID)
-	origin := textValue(target.RestoreOrigin)
+	name := request.TargetName.Reported()
+	bound := request.Target.UID.Reported()
+	execution := request.Execution.TargetUID.Reported()
+	origin := target.RestoreOrigin.Reported()
 	matched := bound == owner.UID || execution == owner.UID || origin == subject.UID
 	conflict := name != "" && name != owner.Name ||
 		bound != "" && bound != owner.UID ||
@@ -55,11 +55,4 @@ func AssociateRestore(target Cluster, request Restore) (Association, error) {
 		result.State = AssociationCandidate
 	}
 	return result, nil
-}
-
-func textValue(value Text) string {
-	if value.Value == nil {
-		return ""
-	}
-	return *value.Value
 }

@@ -103,14 +103,6 @@ func holdMatches(hold evidence.Text, request evidence.Restore) bool {
 	return operation.State == evidence.ValueReported && *hold.Value == *operation.Value
 }
 
-// reportedValue returns a reported text value, or "" for any other state.
-func reportedValue(value evidence.Text) string {
-	if value.State != evidence.ValueReported {
-		return ""
-	}
-	return *value.Value
-}
-
 func knownRestorePhase(phase string) bool {
 	switch phase {
 	case "Pending", "Validating", "Running", "Completed", "Failed", "Unknown":
@@ -143,18 +135,18 @@ func restoreFieldsKnown(request evidence.Restore) bool {
 			return false
 		}
 	}
-	if !knownRestorePhase(reportedValue(request.Phase)) {
+	if !knownRestorePhase(request.Phase.Reported()) {
 		return false
 	}
-	if request.Execution.State == evidence.ObjectReported && !knownExecutionStage(reportedValue(request.Execution.Stage)) {
+	if request.Execution.State == evidence.ObjectReported && !knownExecutionStage(request.Execution.Stage.Reported()) {
 		return false
 	}
-	switch reportedValue(request.Execution.TerminalResult) {
+	switch request.Execution.TerminalResult.Reported() {
 	case "", "Succeeded", "Failed":
 	default:
 		return false
 	}
-	switch reportedValue(request.Target.Cleanup) {
+	switch request.Target.Cleanup.Reported() {
 	case "", "Pending", "Complete", "Failed":
 	default:
 		return false
@@ -168,16 +160,16 @@ func restoreConcern(input ClusterInput, record associatedRestore, held bool, pol
 	if !restoreFieldsKnown(request) {
 		result.insufficient(ReasonMissingField)
 	}
-	phase := reportedValue(request.Phase)
+	phase := request.Phase.Reported()
 	if !knownRestorePhase(phase) {
 		phase = ""
 	}
-	stage := reportedValue(request.Execution.Stage)
+	stage := request.Execution.Stage.Reported()
 	if !knownExecutionStage(stage) {
 		stage = ""
 	}
-	terminal := reportedValue(request.Execution.TerminalResult)
-	cleanupFailed := reportedValue(request.Target.Cleanup) == "Failed"
+	terminal := request.Execution.TerminalResult.Reported()
+	cleanupFailed := request.Target.Cleanup.Reported() == "Failed"
 	unsafe := phase == "Unknown" || phase == "Failed" || stage == "Unknown" || terminal == "Failed"
 	var found *Finding
 	switch {
@@ -221,19 +213,19 @@ func disposableRetention(input ClusterInput, record associatedRestore, policy Po
 	if input.Collection.Outcome != evidence.CollectionComplete {
 		return false
 	}
-	if reportedValue(request.TargetLifecycle) != "Disposable" {
+	if request.TargetLifecycle.Reported() != "Disposable" {
 		return false
 	}
 	if request.CleanupAfterSeconds.State != evidence.ValueReported || *request.CleanupAfterSeconds.Value <= 0 {
 		return false
 	}
-	if request.Target.State != evidence.ObjectReported || reportedValue(request.Target.UID) != input.Subject.UID {
+	if request.Target.State != evidence.ObjectReported || request.Target.UID.Reported() != input.Subject.UID {
 		return false
 	}
 	if request.Target.AppliedAt.State != evidence.ValueReported {
 		return false
 	}
-	if reportedValue(request.Execution.TerminalResult) != "Succeeded" {
+	if request.Execution.TerminalResult.Reported() != "Succeeded" {
 		return false
 	}
 	if request.AdministratorDisposition.State != evidence.ValueUnknown {
@@ -308,7 +300,7 @@ func restoreFinding(input ClusterInput, record associatedRestore, severity Sever
 		"status.execution.terminalResult",
 		"status.target.cleanup",
 	)
-	if severity == SeverityInfo && reportedValue(record.value.Phase) == "Unknown" {
+	if severity == SeverityInfo && record.value.Phase.Reported() == "Unknown" {
 		for _, field := range []string{"spec.targetLifecycle", "spec.cleanupAfterSeconds", "status.target.appliedAt"} {
 			ref := record.value.Reference
 			ref.Field = field

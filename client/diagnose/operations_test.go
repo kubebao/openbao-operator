@@ -376,3 +376,21 @@ func TestImpliedZeroFailureCountCompletesBackupRules(t *testing.T) {
 		t.Fatal("an implied zero failure count was accepted after a later attempt")
 	}
 }
+
+func TestPolicyForClusterOmitsOnlyUnconfiguredRestoreTests(t *testing.T) {
+	t.Parallel()
+	for _, state := range []evidence.ObjectState{
+		evidence.ObjectAbsent, evidence.ObjectNull, evidence.ObjectUnknown, evidence.ObjectInvalid, evidence.ObjectReported,
+	} {
+		p := policy(t)
+		before := slices.Clone(p.Rules)
+		selected := p.ForCluster(evidence.Cluster{Backup: evidence.Backup{Configuration: state}})
+		want := slices.Clone(before)
+		if state == evidence.ObjectAbsent {
+			want = slices.DeleteFunc(want, func(rule diagnose.RuleID) bool { return rule == diagnose.RuleRestoreTest })
+		}
+		if !slices.Equal(selected.Rules, want) || !slices.Equal(p.Rules, before) || selected.MaxBackupAge != p.MaxBackupAge {
+			t.Errorf("%s configuration selected %v and left %v", state, selected.Rules, p.Rules)
+		}
+	}
+}

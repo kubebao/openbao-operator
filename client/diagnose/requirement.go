@@ -82,7 +82,7 @@ func checkAvailable(cluster evidence.Cluster, result RequirementResult) Requirem
 		result.Findings = append(result.Findings, generation(cluster).findings...)
 		return result.incomplete("cluster_generation_unconfirmed", canWaitForGeneration(cluster.Generation, cluster.ObservedGeneration))
 	}
-	condition := reportedCondition(cluster, "Available")
+	condition := cluster.Conditions.Find("Available")
 	if condition == nil {
 		return result.incomplete("available_missing", cluster.Conditions.State != evidence.ValueInvalid)
 	}
@@ -116,8 +116,8 @@ func checkLatestBackup(cluster evidence.Cluster, result RequirementResult) Requi
 	test := backup.RestoreTest
 	// A new active reservation is independent of the last retained result.
 	result.SnapshotComparison = CompareSnapshotDigests(backup.SnapshotDigest, test.SnapshotDigest)
-	outcome := reportedValue(test.LastOutcome)
-	if outcome == "Failed" {
+	outcome := test.Result()
+	if outcome == "failed" {
 		result.Findings = append(result.Findings, *finding(cluster, RuleRestoreTest, SeverityWarning,
 			"The last completed restore test failed.", "status.backup.restoreTest.last.outcome"))
 	}
@@ -127,20 +127,20 @@ func checkLatestBackup(cluster evidence.Cluster, result RequirementResult) Requi
 			"status.backup.latestSnapshot.digest", "status.backup.restoreTest.last.digest"))
 	}
 	if result.SnapshotComparison == SnapshotUnknown {
-		latest := reportedValue(backup.SnapshotDigest)
+		latest := backup.SnapshotDigest.Reported()
 		if !evidence.ValidSnapshotDigest(latest) {
 			return result.incomplete("latest_digest_unconfirmed", false)
 		}
 		return result.incomplete("tested_digest_unconfirmed", test.SnapshotDigest.State == evidence.ValueUnknown)
 	}
-	if test.Last != evidence.ObjectReported || (outcome != "Passed" && outcome != "Failed") {
+	if outcome != "passed" && outcome != "failed" {
 		return result.incomplete("restore_test_outcome_unconfirmed", test.LastOutcome.State == evidence.ValueUnknown)
 	}
 	if inconsistentTime(test.FinishedAt, *cluster.Reference.CollectedAt.Value) ||
 		inconsistentTime(backup.LastSuccessAt, *cluster.Reference.CollectedAt.Value) {
 		return result.incomplete("backup_time_inconsistent", false)
 	}
-	if outcome == "Failed" {
+	if outcome == "failed" {
 		return result.decided(false, "restore_test_failed")
 	}
 	if result.SnapshotComparison == SnapshotDifferent {

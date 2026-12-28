@@ -6,18 +6,6 @@ import (
 	"github.com/kubebao/openbao-operator/client/evidence"
 )
 
-func reportedCondition(cluster evidence.Cluster, name string) *evidence.Condition {
-	if cluster.Conditions.State != evidence.ValueReported {
-		return nil
-	}
-	for _, condition := range cluster.Conditions.Values {
-		if condition.Type == name {
-			return &condition
-		}
-	}
-	return nil
-}
-
 func conditionField(name string) string { return "status.conditions[type=" + name + "]" }
 
 func conditionTime(result *evaluation, cluster evidence.Cluster, condition evidence.Condition) {
@@ -27,7 +15,7 @@ func conditionTime(result *evaluation, cluster evidence.Cluster, condition evide
 }
 
 func availability(cluster evidence.Cluster) evaluation {
-	condition := reportedCondition(cluster, "Available")
+	condition := cluster.Conditions.Find("Available")
 	if condition == nil {
 		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
 	}
@@ -54,7 +42,7 @@ func sealed(cluster evidence.Cluster) evaluation {
 	if *cluster.Paused.Value {
 		return evaluation{state: CoverageEvaluated, reason: ReasonNone}
 	}
-	condition := reportedCondition(cluster, "OpenBaoSealed")
+	condition := cluster.Conditions.Find("OpenBaoSealed")
 	if condition == nil {
 		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
 	}

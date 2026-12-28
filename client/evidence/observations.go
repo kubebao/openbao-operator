@@ -33,6 +33,19 @@ func (s ObjectState) Valid() bool {
 	}
 }
 
+// Present distinguishes a reported object from one its parent omitted or set to null.
+// It returns nil when the evidence establishes neither.
+func (s ObjectState) Present() *bool {
+	switch s {
+	case ObjectReported:
+		return new(true)
+	case ObjectAbsent, ObjectNull:
+		return new(false)
+	default:
+		return nil
+	}
+}
+
 // Ordinals is a sorted, unique set of nonnegative int32 workload ordinals.
 // Missing and invalid arrays retain no values. Explicit empty arrays remain reported.
 type Ordinals struct {
@@ -117,6 +130,22 @@ func (v RestoreTest) Validate() error {
 		objectField{"snapshotKey", v.SnapshotKey},
 		objectField{"snapshotDigest", v.SnapshotDigest},
 	)
+}
+
+// Result summarizes the last completed test as "passed", "failed", "none" when no test
+// completed, or "unknown". It is independent of an active test.
+func (v RestoreTest) Result() string {
+	if completed := v.Last.Present(); completed != nil && !*completed {
+		return "none"
+	}
+	switch v.LastOutcome.Reported() {
+	case "Passed":
+		return "passed"
+	case "Failed":
+		return "failed"
+	default:
+		return "unknown"
+	}
 }
 
 // Backup keeps the configuration and reported status distinct. Counters are never

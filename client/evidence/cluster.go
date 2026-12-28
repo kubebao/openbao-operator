@@ -77,6 +77,19 @@ func (c Conditions) Validate() error {
 	return nil
 }
 
+// Find returns the reported condition with the given type, or nil.
+func (c Conditions) Find(name string) *Condition {
+	if c.State != ValueReported {
+		return nil
+	}
+	for _, condition := range c.Values {
+		if condition.Type == name {
+			return &condition
+		}
+	}
+	return nil
+}
+
 // Cluster contains approved facts projected from one OpenBaoCluster read.
 // Health, history, process results, and provider messages are not part of this value.
 type Cluster struct {

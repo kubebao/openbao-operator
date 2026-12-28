@@ -103,6 +103,15 @@ func DefaultPolicy(reference time.Time) Policy {
 	}
 }
 
+// ForCluster omits RuleRestoreTest when the cluster reports no backup configuration.
+// It leaves every other rule and limit unchanged.
+func (p Policy) ForCluster(cluster evidence.Cluster) Policy {
+	if cluster.Backup.Configuration == evidence.ObjectAbsent {
+		p.Rules = slices.DeleteFunc(slices.Clone(p.Rules), func(rule RuleID) bool { return rule == RuleRestoreTest })
+	}
+	return p
+}
+
 func (p Policy) validate() error {
 	if p.ReferenceTime.IsZero() || p.ReferenceTime.Year() < 1 || p.ReferenceTime.Year() > 9999 {
 		return evidence.At("referenceTime", ErrInvalidPolicy)

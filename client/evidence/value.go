@@ -78,6 +78,14 @@ func (v Text) Validate() error {
 	return nil
 }
 
+// Reported returns the reported text, or "" when no valid value was reported.
+func (v Text) Reported() string {
+	if v.State != ValueReported || v.Value == nil {
+		return ""
+	}
+	return *v.Value
+}
+
 // Timestamp records one producer or transition timestamp independently of collection time.
 type Timestamp struct {
 	State ValueState `json:"state"`
