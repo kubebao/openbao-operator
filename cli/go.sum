@@ -74,8 +74,8 @@ github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228102238-5d8ca633a8a
 github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228102238-5d8ca633a8ae/go.mod h1:9oNB8fLLXQ+DMA21aO5SI+/CnkTutuA47jMa8rMp38Y=
 github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228102238-5d8ca633a8ae h1:nbtzMIyCNkgWWvzA2Mn6zgNgD1ZamTwZFB9yv3o/I7c=
 github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228102238-5d8ca633a8ae/go.mod h1:PXqe3unIQtMUF7h7EckEt6uK7xFiaOSG5WNGWbS5arA=
-github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0 h1:mZkavvKxtykl8w36GE1rfSzUcbTT2SdPadiZ1ITWzrg=
-github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0/go.mod h1:XNKaMig0VdLc9PV/9RUEh3eECMhlNnXvpadrv/R94ZU=
+github.com/kubebao/openbao-operator/client v0.0.0-20261228134532-0c557449f85f h1:FrHL6q+qD8O8hTQ2d/dI+09hURii5oarvMvuqhVa2kU=
+github.com/kubebao/openbao-operator/client v0.0.0-20261228134532-0c557449f85f/go.mod h1:XNKaMig0VdLc9PV/9RUEh3eECMhlNnXvpadrv/R94ZU=
 github.com/lucasb-eyer/go-colorful v1.4.1 h1:1EO+WB73+EH8EVbzlrG3KLAfEypQWVHIBqlTf+2hNss=
 github.com/lucasb-eyer/go-colorful v1.4.1/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
 github.com/mattn/go-runewidth v0.0.27 h1:Feg/Oou5zI/wnpgDF6omIU0OokC9GxLC/WRknhVlIR0=

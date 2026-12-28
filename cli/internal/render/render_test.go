@@ -6,6 +6,8 @@ import (
 	"time"
 
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
+
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 func TestLayoutAlignsStyledText(t *testing.T) {
@@ -39,18 +41,19 @@ OpenBaoCluster prod
 func TestTimes(t *testing.T) {
 	t.Parallel()
 	reference := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	for value, want := range map[string]string{
-		"2026-11-14T11:59:15Z": "45s ago",
-		"2026-11-14T09:30:00Z": "2h 30m ago",
-		"2026-11-12T08:00:00Z": "2d 4h ago",
-		"2026-11-15T00:00:00Z": "",
-		"yesterday":            "",
+	for age, want := range map[time.Duration]string{
+		45 * time.Second:             "45s ago",
+		2*time.Hour + 30*time.Minute: "2h 30m ago",
+		52 * time.Hour:               "2d 4h ago",
+		-12 * time.Hour:              "",
 	} {
-		if got := Since(value, reference); got != want {
-			t.Fatalf("Since(%q) = %q, want %q", value, got, want)
+		at := reference.Add(-age)
+		if got := Since(shared.Timestamp{State: shared.ValueReported, Value: &at}, reference); got != want {
+			t.Fatalf("Since(%s) = %q, want %q", at, got, want)
 		}
 	}
-	if Timestamp("", reference) != "not reported" {
+	missing := shared.Timestamp{State: shared.ValueUnknown}
+	if Since(missing, reference) != "" || Timestamp(missing, reference) != "not reported" {
 		t.Fatal("missing timestamp is not reported")
 	}
 }

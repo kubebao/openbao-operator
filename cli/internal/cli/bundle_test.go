@@ -407,7 +407,7 @@ func TestRestoreTestComparisonInStatusAndBundleReplay(t *testing.T) {
 			t.Fatalf("command %s returned %d: %s", args[0], code, &stderr)
 		}
 	}
-	var status statusReport
+	var status statusJSON
 	run(append([]string{"status"}, args...), &status)
 	want := status.Observation.Backup.RestoreTest
 	if want == nil || want.Active == nil || !*want.Active || want.LastOutcome != "failed" ||

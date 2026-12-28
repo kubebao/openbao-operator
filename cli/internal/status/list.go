@@ -10,16 +10,8 @@ import (
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
-
-// ListRow is one listed cluster. Rejected marks normalized evidence that failed validation.
-type ListRow struct {
-	UID         string
-	Namespace   string
-	Name        string
-	Observation *evidence.Observation
-	Rejected    bool
-}
 
 // ListView is the input of the cluster list text view.
 type ListView struct {
@@ -28,7 +20,7 @@ type ListView struct {
 	Target        evidence.Target
 	AllNamespaces bool
 	ResultCode    string
-	Rows          []ListRow
+	Rows          []evidence.ListedCluster
 	Collection    []evidence.Step
 	Width         int
 }
@@ -113,12 +105,9 @@ func writeRows(b *strings.Builder, view ListView) {
 	for _, r := range view.Rows {
 		row := listRow(r)
 		if compact {
-			row = append(row[:4], controlsSummary(r.Observation), row[6])
+			row = append(row[:4], controlsSummary(r.Observation.Cluster), row[6])
 		}
-		age := ""
-		if r.Observation != nil && r.Observation.Backup != nil {
-			age = render.Since(r.Observation.Backup.LastBackupTime, view.CompletedAt)
-		}
+		age := render.Since(r.Observation.Cluster.Backup.LastSuccessAt, view.CompletedAt)
 		if age == "" {
 			age = "unknown"
 		}
@@ -134,12 +123,8 @@ func writeRows(b *strings.Builder, view ListView) {
 	b.WriteString("\n" + ui.Inventory(headers, rows, "  ", view.Width))
 	first := view.Rows[0]
 	for _, row := range view.Rows {
-		if row.Observation == nil || row.Rejected {
-			first = row
-			break
-		}
 		issues, _, gaps := splitAttention(row.Observation.Attention)
-		if len(issues)+len(gaps) > 0 {
+		if row.ValidationPath != "" || len(issues)+len(gaps) > 0 {
 			first = row
 			break
 		}
@@ -150,18 +135,16 @@ func writeRows(b *strings.Builder, view ListView) {
 	b.WriteString("\n" + ui.NextCommand("Show one cluster in detail:", example, "  "))
 }
 
-func controlsSummary(o *evidence.Observation) string {
-	if o == nil {
-		return "unknown"
-	}
+func controlsSummary(o *shared.Cluster) string {
+	paused, maintenance := o.Paused.Value, o.Maintenance.Enabled.Value
 	var active []string
-	if o.Paused != nil && *o.Paused {
+	if paused != nil && *paused {
 		active = append(active, "paused")
 	}
-	if o.MaintenanceEnabled != nil && *o.MaintenanceEnabled {
+	if maintenance != nil && *maintenance {
 		active = append(active, "maintenance")
 	}
-	if o.Paused == nil || o.MaintenanceEnabled == nil {
+	if paused == nil || maintenance == nil {
 		active = append(active, "?")
 	}
 	if len(active) == 0 {
@@ -170,51 +153,52 @@ func controlsSummary(o *evidence.Observation) string {
 	return strings.Join(active, ", ")
 }
 
-func listRow(r ListRow) []string {
-	o := r.Observation
-	if o == nil {
-		return []string{r.Name, "", "", "", "", "", ui.Paint(ui.Unknown, "? not observed")}
-	}
+func listRow(r evidence.ListedCluster) []string {
+	o := r.Observation.Cluster
 	available := ui.Paint(ui.Unknown, "unknown")
-	if o.Available != nil {
-		available = conditionStatus(o.Available.Status)
+	if c := o.Conditions.Find("Available"); c != nil {
+		available = conditionStatus(c.Status)
 	}
 	maintenanceValue := ui.Faint("unknown")
-	if o.MaintenanceEnabled != nil {
+	if enabled := o.Maintenance.Enabled.Value; enabled != nil {
 		maintenanceValue = "disabled"
-		if *o.MaintenanceEnabled {
+		if *enabled {
 			maintenanceValue = ui.Paint(ui.Warn, "enabled")
 		}
 	}
-	return []string{r.Name, shortVersion(o), shortReplicas(o.Voters), available, reconciliation(o.Paused), maintenanceValue, attention(r)}
-}
-
-func shortVersion(o *evidence.Observation) string {
-	switch {
-	case o.ObservedVersion == "" && o.DesiredVersion == "":
-		return ui.Faint("unknown")
-	case o.ObservedVersion == "":
-		return o.DesiredVersion + ui.Faint(" (desired)")
-	case o.DesiredVersion == "" || o.DesiredVersion == o.ObservedVersion:
-		return o.ObservedVersion
-	default:
-		return o.ObservedVersion + " → " + ui.Paint(ui.Info, o.DesiredVersion)
+	return []string{
+		r.Name, shortVersion(o), shortReplicas(o.DesiredReplicas.Value, o.ReadyReplicas.Value), available,
+		reconciliation(o.Paused.Value), maintenanceValue, attention(r),
 	}
 }
 
-func shortReplicas(r evidence.Replicas) string {
-	if r.Ready == nil || r.Desired == nil {
+func shortVersion(o *shared.Cluster) string {
+	observed, desired := o.ObservedVersion.Reported(), o.DesiredVersion.Reported()
+	switch {
+	case observed == "" && desired == "":
+		return ui.Faint("unknown")
+	case observed == "":
+		return desired + ui.Faint(" (desired)")
+	case desired == "" || desired == observed:
+		return observed
+	default:
+		return observed + " → " + ui.Paint(ui.Info, desired)
+	}
+}
+
+func shortReplicas(desired, ready *int64) string {
+	if ready == nil || desired == nil {
 		return ui.Faint("unknown")
 	}
 	tone := ui.Good
-	if *r.Ready != *r.Desired {
+	if *ready != *desired {
 		tone = ui.Warn
 	}
-	return ui.Paint(tone, fmt.Sprintf("%d/%d", *r.Ready, *r.Desired))
+	return ui.Paint(tone, fmt.Sprintf("%d/%d", *ready, *desired))
 }
 
-func attention(r ListRow) string {
-	if r.Rejected {
+func attention(r evidence.ListedCluster) string {
+	if r.ValidationPath != "" {
 		return ui.Paint(ui.Bad, "✗ cannot interpret")
 	}
 	issueItems, _, gapItems := splitAttention(r.Observation.Attention)

@@ -90,11 +90,11 @@ func prepare(cluster shared.Cluster, contract adapter.Contract, options Options)
 }
 
 func observed(snapshot evidence.Snapshot) (shared.Cluster, bool) {
-	if snapshot.ResultCode != "completed" || snapshot.NormalizedEvidence == nil || len(snapshot.NormalizedEvidence.Clusters) != 1 ||
-		snapshot.NormalizedEvidence.Clusters[0].Observation == nil {
+	cluster := snapshot.Cluster()
+	if snapshot.ResultCode != "completed" || cluster == nil {
 		return shared.Cluster{}, false
 	}
-	return *snapshot.NormalizedEvidence.Clusters[0].Observation, true
+	return *cluster, true
 }
 
 func wait(ctx context.Context, client *collect.Client, options Options, report Report) Report {

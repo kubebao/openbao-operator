@@ -116,10 +116,7 @@ func MissingReasons(reasons []string) string {
 // ConditionGaps names the recognized conditions that kept KBAO-CONDITION-001 from a complete evaluation:
 // an Unknown status, or a condition the operator has not acknowledged for the current generation.
 func ConditionGaps(snapshot evidence.Snapshot) []string {
-	if snapshot.NormalizedEvidence == nil || len(snapshot.NormalizedEvidence.Clusters) != 1 {
-		return nil
-	}
-	cluster := snapshot.NormalizedEvidence.Clusters[0].Observation
+	cluster := snapshot.Cluster()
 	if cluster == nil || cluster.Conditions.State != shared.ValueReported {
 		return nil
 	}

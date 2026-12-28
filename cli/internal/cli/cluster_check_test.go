@@ -39,7 +39,7 @@ func backupCluster(latest, tested, outcome string) map[string]any {
 	return cluster
 }
 
-func runClusterCheck(t *testing.T, want int, script []any, requirement string, flags ...string) checkReport {
+func runClusterCheck(t *testing.T, want int, script []any, requirement string, flags ...string) checkJSON {
 	t.Helper()
 	var reads atomic.Int32
 	api := statusServer(t, "context-namespace", func(w http.ResponseWriter, _ *http.Request) {
@@ -66,7 +66,7 @@ func runClusterCheck(t *testing.T, want int, script []any, requirement string, f
 		strings.Contains(raw+stderr.String(), "PRIVATE_CANARY") || strings.Contains(raw+stderr.String(), "\x1b") {
 		t.Fatalf("exit %d, reads %d: %s %s", got, reads.Load(), &stderr, &out)
 	}
-	r := decodeReport[checkReport](t, raw, "cluster check", want)
+	r := decodeReport[checkJSON](t, raw, "cluster check", want)
 	if r.Target.APIGroup != "openbao.org" || string(r.Requirement) != requirement || r.Attempts != len(script) {
 		t.Fatalf("lost check scope: %s", raw)
 	}

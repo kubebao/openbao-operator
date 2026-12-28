@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
 
+	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/adapter"
 )
 
@@ -46,7 +47,14 @@ func TestSharedProjectionMapsUnknownAndReportedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := projectCluster(normalized)
+	encoded, err := json.Marshal(evidence.Observation{Cluster: &normalized})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o evidence.ObservationReport
+	if err := json.Unmarshal(encoded, &o); err != nil {
+		t.Fatal(err)
+	}
 	if o.GenerationCurrent == nil || !*o.GenerationCurrent || o.Available.GenerationCurrent == nil || *o.Available.GenerationCurrent {
 		t.Fatal("resource and condition generations conflated")
 	}
@@ -55,10 +63,6 @@ func TestSharedProjectionMapsUnknownAndReportedFields(t *testing.T) {
 	}
 	if o.ReadReplicas.Ready == nil || *o.ReadReplicas.Ready != 0 || o.Paused == nil || *o.Paused {
 		t.Fatal("reported zero or false was lost")
-	}
-	encoded, err := json.Marshal(o)
-	if err != nil {
-		t.Fatal(err)
 	}
 	for _, value := range []string{"EXCLUDED_FIELD_CANARY", "FIXTURE_CREDENTIAL", "Two voters are ready", "[REDACTED]"} {
 		if bytes.Contains(encoded, []byte(value)) {

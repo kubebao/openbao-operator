@@ -95,7 +95,7 @@ func TestListAllNamespacesJSON(t *testing.T) {
 	if code := direct(context.Background(), args, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d; stderr %s", code, &stderr)
 	}
-	var report listReport
+	var report listJSON
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -238,5 +238,42 @@ func TestListMissingSelectedAPIGroup(t *testing.T) {
 	); code != 1 || !strings.Contains(out.String(), "kubebao.org") ||
 		strings.Contains(out.String(), "openbao.org") {
 		t.Fatalf("expected a conclusion about the selected group only: %d %s %s", code, &out, &diag)
+	}
+}
+
+// Only admitted pages contribute rows: one invalid item rejects its whole page, and the list stays incomplete.
+func TestPartialListKeepsAdmittedPagesOnly(t *testing.T) {
+	t.Parallel()
+	backend := listServer(t, false)
+	first := fmt.Sprintf(listedClusterTemplate, "prod", "context-namespace", "uid-prod", false, 0, "True")
+	valid := fmt.Sprintf(listedClusterTemplate, "stage", "context-namespace", "uid-stage", false, 3, "True")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/openbaoclusters") {
+			backend.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		next, items := `,"continue":"next"`, first
+		if r.URL.Query().Get("continue") != "" {
+			next, items = "", valid+`,{"metadata":{"name":"broken","namespace":"elsewhere","uid":"uid-broken"}}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"kind":"OpenBaoClusterList","apiVersion":"openbao.org/v1alpha1",
+			"metadata":{"resourceVersion":"9"%s},"items":[%s]}`, next, items)
+	}))
+	defer server.Close()
+	args := []string{"list", "--kubeconfig", statusConfig(t, server.URL)}
+	var out, diagnostics bytes.Buffer
+	code := direct(t.Context(), append(args, "-o", "json"), &out, &diagnostics)
+	report := decodeReport[listJSON](t, out.String(), "cluster list", 3)
+	if code != 3 || len(report.Clusters) != 1 || report.Clusters[0].Name != "prod" || strings.Contains(out.String(), "stage") {
+		t.Fatalf("partial list: exit %d: %s", code, &out)
+	}
+	if voters := report.Clusters[0].Observation.Voters; voters.Ready == nil || *voters.Ready != 0 {
+		t.Fatal("a reported zero became missing")
+	}
+	out.Reset()
+	if code := direct(t.Context(), args, &out, &diagnostics); code != 3 || !strings.Contains(out.String(), "prod") ||
+		strings.Contains(out.String(), "stage") || !strings.Contains(out.String(), "Incomplete list") {
+		t.Fatalf("partial list text: exit %d: %s", code, &out)
 	}
 }

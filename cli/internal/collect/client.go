@@ -249,7 +249,7 @@ func (c *Client) collect(ctx context.Context, snapshot *evidence.Snapshot) {
 	c.uid = cluster.Reference.Identity.UID
 	c.target.UID = c.uid
 	snapshot.Target = c.target
-	snapshot.Observation = projectCluster(cluster)
+	snapshot.Observation = &evidence.Observation{Cluster: &cluster}
 	snapshot.NormalizedEvidence = &diagnose.Capture{
 		Clusters: []diagnose.ClusterInput{
 			{

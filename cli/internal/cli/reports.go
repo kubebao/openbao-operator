@@ -11,7 +11,6 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/status"
 	"github.com/kubebao/openbao-operator/client/diagnose"
-	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 // Process results belong to command envelopes, not normalized evidence or pure analysis.
@@ -100,7 +99,6 @@ func writeDiagnostic(output *ui.Output, report diagnosticReport, format string, 
 }
 
 func makeStatusReport(snapshot evidence.Snapshot) statusReport {
-	var path string
 	var analysis doctor.Report
 	if snapshot.Observation != nil {
 		var err error
@@ -108,10 +106,6 @@ func makeStatusReport(snapshot evidence.Snapshot) statusReport {
 		if err != nil {
 			snapshot.ResultCode = "invalid_resource"
 			snapshot.NormalizedEvidence = nil
-			var invalid *shared.ValidationError
-			if errors.As(err, &invalid) {
-				path = invalid.Path
-			}
 		} else {
 			snapshot.Observation.Attention = doctor.StatusAttention(analysis)
 		}
@@ -120,7 +114,9 @@ func makeStatusReport(snapshot evidence.Snapshot) statusReport {
 	outcome.Findings = append(outcome.Findings, analysis.Findings...)
 	outcome.addCoverage(analysis.Coverage)
 	return statusReport{
-		snapshotReport: snapshotReport{Snapshot: snapshot, ExitCode: collectionExitCode(snapshot.ResultCode), ValidationPath: path},
-		reportSummary:  outcome,
+		snapshotReport: snapshotReport{
+			Snapshot: snapshot, ExitCode: collectionExitCode(snapshot.ResultCode), ValidationPath: analysis.ValidationPath,
+		},
+		reportSummary: outcome,
 	}
 }

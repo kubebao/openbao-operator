@@ -56,8 +56,8 @@ func clusterCheck(snapshot evidence.Snapshot, requirement diagnose.Requirement) 
 	if report.ExitCode == 1 {
 		return report
 	}
-	capture := snapshot.NormalizedEvidence
-	if report.ExitCode != 0 || capture == nil || len(capture.Clusters) != 1 || capture.Clusters[0].Observation == nil {
+	cluster := snapshot.Cluster()
+	if report.ExitCode != 0 || cluster == nil {
 		if report.ExitCode == 0 {
 			report.incomplete("cluster_missing")
 		} else {
@@ -65,11 +65,10 @@ func clusterCheck(snapshot evidence.Snapshot, requirement diagnose.Requirement) 
 		}
 		return report
 	}
-	cluster := capture.Clusters[0].Observation
 	report.Selected.Generation = cluster.Generation.Value
-	if digest := cluster.Backup.SnapshotDigest; requirement == diagnose.RequireLatestBackupTested &&
-		digest.State == shared.ValueReported && digest.Value != nil && shared.ValidSnapshotDigest(*digest.Value) {
-		report.Selected.SnapshotDigest = *digest.Value
+	if digest := cluster.Backup.SnapshotDigest.Reported(); requirement == diagnose.RequireLatestBackupTested &&
+		shared.ValidSnapshotDigest(digest) {
+		report.Selected.SnapshotDigest = digest
 	}
 	report.Observation = snapshot.Observation
 	report.assess(diagnose.CheckCluster(*cluster, requirement))
@@ -84,23 +83,23 @@ func numberOrUnknown(n *int64) string {
 }
 
 func clusterCheckFields(r checkReport, verbose bool) []ui.Field {
-	o := r.Observation
-	if o == nil {
+	if r.Observation == nil {
 		return nil
 	}
-	fields := []ui.Field{{Label: "Generation", Value: numberOrUnknown(o.Generation) +
-		" · operator observed " + numberOrUnknown(o.ObservedGeneration)}}
+	o := r.Observation.Cluster
+	fields := []ui.Field{{Label: "Generation", Value: numberOrUnknown(o.Generation.Value) +
+		" · operator observed " + numberOrUnknown(o.ObservedGeneration.Value)}}
 	if r.Requirement == diagnose.RequireAvailable {
 		status := "not reported"
-		if c := o.Available; c != nil {
-			status = c.Status + " · generation " + numberOrUnknown(c.ObservedGeneration)
-			if c.Reason != "" {
-				status += " · " + c.Reason
+		if c := o.Conditions.Find("Available"); c != nil {
+			status = string(c.Status) + " · generation " + numberOrUnknown(c.ObservedGeneration.Value)
+			if reason := c.Reason.Reported(); reason != "" {
+				status += " · " + reason
 			}
 		}
 		fields = append(fields, ui.Field{Label: "Available", Value: status})
-	} else if o.Backup != nil {
-		fields = append(fields, render.RestoreTestFields(o.Backup.RestoreTest)...)
+	} else if o.Backup.State == shared.ObjectReported {
+		fields = append(fields, render.RestoreTestFields(evidence.SummarizeRestoreTest(o.Backup))...)
 		if verbose && r.Selected.SnapshotDigest != "" {
 			fields = append(fields, ui.Field{Label: "Selected digest", Value: r.Selected.SnapshotDigest})
 		}

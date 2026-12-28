@@ -9,9 +9,28 @@ import (
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
-func ptr[T any](value T) *T { return &value }
+func reported(value string) shared.Text {
+	return shared.Text{State: shared.ValueReported, Value: &value}
+}
+
+func count(value int64) shared.Integer {
+	return shared.Integer{State: shared.ValueReported, Value: &value}
+}
+
+func flag(value bool) shared.Boolean {
+	return shared.Boolean{State: shared.ValueReported, Value: &value}
+}
+
+func moment(value string) shared.Timestamp {
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		panic(err)
+	}
+	return shared.Timestamp{State: shared.ValueReported, Value: &at}
+}
 
 func snapshot() evidence.Snapshot {
 	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
@@ -25,14 +44,18 @@ func snapshot() evidence.Snapshot {
 			Name:       "vault",
 			APIVersion: "openbao.org/v1alpha1",
 		},
-		Observation: &evidence.Observation{
-			CollectedAt: at, Qualification: "unqualified", Generation: ptr(int64(4)), ObservedGeneration: ptr(int64(4)),
-			GenerationCurrent: ptr(true), DesiredVersion: "2.6.4", ObservedVersion: "2.6.4",
-			Voters:    evidence.Replicas{Desired: ptr(int64(3)), Ready: ptr(int64(3))},
-			Available: &evidence.Condition{Type: "Available", Status: "True", Reason: "AllReplicasReady", GenerationCurrent: ptr(true)},
-			Paused:    ptr(false), MaintenanceEnabled: ptr(false),
-			Backup: &evidence.Backup{LastBackupTime: "2026-11-14T09:30:00Z", ConsecutiveFailures: ptr(int64(0))},
-		},
+		Observation: &evidence.Observation{Cluster: &shared.Cluster{
+			Reference:  shared.Reference{CollectedAt: shared.Timestamp{State: shared.ValueReported, Value: &at}},
+			Generation: count(4), ObservedGeneration: count(4), DesiredVersion: reported("2.6.4"), ObservedVersion: reported("2.6.4"),
+			DesiredReplicas: count(3), ReadyReplicas: count(3),
+			Conditions: shared.Conditions{State: shared.ValueReported, Values: []shared.Condition{{
+				Type: "Available", Status: shared.ConditionTrue, Reason: reported("AllReplicasReady"), ObservedGeneration: count(4),
+			}}},
+			Paused: flag(false), Maintenance: shared.Maintenance{State: shared.ObjectReported, Enabled: flag(false)},
+			Backup: shared.Backup{
+				State: shared.ObjectReported, LastSuccessAt: moment("2026-11-14T09:30:00Z"), ConsecutiveFailures: count(0),
+			},
+		}},
 	}
 }
 
@@ -47,13 +70,13 @@ func text(t *testing.T, report evidence.Snapshot, options TextOptions) string {
 
 func TestQuietClusterShowsOnlyReportedFacts(t *testing.T) {
 	t.Parallel()
-	got := text(t, snapshot(), TextOptions{})
+	got := squeeze(text(t, snapshot(), TextOptions{}))
 	for _, want := range []string{
-		"OpenBaoCluster vault  namespace security · context prod-eu",
+		"OpenBaoCluster vault namespace security · context prod-eu",
 		"✓ No issues reported by the operator",
-		"Voters          3 of 3 ready",
-		"Last backup     2026-11-14T09:30:00Z (2h 30m ago)",
-		"Reconciliation  active",
+		"Voters 3 of 3 ready",
+		"Last backup 2026-11-14T09:30:00Z (2h 30m ago)",
+		"Reconciliation active",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
@@ -64,9 +87,7 @@ func TestQuietClusterShowsOnlyReportedFacts(t *testing.T) {
 			t.Fatalf("default view shows %q:\n%s", hidden, got)
 		}
 	}
-	report := snapshot()
-	report.Observation.Limitations = []string{"Collection time is not an operator heartbeat."}
-	verbose := squeeze(text(t, report, TextOptions{Verbose: true}))
+	verbose := squeeze(text(t, snapshot(), TextOptions{Verbose: true}))
 	for _, want := range []string{"Read replicas", "Restore hold not reported", "Operation lock not reported", "Interpretation limits"} {
 		if !strings.Contains(verbose, want) {
 			t.Fatalf("verbose view omits %q:\n%s", want, verbose)
@@ -77,14 +98,14 @@ func TestQuietClusterShowsOnlyReportedFacts(t *testing.T) {
 func TestAttentionAndRestrictionsAreProminent(t *testing.T) {
 	t.Parallel()
 	report := snapshot()
-	o := report.Observation
-	o.Attention = []evidence.Attention{
+	report.Observation.Attention = []evidence.Attention{
 		{Code: "KBAO-RESTRICTION-001", Summary: "Reconciliation is paused."},
 		{Code: "KBAO-CLUSTER-002_incomplete", Summary: "ignored in text"},
 	}
-	o.Paused, o.RestoreHold = ptr(true), "restore-1"
-	o.ObservedVersion, o.Voters.Ready = "2.6.3", ptr(int64(2))
-	o.Backup.ConsecutiveFailures, o.Backup.LastFailureReason = ptr(int64(3)), "UploadFailed"
+	o := report.Observation.Cluster
+	o.Paused, o.RestoreHold = flag(true), reported("restore-1")
+	o.ObservedVersion, o.ReadyReplicas = reported("2.6.3"), count(2)
+	o.Backup.ConsecutiveFailures, o.Backup.LastFailureReason = count(3), reported("UploadFailed")
 	got := squeeze(text(t, report, TextOptions{}))
 	for _, want := range []string{
 		"! Needs attention",

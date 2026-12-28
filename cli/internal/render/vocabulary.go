@@ -133,22 +133,22 @@ func Resource(group, resource string) string {
 	}
 }
 
-// Since describes the age of an RFC 3339 timestamp relative to reference, such as "3h ago".
-// Unparseable or future values return an empty string.
-func Since(value string, reference time.Time) string {
-	at, err := time.Parse(time.RFC3339, value)
-	if err != nil || reference.IsZero() || at.After(reference) {
+// Since describes the age of a reported time relative to reference, such as "3h ago".
+// Missing or future values return an empty string.
+func Since(at shared.Timestamp, reference time.Time) string {
+	if at.Value == nil || reference.IsZero() || at.Value.After(reference) {
 		return ""
 	}
-	return ui.Duration(reference.Sub(at)) + " ago"
+	return ui.Duration(reference.Sub(*at.Value)) + " ago"
 }
 
-// Timestamp shows an RFC 3339 value with its age relative to reference when known.
-func Timestamp(value string, reference time.Time) string {
-	if value == "" {
+// Timestamp shows a reported time with its age relative to reference when known.
+func Timestamp(at shared.Timestamp, reference time.Time) string {
+	if at.Value == nil {
 		return "not reported"
 	}
-	if age := Since(value, reference); age != "" {
+	value := evidence.FormatTime(at)
+	if age := Since(at, reference); age != "" {
 		return value + " " + ui.Faint("("+age+")")
 	}
 	return value

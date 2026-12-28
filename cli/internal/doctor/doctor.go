@@ -54,16 +54,8 @@ type Report struct {
 // The selected rules are recorded before analysis and remain unchanged during offline replay.
 func Policy(snapshot evidence.Snapshot) diagnose.Policy {
 	p := basePolicy(snapshot.CompletedAt)
-	if capture := snapshot.NormalizedEvidence; capture != nil && len(capture.Clusters) == 1 {
-		if cluster := capture.Clusters[0].Observation; cluster != nil && cluster.Backup.Configuration == shared.ObjectAbsent {
-			selected := p.Rules[:0]
-			for _, rule := range p.Rules {
-				if rule != diagnose.RuleRestoreTest {
-					selected = append(selected, rule)
-				}
-			}
-			p.Rules = selected
-		}
+	if cluster := snapshot.Cluster(); cluster != nil {
+		return p.ForCluster(*cluster)
 	}
 	return p
 }
@@ -141,8 +133,8 @@ func Analyze(snapshot evidence.Snapshot, policy diagnose.Policy) (Report, error)
 		}
 		return report, errors.New("normalized evidence cannot be evaluated")
 	}
-	if clusters := snapshot.NormalizedEvidence.Clusters; len(clusters) == 1 && clusters[0].Observation != nil {
-		report.RestoreTest = evidence.SummarizeRestoreTest(clusters[0].Observation.Backup)
+	if cluster := snapshot.Cluster(); cluster != nil {
+		report.RestoreTest = evidence.SummarizeRestoreTest(cluster.Backup)
 	}
 	report.Complete = true
 	missing := map[diagnose.RuleID][]string{}
@@ -210,19 +202,12 @@ func ProjectFinding(f diagnose.Finding, missing []string) (Finding, error) {
 			Namespace:       ref.Identity.Namespace,
 			Name:            ref.Identity.Name,
 			UID:             ref.Identity.UID,
-			ResourceVersion: stringValue(ref.ResourceVersion),
+			ResourceVersion: ref.ResourceVersion.Reported(),
 			CollectedAt:     *ref.CollectedAt.Value,
 			Field:           ref.Field,
 		})
 	}
 	return value, nil
-}
-
-func stringValue(value shared.Text) string {
-	if value.Value == nil {
-		return ""
-	}
-	return *value.Value
 }
 
 func suggestedCheck(rule diagnose.RuleID, subsubject string) string {

@@ -277,10 +277,11 @@ func TestIncompleteCoverageRetainsIndependentFindings(t *testing.T) {
 
 func TestOnlyNormalizedEvidenceDrivesAnalysis(t *testing.T) {
 	snapshot := captureFixture(t)
-	snapshot.Observation = &evidence.Observation{Phase: "Failed"}
+	failed := "Failed"
+	snapshot.Observation = &evidence.Observation{Cluster: &shared.Cluster{Phase: shared.Text{State: shared.ValueReported, Value: &failed}}}
 	report, err := Analyze(snapshot, Policy(snapshot))
 	if err != nil || !report.Complete || len(report.Findings) != 0 {
-		t.Fatalf("legacy display drove diagnosis: %+v %v", report, err)
+		t.Fatalf("the display observation drove diagnosis: %+v %v", report, err)
 	}
 	snapshot.NormalizedEvidence.Clusters[0].Observation.Reference.APIVersion = "unsupported/v1"
 	if _, err := Analyze(snapshot, Policy(snapshot)); err == nil {

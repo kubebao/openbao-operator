@@ -6,17 +6,20 @@ import (
 	"time"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 func TestListShowsBackupAgeAndControlCoverage(t *testing.T) {
 	t.Parallel()
-	paused := true
 	const uid = "12345678-9999-9999-9999-1234567890ab"
 	view := ListView{
 		Target:     evidence.Target{Context: "fixture", Namespace: "team", APIGroup: "kubebao.org"},
 		ResultCode: "completed", CompletedAt: time.Date(2026, 1, 1, 11, 45, 0, 0, time.UTC),
-		Rows: []ListRow{{Namespace: "team", Name: "prod", UID: uid, Observation: &evidence.Observation{
-			Paused: &paused, ObservedVersion: "2.6.4", Backup: &evidence.Backup{LastBackupTime: "2026-01-01T10:15:00Z"},
+		Rows: []evidence.ListedCluster{{Namespace: "team", Name: "prod", UID: uid, Observation: &evidence.Observation{
+			Cluster: &shared.Cluster{
+				Paused: flag(true), ObservedVersion: reported("2.6.4"),
+				Backup: shared.Backup{State: shared.ObjectReported, LastSuccessAt: moment("2026-01-01T10:15:00Z")},
+			},
 		}}},
 	}
 	for _, width := range []int{80, 120} {
@@ -34,7 +37,7 @@ func TestListShowsBackupAgeAndControlCoverage(t *testing.T) {
 	}
 	view.Width, view.Verbose = 80, true
 	view.Rows[0].Name = "a-cluster-name-too-long-for-a-table-with-a-uid"
-	view.Rows[0].Observation.Backup.LastBackupTime = "2026-01-01T12:15:00Z"
+	view.Rows[0].Observation.Cluster.Backup.LastSuccessAt = moment("2026-01-01T12:15:00Z")
 	var b strings.Builder
 	if err := WriteList(&b, view); err != nil {
 		t.Fatal(err)

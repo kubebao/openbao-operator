@@ -14,45 +14,38 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/status"
+	"github.com/kubebao/openbao-operator/client/diagnose"
 )
 
 // listReport is the command envelope for list. Each cluster carries its projected observation and status attention.
 type listReport struct {
 	envelope
-	AllNamespaces bool            `json:"allNamespaces"`
-	Clusters      []listedCluster `json:"clusters"`
+	AllNamespaces bool                     `json:"allNamespaces"`
+	Clusters      []evidence.ListedCluster `json:"clusters"`
 }
 
-type listedCluster struct {
-	Namespace      string                `json:"namespace"`
-	Name           string                `json:"name"`
-	UID            string                `json:"uid"`
-	ValidationPath string                `json:"validationPath,omitempty"`
-	Observation    *evidence.Observation `json:"observation"`
-}
-
-func makeListReport(list evidence.ClusterList) listReport {
-	scope := reportScope{
-		reportInterval: reportInterval{
-			list.StartedAt,
-			list.CompletedAt,
-		},
-		Target:     reportTarget{Target: list.Target},
-		Collection: list.Collection,
-	}
+// makeListReport applies the status rules to each cluster on its own, so a rejected cluster does not hide the others.
+func makeListReport(list evidence.Snapshot, allNamespaces bool) listReport {
 	report := listReport{
-		envelope:      newEnvelope("cluster list", scope, list.ResultCode),
-		AllNamespaces: list.AllNamespaces, Clusters: []listedCluster{},
+		envelope:      newEnvelope("cluster list", scopeFrom(list), list.ResultCode),
+		AllNamespaces: allNamespaces, Clusters: []evidence.ListedCluster{},
 	}
-	for _, snapshot := range list.Clusters {
-		cluster := makeStatusReport(snapshot)
+	if list.NormalizedEvidence == nil {
+		return report
+	}
+	for _, input := range list.NormalizedEvidence.Clusters {
+		cluster := makeStatusReport(evidence.Snapshot{
+			ResultCode: "completed", CompletedAt: list.CompletedAt,
+			Observation:        &evidence.Observation{Cluster: input.Observation},
+			NormalizedEvidence: &diagnose.Capture{Clusters: []diagnose.ClusterInput{input}},
+		})
 		report.Findings = append(report.Findings, cluster.Findings...)
 		report.missing(cluster.MissingEvidence...)
 		if cluster.ExitCode == 3 && report.ExitCode == 0 {
 			report.incomplete("invalid_resource")
 		}
-		report.Clusters = append(report.Clusters, listedCluster{
-			Namespace: snapshot.Target.Namespace, Name: snapshot.Target.Name, UID: snapshot.Target.UID,
+		report.Clusters = append(report.Clusters, evidence.ListedCluster{
+			Namespace: input.Subject.Namespace, Name: input.Subject.Name, UID: input.Subject.UID,
 			ValidationPath: cluster.ValidationPath, Observation: cluster.Observation,
 		})
 	}
@@ -89,29 +82,17 @@ func newListCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 		if err != nil {
 			return listReport{}, err
 		}
-		return makeListReport(client.List(ctx, allNamespaces)), nil
+		return makeListReport(client.List(ctx, allNamespaces), allNamespaces), nil
 	}, func(report listReport) int {
 		term.result = commandResult{code: report.ExitCode, message: "list result: " + report.ResultCode}
 		return report.ExitCode
 	}, func(writer io.Writer, report listReport) error {
 		out := ui.NewOutput(writer, term.mode(), term.environ)
-		view := listView(report, out.Width())
-		view.Verbose = verbose
-		return status.WriteList(out, view)
+		return status.WriteList(out, status.ListView{
+			Target: report.Target.Target, AllNamespaces: report.AllNamespaces, ResultCode: report.ResultCode, Rows: report.Clusters,
+			Collection: report.Collection, CompletedAt: report.CompletedAt, Width: out.Width(), Verbose: verbose,
+		})
 	})
 	command.MarkFlagsMutuallyExclusive("namespace", "all-namespaces")
 	return command
-}
-
-func listView(report listReport, width int) status.ListView {
-	view := status.ListView{
-		Target: report.Target.Target, AllNamespaces: report.AllNamespaces, ResultCode: report.ResultCode,
-		Collection: report.Collection, Width: width, CompletedAt: report.CompletedAt,
-	}
-	for _, c := range report.Clusters {
-		view.Rows = append(view.Rows, status.ListRow{
-			Namespace: c.Namespace, Name: c.Name, UID: c.UID, Observation: c.Observation, Rejected: c.ValidationPath != "",
-		})
-	}
-	return view
 }

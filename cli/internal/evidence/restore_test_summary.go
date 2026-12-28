@@ -21,30 +21,8 @@ func SummarizeRestoreTest(backup shared.Backup) *RestoreTestSummary {
 		return nil
 	}
 	test := backup.RestoreTest
-	result := &RestoreTestSummary{LastOutcome: "unknown", SnapshotComparison: diagnose.SnapshotUnknown}
-	if test.State != shared.ObjectReported {
-		return result
+	return &RestoreTestSummary{
+		LastOutcome: test.Result(), FinishedAt: test.FinishedAt.Value, Active: test.Active.Present(),
+		SnapshotComparison: diagnose.CompareSnapshotDigests(backup.SnapshotDigest, test.SnapshotDigest),
 	}
-	switch test.Active {
-	case shared.ObjectReported:
-		result.Active = new(true)
-	case shared.ObjectAbsent, shared.ObjectNull:
-		result.Active = new(false)
-	}
-	switch test.Last {
-	case shared.ObjectAbsent, shared.ObjectNull:
-		result.LastOutcome = "none"
-	case shared.ObjectReported:
-		result.SnapshotComparison = diagnose.CompareSnapshotDigests(backup.SnapshotDigest, test.SnapshotDigest)
-		result.FinishedAt = test.FinishedAt.Value
-		if test.LastOutcome.State == shared.ValueReported && test.LastOutcome.Value != nil {
-			switch *test.LastOutcome.Value {
-			case "Passed":
-				result.LastOutcome = "passed"
-			case "Failed":
-				result.LastOutcome = "failed"
-			}
-		}
-	}
-	return result
 }

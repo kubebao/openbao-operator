@@ -13,7 +13,7 @@ func reference(ref shared.Reference) evidence.Reference {
 		Namespace:       ref.Identity.Namespace,
 		Name:            ref.Identity.Name,
 		UID:             ref.Identity.UID,
-		ResourceVersion: text(ref.ResourceVersion),
+		ResourceVersion: ref.ResourceVersion.Reported(),
 		CollectedAt:     *ref.CollectedAt.Value,
 		Field:           ref.Field,
 	}
@@ -96,7 +96,7 @@ func projectPod(v shared.Pod, a shared.Association) evidence.Pod {
 			v.Metadata.Reference,
 		),
 		Association:           evidence.Association{Basis: string(a.Basis), OwnerUID: a.Target.UID},
-		Phase:                 text(v.Phase),
+		Phase:                 v.Phase.Reported(),
 		Deleting:              v.Metadata.DeletionTimestamp.State == shared.ValueReported,
 		MaintenanceAnnotation: v.Metadata.Maintenance.Value,
 		Containers:            []evidence.ContainerState{},
@@ -107,7 +107,7 @@ func projectPod(v shared.Pod, a shared.Association) evidence.Pod {
 				ready := c.Status == shared.ConditionTrue
 				value.Ready = &ready
 			}
-			value.ReadyReason = text(c.Reason)
+			value.ReadyReason = c.Reason.Reported()
 		}
 	}
 	for _, list := range []shared.Containers{v.InitContainers, v.Containers} {
@@ -119,8 +119,8 @@ func projectPod(v shared.Pod, a shared.Association) evidence.Pod {
 					Kind:             string(c.Kind),
 					Ready:            c.Ready.Value,
 					RestartCount:     c.RestartCount.Value,
-					WaitingReason:    text(c.WaitingReason),
-					TerminatedReason: text(c.TerminatedReason),
+					WaitingReason:    c.WaitingReason.Reported(),
+					TerminatedReason: c.TerminatedReason.Reported(),
 					ExitCode:         c.ExitCode.Value,
 				},
 			)
@@ -134,19 +134,17 @@ func projectRestore(v shared.Restore, a shared.Association) evidence.Restore {
 		Reference: reference(
 			v.Reference,
 		),
-		Association: evidence.Association{Basis: string(a.Basis), OwnerUID: a.Target.UID},
-		Generation:  v.Generation.Value,
-		Phase:       text(v.Phase),
-		TargetName:  text(v.TargetName),
-		TargetUID:   text(v.Target.UID),
-		ExecutionTargetUID: text(
-			v.Execution.TargetUID,
-		),
-		OperationID:              text(v.Execution.OperationID),
-		ExecutionStage:           text(v.Execution.Stage),
-		AdministratorDisposition: text(v.AdministratorDisposition),
-		CompletionTime:           timestamp(v.CompletedAt),
-		RestartCompletedAt:       timestamp(v.RestartCompletedAt),
-		Conditions:               conditions(v.Conditions, v.Generation, "status.conditions"),
+		Association:              evidence.Association{Basis: string(a.Basis), OwnerUID: a.Target.UID},
+		Generation:               v.Generation.Value,
+		Phase:                    v.Phase.Reported(),
+		TargetName:               v.TargetName.Reported(),
+		TargetUID:                v.Target.UID.Reported(),
+		ExecutionTargetUID:       v.Execution.TargetUID.Reported(),
+		OperationID:              v.Execution.OperationID.Reported(),
+		ExecutionStage:           v.Execution.Stage.Reported(),
+		AdministratorDisposition: v.AdministratorDisposition.Reported(),
+		CompletionTime:           evidence.FormatTime(v.CompletedAt),
+		RestartCompletedAt:       evidence.FormatTime(v.RestartCompletedAt),
+		Conditions:               evidence.ReportConditions(v.Conditions, v.Generation),
 	}
 }
