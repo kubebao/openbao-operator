@@ -89,18 +89,23 @@ func claimVolume(name, claim string) corev1.Volume {
 // The data volume comes from the StatefulSet claim template.
 func renderVolumes(in podInputs) ([]corev1.Volume, []corev1.VolumeMount) {
 	c := in.config
-	volumes := []corev1.Volume{
+	// Reserve space for the four base volumes, API access, TLS and both
+	// bootstrap projections. Optional features can grow either list.
+	capacity := 8 + len(in.seal.projections)
+	volumes := make([]corev1.Volume, 0, capacity)
+	volumes = append(volumes,
 		configVolume(configVolumeName, c.configMap),
 		emptyDir(configRenderedVolumeName),
 		emptyDir(tmpVolumeName),
 		emptyDir(utilsVolumeName),
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: configVolumeName, MountPath: openBaoConfigMountPath, ReadOnly: true},
-		{Name: configRenderedVolumeName, MountPath: path.Dir(openBaoRenderedConfig)},
-		{Name: dataVolumeName, MountPath: openBaoDataPath},
-		{Name: tmpVolumeName, MountPath: "/tmp"},
-	}
+	)
+	mounts := make([]corev1.VolumeMount, 0, capacity)
+	mounts = append(mounts,
+		corev1.VolumeMount{Name: configVolumeName, MountPath: openBaoConfigMountPath, ReadOnly: true},
+		corev1.VolumeMount{Name: configRenderedVolumeName, MountPath: path.Dir(openBaoRenderedConfig)},
+		corev1.VolumeMount{Name: dataVolumeName, MountPath: openBaoDataPath},
+		corev1.VolumeMount{Name: tmpVolumeName, MountPath: "/tmp"},
+	)
 	add := func(v mountedVolume) {
 		volumes = append(volumes, v.volume)
 		mounts = append(mounts, v.mount)
@@ -128,7 +133,7 @@ func renderVolumes(in podInputs) ([]corev1.Volume, []corev1.VolumeMount) {
 		mounts = append(mounts, corev1.VolumeMount{Name: pluginVolumeName, MountPath: openBaoPluginPath})
 	}
 	for _, projection := range in.seal.projections {
-		add(projection)
+		add(mountedVolume{volume: *projection.volume.DeepCopy(), mount: *projection.mount.DeepCopy()})
 	}
 	if in.bootstrap.configMap != "" {
 		volumes = append(volumes, configVolume(configInitVolumeName, in.bootstrap.configMap))

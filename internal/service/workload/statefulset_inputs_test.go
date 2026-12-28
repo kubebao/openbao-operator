@@ -6,11 +6,13 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestReaderPodOverrides(t *testing.T) {
@@ -144,6 +146,39 @@ func TestRenderPodTemplateUsesResolvedInputs(t *testing.T) {
 	pod.Spec.ImagePullSecrets[0].Name = "retained-pull"
 	*pod.Spec.SecurityContext.RunAsNonRoot = false
 	unseal.Secret.SecretName = "retained-unseal"
+	next, err := renderPodTemplate(in)
+	require.NoError(t, err)
+	require.Equal(t, *want, next)
+}
+
+func TestRenderPodTemplateIsolatesReaderOverrides(t *testing.T) {
+	cluster := newMinimalCluster("bao", "tenant")
+	cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{
+		Type:                 portopenbao.SealTypeAWSKMS,
+		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "kms"},
+	}
+	cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{
+		Template: &openbaov1alpha1.ReadReplicaTemplateConfig{
+			Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+			Scheduling: &openbaov1alpha1.ReadReplicaSchedulingConfig{
+				NodeSelector: map[string]string{"pool": "readers"},
+			},
+		},
+	}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica}
+	in, err := resolvePodInputs(cluster, spec, constants.PlatformKubernetes, "config", bootstrapInputs{})
+	require.NoError(t, err)
+	pod, err := renderPodTemplate(in)
+	require.NoError(t, err)
+	want := pod.DeepCopy()
+	pod.Spec.NodeSelector["pool"] = "other-nodes"
+	bao := &pod.Spec.Containers[0]
+	require.Contains(t, bao.Resources.Limits, corev1.ResourceCPU)
+	delete(bao.Resources.Limits, corev1.ResourceCPU)
+	key := findEnvVar(bao.Env, envAWSAccessKeyID)
+	require.NotNil(t, key)
+	key.ValueFrom.SecretKeyRef.Name = "rotated-kms"
+
 	next, err := renderPodTemplate(in)
 	require.NoError(t, err)
 	require.Equal(t, *want, next)

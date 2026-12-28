@@ -16,24 +16,27 @@ import (
 // admission-locked fields or assigns a bootstrap creation ID.
 func renderPodTemplate(in podInputs) (corev1.PodTemplateSpec, error) {
 	s := in.settings
-	volumes, mounts := renderVolumes(in)
-	template := corev1.PodTemplateSpec{
+	// Copy the shared settings before adding the containers and volumes
+	// that each render creates from scratch.
+	resolved := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: s.labels, Annotations: s.annotations},
 		Spec: corev1.PodSpec{
-			ServiceAccountName:           in.serviceAccount,
-			AutomountServiceAccountToken: ptr.To(false),
-			ShareProcessNamespace:        ptr.To(false),
-			SecurityContext:              s.securityContext,
-			NodeSelector:                 s.nodeSelector,
-			Affinity:                     s.affinity,
-			Tolerations:                  s.tolerations,
-			TopologySpreadConstraints:    s.spread,
-			ImagePullSecrets:             in.runtime.pullSecrets,
-			InitContainers:               []corev1.Container{renderConfigInit(in.runtime.initImage, in.bootstrap.configMap != "")},
-			Containers:                   []corev1.Container{renderOpenBao(in, mounts)},
-			Volumes:                      volumes,
+			SecurityContext:           s.securityContext,
+			NodeSelector:              s.nodeSelector,
+			Affinity:                  s.affinity,
+			Tolerations:               s.tolerations,
+			TopologySpreadConstraints: s.spread,
+			ImagePullSecrets:          in.runtime.pullSecrets,
 		},
 	}
+	template := resolved.DeepCopy()
+	volumes, mounts := renderVolumes(in)
+	template.Spec.ServiceAccountName = in.serviceAccount
+	template.Spec.AutomountServiceAccountToken = ptr.To(false)
+	template.Spec.ShareProcessNamespace = ptr.To(false)
+	template.Spec.InitContainers = []corev1.Container{renderConfigInit(in.runtime.initImage, in.bootstrap.configMap != "")}
+	template.Spec.Containers = []corev1.Container{renderOpenBao(in, mounts)}
+	template.Spec.Volumes = volumes
 	if !in.projectAPI {
 		// Isolate a fresh restore target until managed handoff.
 		template.Spec.EnableServiceLinks = ptr.To(false)
@@ -42,8 +45,7 @@ func renderPodTemplate(in podInputs) (corev1.PodTemplateSpec, error) {
 	if err := validateAuditFileStoragePodMounts(&template.Spec); err != nil {
 		return corev1.PodTemplateSpec{}, err
 	}
-	// Publication can change the candidate without changing the inputs or another render.
-	return *template.DeepCopy(), nil
+	return *template, nil
 }
 
 func containerSecurity() *corev1.SecurityContext {
@@ -120,14 +122,17 @@ func renderOpenBao(in podInputs, mounts []corev1.VolumeMount) corev1.Container {
 		// Keep new Raft database files readable only by the owner.
 		corev1.EnvVar{Name: "UMASK", Value: "0077"},
 	)
+	for _, variable := range in.seal.env {
+		env = append(env, *variable.DeepCopy())
+	}
 	return corev1.Container{
 		Name:            constants.ContainerBao,
 		Image:           rt.image,
 		SecurityContext: containerSecurity(),
 		Command:         []string{constants.PathWrapperBinary},
 		Args:            args,
-		Env:             append(env, in.seal.env...),
-		Resources:       in.settings.resources,
+		Env:             env,
+		Resources:       *in.settings.resources.DeepCopy(),
 		Ports:           ports,
 		VolumeMounts:    mounts,
 		StartupProbe: &corev1.Probe{
