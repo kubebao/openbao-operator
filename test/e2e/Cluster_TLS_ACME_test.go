@@ -515,15 +515,9 @@ var _ = Describe("ACME TLS (OpenBao native ACME client)", Label("tls", "security
 		)
 
 		By("validating that the config contains ACME parameters")
-		// Validate that the config rendered by the operator contains the ACME parameters.
-		// We run a short-lived pod that queries the OpenBao pod's config via the API server
-		// using kubectl is not available here, so we inspect the config ConfigMap instead,
-		// which must contain the tls_acme settings when TLS mode is ACME.
 		Eventually(func(g Gomega) {
-			cm := &corev1.ConfigMap{}
-			g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName + "-config", Namespace: f.Namespace}, cm)).To(Succeed())
-			cfgText := cm.Data["config.hcl"]
-			_, _ = fmt.Fprintf(GinkgoWriter, "Checking config.hcl for ACME parameters...\n")
+			cfgText, err := podStartupConfig(ctx, c, types.NamespacedName{Name: clusterName + "-0", Namespace: f.Namespace})
+			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(cfgText).To(ContainSubstring("tls_acme_ca_directory"))
 			g.Expect(cfgText).To(ContainSubstring(acmeDirectoryURL))
 			g.Expect(cfgText).To(ContainSubstring("tls_acme_domains"))

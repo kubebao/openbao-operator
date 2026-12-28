@@ -19,7 +19,7 @@ verifiedBy:
   - cmd/bao-backup/main.go
   - config/crd/bases/kubebao.org_openbaoclusters.yaml
   - internal/service/workload/static_unseal_source.go
-  - internal/service/workload/voter_config.go
+  - internal/service/workload/configuration.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_withdrawal_test.go
@@ -72,11 +72,12 @@ pause all affected clusters before the first change. Verify backup coverage afte
 
 Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
 with the controller. An older StatefulSet mutation policy can reject the first configuration change.
-The controller preserves the installed volume until the HCL changes. The next configuration rollout selects
-a digest-specific key in the same ConfigMap. Existing init images can still read the file at the original path.
+For existing voters and read replicas, the controller preserves the installed volume until the HCL changes.
+The next configuration rollout selects a digest-specific key in the same ConfigMap.
+New pools select a digest-specific key from the start. Existing init images can still read the file at the original path.
 Tools that read `data["config.hcl"]` directly must
 [use the key selected by the Pod](../troubleshoot/#recover-a-voter-configuration-source).
-After the rollout, an older controller that writes only `config.hcl` can remove the keys that voters need.
+After the rollout, an older controller that writes only `config.hcl` can remove the keys that Pods need.
 
 If a cluster uses a static seal, check its key source before upgrading:
 

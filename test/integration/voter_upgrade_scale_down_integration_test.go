@@ -42,7 +42,7 @@ func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	t.Run("version change", func(t *testing.T) {
 		testVoterUpgradeDuringStagedScaleDown(t, "", false)
 	})
-	t.Run("read replica finishes restarting between decrements", func(t *testing.T) {
+	t.Run("defer the read restart until both decrements finish", func(t *testing.T) {
 		testVoterUpgradeDuringStagedScaleDown(t, restartAt, false)
 	})
 	t.Run("read replica finishes restarting before the replica edit", func(t *testing.T) {
@@ -111,6 +111,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	require.NoError(t, err)
 	defer stream.Stop()
 
+	original := sts.Spec.Template.DeepCopy()
 	if !laterScaleDown {
 		cluster.Spec.Replicas = 3
 	}
@@ -121,12 +122,18 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	reconcile()
-	if restartAt != "" {
+	checkReader := func(want string) {
+		t.Helper()
+		if restartAt == "" {
+			return
+		}
 		read := &appsv1.StatefulSet{}
 		readKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 		require.NoError(t, k8sClient.Get(ctx, readKey, read))
-		require.Equal(t, restartAt, read.Spec.Template.Annotations[constants.AnnotationRestartAt])
-		settle(read, "restarted")
+		require.Equal(t, want, read.Spec.Template.Annotations[constants.AnnotationRestartAt])
+		if want != "" {
+			settle(read, "restarted")
+		}
 	}
 	reportFrozen := func(replicas int32) {
 		t.Helper()
@@ -138,6 +145,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 		require.NoError(t, k8sClient.Status().Update(ctx, sts))
 	}
 	if laterScaleDown {
+		checkReader(restartAt)
 		reportFrozen(5)
 		cluster.Spec.Replicas = 3
 		require.NoError(t, k8sClient.Update(ctx, cluster))
@@ -147,11 +155,27 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 		reconcile()
 	}
 	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
-	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
-	reportFrozen(4)
-	reconcile()
-	reportFrozen(3)
-	reconcile()
+	require.EqualValues(t, 4, *sts.Spec.Replicas)
+	if laterScaleDown {
+		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+		reportFrozen(4)
+		reconcile()
+		reportFrozen(3)
+		reconcile()
+	} else {
+		// Reductions never publish pending changes. Check every count and
+		// the subsequent publication separately.
+		require.Equal(t, *original, sts.Spec.Template)
+		checkReader("")
+		settle(sts, "old")
+		reconcile()
+		require.EqualValues(t, 3, *sts.Spec.Replicas)
+		require.Equal(t, *original, sts.Spec.Template)
+		checkReader("")
+		settle(sts, "old")
+		reconcile()
+		checkReader(restartAt)
+	}
 	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

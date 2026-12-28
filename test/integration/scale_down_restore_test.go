@@ -437,15 +437,15 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)
 	for _, tc := range []struct {
-		name                                 string
-		reader, drain, conflict, duringApply bool
+		name                                string
+		reader, drain, conflict, duringRead bool
 	}{
 		{name: "voter"},
 		{name: "reader", reader: true},
 		{name: "disabled readers", reader: true, drain: true},
 		{name: "disabled reader patch conflict", reader: true, drain: true, conflict: true},
-		{name: "voter ownership read", duringApply: true},
-		{name: "reader ownership read", reader: true, duringApply: true},
+		{name: "voter ownership read", duringRead: true},
+		{name: "reader ownership read", reader: true, duringRead: true},
 		{name: "voter replica patch conflict", conflict: true},
 		{name: "reader replica patch conflict", reader: true, conflict: true},
 	} {
@@ -459,8 +459,8 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 			switch {
 			case tc.conflict:
 				f.prepareRestoreDuringPatch(t)
-			case tc.duringApply:
-				f.prepareRestoreDuringApply(t)
+			case tc.duringRead:
+				f.prepareRestoreDuringRead(t)
 			default:
 				f.raft.afterPrepare = func() { f.prepareRestore(t) }
 			}
@@ -471,7 +471,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 
 			// Both a stale pre-lock observation and a fresh Prepared lock must
 			// leave the count intact. Restore must then give the workload a turn.
-			if !tc.conflict && !tc.duringApply {
+			if !tc.conflict && !tc.duringRead {
 				f.expectWait(t, f.cluster)
 				f.expectWait(t, getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name))
 			}
@@ -505,11 +505,11 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 	}
 }
 
-func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
+func (f *restoreScaleDownFixture) prepareRestoreDuringRead(t *testing.T) {
 	t.Helper()
-	// The API reader observes the pool. The writer checks ownership once more
-	// when it prepares the StatefulSet apply.
-	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+	// Acquire the restore lock during the final StatefulSet ownership
+	// read, after peer removal and before the count patch.
+	f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
 			obj client.Object, opts ...client.GetOption,
 		) error {
@@ -524,7 +524,7 @@ func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
 
 func (f *restoreScaleDownFixture) prepareRestoreDuringPatch(t *testing.T) {
 	t.Helper()
-	// An HCL change selects the replica-only write on the accepted template.
+	// A pending HCL edit must not be published during a patch retry.
 	if f.target == f.original || f.cluster.Spec.ReadReplicas != nil {
 		f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 		require.NoError(t, k8sClient.Update(ctx, f.cluster))

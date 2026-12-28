@@ -488,17 +488,24 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	cluster, operator, raft := f.cluster, f.operator, f.raft
 	key := client.ObjectKeyFromObject(cluster)
 	reconcile := func() *appsv1.StatefulSet { return f.reconcile(t) }
+	published := publishFrozenVoterUpgrade(t, f)
 	cluster.Spec.Replicas = 3
-	f.updateVersion(t, scaleDownTargetVersion)
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	refreshed := reconcile()
+	require.Equal(t, published.Spec, refreshed.Spec)
+	require.Empty(t, raft.steps)
 	frozen := reconcile()
+	require.Equal(t, published.Spec.Template, frozen.Spec.Template)
 	require.EqualValues(t, 4, *frozen.Spec.Replicas)
 	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
 	require.GreaterOrEqual(t, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition, int32(4))
 	raft.voters = 4
-	reportVoterRollout(t, f.original, frozen, 4, scaleDownInitialVersion)
+	frozen.Status.ObservedGeneration = frozen.Generation
+	frozen.Status.CurrentReplicas, frozen.Status.ReadyReplicas, frozen.Status.Replicas = 4, 4, 4
+	require.NoError(t, k8sClient.Status().Update(ctx, frozen))
 
-	// Fail only the apply after Raft removed voter 3. Preserve any partition
-	// change made by the operator before that request.
+	// Fail the count patch after Raft removed voter 3. The partition
+	// must keep the original version frozen throughout recovery.
 	f.failReplicaPatch(t, key.Name)
 	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
 	raft.voters = 3

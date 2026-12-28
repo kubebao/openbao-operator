@@ -148,7 +148,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		configKey := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ConfigMapName(cluster)}
 		require.NoError(t, live.Get(ctx, configKey, config))
 		before := config.DeepCopy()
-		config.Data["config.hcl"] = "unpublished"
+		source := "config-" + accepted.Spec.Template.Annotations[constants.AnnotationConfigHash] + ".hcl"
+		require.Contains(t, config.Data, source)
+		config.Data[source] = "unpublished"
 		require.NoError(t, live.Update(ctx, config))
 		t.Cleanup(func() {
 			config.Data = before.Data

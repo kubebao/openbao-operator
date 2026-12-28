@@ -603,8 +603,11 @@ func waitForManagedConfigMap(t *testing.T, ctx context.Context, c client.Client,
 		if err := c.Get(ctx, configMapKey, current); err != nil {
 			return false
 		}
-		_, hasConfig := current.Data["config.hcl"]
-		return hasConfig
+		sts := &appsv1.StatefulSet{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: clusterName}, sts); err != nil {
+			return false
+		}
+		return current.Data["config-"+sts.Spec.Template.Annotations[constants.AnnotationConfigHash]+".hcl"] != ""
 	}, 20*time.Second, 200*time.Millisecond, "expected manager-driven reconcile to create the managed ConfigMap")
 
 	result := current.DeepCopy()

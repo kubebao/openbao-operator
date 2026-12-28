@@ -83,10 +83,11 @@ func TestOpenBaoClusterReconciler_InitialReconcile(t *testing.T) {
 			t.Fatalf("expected ConfigMap to be created: %v", err)
 		}
 
-		// Should contain HCL config
-		if _, ok := cm.Data["config.hcl"]; !ok {
-			t.Error("expected ConfigMap to contain config.hcl")
+		sts := &appsv1.StatefulSet{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace}, sts); err != nil {
+			t.Fatal(err)
 		}
+		checkConfigProjection(t, sts, cm)
 	})
 }
 

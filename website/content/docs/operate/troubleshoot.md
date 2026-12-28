@@ -10,7 +10,7 @@ verifiedBy:
   - internal/controller/openbaocluster/status_gateway_integration.go
   - internal/controller/openbaocluster/status_acme_integration.go
   - internal/service/networking
-  - internal/service/workload/voter_config.go
+  - internal/service/workload/configuration.go
   - internal/service/workload/voter_scale_down.go
   - cmd/bao-config-init/render.go
   - test/integration/voter_startup_config_test.go
@@ -74,14 +74,14 @@ See [Configure network policy](../../configure/network/) and [Expose OpenBao](..
 
 ## Recover a voter configuration source
 
-If a voter reports `FailedMount` for a missing ConfigMap key or `bao-config-init` reports a digest mismatch,
-keep the remaining voters running. During a rollout, the affected Pod can use an earlier revision than the
-StatefulSet template.
+If a voter or read replica reports `FailedMount` for a missing ConfigMap key or `bao-config-init` reports a
+digest mismatch, keep the remaining Pods running. During a rollout, the affected Pod can use an earlier
+revision than the StatefulSet template.
 
 1. Find the affected Pod's revision, expected SHA-256 digest, ConfigMap and key. Replace `<namespace>` and
    `<pod>` with the Pod's namespace and name. The command requires `jq`.
 
-   {{< command label="inspect" title="Identify the source selected by the voter" >}}
+   {{< command label="inspect" title="Identify the source selected by the Pod" >}}
    kubectl -n <namespace> get pod <pod> -o json | jq -r '
      (.spec.volumes[] | select(.name == "config") | .configMap) as $cm |
      [.metadata.labels["controller-revision-hash"], .metadata.annotations["openbao.org/config-hash"],
@@ -98,7 +98,7 @@ StatefulSet template.
 
 3. If the Pod and StatefulSet template expect the same digest, revert pending configuration edits on the
    `OpenBaoCluster` to the last accepted settings. The operator can recreate a missing key when those settings
-   reproduce the digest. Wait for the digest to match and the voter to become Ready before retrying the edit.
+   reproduce the digest. Wait for the digest to match and the Pod to become Ready before retrying the edit.
 4. If the missing source belongs to an earlier revision, or the digest still differs, preserve the current
    ConfigMap and locate the matching source in a verified backup. Escalate with the revision, key and digest.
    Do not copy the latest source into an earlier key or restart other voters to force progress.

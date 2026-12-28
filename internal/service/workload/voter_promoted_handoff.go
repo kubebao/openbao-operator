@@ -70,7 +70,7 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 	}
 	expected := existing.DeepCopy()
 	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, desired.Spec.Template.Annotations[configHashAnnotation])
-	// Reproduce the ConfigMap key and init input that bindVoterConfig
+	// Reproduce the ConfigMap key and init input that bindConfig
 	// derives from the new hash. The running template can already be bound.
 	if volume, ok := statefulSetVolume(existing, configVolumeName); ok && volume.ConfigMap != nil {
 		for i := range expected.Spec.Template.Spec.InitContainers {
@@ -79,7 +79,7 @@ func onlyPromotionConfigChanged(existing, desired *appsv1.StatefulSet) bool {
 				c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == constants.EnvConfigSourceHash })
 			}
 		}
-		bindVoterConfig(existing, expected, volume.ConfigMap.Name)
+		bindConfig(existing, expected, volume.ConfigMap.Name)
 	}
 	if !retainsPromotionInputs(expected, desired) {
 		return false

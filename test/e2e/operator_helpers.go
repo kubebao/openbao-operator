@@ -172,3 +172,26 @@ func isPodReady(pod *corev1.Pod) bool {
 	}
 	return false
 }
+
+// Read the key projected into this Pod, even if a newer revision has been staged.
+func podStartupConfig(ctx context.Context, c client.Reader, key types.NamespacedName) (string, error) {
+	pod := &corev1.Pod{}
+	if err := c.Get(ctx, key, pod); err != nil {
+		return "", err
+	}
+	for _, v := range pod.Spec.Volumes {
+		if v.Name != "config" || v.ConfigMap == nil {
+			continue
+		}
+		cm := &corev1.ConfigMap{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: key.Namespace, Name: v.ConfigMap.Name}, cm); err != nil {
+			return "", err
+		}
+		if len(v.ConfigMap.Items) == 1 && v.ConfigMap.Items[0].Path == "config.hcl" {
+			if source, found := cm.Data[v.ConfigMap.Items[0].Key]; found {
+				return source, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cannot find the configuration selected by Pod %s", key)
+}

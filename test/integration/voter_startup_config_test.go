@@ -50,6 +50,69 @@ func voterStartupSource(t *testing.T, sts *appsv1.StatefulSet, cm *corev1.Config
 	return ""
 }
 
+func checkConfigProjection(t *testing.T, sts *appsv1.StatefulSet, cm *corev1.ConfigMap) string {
+	t.Helper()
+	hcl := voterStartupSource(t, sts, cm)
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(hcl)))
+	for _, v := range sts.Spec.Template.Spec.Volumes {
+		if v.Name == "config" {
+			require.Equal(t, []corev1.KeyToPath{{Key: "config-" + hash + ".hcl", Path: constants.OpenBaoConfigFileName}}, v.ConfigMap.Items)
+		}
+	}
+	var hashes []string
+	for _, init := range sts.Spec.Template.Spec.InitContainers {
+		for _, env := range init.Env {
+			if env.Name == constants.EnvConfigSourceHash {
+				hashes = append(hashes, env.Value)
+			}
+		}
+	}
+	require.Equal(t, []string{hash}, hashes)
+	return hcl
+}
+
+func TestReaderConfigAcrossFailedPublication(t *testing.T) {
+	installStatefulSetMutationPolicy(t)
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(cluster *api.OpenBaoCluster) {
+		cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	})
+	current := f.reportReadyReadPool(t)
+	key := client.ObjectKeyFromObject(current)
+	config := func() *corev1.ConfigMap {
+		cm := &corev1.ConfigMap{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace,
+			Name: resourceidentity.ReadReplicaConfigMapName(f.cluster)}, cm))
+		return cm
+	}
+	initial := checkConfigProjection(t, current, config())
+	require.NotContains(t, config().Data, constants.OpenBaoConfigFileName)
+	require.Eventually(t, func() bool {
+		redirect := current.DeepCopy()
+		redirect.Spec.Template.Spec.Volumes[0].ConfigMap.Name = "another-map"
+		err := f.operator.Patch(ctx, redirect, client.MergeFrom(current), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "cannot modify StatefulSet volumes")
+	}, 10*time.Second, 100*time.Millisecond)
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	f.failStatefulSetApply(t, current.Name)
+	observed := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, observed))
+	require.Equal(t, current.Spec.Template, observed.Spec.Template)
+	require.Equal(t, initial, checkConfigProjection(t, observed, config()))
+	f.reconcile(t)
+	require.NoError(t, k8sClient.Get(ctx, key, observed))
+	sources := config()
+	require.Equal(t, initial, checkConfigProjection(t, current, sources))
+	require.Contains(t, checkConfigProjection(t, observed, sources), `"debug"`)
+	require.Len(t, sources.Data, 2)
+	// Stale status alone must never retire a live reader's input.
+	observed.Status.ObservedGeneration = observed.Generation
+	observed.Status.CurrentRevision, observed.Status.UpdateRevision = "debug", "debug"
+	require.NoError(t, k8sClient.Status().Update(ctx, observed))
+	f.reconcile(t)
+	require.Equal(t, sources.Data, config().Data)
+}
+
 func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 	const finalLevel = "warn"
 	installStatefulSetMutationPolicy(t)
@@ -62,7 +125,7 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 	key := client.ObjectKeyFromObject(f.cluster)
 	config := func() *corev1.ConfigMap { return f.voterConfig(t) }
-	original := voterStartupSource(t, f.original, config())
+	original := checkConfigProjection(t, f.original, config())
 	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	f.failStatefulSetApply(t, key.Name)
@@ -108,9 +171,9 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 	require.Equal(t, sources.Data, config().Data, "currentRevision still needs the old source")
 
 	require.NoError(t, k8sClient.Get(ctx, key, published))
-	published.Status.ObservedGeneration = published.Generation
+	reportVoterRolloutRevision(t, published, published, 0, f.cluster.Spec.Version, "debug")
 	published.Status.CurrentRevision = "debug"
-	published.Status.UpdatedReplicas = 3
+	published.Status.CurrentReplicas = 3
 	require.NoError(t, k8sClient.Status().Update(ctx, published))
 	f.reconcile(t)
 	remaining := config()
@@ -139,10 +202,19 @@ func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
 	cm := f.voterConfig(t)
 	original := voterStartupSource(t, f.original, cm)
 	original += "\n#" + strings.Repeat("x", corev1.MaxSecretSize-len(original)-2)
-	cm.Data[constants.OpenBaoConfigFileName] = original
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(original)))
+	key := "config-" + hash + ".hcl"
+	cm.Data = map[string]string{key: original}
 	require.NoError(t, f.operator.Update(ctx, cm))
-	digest := sha256.Sum256([]byte(original))
-	f.original.Spec.Template.Annotations[constants.AnnotationConfigHash] = fmt.Sprintf("%x", digest)
+	f.original.Spec.Template.Annotations[constants.AnnotationConfigHash] = hash
+	f.original.Spec.Template.Spec.Volumes[0].ConfigMap.Items[0].Key = key
+	for _, c := range f.original.Spec.Template.Spec.InitContainers {
+		for j := range c.Env {
+			if c.Env[j].Name == constants.EnvConfigSourceHash {
+				c.Env[j].Value = hash
+			}
+		}
+	}
 	require.NoError(t, f.operator.Update(ctx, f.original))
 	f.original.Status.ObservedGeneration = f.original.Generation
 	require.NoError(t, k8sClient.Status().Update(ctx, f.original))

@@ -137,7 +137,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	// restarted. Check the live Pods before retiring the startup check.
 	finishingRepair := false
 	if readVoterTemplate(sts).repair != "" && sts.Status.UpdatedReplicas == *sts.Spec.Replicas {
-		finishingRepair, err = m.onDeleteVotersUseTemplate(ctx, sts)
+		finishingRepair, err = m.podsUseConfig(ctx, sts)
 		if err != nil {
 			return VoterScaleDownWaitForRollout, err
 		}
@@ -168,7 +168,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 func (m *Manager) readPublishedVoterConfig(
 	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
 ) (string, bool, error) {
-	key, ok := mountedVoterConfigKey(sts, name)
+	key, ok := mountedConfigKey(sts, name)
 	if !ok {
 		return "", false, nil
 	}

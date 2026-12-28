@@ -130,7 +130,7 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	updated, changed := reconcile()
-	require.NotContains(t, config.Data[constants.OpenBaoConfigFileName], `"debug"`)
+	require.NotContains(t, voterStartupSource(t, recovered, changed), `"debug"`)
 	require.Contains(t, voterStartupSource(t, updated, changed), `"debug"`)
 	require.Equal(t, strconv.FormatInt(cluster.Generation, 10), updated.Annotations[constants.AnnotationClusterGeneration])
 }

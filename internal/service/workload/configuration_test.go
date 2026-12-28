@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -95,9 +97,9 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 	sts, err := buildStatefulSet(cluster, accepted, true, "", "", "")
 	require.NoError(t, err)
 	require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
-	bindVoterConfig(old, sts, name)
+	bindConfig(old, sts, name)
 	hash := computeConfigHash(accepted)
-	key := voterConfigKey(hash)
+	key := configKey(hash)
 	require.Contains(t, sts.Spec.Template.Spec.InitContainers[0].Env, corev1.EnvVar{Name: constants.EnvConfigSourceHash, Value: hash})
 	for _, tc := range []struct {
 		name string
@@ -122,7 +124,7 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 				require.Empty(t, content)
 			}
 			if !tc.ok {
-				_, publishErr := m.publishVoterConfig(ctx, cluster, sts, name, "next")
+				_, publishErr := m.stageConfig(ctx, cluster, sts, name, "next")
 				require.ErrorContains(t, publishErr, "restore ConfigMap")
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 				require.Equal(t, tc.data, cm.Data)
@@ -162,14 +164,14 @@ func TestVoterConfigCleanupRechecksSettledGeneration(t *testing.T) {
 	}
 	live, err := buildStatefulSet(cluster, next, true, "", "", "")
 	require.NoError(t, err)
-	bindVoterConfig(stale, live, name)
+	bindConfig(stale, live, name)
 	live.UID, live.Generation, live.Status = stale.UID, stale.Generation+1, stale.Status
-	data := map[string]string{configFileName: current, voterConfigKey(computeConfigHash(next)): next}
+	data := map[string]string{configFileName: current, configKey(computeConfigHash(next)): next}
 	cm := workloadConfigMap(cluster, name, data)
 	require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(live, cm).Build()
 	m := NewManager(c, testScheme, "")
-	_, err = m.publishVoterConfig(t.Context(), cluster, stale, name, current)
+	_, err = m.stageConfig(t.Context(), cluster, stale, name, current)
 	require.ErrorContains(t, err, "changed before configuration cleanup")
 	got := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cm), got))
@@ -222,9 +224,60 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 				objects = append(objects, pod)
 			}
 			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
-			retire, err := m.canRetireVoterConfig(t.Context(), cluster, sts)
+			retire, err := m.canRetireConfig(t.Context(), cluster, sts)
 			require.NoError(t, err)
 			require.Equal(t, tc.retire, retire)
 		})
 	}
+}
+
+func TestConfigSelectionPreservesInstalledVolumes(t *testing.T) {
+	cluster := newMinimalCluster("bao", "ns")
+	name := resourceidentity.ConfigMapName(cluster)
+	render := func(content string) *appsv1.StatefulSet {
+		sts, err := buildStatefulSet(cluster, content, true, "", "", "")
+		require.NoError(t, err)
+		return sts
+	}
+	const content = "installed"
+	legacy := render(content)
+	same := render(content)
+	bindConfig(legacy, same, name)
+	require.Equal(t, legacy.Spec.Template, same.Spec.Template)
+	changed := render("proposal")
+	bindConfig(legacy, changed, name)
+	revert := render(content)
+	bindConfig(changed, revert, name)
+	fresh := render(content)
+	bindConfig(nil, fresh, name)
+	require.Equal(t, fresh.Spec.Template, revert.Spec.Template)
+	key, ok := mountedConfigKey(fresh, name)
+	require.True(t, ok)
+	require.Equal(t, configKey(computeConfigHash(content)), key)
+}
+
+func TestCreateRetainsStagedSourcesAndChecksCapacity(t *testing.T) {
+	cluster := newMinimalCluster("bao", "ns")
+	name := resourceidentity.ConfigMapName(cluster)
+	writeCount := 0
+	c := fake.NewClientBuilder().WithScheme(testScheme).WithInterceptorFuncs(interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			writeCount++
+			return c.Apply(ctx, obj, opts...)
+		},
+	}).Build()
+	m := NewManager(c, testScheme, "")
+	data := map[string]string{}
+	for _, content := range []string{"proposed", "replacement"} {
+		_, err := m.stageConfig(t.Context(), cluster, nil, name, content)
+		require.NoError(t, err)
+		data[configKey(computeConfigHash(content))] = content
+	}
+	before := writeCount
+	_, err := m.stageConfig(t.Context(), cluster, nil, name, strings.Repeat("x", corev1.MaxSecretSize))
+	require.True(t, apierrors.IsInvalid(err), "size error: %v", err)
+	require.Equal(t, before, writeCount)
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, cm))
+	require.Equal(t, data, cm.Data)
 }

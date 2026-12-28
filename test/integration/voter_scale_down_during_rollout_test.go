@@ -244,7 +244,7 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			require.NoError(t, err)
 			if tt.loseConfig {
 				require.Equal(t, voterStartupSource(t, published, config), voterStartupSource(t, published, observed))
-				require.NotContains(t, observed.Data, constants.OpenBaoConfigFileName, "cannot reconstruct the previous revision")
+				require.Len(t, observed.Data, 1, "cannot reconstruct the previous revision")
 			} else {
 				require.Equal(t, config.Data, observed.Data)
 			}
@@ -266,8 +266,21 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			next := reconcile()
 			require.Equal(t, [][2]int32{{3, 2}}, raft.steps)
 			require.EqualValues(t, 2, *next.Spec.Replicas)
+			require.Equal(t, settled.Spec.Template, next.Spec.Template)
 			if tt.image != "" {
+				// Each reduction commits before the pending image can be published.
+				for _, count := range []int32{2, 1} {
+					require.Equal(t, count, *next.Spec.Replicas)
+					require.Equal(t, settled.Spec.Template, next.Spec.Template)
+					next.Status.ObservedGeneration = next.Generation
+					next.Status.Replicas, next.Status.ReadyReplicas = count, count
+					next.Status.UpdatedReplicas, next.Status.CurrentReplicas = count, count
+					require.NoError(t, k8sClient.Status().Update(ctx, next))
+					raft.voters = int(count)
+					next = reconcile()
+				}
 				require.Equal(t, tt.image, next.Annotations[constants.AnnotationResolvedMainImage])
+				require.Equal(t, [][2]int32{{3, 2}, {2, 1}}, raft.steps)
 			}
 		})
 	}

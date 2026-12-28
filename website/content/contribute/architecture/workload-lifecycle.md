@@ -64,7 +64,7 @@ verifiedBy:
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_probe_volumes.go
   - internal/service/workload/statefulset_builder_spec.go
-  - internal/service/workload/voter_config.go
+  - internal/service/workload/configuration.go
   - cmd/bao-config-init/render.go
   - cmd/bao-config-init/main_test.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
@@ -166,26 +166,27 @@ revision selector from the external and ACME challenge Services.
 | Storage (application layer) | Reconcile volume expansion and controlled restart progress |
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
-The workload service decides whether to publish a voter template and checks the required TLS Secret and
-shared volume claims before staging the new HCL in the main ConfigMap. It then applies the StatefulSet.
-A full partition can still recreate a voter from
-`currentRevision`, so the previous template must continue to select its own input after either write.
+The workload service checks the required TLS Secret and shared volume claims before it stages the
+configuration in the pool's ConfigMap. It then publishes the StatefulSet template. A full partition can
+still recreate a Pod from `currentRevision`, so the previous template needs its own input after either write.
 
-The first configuration uses `config.hcl`. When the HCL changes, the new voter template projects
-`config-<sha256>.hcl` from the same ConfigMap to `config.hcl`. The digest covers the source before Pod-specific
-substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap name, file path and permissions
-fixed. The init container checks the digest when the template supplies it. Older init images read the same path.
+New voter and read replica pools project `config-<sha256>.hcl` to `config.hcl`. The digest covers the
+source before Pod-specific substitution and matches `openbao.org/config-hash`. Admission keeps the ConfigMap
+name, file path and permissions fixed. The init container checks the digest when the template supplies it.
+Older init images read the same path. An installed template that reads the original `config.hcl` key
+keeps it until the HCL changes. Reverting the edit selects the original content by digest.
 
-The workload service retains earlier sources until Kubernetes observes the StatefulSet generation and all
-requested replicas are updated and Ready. A rolling update also requires matching revisions and all replicas
-at `currentRevision`. For BlueGreen voters, `OnDelete` can leave `currentRevision` unchanged after every Pod
-has been replaced. The service checks that each live Pod belongs to the StatefulSet, runs `updateRevision`
-and mounts the accepted configuration. It rechecks the StatefulSet generation and revision before cleanup.
+Before the service removes earlier sources, Kubernetes must observe the StatefulSet generation and report
+all requested replicas as updated and Ready. A rolling update also requires matching revisions and all
+replicas at `currentRevision`. For BlueGreen voters, `OnDelete` can leave `currentRevision` unchanged after
+every Pod has been replaced. For both update strategies, the service checks the live Pods. Each must
+belong to the StatefulSet, run `updateRevision`, be Ready and mount the accepted source. A terminating
+Pod delays cleanup. The service rechecks the StatefulSet generation and revision before cleanup.
 
 If the API rejects a repair while both revisions are live, the service removes only the key it just added.
 It first verifies the accepted template and conditions cleanup on the ConfigMap version. An uncertain write
 leaves the key in place. During a hold, the service restores a missing key only if the render matches the
-published digest. Read replicas and the initial single-voter restore handoff use their own publication paths.
+published digest. During a single-voter restore, Resume controls the initial switch to managed configuration.
 
 When a reduction waits for an ordinary rollout, infrastructure can return before normal bootstrap preparation.
 Before Workload releases a voter, it verifies the mounted configuration against the published template hash.
@@ -205,22 +206,14 @@ published template, Workload holds replacements and retries. Restoring the previ
 the provisioner reconcile the read grant. Bootstrap then checks the input again. The published template
 does not grant access to Secrets. A successful check cannot guarantee availability until the Pod starts.
 
-When a voter HCL edit accompanies a scale-down, or a voter startup input is unavailable after Raft removes a
-peer, infrastructure applies the prepared replica decrement to the existing template before it reconciles
-other changes. A missing input or an oversized ConfigMap therefore cannot block the decrement after Raft
-removes the peer. If a StatefulSet status update causes a conflict, infrastructure checks the workload
-identity, metadata and spec again before retrying only the replica write.
+Before removing a voter, infrastructure checks the inputs a remaining voter needs to restart. It verifies
+scale-down authority before restoring missing configuration or a completed self-initialization marker.
+A restore lock blocks these repairs.
 
-When the pool is settled and the cluster is initialized, `planScaleDown` sets `replicaOnly` for a two-to-one
-voter reduction or a change to the voter HCL. In either case, `writeCountFirst` returns immediately. It skips
-the second startup check and any associated input repair. The replica patch still checks authority before it
-writes the lower count.
-
-Otherwise, if the cluster is initialized and the voter StatefulSet exists, `writeCountFirst` checks startup
-inputs after the Raft adapter returns. This check selects the replica-only patch if an input is unavailable.
-A successful check allows the full apply to publish other changes with the count. Both the pre-removal check
-and the optional second check verify scale-down authority before they can restore a missing configuration or
-completed self-initialization marker. Neither repairs inputs while a restore holds the operation lock.
+After Raft confirms removal, infrastructure patches only the replica count. A pending template change,
+a missing input or an oversized ConfigMap cannot block this step. If a StatefulSet status update causes a
+conflict, infrastructure checks the workload identity, metadata and spec again before retrying the patch.
+The next reconciliation reassesses both pools.
 
 The services share three contracts:
 
@@ -557,7 +550,7 @@ Only then can Infrastructure publish the original voter template and create a re
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.
 - **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
-  the scale-down checks pass. It applies the voter workload before the read workload.
+  the scale-down checks pass. The decrement leaves the voter workload unchanged.
 
 Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
 The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
@@ -578,8 +571,8 @@ pool Pod. The count holds if a retained voter is missing, duplicated or not a vo
 neither pool. This check does not confirm that each read replica exists, compare the read pool with its requested
 count, or check leader health.
 
-The workload writer checks again after it verifies StatefulSet ownership. Draining disabled readers and
-deferring a voter configuration change use the same replica-only patch. Each retry checks the cluster,
+The workload writer checks again after it verifies StatefulSet ownership. Both pools use the same
+replica-only patch, including when the operator drains disabled readers. Each retry checks the cluster,
 StatefulSet identity, ownership, operator annotations and spec. The patch uses the latest resource version and
 preserves unrelated annotations. A conflict retries the checks and the patch without repeating the Raft
 action.

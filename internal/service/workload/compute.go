@@ -163,11 +163,12 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	configName := configMapNameForSpec(cluster, spec)
 	// A fresh, held restore target has a separate single-voter handoff.
 	// Its Resume operation owns the switch to the managed configuration.
-	managedVoter := existingFound && spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter &&
-		cluster.Annotations[constants.AnnotationRestoreOrigin] == ""
+	managed := cluster.Annotations[constants.AnnotationRestoreOrigin] == ""
+	var current *appsv1.StatefulSet
 	// StatefulSet.spec.volumeClaimTemplates are effectively immutable once the StatefulSet exists.
 	// Keep them identical to the existing object; storage expansion is reconciled by patching the PVCs directly.
 	if existingFound {
+		current = existingSTS
 		desired.Spec.VolumeClaimTemplates = existingSTS.Spec.VolumeClaimTemplates
 
 		if err := preserveAndValidateStatefulSetTemplate(desired, existingSTS); err != nil {
@@ -176,11 +177,11 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}
-
-		if managedVoter {
-			bindVoterConfig(existingSTS, desired, configName)
-		}
-
+	}
+	if managed {
+		bindConfig(current, desired, configName)
+	}
+	if existingFound {
 		// Apply the workload-owned strategy change before the template. A failed
 		// partition lock must leave the existing template in place.
 		if err := m.prepareVoterTemplateRollout(ctx, cluster, spec, existingSTS, desired); err != nil {
@@ -200,8 +201,8 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		return err
 	}
 	var beforeRepair *corev1.ConfigMap
-	if managedVoter {
-		beforeRepair, err = m.publishVoterConfig(ctx, cluster, existingSTS, configName, configContent)
+	if managed {
+		beforeRepair, err = m.stageConfig(ctx, cluster, current, configName, configContent)
 	} else {
 		err = m.ensureConfigMapWithName(ctx, cluster, configName, configContent)
 	}
@@ -216,7 +217,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	}
 
 	if err := m.applyStatefulSet(ctx, cluster, existingSTS, desired); err != nil {
-		cleanupErr := m.discardRejectedVoterConfig(ctx, existingSTS, beforeRepair, err)
+		cleanupErr := m.discardRejectedConfig(ctx, existingSTS, beforeRepair, err)
 		return fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, name, errors.Join(err, cleanupErr))
 	}
 
