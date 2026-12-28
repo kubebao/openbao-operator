@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228100232-b423bb15ce26
-	github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228100232-b423bb15ce26
+	github.com/kubebao/openbao-operator-cli/clikit v0.0.0-20261228102238-5d8ca633a8ae
+	github.com/kubebao/openbao-operator-cli/clikit/terminal v0.0.0-20261228102238-5d8ca633a8ae
 	github.com/kubebao/openbao-operator/client v0.0.0-20261227212148-0a7adba6ead0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
