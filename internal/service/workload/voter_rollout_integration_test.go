@@ -37,8 +37,9 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
-	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, false) })
-	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, true) })
+	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, 3, false) })
+	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 3, true) })
+	t.Run("single-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 1, true) })
 	testSingleVoterScaleUp(t, live)
 	t.Run("retarget-during-scale-down", func(t *testing.T) { testRetargetDuringScaleDown(t, live) })
 	t.Run("single-voter-handoff", func(t *testing.T) {
@@ -374,18 +375,20 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 // A failed scale must leave a usable publication and an unchanged count.
 // If the response is lost after a successful retry, a fresh observation
 // must suppress any further increase.
-func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
+func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgrade bool) {
 	t.Helper()
 	ctx := t.Context()
 	name := "growth"
 	if upgrade {
 		name = "upgrade-growth"
 	}
-	cluster := newMinimalCluster(name, "voter-rollout")
+	target := initial + 2
+	cluster := newMinimalCluster(fmt.Sprintf("%s-%d", name, initial), "voter-rollout")
+	cluster.Spec.Replicas = initial
 	cluster.Spec.TLS.Enabled = false
 	cluster.Generation = 1
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
-	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: initial}
 	key := client.ObjectKeyFromObject(cluster)
 	check := func(count int32, source string) *appsv1.StatefulSet {
 		t.Helper()
@@ -402,11 +405,11 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 	}
 	err := NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logr.Discard(), cluster, "before", spec)
 	require.NoError(t, err)
-	before := check(3, "before")
-	before.Status = appsv1.StatefulSetStatus{ObservedGeneration: before.Generation, Replicas: 3, ReadyReplicas: 3,
-		CurrentReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "old"}
+	before := check(initial, "before")
+	before.Status = appsv1.StatefulSetStatus{ObservedGeneration: before.Generation, Replicas: initial, ReadyReplicas: initial,
+		CurrentReplicas: initial, UpdatedReplicas: initial, CurrentRevision: "old", UpdateRevision: "old"}
 	require.NoError(t, live.Status().Update(ctx, before))
-	cluster.Spec.Replicas, spec.Replicas = 5, 5
+	cluster.Spec.Replicas, spec.Replicas = target, target
 	if upgrade {
 		cluster.Spec.Version, cluster.Spec.Image = requestedVoterVersion, "openbao/openbao:"+requestedVoterVersion
 	}
@@ -421,8 +424,8 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 				require.NoError(t, json.Unmarshal(raw, &body))
 				if _, scale := body.Spec["replicas"]; scale {
 					attempts++
-					require.JSONEq(t, fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"spec":{"replicas":5}}`,
-						before.UID, obj.GetResourceVersion()), string(raw))
+					require.JSONEq(t, fmt.Sprintf(`{"metadata":{"uid":%q,"resourceVersion":%q},"spec":{"replicas":%d}}`,
+						before.UID, obj.GetResourceVersion(), target), string(raw))
 					if attempts == 1 {
 						return apierrors.NewConflict(appsv1.Resource("statefulsets"), obj.GetName(), fmt.Errorf("changed"))
 					}
@@ -444,15 +447,15 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 	err = held.EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec)
 	require.True(t, apierrors.IsServiceUnavailable(err), "%v", err)
 	require.Zero(t, attempts)
-	check(3, "after")
+	check(initial, "after")
 	err = publish()
 	require.True(t, apierrors.IsConflict(err), "wanted a guarded replica patch: %v", err)
-	accepted := check(3, "after")
-	require.GreaterOrEqual(t, portworkload.VoterPartition(accepted), int32(3))
+	accepted := check(initial, "after")
+	require.GreaterOrEqual(t, portworkload.VoterPartition(accepted), initial)
 	if upgrade {
 		// The controller can observe the frozen target before the
 		// process that lost the replica write resumes.
-		require.EqualValues(t, 5, portworkload.VoterPartition(accepted))
+		require.EqualValues(t, target, portworkload.VoterPartition(accepted))
 		accepted.Status.ObservedGeneration = accepted.Generation
 		accepted.Status.UpdateRevision = "new"
 		accepted.Status.UpdatedReplicas = 0
@@ -465,22 +468,25 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, upgrade bool) {
 		var refresh bool
 		refreshed.Replicas, refresh = VoterPublicationReplicas(cluster, accepted, spec)
 		require.True(t, refresh)
-		require.EqualValues(t, 3, refreshed.Replicas)
+		require.EqualValues(t, initial, refreshed.Replicas)
 		require.NoError(t, NewManager(writer, testScheme, "").WithReader(live).
 			EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", refreshed))
-		stillFrozen := check(3, "after")
+		stillFrozen := check(initial, "after")
 		require.Equal(t, accepted.Spec, stillFrozen.Spec)
+		rollout := accepted.Annotations[constants.AnnotationVoterRolloutTemplate]
+		require.NotEmpty(t, rollout)
+		require.Equal(t, rollout, stillFrozen.Annotations[constants.AnnotationVoterRolloutTemplate])
 		require.Equal(t, "4", stillFrozen.Annotations[constants.AnnotationClusterGeneration])
 		count, again := VoterPublicationReplicas(cluster, stillFrozen, spec)
 		require.False(t, again)
-		require.EqualValues(t, 5, count)
+		require.EqualValues(t, target, count)
 	}
 	err = publish()
 	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)
-	scaled := check(5, "after")
+	scaled := check(target, "after")
 	require.Equal(t, accepted.Spec.Template, scaled.Spec.Template)
 	require.NoError(t, publish())
-	require.Equal(t, scaled.Spec, check(5, "after").Spec)
+	require.Equal(t, scaled.Spec, check(target, "after").Spec)
 	require.Equal(t, 2, attempts)
 }
 

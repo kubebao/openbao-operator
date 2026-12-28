@@ -87,7 +87,8 @@ func (v voterTemplate) canRefreshFrozenVoters(cluster *api.OpenBaoCluster) bool 
 }
 
 func (v voterTemplate) holdsUpgradeGrowth(cluster *api.OpenBaoCluster) bool {
-	return pendingVersionUpgrade(cluster) && !v.deferred && v.repair == "" &&
+	return cluster.Spec.Replicas > *v.sts.Spec.Replicas && pendingVersionUpgrade(cluster) &&
+		!v.deferred && v.repair == "" &&
 		v.version == cluster.Spec.Version && portworkload.VoterPartition(v.sts) >= cluster.Spec.Replicas
 }
 

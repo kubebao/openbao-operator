@@ -41,3 +41,11 @@ func PublishedProbes(sts *appsv1.StatefulSet) *api.ProbeConfig {
 	}
 	return nil
 }
+
+// ReadersMatchVoters checks the resolved image and startup budget that
+// both pools must share before a voter can be replaced.
+func ReadersMatchVoters(readers, voters *appsv1.StatefulSet) bool {
+	target := OpenBaoContainerImage(&voters.Spec.Template.Spec)
+	return target != "" && target == OpenBaoContainerImage(&readers.Spec.Template.Spec) &&
+		StartupProbeFailureThreshold(PublishedProbes(voters)) == StartupProbeFailureThreshold(PublishedProbes(readers))
+}

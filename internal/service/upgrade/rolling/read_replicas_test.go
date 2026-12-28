@@ -227,6 +227,10 @@ func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
 		name   string
 		change func(*appsv1.StatefulSet, *corev1.Pod)
 	}{
+		{"previous startup budget on matching image", func(sts *appsv1.StatefulSet, pod *corev1.Pod) {
+			sts.Spec.Template.Spec.Containers[0].StartupProbe = &corev1.Probe{FailureThreshold: 140}
+			pod.Spec.Containers[0].StartupProbe = sts.Spec.Template.Spec.Containers[0].StartupProbe
+		}},
 		{"wrong image on expected revision", func(_ *appsv1.StatefulSet, pod *corev1.Pod) { pod.Spec.Containers[0].Image = staleReaderImage }},
 		{"healthy reader on previous publication", func(sts *appsv1.StatefulSet, pod *corev1.Pod) {
 			sts.Spec.Template.Spec.Containers[0].Image = staleReaderImage

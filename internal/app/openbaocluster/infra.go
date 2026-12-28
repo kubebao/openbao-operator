@@ -292,10 +292,6 @@ func (r *infraReconciler) resumeReaderPublication(
 	if reads.spec.Replicas < 1 || reads.spec.SkipReconciliation || !upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
 		return nil, nil
 	}
-	if reads.sts != nil && reads.sts.Spec.Replicas != nil && *reads.sts.Spec.Replicas == reads.spec.Replicas &&
-		portworkload.OpenBaoContainerImage(&reads.sts.Spec.Template.Spec) == reads.spec.Image {
-		return nil, nil
-	}
 	live, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 	if err != nil {
 		return nil, err
@@ -307,6 +303,10 @@ func (r *infraReconciler) resumeReaderPublication(
 	}
 	pub, ok := workload.ObserveVoterUpgrade(live, voters)
 	if !ok || pub.Image != reads.spec.Image || !upgrade.MatchesRollingPublication(live, voters, pub) {
+		return nil, nil
+	}
+	if reads.sts != nil && reads.sts.Spec.Replicas != nil && *reads.sts.Spec.Replicas == reads.spec.Replicas &&
+		portworkload.ReadersMatchVoters(reads.sts, voters) {
 		return nil, nil
 	}
 	live.Spec.Probes = portworkload.PublishedProbes(voters)

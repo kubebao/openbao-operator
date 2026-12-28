@@ -1,6 +1,7 @@
 package rolling
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -14,6 +15,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -211,6 +214,7 @@ func TestRaftRetryKeepsPodThatRecoversBeforeReset(t *testing.T) {
 }
 
 func TestSingleVoterReplacementRequiresPublishedConfig(t *testing.T) {
+	t.Run("reader health outlives voter config", func(t *testing.T) { checkSingleVoterConfig(t, false, "removed during health check") })
 	for _, step := range []string{"release", "retry"} {
 		for _, source := range []string{"missing", "corrupt", "published"} {
 			t.Run(step+"/"+source, func(t *testing.T) {
@@ -225,6 +229,9 @@ func checkSingleVoterConfig(t *testing.T, release bool, source string) {
 	m, cluster, sts, _ := raftRetryFixture(t)
 	ctx := t.Context()
 	cluster.Spec.Replicas = 1
+	if source == "removed during health check" {
+		cluster.Spec.ReadReplicas = readReplicaRollingTestCluster(1).Spec.ReadReplicas
+	}
 	require.NoError(t, m.client.Update(ctx, cluster))
 	progress := cluster.Status.Upgrade
 	progress.CurrentPartition = 1
@@ -251,6 +258,18 @@ func checkSingleVoterConfig(t *testing.T, release bool, source string) {
 		cm.Data["config.hcl"] = "changed"
 	}
 	require.NoError(t, m.client.Update(ctx, cm))
+	if source == "removed during health check" {
+		reads, p := convergedReadReplicaStatefulSet(cluster), readyReadReplicaTestPod(cluster, 0)
+		reads.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+		p.Spec.Containers[0].Image = cluster.Spec.Image
+		require.NoError(t, m.client.Create(ctx, reads))
+		require.NoError(t, m.client.Create(ctx, p))
+		m.clientFactory = func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+			return &openbaoapi.MockClusterActions{IsHealthyFunc: func(ctx context.Context) (bool, error) {
+				return true, m.client.Delete(ctx, cm)
+			}}, nil
+		}
+	}
 	var err error
 	if release {
 		err = m.releaseUpgradeVoter(ctx, cluster, sts, 0)
@@ -291,10 +310,6 @@ func TestRetryWaitsForPublishedReaders(t *testing.T) {
 
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}
 	retry := func() error { return m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster) }
-	require.Error(t, retry(), "collect the first Raft sample")
-	peer := observer.state.Servers["bao-2"]
-	peer.LastContact = refreshedRaftContact
-	observer.state.Servers["bao-2"] = peer
 	require.ErrorContains(t, retry(), "waiting for readers on the retry image")
 	require.NoError(t, m.client.Get(t.Context(), key, &corev1.Pod{}), "stale readers must prevent a retry reset")
 	reads.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
@@ -303,7 +318,9 @@ func TestRetryWaitsForPublishedReaders(t *testing.T) {
 	require.NoError(t, m.client.Get(t.Context(), key, &corev1.Pod{}), "wait for the actual reader")
 	reader.Spec.Containers[0].Image = cluster.Spec.Image
 	require.NoError(t, m.client.Update(t.Context(), reader))
-	peer.LastContact = "100us"
+	require.Error(t, retry(), "collect the first Raft sample")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastContact = refreshedRaftContact
 	observer.state.Servers["bao-2"] = peer
 	require.ErrorContains(t, retry(), "waiting for the reset voter to rejoin")
 	require.True(t, apierrors.IsNotFound(m.client.Get(t.Context(), key, &corev1.Pod{})))

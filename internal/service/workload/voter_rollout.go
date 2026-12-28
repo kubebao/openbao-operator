@@ -77,7 +77,9 @@ func (m *Manager) prepareRollingTemplate(
 	if err != nil {
 		return err
 	}
-	if *existing.Spec.Replicas == 1 {
+	// A paused expansion can revalidate at one live voter. Its partition
+	// protects a multi-voter target, so retain the rollout fingerprint.
+	if *existing.Spec.Replicas == 1 && !template.holdsUpgradeGrowth(cluster) {
 		handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint, promotion)
 		if handled || err != nil {
 			return err
@@ -301,7 +303,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	}
 	// Publication can commit before the replica patch conflicts. Resume
 	// growth only while the same upgrade still holds every target ordinal.
-	return cluster.Spec.Replicas > current && desired.Spec.Replicas != nil && *desired.Spec.Replicas == cluster.Spec.Replicas &&
+	return desired.Spec.Replicas != nil && *desired.Spec.Replicas == cluster.Spec.Replicas &&
 		v.holdsUpgradeGrowth(cluster) && v.currentGeneration(cluster) && v.frozenAtCurrentRevision()
 }
 

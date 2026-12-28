@@ -63,10 +63,9 @@ func (m *Manager) readersOnPublication(
 		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
 		return false, nil
 	}
-	target := portworkload.OpenBaoContainerImage(&voters.Spec.Template.Spec)
 	if !resourceownership.HasOwnerProof(sts, cluster) || !resourceownership.HasOwnerProof(voters, cluster) ||
-		voters.DeletionTimestamp != nil || target == "" || target != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
-		logger.Info("Waiting for read replicas on the published voter image", "statefulSet", sts.Name)
+		voters.DeletionTimestamp != nil || !portworkload.ReadersMatchVoters(sts, voters) {
+		logger.Info("Waiting for the published voter image and startup budget on read replicas", "statefulSet", sts.Name)
 		return false, nil
 	}
 	pods := &corev1.PodList{}

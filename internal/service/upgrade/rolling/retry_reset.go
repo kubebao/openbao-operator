@@ -163,6 +163,17 @@ func (m *Manager) nextRetryResetPod(ctx context.Context, sts *appsv1.StatefulSet
 func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, plan retryResetPlan, pod *corev1.Pod,
 ) error {
+	// Reader health checks can outlive a Raft observation or the
+	// mounted configuration. Check both again after the network calls.
+	if hasReadReplicas(cluster) {
+		ready, err := m.readersOnPublication(ctx, logger, cluster, sts)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return retryResetWaiting("waiting for readers on the retry image")
+		}
+	}
 	if *sts.Spec.Replicas > 1 {
 		if m.voterRolloutGuard == nil {
 			return retryResetWaiting("authenticated Raft voter rollout guard is unavailable")
@@ -173,15 +184,6 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 	}
 	if err := m.checkVoterConfig(ctx, cluster, sts); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
-	}
-	if hasReadReplicas(cluster) {
-		ready, err := m.readersOnPublication(ctx, logger, cluster, sts)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return retryResetWaiting("waiting for readers on the retry image")
-		}
 	}
 	// The Raft reads can outlive a retry request or its checkpoint. The Pod
 	// preconditions cannot detect a change to either of those objects.

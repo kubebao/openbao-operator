@@ -1,19 +1,18 @@
 package openbaocluster
 
 import (
+	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
-
-	"testing"
-
-	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // A resource edit does not change Raft membership or rendered HCL. Even in
@@ -54,10 +53,11 @@ func TestPoolReductionNeverPublishesPendingTemplate(t *testing.T) {
 
 func TestBoundUpgradeRecoversReaderPublication(t *testing.T) {
 	for _, tc := range []struct {
-		name                                           string
-		removeReaders, replaceVoters, alreadyPublished bool
+		name                                                        string
+		removeReaders, replaceVoters, alreadyPublished, priorBudget bool
 	}{
 		{name: "prior image"},
+		{name: "prior startup budget on the correct image", priorBudget: true},
 		{name: "missing readers", removeReaders: true},
 		{name: "recreated voters", replaceVoters: true},
 		{name: "readers on target", alreadyPublished: true},
@@ -76,6 +76,12 @@ func TestBoundUpgradeRecoversReaderPublication(t *testing.T) {
 			// Interrupt between publishing voters and readers.
 			readers := f.set(heldReaders)
 			switch {
+			case tc.priorBudget:
+				bao := &readers.Spec.Template.Spec.Containers[0]
+				require.Equal(t, constants.ContainerBao, bao.Name)
+				bao.StartupProbe.FailureThreshold = 140
+				require.NoError(t, f.c.Update(ctx, readers))
+				require.NotEqual(t, portworkload.PublishedProbes(voters), portworkload.PublishedProbes(readers))
 			case tc.removeReaders:
 				require.NoError(t, f.c.Delete(ctx, readers))
 			case !tc.alreadyPublished:

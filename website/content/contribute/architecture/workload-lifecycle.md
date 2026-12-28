@@ -503,7 +503,8 @@ replica count and StatefulSet identity before it restores `RollingUpdate`. This 
 
 During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count.
 Before AdminOps resets a voter, it checks Raft health, the mounted configuration and the retry request.
-If the cluster has read replicas, each reader must be healthy on the retry image and revision.
+If the cluster has read replicas, AdminOps first checks that each reader is healthy on its published
+revision and that both pools use the retry image and startup budget.
 
 If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
 Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
