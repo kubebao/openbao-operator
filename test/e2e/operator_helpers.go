@@ -72,7 +72,7 @@ func waitForControllerDeploymentReplicas(
 				if len(pods) == 0 {
 					return nil
 				}
-			} else if deploy.Status.ReadyReplicas == replicas && deploy.Status.UpdatedReplicas == replicas {
+			} else if controllerRolloutComplete(deploy.Status, replicas) {
 				return nil
 			}
 		}
@@ -85,6 +85,14 @@ func waitForControllerDeploymentReplicas(
 	}
 
 	return fmt.Errorf("timed out waiting for controller deployment replicas=%d", replicas)
+}
+
+// During a rolling update an old ready Pod and a pending replacement can
+// satisfy the ready and updated counters separately.
+func controllerRolloutComplete(status appsv1.DeploymentStatus, desired int32) bool {
+	return status.Replicas == desired && status.ReadyReplicas == desired &&
+		status.UpdatedReplicas == desired && status.AvailableReplicas == desired &&
+		status.UnavailableReplicas == 0 && (status.TerminatingReplicas == nil || *status.TerminatingReplicas == 0)
 }
 
 func listControllerPods(ctx context.Context, c client.Client, namespace string) ([]corev1.Pod, error) {

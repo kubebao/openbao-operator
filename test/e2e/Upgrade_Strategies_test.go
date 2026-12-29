@@ -387,6 +387,41 @@ func createRollingStepDownFixtureJob(ctx context.Context, admin client.Client, j
 
 // === Tests ===
 
+func restartUpgradeController(ctx context.Context, admin client.Client, namespace string) {
+	GinkgoHelper()
+	deployment, err := getControllerDeployment(ctx, admin, namespace)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(deployment.Spec.Replicas).NotTo(BeNil())
+	replicas := *deployment.Spec.Replicas
+	previous, err := waitForReadyControllerPods(ctx, admin, namespace, int(replicas), framework.DefaultLongWaitTimeout)
+	Expect(err).NotTo(HaveOccurred())
+	holder, err := controllerLeaderHolderIdentity(ctx, admin, namespace)
+	Expect(err).NotTo(HaveOccurred())
+
+	Expect(restartControllerDeployment(ctx, admin, namespace)).To(Succeed())
+	Expect(waitForControllerDeploymentReplicas(ctx, admin, namespace, replicas, 5*time.Minute, framework.DefaultPollInterval)).To(Succeed())
+	Eventually(func(g Gomega) {
+		for i := range previous {
+			err := admin.Get(ctx, client.ObjectKeyFromObject(&previous[i]), &corev1.Pod{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "old controller Pod %s must be gone", previous[i].Name)
+		}
+		next, err := controllerLeaderHolderIdentity(ctx, admin, namespace)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(next).NotTo(Equal(holder))
+		pods, err := listControllerPods(ctx, admin, namespace)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(pods).To(HaveLen(int(replicas)))
+		leader, _, _ := strings.Cut(next, "_")
+		ready := false
+		for i := range pods {
+			if pods[i].Name == leader {
+				ready = isPodReady(&pods[i])
+			}
+		}
+		g.Expect(ready).To(BeTrue(), "replacement controller must hold the lease")
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
 var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "slow"), func() {
 	ctx := context.Background()
 
@@ -2630,11 +2665,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			Eventually(assertHeld, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Restarting the controller and repairing the hook without requesting another attempt")
-			controller, err := getControllerDeployment(ctx, admin, operatorNamespace)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(controller.Spec.Replicas).NotTo(BeNil())
-			Expect(restartControllerDeployment(ctx, admin, operatorNamespace)).To(Succeed())
-			Expect(waitForControllerDeploymentReplicas(ctx, admin, operatorNamespace, *controller.Spec.Replicas, 5*time.Minute, framework.DefaultPollInterval)).To(Succeed())
+			restartUpgradeController(ctx, admin, operatorNamespace)
 			held := &openbaov1alpha1.OpenBaoCluster{}
 			Expect(admin.Get(ctx, key, held)).To(Succeed())
 			original := held.DeepCopy()
