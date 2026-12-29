@@ -38,13 +38,19 @@ func PatchReplicas(ctx context.Context, c client.Writer, sts *appsv1.StatefulSet
 
 // GrowServingVoters adds capacity without publishing the pending runtime or
 // its configuration. All new ordinals must start on the serving revision.
-func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) error {
+func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec, config string) error {
 	if !VoterRevisionsConverged(cluster, sts) || sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas ||
 		!allReplicasCurrentAndReady(sts) || sts.Status.Replicas != *sts.Spec.Replicas || readVoterTemplate(sts).changesVersion(cluster) {
 		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
 	}
-	if err := m.CheckVoterConfig(ctx, cluster, sts); err != nil {
-		return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, err)
+	_, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), func() (string, error) {
+		return config, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !available {
+		return fmt.Errorf("%w: waiting for the serving configuration before growth", portworkload.ErrVoterRolloutWaiting)
 	}
 	if err := m.ensurePodDisruptionBudget(ctx, logger, cluster, spec); err != nil {
 		return err

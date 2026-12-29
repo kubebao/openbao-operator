@@ -111,6 +111,44 @@ func TestGrowthOnServingVersion(t *testing.T) {
 	require.Empty(t, f.raft.steps)
 }
 
+func TestGrowthRepairsServingConfig(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	original := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, original))
+	require.NoError(t, f.operator.Delete(ctx, original))
+	f.cluster.Spec.Replicas = 5
+	f.updateVersion(t, scaleDownTargetVersion)
+	require.Equal(t, f.original.Spec, f.reconcile(t).Spec, "observe the repair before adding voters")
+	recovered := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, recovered))
+	require.NotEqual(t, original.UID, recovered.UID)
+	require.Equal(t, original.Data, recovered.Data)
+	require.EqualValues(t, 5, *f.reconcile(t).Spec.Replicas)
+}
+
+func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	frozen := publishFrozenVoterUpgrade(t, f)
+	f.cluster.Spec.Replicas = 5
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+
+	// A count edit can land between publication and recording the attempt.
+	// Keep every ordinal on the old revision, including the two new voters.
+	held := f.reconcile(t)
+	require.EqualValues(t, 3, *held.Spec.Replicas)
+	require.EqualValues(t, 5, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, frozen.Spec.Template, held.Spec.Template)
+	require.Equal(t, held.Spec, f.reconcile(t).Spec, "wait for the new partition to be observed")
+	held.Status.ObservedGeneration = held.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, held))
+	grown := f.reconcile(t)
+	require.EqualValues(t, 5, *grown.Spec.Replicas)
+	require.EqualValues(t, 5, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
+	require.Empty(t, f.raft.steps)
+}
+
 func TestUpgradeWaitsForCapacity(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 5)
 	// The retained fifth voter has not reported its capacity yet.

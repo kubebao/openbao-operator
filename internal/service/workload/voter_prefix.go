@@ -274,9 +274,21 @@ func (m *Manager) keepBoundVoterDigest(ctx context.Context, cluster *openbaov1al
 // of a partition retained from BlueGreen.
 func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
 	delete(desired.Annotations, constants.AnnotationVoterDigestSource)
+	previous := legacyVoterDigest(cluster, existing, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))
+	if previous == "" {
+		return nil
+	}
+	if cluster.Status.CurrentVersion == "" || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
+	return nil
+}
+
+func legacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, requested string) string {
 	current := cluster.Status.CurrentVersion
 	if cluster.Status.Upgrade != nil {
-		return nil
+		return ""
 	}
 	previous := existing.Annotations[constants.AnnotationVoterDigestSource]
 	if previous == "" {
@@ -286,23 +298,19 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 		locked := portworkload.HasVoterPrefixHold(existing) && portworkload.VoterPartition(existing) >= *existing.Spec.Replicas
 		if (cluster.Spec.Image != "" && !locked) || existing.Annotations[constants.AnnotationVoterTemplateVersion] != "" ||
 			(current != "" && current != cluster.Spec.Version) {
-			return nil
+			return ""
 		}
 		previous = existing.Annotations[constants.AnnotationResolvedMainImage]
 		if previous != portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) {
-			return nil
+			return ""
 		}
 	} else if portworkload.VoterPartition(existing) < *existing.Spec.Replicas {
-		return nil
+		return ""
 	}
-	if !strings.Contains(previous, "@sha256:") || previous == portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec) {
-		return nil
+	if !strings.Contains(previous, "@sha256:") || previous == requested {
+		return ""
 	}
-	if current == "" || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
-	return nil
+	return previous
 }
 
 // A pending version change or an active operation owns the partition.

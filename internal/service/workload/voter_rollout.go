@@ -397,7 +397,7 @@ func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *
 		return true
 	}
 	return sts.Status.CurrentRevision != sts.Status.UpdateRevision &&
-		!template.blueGreenOnDelete(cluster) && !template.frozenPromotion()
+		!template.blueGreenOnDelete(cluster) && !template.retainsCurrentRevision(cluster)
 }
 
 // A repair or retry can still own the voters after the revisions converge.

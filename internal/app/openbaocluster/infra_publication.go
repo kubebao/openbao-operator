@@ -36,7 +36,7 @@ func (p poolPublication) reconcile(ctx context.Context, logger logr.Logger, clus
 		return recon.Result{}, err
 	}
 	if plan.Action == workloadsvc.GrowServingVoters {
-		err := p.infra.newWorkloadManager().GrowServingVoters(ctx, logger, cluster, p.voters.sts, p.voters.spec)
+		err := p.infra.newWorkloadManager().GrowServingVoters(ctx, logger, cluster, p.voters.sts, p.voters.spec, p.configContent)
 		if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 			logger.Info("Waiting to grow the serving workload", "reason", err.Error())
 			err = nil

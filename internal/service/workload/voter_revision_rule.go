@@ -47,7 +47,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	if !ok || ordinal >= int64(*sts.Spec.Replicas) {
 		return voterRevisionRule{}, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
 	}
-	if action.replacing && template.frozenPromotion() {
+	if action.replacing && template.retainsCurrentRevision(cluster) {
 		return voterRevisionRule{retainCurrent: true}, nil
 	}
 	if !ordered {

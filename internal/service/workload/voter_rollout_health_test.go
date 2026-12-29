@@ -251,7 +251,13 @@ func TestVoterRestartUsesPublishedMembershipAndRequestedThresholds(t *testing.T)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
 }
 
-func TestResizeOnDeferredPromotion(t *testing.T) {
+func TestResizeOnRetainedRevision(t *testing.T) {
+	t.Run("promotion", func(t *testing.T) { testResizeOnRetainedRevision(t, false) })
+	t.Run("upgrade before acceptance", func(t *testing.T) { testResizeOnRetainedRevision(t, true) })
+}
+
+func testResizeOnRetainedRevision(t *testing.T, upgrade bool) {
+	t.Helper()
 	ctx := t.Context()
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
@@ -259,6 +265,20 @@ func TestResizeOnDeferredPromotion(t *testing.T) {
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))},
 	}
 	sts.Annotations = map[string]string{constants.AnnotationVoterRolloutTemplate: deferredVoterTemplate + "template"}
+	if upgrade {
+		cluster.Status.Initialized = true
+		cluster.Status.CurrentVersion = previousVoterVersion
+		cluster.Spec.Version, cluster.Generation = requestedVoterVersion, 3
+		// Generation 2 published the target. Generation 3 requested more disk.
+		sts.Annotations = map[string]string{
+			constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
+			constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
+			constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+			constants.AnnotationResolvedMainImage:    "target",
+			constants.AnnotationClusterGeneration:    "2",
+		}
+		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "target"}}
+	}
 	require.NoError(t, c.Update(ctx, sts))
 	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = 3, 3, 3
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "pending-after-handoff"
@@ -272,6 +292,21 @@ func TestResizeOnDeferredPromotion(t *testing.T) {
 	released := sts.DeepCopy()
 	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
 	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
+	if upgrade {
+		active := cluster.DeepCopy()
+		active.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
+		require.True(t, VoterRolloutOwnsReplacements(active, sts))
+		for _, change := range []func(*appsv1.StatefulSet){
+			func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas++ },
+			func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- },
+			func(s *appsv1.StatefulSet) { s.Generation++ },
+			func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRolloutTemplate] = "" },
+		} {
+			stale := sts.DeepCopy()
+			change(stale)
+			require.True(t, VoterRolloutOwnsReplacements(cluster, stale))
+		}
+	}
 
 	check := func() error {
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))

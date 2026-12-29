@@ -135,10 +135,17 @@ func allReplicasCurrentAndReady(sts *appsv1.StatefulSet) bool {
 	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
 }
 
-// A deferred promotion retains currentRevision under a full partition.
-func (v voterTemplate) frozenPromotion() bool {
-	return v.deferred && v.fingerprint != "" && v.repair == "" &&
-		v.hasDistinctRevisions() && v.frozenAtCurrentRevision()
+// A filesystem restart can retain currentRevision under a full partition.
+// A rolling upgrade must still be waiting for its prerequisites.
+func (v voterTemplate) retainsCurrentRevision(cluster *api.OpenBaoCluster) bool {
+	if v.repair != "" || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
+		return false
+	}
+	if v.deferred {
+		return v.fingerprint != ""
+	}
+	_, observed := v.upgradePublication(cluster)
+	return observed && pendingVersionUpgrade(cluster)
 }
 
 // ObserveVoterUpgrade requires a published target version and fingerprint.

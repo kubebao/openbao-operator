@@ -262,8 +262,15 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			}
 			plan := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 1})
 			require.Equal(t, VoterChange{Replicas: tt.want}, plan)
+			// A pending growth must leave the failed attempt's voters in
+			// place, including the pass before Workload installs its hold.
+			cluster.Spec.Replicas = 5
 			plan = AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 5})
-			require.Equal(t, VoterChange{Replicas: 5}, plan)
+			if cluster.Status.Upgrade.Failure != nil {
+				require.Equal(t, VoterChange{Replicas: 3}, plan)
+			} else {
+				require.Equal(t, VoterChange{Replicas: 5}, plan)
+			}
 		})
 	}
 }
@@ -555,6 +562,11 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			}
 			if scenario == "pending version" {
 				cluster.Spec.Version = "2.8.0"
+				growth := spec
+				growth.Replicas = 5
+				cluster.Spec.Replicas = 5
+				require.Equal(t, VoterChange{Replicas: 3, Action: FinishVoterRollout}, AssessVoters(cluster, sts, growth))
+				cluster.Spec.Replicas = spec.Replicas
 			}
 			if scenario == "different config" {
 				cm.Data[configFileName] = "unexpected-bytes"

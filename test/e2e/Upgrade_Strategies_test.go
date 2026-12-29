@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -1489,6 +1490,22 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 			By("Checking that the snapshot Job retries its Pods before the rollout starts")
 			originalVoters := voterUIDs(Default)
+			serving := &appsv1.StatefulSet{}
+			Expect(admin.Get(ctx, clusterKey, serving)).To(Succeed())
+			configKey := client.ObjectKey{Namespace: tenantNamespace, Name: resourceidentity.ConfigMapName(recoveryCluster)}
+			config := &corev1.ConfigMap{}
+			Expect(admin.Get(ctx, configKey, config)).To(Succeed())
+			expectServing := func(g Gomega) {
+				sts := &appsv1.StatefulSet{}
+				g.Expect(admin.Get(ctx, clusterKey, sts)).To(Succeed())
+				g.Expect(sts.UID).To(Equal(serving.UID))
+				g.Expect(sts.Generation).To(Equal(serving.Generation), "a snapshot must succeed before the operator changes the partition or template")
+				mounted := &corev1.ConfigMap{}
+				g.Expect(admin.Get(ctx, configKey, mounted)).To(Succeed())
+				g.Expect(mounted.UID).To(Equal(config.UID))
+				g.Expect(maps.Equal(mounted.Data, config.Data)).To(BeTrue(), "the serving configuration must stay intact")
+				g.Expect(voterUIDs(g)).To(Equal(originalVoters))
+			}
 			generation := setTarget(targetVersion, targetImage)
 			failedKey := client.ObjectKey{Namespace: tenantNamespace, Name: rollingPreUpgradeBackupJobName(recoveryCluster.Name, generation)}
 			var failedJobUID types.UID
@@ -1498,7 +1515,13 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(job.Spec.BackoffLimit).To(HaveValue(Equal(int32(upgrade.DefaultMaxPreUpgradeBackupRetries))))
 				g.Expect(job.Status.Failed).To(BeNumerically(">", 0))
 				g.Expect(jobFailed(job)).To(BeFalse())
-				g.Expect(voterUIDs(g)).To(Equal(originalVoters))
+				pending := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, clusterKey, pending)).To(Succeed())
+				g.Expect(pending.Generation).To(Equal(generation))
+				g.Expect(pending.Status.Upgrade).To(BeNil())
+				g.Expect(pending.Status.OperationLock).NotTo(BeNil())
+				g.Expect(pending.Status.OperationLock.Operation).To(Equal(openbaov1alpha1.ClusterOperationUpgrade))
+				expectServing(g)
 				failedJobUID = job.UID
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
@@ -1514,7 +1537,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Generation).To(Equal(generation))
 				g.Expect(updated.Status.Upgrade).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(voterUIDs(g)).To(Equal(originalVoters))
+				expectServing(g)
 			}
 			Eventually(expectBlocked, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
@@ -1550,6 +1573,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
 				g.Expect(updated.Status.ObservedGeneration).To(Equal(withdrawn))
+				g.Expect(updated.Status.OperationLock).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
 				g.Expect(updated.Status.Upgrade).To(BeNil())
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
@@ -1580,6 +1604,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: recoveryCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				g.Expect(updated.Generation).To(Equal(retry))
+				g.Expect(updated.Status.OperationLock).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
 				g.Expect(updated.Status.Upgrade).To(BeNil())
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
