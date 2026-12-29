@@ -171,7 +171,7 @@ func (r *infraReconciler) verifyOperatorImageDigest(ctx context.Context, logger 
 }
 
 func (r *infraReconciler) resolveInitContainerImage(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	initImage, err := workloadsvc.ResolveInitContainerImage(cluster)
+	initImage, err := portworkload.ResolveInitContainerImage(cluster.Spec.InitContainer)
 	if err != nil {
 		return "", err
 	}

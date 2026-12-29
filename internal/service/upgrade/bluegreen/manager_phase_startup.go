@@ -115,7 +115,7 @@ func (m *Manager) prepareGreenStatefulSetImages(ctx context.Context, logger logr
 		greenImage = verifiedGreenDigest
 	}
 
-	initImage, err := resolveInitContainerImage(cluster)
+	initImage, err := portworkload.ResolveInitContainerImage(cluster.Spec.InitContainer)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to resolve Green init container image: %w", err)
 	}

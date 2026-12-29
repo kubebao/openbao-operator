@@ -8,12 +8,11 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 )
 
-// ResolveInitContainerImage returns the init container image to use.
-// If not specified in the cluster spec, it returns the default image derived from
-// the operator runtime configuration.
-func ResolveInitContainerImage(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	if cluster.Spec.InitContainer != nil && cluster.Spec.InitContainer.Image != "" {
-		return cluster.Spec.InitContainer.Image, nil
+// ResolveInitContainerImage returns the configured init image or the
+// operator default shared by voter, reader and Green Pods.
+func ResolveInitContainerImage(config *openbaov1alpha1.InitContainerConfig) (string, error) {
+	if config != nil && config.Image != "" {
+		return config.Image, nil
 	}
 
 	image, err := constants.DefaultInitImage()

@@ -80,7 +80,7 @@ func resolvePodInputs(
 	cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, platform, configContent string, boot bootstrapInputs,
 ) (podInputs, error) {
 	// Validate the configured image even when verification supplied a digest.
-	initImage, err := ResolveInitContainerImage(cluster)
+	initImage, err := portworkload.ResolveInitContainerImage(cluster.Spec.InitContainer)
 	if err != nil {
 		return podInputs{}, fmt.Errorf("failed to get init container image: %w", err)
 	}

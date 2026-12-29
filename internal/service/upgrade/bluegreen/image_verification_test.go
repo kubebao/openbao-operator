@@ -94,48 +94,6 @@ func TestOperatorImageVerificationFailurePolicy_TableDriven(t *testing.T) {
 	))
 }
 
-func TestResolveInitContainerImage_TableDriven(t *testing.T) {
-	tests := []struct {
-		name     string
-		cluster  *openbaov1alpha1.OpenBaoCluster
-		version  string
-		expected string
-	}{
-		{
-			name:     "returns default operator-managed image when init container config is nil",
-			cluster:  &openbaov1alpha1.OpenBaoCluster{},
-			version:  "1.2.3",
-			expected: "ghcr.io/kubebao/openbao-init:1.2.3",
-		},
-		{
-			name: "returns configured image",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Image: "ghcr.io/kubebao/openbao-init:edge",
-					},
-				},
-			},
-			expected: "ghcr.io/kubebao/openbao-init:edge",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.version != "" {
-				t.Setenv(constants.EnvOperatorVersion, tt.version)
-			}
-			got, err := resolveInitContainerImage(tt.cluster)
-			if err != nil {
-				t.Fatalf("resolveInitContainerImage() error = %v", err)
-			}
-			if got != tt.expected {
-				t.Fatalf("resolveInitContainerImage() = %q, want %q", got, tt.expected)
-			}
-		})
-	}
-}
-
 func TestVerifyImageDigest_TableDriven(t *testing.T) {
 	t.Parallel()
 
