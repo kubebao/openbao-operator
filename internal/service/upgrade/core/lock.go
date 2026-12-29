@@ -17,7 +17,7 @@ import (
 
 // UpgradeOperationLockHolder is the shared holder identity for upgrade-owned
 // operation locks.
-const UpgradeOperationLockHolder = constants.ControllerNameOpenBaoCluster + "/upgrade"
+const UpgradeOperationLockHolder = constants.UpgradeLockHolder
 
 var upgradeOperationLock = opslifecycle.OperationLock{
 	Holder:    UpgradeOperationLockHolder,

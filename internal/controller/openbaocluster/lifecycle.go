@@ -126,6 +126,12 @@ func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger lo
 		skipLifecycle(current) || !controllerutil.ContainsFinalizer(current, openbaov1alpha1.OpenBaoClusterFinalizer) {
 		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
+	if result, err, blocked := r.parent.pauseForTenantOnboarding(ctx, logger, controllerNameLifecycle, current.Namespace); blocked {
+		return result, err
+	}
+	if result, blocked := r.parent.pauseForAdmissionDependencyLoss(ctx, logger, controllerNameLifecycle); blocked {
+		return result, nil
+	}
 	result, err := r.parent.Applications.ReconcileOperations(ctx, logger, current, recordError)
 	return ctrl.Result{RequeueAfter: result.RequeueAfter}, err
 }

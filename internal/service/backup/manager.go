@@ -15,7 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-const backupOperationLockHolder = constants.ControllerNameOpenBaoCluster + "/backup"
+const backupOperationLockHolder = constants.BackupLockHolder
 
 var backupOperationLock = opslifecycle.OperationLock{
 	Holder:    backupOperationLockHolder,

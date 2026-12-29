@@ -92,10 +92,12 @@ architecture decision, not only a compiling build.
 | Restore metrics | Restore state metrics for the target cluster | Metric refresh must not add work to the restore polling loop. |
 
 Lifecycle reads the cluster again after repair. If the UID or generation changed, it defers operations and
-reconciles the new object. It checks the restore hold again before running an operation. An existing backup
+reconciles the new object. It checks the restore hold, tenant onboarding and admission policies again before
+running an operation. An existing backup
 reservation or active retention run gets priority. Otherwise, Lifecycle checks upgrades first. Each domain saves
 its own progress before another domain can refresh the observation. Lifecycle uses the earliest retry time and
-observes the cluster again when the reservation changes. Renewing a lock alone does not wake the queue.
+observes the cluster again when an external reservation changes. Acquiring or releasing its own lock
+does not bypass the retry delay. Renewing a lock alone does not wake the queue.
 
 ## Treat status as owned planes
 

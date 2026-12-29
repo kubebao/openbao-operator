@@ -43,3 +43,10 @@ const (
 	ControllerNameOpenBaoCluster = "openbaocluster"
 	ControllerNameOpenBaoRestore = "openbaorestore"
 )
+
+// Lifecycle owns both reservations. It schedules its own retry after
+// acquiring or releasing one.
+const (
+	UpgradeLockHolder = ControllerNameOpenBaoCluster + "/upgrade"
+	BackupLockHolder  = ControllerNameOpenBaoCluster + "/backup"
+)

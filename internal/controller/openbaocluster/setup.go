@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorpredicates "github.com/kubebao/openbao-operator/internal/platform/predicates"
@@ -30,14 +31,7 @@ func (r *OpenBaoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		lifecycle = lifecycle.Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).
 			Owns(&corev1.Secret{}).Owns(&batchv1.Job{}).Owns(&corev1.ServiceAccount{})
 	}
-	if err := lifecycle.WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-		ReconcileOnAcceptedUpgradeStrategy: true,
-		ReconcileOnBlueGreenStatus:         true,
-		ReconcileOnOperationLock:           true,
-		ReconcileOnUpgradeStatus:           true,
-		ReconcileOnBackupStatus:            true,
-		ReconcileOnBreakGlass:              true,
-	})).WithOptions(controller.Options{MaxConcurrentReconciles: 2, RateLimiter: newControllerRateLimiter()}).
+	if err := lifecycle.WithEventFilter(lifecyclePredicate()).WithOptions(controller.Options{MaxConcurrentReconciles: 2, RateLimiter: newControllerRateLimiter()}).
 		Named(controllerNameLifecycle).Complete(&lifecycleReconciler{parent: r}); err != nil {
 		return err
 	}
@@ -58,4 +52,15 @@ func newControllerRateLimiter() workqueue.TypedRateLimiter[ctrl.Request] {
 		workqueue.NewTypedItemExponentialFailureRateLimiter[ctrl.Request](1*time.Second, 60*time.Second),
 		&workqueue.TypedBucketRateLimiter[ctrl.Request]{Limiter: rate.NewLimiter(rate.Limit(10), 100)},
 	)
+}
+
+func lifecyclePredicate() predicate.Predicate {
+	return operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
+		ReconcileOnAcceptedUpgradeStrategy: true,
+		ReconcileOnBlueGreenStatus:         true,
+		ReconcileOnOperationLock:           true,
+		ReconcileOnUpgradeStatus:           true,
+		ReconcileOnBackupStatus:            true,
+		ReconcileOnBreakGlass:              true,
+	})
 }

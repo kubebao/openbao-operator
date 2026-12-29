@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 // OpenBaoClusterPredicateOptions controls which OpenBaoCluster changes should trigger reconciliation.
@@ -41,7 +42,8 @@ type OpenBaoClusterPredicateOptions struct {
 	ReconcileOnWorkloadError bool
 	// ReconcileOnAdminOpsError enables reconciliation when status.adminOps.lastError changes.
 	ReconcileOnAdminOpsError bool
-	// ReconcileOnOperationLock watches acquisitions, transfers and releases.
+	// ReconcileOnOperationLock wakes Lifecycle when an external holder takes
+	// or releases a reservation. Ignore writes by Lifecycle itself.
 	ReconcileOnOperationLock bool
 }
 
@@ -102,7 +104,7 @@ func shouldReconcileOpenBaoClusterUpdate(
 	if opts.ReconcileOnAdminOpsError && !equality.Semantic.DeepEqual(adminOpsLastError(oldCluster), adminOpsLastError(newCluster)) {
 		return true
 	}
-	if opts.ReconcileOnOperationLock && !oldCluster.Status.OperationLock.SameReservation(newCluster.Status.OperationLock) {
+	if opts.ReconcileOnOperationLock && reservationChanged(oldCluster.Status.OperationLock, newCluster.Status.OperationLock) {
 		return true
 	}
 
@@ -205,4 +207,23 @@ func OpenBaoTenantPredicate() predicate.Predicate {
 			return true
 		},
 	}
+}
+
+func reservationChanged(previous, next *openbaov1alpha1.OperationLockStatus) bool {
+	return !previous.SameReservation(next) && (externalReservation(previous) || externalReservation(next))
+}
+
+func externalReservation(lock *openbaov1alpha1.OperationLockStatus) bool {
+	if lock == nil {
+		return false
+	}
+	switch lock.Operation {
+	case openbaov1alpha1.ClusterOperationUpgrade:
+		return lock.Holder != constants.UpgradeLockHolder
+	case openbaov1alpha1.ClusterOperationBackup:
+		return lock.Holder != constants.BackupLockHolder
+	case openbaov1alpha1.ClusterOperationRestore:
+		return true
+	}
+	return true
 }
