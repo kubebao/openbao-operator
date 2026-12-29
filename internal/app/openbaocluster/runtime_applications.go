@@ -172,14 +172,13 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		&voterRolloutReconciler{manager: voterManager},
 	)
 
-	operations := operationFactory(config)
+	operations := NewOperationFactory(config)
 	apps := NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,
 		APIReader:           config.Kubernetes.APIReader,
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),
-		Operations:          operations(nil),
 		StatusDependencies: StatusDependencies{
 			Reader:            config.Kubernetes.Client,
 			VoterReader:       config.Kubernetes.APIReader,

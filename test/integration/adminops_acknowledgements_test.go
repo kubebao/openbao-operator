@@ -49,9 +49,9 @@ func conflictOnFirstAdminOpsApply(t *testing.T, before func()) client.Client {
 }
 
 func reconcileAdminOpsStatusPass(writer client.Client, observed *api.OpenBaoCluster) error {
-	app := openbaocluster.NewOperations(openbaocluster.RuntimeApplicationsConfig{Kubernetes: openbaocluster.RuntimeKubernetesConfig{
+	app := openbaocluster.NewOperationFactory(openbaocluster.RuntimeApplicationsConfig{Kubernetes: openbaocluster.RuntimeKubernetesConfig{
 		Client: writer, APIReader: k8sClient, Scheme: k8sScheme,
-	}})
+	}})(nil)
 	_, err := app.Reconcile(ctx, logr.Discard(), observed.DeepCopy(), openbaocluster.DefaultWorkloadResultPolicy(), nil)
 	return err
 }

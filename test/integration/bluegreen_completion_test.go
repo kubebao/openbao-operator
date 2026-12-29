@@ -38,9 +38,9 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	reconcile := func() time.Duration {
 		t.Helper()
 		current := read()
-		manager := app.NewOperations(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{
+		manager := app.NewOperationFactory(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{
 			Client: operator, APIReader: operator, Scheme: k8sScheme,
-		}})
+		}})(nil)
 		result, err := manager.Reconcile(ctx, logger, current, app.DefaultWorkloadResultPolicy(), nil)
 		require.NoError(t, err)
 		return result.RequeueAfter

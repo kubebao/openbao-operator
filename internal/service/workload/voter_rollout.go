@@ -294,10 +294,11 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	if cluster.Spec.Replicas == current {
 		return true
 	}
-	// A pending reduction must not change the publication during an
-	// upgrade. A repair still blocks unrelated scale requests.
+	// A completed retry can restore RollingUpdate before the controller
+	// acknowledges the request. Preserve the selected count through both.
+	p := cluster.Status.Upgrade
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		(v.retryHeld(cluster) || v.publishedUpgrade(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
+		(p != nil && p.Failure != nil && v.repair == "" || v.publishedUpgrade(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
 		return true
 	}
 	if v.repair != "" {
@@ -414,6 +415,11 @@ func (v voterTemplate) blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster
 // a published version change even after a later edit changes the generation.
 func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	if v.marker == "" || (v.deferred && v.repair == "") {
+		return false
+	}
+	// A full partition can be the only write that committed before a
+	// publication conflict. There is no older rollout left to finish.
+	if !v.hasDistinctRevisions() && !v.hasReplacementHold() && !v.currentGeneration(cluster) {
 		return false
 	}
 	return !v.publishedUpgrade(cluster) && !v.changesVersion(cluster)

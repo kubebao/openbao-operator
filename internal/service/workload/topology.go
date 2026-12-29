@@ -13,6 +13,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -39,8 +40,8 @@ func PatchReplicas(ctx context.Context, c client.Writer, sts *appsv1.StatefulSet
 // GrowServingVoters adds capacity without publishing the pending runtime or
 // its configuration. All new ordinals must start on the serving revision.
 func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec, config string) error {
-	if !VoterRevisionsConverged(cluster, sts) || sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas ||
-		!allReplicasCurrentAndReady(sts) || sts.Status.Replicas != *sts.Spec.Replicas || readVoterTemplate(sts).changesVersion(cluster) {
+	v := readVoterTemplate(sts)
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas || !v.canGrowServingRevision(cluster) {
 		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
 	}
 	_, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), func() (string, error) {
@@ -49,13 +50,34 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return err
 	}
-	if !available {
-		return fmt.Errorf("%w: waiting for the serving configuration before growth", portworkload.ErrVoterRolloutWaiting)
+	// Restore a missing mount even when its absence prevents readiness.
+	if !available || !allReplicasCurrentAndReady(sts) || sts.Status.Replicas != *sts.Spec.Replicas {
+		return fmt.Errorf("%w: waiting for the serving configuration and ready voters before growth", portworkload.ErrVoterRolloutWaiting)
+	}
+	if err := m.checkGrowth(ctx, cluster, sts, spec.Replicas); err != nil {
+		return err
+	}
+	// Wait for Kubernetes to observe the new hold before adding voters.
+	if v.hasDistinctRevisions() && portworkload.VoterPartition(sts) < spec.Replicas {
+		return resourceapply.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, spec.Replicas))
 	}
 	if err := m.ensurePodDisruptionBudget(ctx, logger, cluster, spec); err != nil {
 		return err
 	}
-	return m.growPool(ctx, cluster, sts, sts, spec.Replicas)
+	return PatchReplicas(ctx, m.client, sts, spec.Replicas)
+}
+
+// A late growth request can arrive after publication but before acceptance.
+// A full partition keeps new ordinals on currentRevision too.
+func (v voterTemplate) canGrowServingRevision(cluster *api.OpenBaoCluster) bool {
+	if skipVoterRollout(cluster) || v.hasReplacementHold() {
+		return false
+	}
+	if !v.hasDistinctRevisions() {
+		return !v.changesVersion(cluster) && VoterRevisionsConverged(cluster, v.sts)
+	}
+	_, observed := v.observedSourceGeneration(cluster)
+	return observed && v.partitionFrozen() && (v.deferred || v.changesVersion(cluster) || v.singleVoterPrefixHold(cluster))
 }
 
 // Use the publication response as the precondition. Never retry a stale
@@ -64,6 +86,13 @@ func (m *Manager) growPool(ctx context.Context, cluster *api.OpenBaoCluster, bef
 	if before.UID != published.UID || published.Spec.Replicas == nil || *published.Spec.Replicas != *before.Spec.Replicas {
 		return fmt.Errorf("StatefulSet %s changed during publication", before.Name)
 	}
+	if err := m.checkGrowth(ctx, cluster, published, target); err != nil {
+		return err
+	}
+	return PatchReplicas(ctx, m.client, published, target)
+}
+
+func (m *Manager) checkGrowth(ctx context.Context, cluster *api.OpenBaoCluster, published *appsv1.StatefulSet, target int32) error {
 	if err := resourceownership.RequireOwnerProof("grow", published, cluster); err != nil {
 		return err
 	}
@@ -71,9 +100,7 @@ func (m *Manager) growPool(ctx context.Context, cluster *api.OpenBaoCluster, bef
 		return err
 	}
 	if m.checkTopology != nil {
-		if err := m.checkTopology(ctx, cluster); err != nil {
-			return err
-		}
+		return m.checkTopology(ctx, cluster)
 	}
-	return PatchReplicas(ctx, m.client, published, target)
+	return nil
 }

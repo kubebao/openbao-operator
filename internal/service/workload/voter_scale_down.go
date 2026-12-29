@@ -58,7 +58,7 @@ func (v VoterChange) Upgrade() bool {
 }
 
 func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) VoterChange {
-	request := VoterChange{Replicas: spec.Replicas}
+	request := VoterChange{Replicas: spec.Replicas, Action: ReconcileVoters}
 	if sts == nil || sts.Spec.Replicas == nil || spec.SkipReconciliation {
 		return request
 	}
@@ -74,24 +74,30 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 		return request
 	}
 	image := getContainerImage(cluster, spec.Image)
-	switch {
-	case v.withdrawalRequested(cluster, image):
+	if v.withdrawalRequested(cluster, image) {
 		return VoterChange{Replicas: current, Action: WithdrawVoterUpgrade}
-	case v.needsFrozenRefresh(cluster, image):
-		return VoterChange{Replicas: current, Action: RefreshVoterUpgrade}
-	case pendingVersionUpgrade(cluster), v.heldPrefixImage(cluster), v.singleVoterPrefixHold(cluster),
-		legacyVoterDigest(cluster, sts, image) != "",
-		portworkload.VersionPrefixDiffers(cluster) && image != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec):
-		if v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()) ||
-			spec.Replicas > current && portworkload.SettledVoterPromotion(cluster, sts) {
-			return VoterChange{Replicas: current, Action: FinishVoterRollout}
-		}
-		if spec.Replicas > current && !v.changesVersion(cluster) && !v.singleVoterPrefixHold(cluster) {
-			return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
-		}
-		return VoterChange{Replicas: portworkload.RollingVoters(cluster, current), Action: PrepareVoterUpgrade}
 	}
-	return request
+	if !v.upgradeRequested(cluster, image) {
+		return request
+	}
+	if v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()) {
+		return VoterChange{Replicas: current, Action: FinishVoterRollout}
+	}
+	// A new attempt can only start once the selected population exists.
+	// Complete growth before refreshing even a fully partitioned target.
+	if spec.Replicas > current {
+		return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
+	}
+	if v.needsFrozenRefresh(cluster, image) {
+		return VoterChange{Replicas: current, Action: RefreshVoterUpgrade}
+	}
+	return VoterChange{Replicas: current, Action: PrepareVoterUpgrade}
+}
+
+func (v voterTemplate) upgradeRequested(cluster *api.OpenBaoCluster, image string) bool {
+	return pendingVersionUpgrade(cluster) || v.heldPrefixImage(cluster) || v.singleVoterPrefixHold(cluster) ||
+		legacyVoterDigest(cluster, v.sts, image) != "" ||
+		portworkload.VersionPrefixDiffers(cluster) && image != portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec)
 }
 
 func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster, image string) bool {
@@ -120,21 +126,12 @@ func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image st
 
 // Refresh or withdraw a template only while the partition protects every voter.
 func (v voterTemplate) canRefreshFrozenVoters(cluster *api.OpenBaoCluster) bool {
-	if !v.observedFrozen(cluster) || !allReplicasCurrentAndReady(v.sts) {
-		return false
-	}
-	// A new growth request can arrive before acceptance. Refresh at the
-	// serving count and protect the new ordinals before changing replicas.
-	return cluster.Spec.Replicas <= *v.sts.Spec.Replicas || v.pendingGrowth(cluster)
-}
-
-func (v voterTemplate) pendingGrowth(cluster *api.OpenBaoCluster) bool {
-	return cluster.Spec.Replicas > *v.sts.Spec.Replicas && pendingVersionUpgrade(cluster) &&
-		!v.deferred && v.repair == "" && v.version == cluster.Spec.Version
+	return v.observedFrozen(cluster) && allReplicasCurrentAndReady(v.sts)
 }
 
 func (v voterTemplate) holdsUpgradeGrowth(cluster *api.OpenBaoCluster) bool {
-	return v.pendingGrowth(cluster) && portworkload.VoterPartition(v.sts) >= cluster.Spec.Replicas
+	return cluster.Spec.Replicas > *v.sts.Spec.Replicas && pendingVersionUpgrade(cluster) &&
+		!v.deferred && v.repair == "" && v.version == cluster.Spec.Version && portworkload.VoterPartition(v.sts) >= cluster.Spec.Replicas
 }
 
 func (v voterTemplate) retryHeld(cluster *api.OpenBaoCluster) bool {

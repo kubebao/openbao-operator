@@ -99,7 +99,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 		}
 		return nil
 	}})
-	ops := app.NewOperations(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{Client: watched, APIReader: k, Scheme: scheme}})
+	ops := app.NewOperationFactory(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{Client: watched, APIReader: k, Scheme: scheme}})(nil)
 	for queued && passes < 3 {
 		passes++
 		queued = false

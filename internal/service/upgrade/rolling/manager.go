@@ -193,6 +193,11 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 		if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
 			return false, err
 		}
+		if w := cluster.Status.Workload; w != nil && w.LastError != nil {
+			// The workload reconciler owns the retry interval for a rejected target.
+			decision.action = upgradeIdle
+			return true, nil
+		}
 		if decision.action == upgradeStart {
 			return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
 		}

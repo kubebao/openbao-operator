@@ -35,12 +35,10 @@ type Operations struct {
 	Mutate          adminops.StatusMutator
 }
 
-// NewOperations wires independent upgrade and backup workflows.
-func NewOperations(config RuntimeApplicationsConfig) *Operations {
-	return operationFactory(config)(nil)
-}
-
-func operationFactory(config RuntimeApplicationsConfig) func(*portworkload.UpgradeCandidate) *Operations {
+// NewOperationFactory wires the rolling and BlueGreen managers once.
+// Bind the prepared workload to one pass. A nil candidate operates on
+// an already published template without preparing a new one.
+func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.UpgradeCandidate) *Operations {
 	k, bao, images := config.Kubernetes, config.OpenBao, config.ImageVerification
 	reader := k.APIReader
 	if reader == nil {

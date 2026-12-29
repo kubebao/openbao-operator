@@ -223,6 +223,19 @@ func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
 	}
 }
 
+func TestRetryKeepsRestoredStrategyWithPendingGrowth(t *testing.T) {
+	_, c, sts, _ := voterTemplateFixture(t)
+	c.Spec.Replicas = 5
+	c.Status.Upgrade = &api.UpgradeProgress{TargetVersion: c.Spec.Version, Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"}}
+	sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 0)
+	plan := AssessVoters(c, sts, StatefulSetSpec{Replicas: c.Spec.Replicas})
+	require.EqualValues(t, 3, plan.Replicas)
+	desired := sts.DeepCopy()
+	desired.Spec.Replicas = &plan.Replicas
+	v := readVoterTemplate(sts)
+	require.Equal(t, keepVoterTemplate, v.planPublication(c, desired, v.fingerprint, false), "the completed retry reset must survive a delayed acknowledgement")
+}
+
 func TestVoterReplicasDuringRetry(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -510,6 +523,50 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 	}
 }
 
+func TestGrowthRetainsPromotedRevision(t *testing.T) {
+	const content = "published"
+	const revision = "blue"
+	cluster := newMinimalCluster("bao", "ns")
+	cluster.Generation = 1
+	cluster.Spec.Replicas = 1
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: revision, Phase: api.PhaseIdle}
+	sts, err := buildStatefulSetWithRevision(cluster, content, true, "", "", revision, "")
+	require.NoError(t, err)
+	require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
+	sts.UID = "promoted-single"
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + strings.Repeat("a", 64)
+	sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 1)
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, CurrentReplicas: 1, CurrentRevision: "blue", UpdateRevision: "held"}
+	cluster.Generation++
+	cluster.Spec.Replicas = 3
+	cluster.Spec.Version = requestedVoterVersion
+	spec := StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: revision, Replicas: 3}
+	cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: content})
+	require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
+	pod := newRevisionInferencePod(sts, 0, true)
+	pod.UID = "original"
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+	c := newTestClient(t)
+	for _, obj := range []client.Object{cluster, sts, cm, pod} {
+		require.NoError(t, c.Create(t.Context(), obj))
+	}
+	m := NewManager(c, testScheme, "")
+	original := sts.Spec.Template.DeepCopy()
+	for _, count := range []int32{1, 3} {
+		require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+		require.Equal(t, VoterChange{Replicas: 3, Action: GrowServingVoters}, AssessVoters(cluster, sts, spec))
+		require.NoError(t, m.GrowServingVoters(t.Context(), logr.Discard(), cluster, sts, spec, content))
+		require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+		require.Equal(t, count, *sts.Spec.Replicas)
+		require.EqualValues(t, 3, portworkload.VoterPartition(sts))
+		require.Equal(t, *original, sts.Spec.Template)
+		require.Empty(t, sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	}
+}
+
 func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	const published = "published"
 	const revision = "blue"
@@ -565,7 +622,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				growth := spec
 				growth.Replicas = 5
 				cluster.Spec.Replicas = 5
-				require.Equal(t, VoterChange{Replicas: 3, Action: FinishVoterRollout}, AssessVoters(cluster, sts, growth))
+				require.Equal(t, VoterChange{Replicas: 5, Action: GrowServingVoters}, AssessVoters(cluster, sts, growth))
 				cluster.Spec.Replicas = spec.Replicas
 			}
 			if scenario == "different config" {

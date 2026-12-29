@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,19 +28,18 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
-	namespace := newTestNamespace(t)
-	cluster := newMinimalClusterObj(namespace, "retire-executor")
+	f := newVoterScaleDownFixture(t, 3)
+	cluster, controller := f.cluster, f.operator
 	cluster.Spec.Upgrade = &api.UpgradeConfig{
 		JWTAuthRole: "upgrade", Image: "upgrade:test", Requests: &api.UpgradeRequestConfig{Retry: "retry-now"},
 	}
-	require.NoError(t, k8sClient.Create(ctx, cluster))
-	updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
-		status.Initialized, status.CurrentVersion = true, testPreviousOpenBaoVersion
-	})
-	controller := newControllerClient(t)
+	f.updateVersion(t, scaleDownTargetVersion)
+	sts := f.reconcile(t)
+	guard := workload.NewManager(controller, k8sScheme, "").WithRaftMembershipReader(f.raft)
 	mutate := adminopsstatus.NewMutator(controller, controller)
 	require.NoError(t, mutate(ctx, cluster, func(obj *api.OpenBaoCluster) error {
 		obj.Status.Upgrade = &api.UpgradeProgress{
@@ -51,7 +51,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	}, adminops.RespectOwnership))
 	job, pod := createActiveStepDown(t, controller, cluster)
 	newManager := func() *rolling.Manager {
-		return rolling.NewManager(controller, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+		return rolling.NewManager(controller, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").WithVoterRolloutGuard(guard).
 			WithAdminOpsStatusMutator(mutate)
 	}
 	_, err := newManager().Reconcile(ctx, logr.Discard(), cluster)
@@ -64,10 +64,24 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NotNil(t, cluster.Status.Upgrade.Failure)
 	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 
+	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	finishStepDownDeletion(t, controller, job, pod)
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
-	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState,
-		"retry succeeds before the missing-workload health gate")
+	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
+	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+
+	// Kubernetes observes the hold and all replacements. Only then can
+	// the retry complete, after two fresh Raft observations.
+	reportVoterRollout(t, f.original, sts, 0, cluster.Spec.Version)
+	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorContains(t, err, "awaiting a fresh Autopilot observation")
+	f.raft.index++
+	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
+	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.NotEmpty(t, cluster.Status.Upgrade.ExecutionID)
 	require.NotEqual(t, "old-execution", cluster.Status.Upgrade.ExecutionID)

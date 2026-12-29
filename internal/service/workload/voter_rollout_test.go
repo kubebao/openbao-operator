@@ -122,6 +122,36 @@ func TestVoterTemplateRolloutHoldsLaggingReadyPodAcrossControllerRestart(t *test
 	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 }
 
+// The StatefulSet controller can update status immediately after the
+// partition write, making the following template apply conflict.
+func TestVoterFreezeSurvivesPublicationConflict(t *testing.T) {
+	m, cluster, sts, observer := voterTemplateFixture(t)
+	sts.Status.UpdateRevision = sts.Status.CurrentRevision
+	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 3, 3, 3, 3
+	require.NoError(t, m.client.Status().Update(t.Context(), sts))
+	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Status.CurrentVersion
+	sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 3)
+	require.NoError(t, m.client.Update(t.Context(), sts))
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: "bao-2"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+	require.NoError(t, m.client.Update(t.Context(), pod))
+	cluster.Spec.Version = requestedVoterVersion
+	cluster.Generation++
+	for _, contact := range []string{"1ms", freshVoterContact} {
+		for name, peer := range observer.state.Servers {
+			peer.LastContact = contact
+			observer.state.Servers[name] = peer
+		}
+		_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
+		require.NoError(t, err)
+	}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 3, portworkload.VoterPartition(sts), "ordinary activation must leave an unfinished freeze for publication")
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
+}
+
 func TestVoterTemplateRolloutFinishesBeforePublishingRequestedVersion(t *testing.T) {
 	m, cluster, sts, observer := voterTemplateFixture(t)
 	cluster.Spec.Version = requestedVoterVersion

@@ -105,8 +105,19 @@ func TestNewRuntimeApplicationsBuildsApplicationBoundary(t *testing.T) {
 	})
 
 	require.NotNil(t, applications)
-	require.NotNil(t, applications.config.Operations)
 	assert.False(t, applications.InitializationConfigured())
+	first, second := applications.StartPass(), applications.StartPass()
+	require.NotNil(t, first.config.Operations)
+	require.NotNil(t, second.config.Operations)
+	require.NotSame(t, first.config.Operations, second.config.Operations, "each pass must bind its own publication")
+	for index, r := range first.config.WorkloadReconcilers {
+		if infra, ok := r.(*infraReconciler); ok {
+			require.Same(t, &first.next, infra.next)
+			require.Same(t, &second.next, second.config.WorkloadReconcilers[index].(*infraReconciler).next)
+			return
+		}
+	}
+	t.Fatal("no workload publication reconciler")
 }
 
 func TestNewRuntimeApplicationsWiresExplicitRaftRuntime(t *testing.T) {

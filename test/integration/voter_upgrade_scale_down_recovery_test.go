@@ -98,16 +98,31 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 	requireUnchanged()
 }
 
+// A rolling attempt requires all selected voters before it can call
+// Publish. Exercise growth without granting that callback.
+func (f *voterScaleDownFixture) beforeUpgrade(t *testing.T) *appsv1.StatefulSet {
+	t.Helper()
+	var next portworkload.UpgradeCandidate
+	key := client.ObjectKeyFromObject(f.cluster)
+	require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
+	_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), f.cluster)
+	require.NoError(t, err)
+	require.Nil(t, next.Publish, "the operation cannot authorize its own growth prerequisite")
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, sts))
+	return sts
+}
+
 func TestGrowthOnServingVersion(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 3)
 	f.cluster.Spec.Replicas = 5
 	f.updateVersion(t, scaleDownTargetVersion)
-	grown := f.reconcile(t)
+	grown := f.beforeUpgrade(t)
 	want := f.original.Spec.DeepCopy()
 	*want.Replicas = 5
 	require.Equal(t, *want, grown.Spec, "only the count can change before new voters join")
 	require.Equal(t, f.original.Annotations[constants.AnnotationVoterRolloutTemplate], grown.Annotations[constants.AnnotationVoterRolloutTemplate])
-	require.Equal(t, grown.Spec, f.reconcile(t).Spec, "unobserved growth cannot publish a version")
+	require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec, "unobserved growth cannot publish a version")
 	require.Empty(t, f.raft.steps)
 }
 
@@ -117,14 +132,19 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 	original := &corev1.ConfigMap{}
 	require.NoError(t, k8sClient.Get(ctx, key, original))
 	require.NoError(t, f.operator.Delete(ctx, original))
+	f.original.Status.ReadyReplicas--
+	require.NoError(t, k8sClient.Status().Update(ctx, f.original))
 	f.cluster.Spec.Replicas = 5
 	f.updateVersion(t, scaleDownTargetVersion)
-	require.Equal(t, f.original.Spec, f.reconcile(t).Spec, "observe the repair before adding voters")
+	require.Equal(t, f.original.Spec, f.beforeUpgrade(t).Spec, "observe the repair before adding voters")
 	recovered := &corev1.ConfigMap{}
 	require.NoError(t, k8sClient.Get(ctx, key, recovered))
 	require.NotEqual(t, original.UID, recovered.UID)
 	require.Equal(t, original.Data, recovered.Data)
-	require.EqualValues(t, 5, *f.reconcile(t).Spec.Replicas)
+	require.Equal(t, f.original.Spec, f.beforeUpgrade(t).Spec, "wait for the voter that lost the configuration")
+	f.original.Status.ReadyReplicas++
+	require.NoError(t, k8sClient.Status().Update(ctx, f.original))
+	require.EqualValues(t, 5, *f.beforeUpgrade(t).Spec.Replicas)
 }
 
 func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
@@ -135,14 +155,14 @@ func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 
 	// A count edit can land between publication and recording the attempt.
 	// Keep every ordinal on the old revision, including the two new voters.
-	held := f.reconcile(t)
+	held := f.beforeUpgrade(t)
 	require.EqualValues(t, 3, *held.Spec.Replicas)
 	require.EqualValues(t, 5, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Equal(t, frozen.Spec.Template, held.Spec.Template)
-	require.Equal(t, held.Spec, f.reconcile(t).Spec, "wait for the new partition to be observed")
+	require.Equal(t, held.Spec, f.beforeUpgrade(t).Spec, "wait for the new partition to be observed")
 	held.Status.ObservedGeneration = held.Generation
 	require.NoError(t, k8sClient.Status().Update(ctx, held))
-	grown := f.reconcile(t)
+	grown := f.beforeUpgrade(t)
 	require.EqualValues(t, 5, *grown.Spec.Replicas)
 	require.EqualValues(t, 5, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
