@@ -65,7 +65,7 @@ func (m *StrategyTransitionManager) Reconcile(
 	// Keep the previously accepted manager running until any active operation
 	// completes. EffectiveStrategy ensures the requested strategy cannot take
 	// over mid-operation.
-	if hasActiveClusterOperation(cluster) || BlueGreenCompletionVersion(cluster) != "" {
+	if hasActiveClusterOperation(&cluster.Status) || BlueGreenCompletionVersion(cluster) != "" {
 		logger.Info(
 			"Deferring requested upgrade strategy change until the active operation completes",
 			"acceptedStrategy", accepted,
@@ -140,19 +140,19 @@ func (m *StrategyTransitionManager) inferCurrentStrategy(
 	return openbaov1alpha1.UpdateStrategyRollingUpdate, nil
 }
 
-func hasActiveClusterOperation(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil {
+func hasActiveClusterOperation(status *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	if status == nil {
 		return false
 	}
-	if cluster.Status.OperationLock != nil || cluster.Status.Upgrade != nil {
+	if status.OperationLock != nil || status.Upgrade != nil {
 		return true
 	}
-	if cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.Phase != "" &&
-		cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
+	if status.BlueGreen != nil &&
+		status.BlueGreen.Phase != "" &&
+		status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
 		return true
 	}
-	return cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active
+	return status.BreakGlass != nil && status.BreakGlass.Active
 }
 
 func validateIdleStrategyTransitionStatus(
@@ -286,7 +286,7 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 	// currentRevision. Returning to BlueGreen does not need a rollout.
 	reversing := portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
 		portworkload.SettledVoterPromotion(cluster, active)
-	if err := validateStatefulSetSteady(cluster, active, reversing); err != nil {
+	if err := validateStatefulSetSteady(cluster.Spec.Replicas, active, reversing); err != nil {
 		return nil, err
 	}
 	if err := m.validateVoterPodsSteady(ctx, cluster, active, reversing); err != nil {
@@ -318,8 +318,7 @@ func (m *StrategyTransitionManager) voterStatefulSets(
 	return statefulSets, nil
 }
 
-func validateStatefulSetSteady(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, reversing bool) error {
-	desired := cluster.Spec.Replicas
+func validateStatefulSetSteady(desired int32, sts *appsv1.StatefulSet, reversing bool) error {
 	if sts.Status.ObservedGeneration < sts.Generation ||
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas != desired ||
 		sts.Status.Replicas != desired ||

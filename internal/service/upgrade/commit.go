@@ -16,8 +16,8 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 	if original == nil || cluster == nil || cluster.UID != original.UID {
 		return fmt.Errorf("cluster UID changed during upgrade reconciliation")
 	}
-	transitionChanged := !SameStrategyState(original, cluster)
-	report := nextUpgradeReport(original, cluster, outcome.BlueGreen)
+	transitionChanged := !SameStrategyState(&original.Status, &cluster.Status)
+	report := nextUpgradeReport(&original.Status, &cluster.Status, outcome.BlueGreen)
 	reportChanged := report != nil
 	if !transitionChanged && !reportChanged && outcome.Acknowledgements.IsEmpty() {
 		return nil
@@ -53,21 +53,21 @@ func sameObservation(live, original *openbaov1alpha1.OpenBaoCluster, transitionC
 	}
 	return reflect.DeepEqual(live.Status.Operations, original.Status.Operations) &&
 		live.Status.CurrentVersion == original.Status.CurrentVersion &&
-		(transitionChanged || (live.Generation == original.Generation && SameStrategyState(live, original)))
+		(transitionChanged || (live.Generation == original.Generation && SameStrategyState(&live.Status, &original.Status)))
 }
 
 // Only report the active workflow. A read-back from a rolling checkpoint
 // may have populated Operations before this commit.
-func nextUpgradeReport(original, cluster *openbaov1alpha1.OpenBaoCluster, observed *BlueGreenObservation) *openbaov1alpha1.ClusterOperationsStatus {
+func nextUpgradeReport(before, current *openbaov1alpha1.OpenBaoClusterStatus, observed *BlueGreenObservation) *openbaov1alpha1.ClusterOperationsStatus {
 	if observed == nil {
 		return nil
 	}
-	next := cluster.Status
+	next := *current
 	// A validation hook can already have committed its receipt and cleared
 	// the prompt. Compare against that read-back to avoid publishing it twice.
-	next.Operations = cluster.Status.Operations.DeepCopy()
-	reportBlueGreen(&original.Status, &next, *observed)
-	if reflect.DeepEqual(next.Operations, cluster.Status.Operations) {
+	next.Operations = current.Operations.DeepCopy()
+	reportBlueGreen(before, &next, *observed)
+	if reflect.DeepEqual(next.Operations, current.Operations) {
 		return nil
 	}
 	return next.Operations
@@ -77,12 +77,12 @@ func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pendi
 	if err := checkStrategyAdmission(original, cluster, obj); err != nil {
 		return err
 	}
-	enteringHold := enteringRollbackHold(original, cluster)
+	enteringHold := enteringRollbackHold(&original.Status, &cluster.Status)
 	// A pass that saw the Job running may have saved the same recovered
 	// inputs. Record the failure only if the previous hold is unchanged.
-	recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
+	recovered := enteringHold && sameBlueGreenProgress(&obj.Status, &cluster.Status) &&
 		reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
-	if !recovered && !SameStrategyState(obj, original) && !SameStrategyState(obj, cluster) {
+	if !recovered && !SameStrategyState(&obj.Status, &original.Status) && !SameStrategyState(&obj.Status, &cluster.Status) {
 		return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
 	}
 	if enteringHold {
@@ -124,21 +124,21 @@ func publishPromotion(original, live *openbaov1alpha1.OpenBaoCluster) error {
 	return nil
 }
 
-func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoCluster) bool {
-	if before.Status.BreakGlass != nil && before.Status.BreakGlass.Active {
+func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	if before.BreakGlass != nil && before.BreakGlass.Active {
 		return false
 	}
-	hold, bg := after.Status.BreakGlass, before.Status.BlueGreen
+	hold, bg := after.BreakGlass, before.BlueGreen
 	return hold != nil && hold.Active && bg != nil &&
 		(bg.Phase == openbaov1alpha1.PhaseRollingBack || bg.Phase == openbaov1alpha1.PhaseRollbackCleanup)
 }
 
 // SameStrategyState compares the accepted strategy, promotion and recovery hold.
-func SameStrategyState(a, b *openbaov1alpha1.OpenBaoCluster) bool {
-	return sameBlueGreenProgress(a, b) && reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
+func SameStrategyState(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	return sameBlueGreenProgress(a, b) && reflect.DeepEqual(a.BreakGlass, b.BreakGlass)
 }
 
-func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoCluster) bool {
-	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
-		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
+func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	return a.AcceptedUpgradeStrategy == b.AcceptedUpgradeStrategy &&
+		reflect.DeepEqual(a.BlueGreen, b.BlueGreen)
 }

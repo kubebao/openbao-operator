@@ -19,13 +19,13 @@ import (
 // Persist removal of a consumed or superseded request before another
 // operation can read back the old status. Promotions clear GreenImage at
 // completion and follow the regular completion path.
-func reconcileVerifiedSpelling(cluster *openbaov1alpha1.OpenBaoCluster, completed string) bool {
-	bg := cluster.Status.BlueGreen
+func reconcileVerifiedSpelling(status *openbaov1alpha1.OpenBaoClusterStatus, completed string) bool {
+	bg := status.BlueGreen
 	if bg == nil || bg.Phase != openbaov1alpha1.PhaseIdle ||
 		bg.GreenRevision != "" || bg.GreenImage == "" || bg.GreenVersion == "" {
 		return false
 	}
-	if completed == "" || completed == cluster.Status.CurrentVersion {
+	if completed == "" || completed == status.CurrentVersion {
 		bg.GreenVersion, bg.GreenImage = "", ""
 	}
 	return true
