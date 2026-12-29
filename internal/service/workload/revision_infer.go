@@ -18,6 +18,35 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+// InitialBluePool identifies a bootstrap publication before Lifecycle has
+// recorded its revision. An edited spec cannot identify the original set.
+// Never choose between two voter pools on the basis of readiness alone.
+func InitialBluePool(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, *openbaov1alpha1.BlueGreenStatus, error) {
+	var sets appsv1.StatefulSetList
+	if err := reader.List(ctx, &sets, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {
+		return nil, nil, fmt.Errorf("list bootstrap voter StatefulSets: %w", err)
+	}
+	var only *appsv1.StatefulSet
+	for i := range sets.Items {
+		set := &sets.Items[i]
+		if set.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) {
+			continue
+		}
+		if only != nil {
+			return nil, nil, fmt.Errorf("cannot register the initial version with multiple voter StatefulSets")
+		}
+		only = set
+	}
+	if only == nil || only.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+		return nil, nil, nil
+	}
+	revision, image := ownedStatefulSetRevision(cluster, only)
+	if revision == "" {
+		return nil, nil, nil
+	}
+	return only, &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueImage: image}, nil
+}
+
 // InferActiveRevisionFromPods attempts to infer the currently running revision for a cluster
 // from Pods controlled by verified StatefulSets. It looks up the revision and image
 // in the owning StatefulSet. After an idle handoff, the retained voters

@@ -17,6 +17,7 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // RegisterVersion establishes the first baseline and consumes legacy
@@ -35,18 +36,30 @@ func (a *Applications) RegisterVersion(ctx context.Context, cluster *api.OpenBao
 	if !a.mayNeedVersionChange(ctx, cluster) {
 		return false, nil
 	}
-	sts, observed, err := registrationEvidence(ctx, reader, cluster)
-	if err != nil {
+	target := cluster.DeepCopy()
+	sts, observed, err := registrationEvidence(ctx, reader, target)
+	if err != nil || sts == nil {
 		return false, err
 	}
-	if sts == nil {
-		return false, nil
-	}
-	version := registrationVersion(cluster, sts, observed)
+	version := registrationVersion(target, sts, observed)
 	if version == "" || version == cluster.Status.CurrentVersion {
 		return false, nil
 	}
-	return true, a.writeVersion(ctx, reader, cluster, version)
+	return true, a.writeVersion(ctx, reader, cluster, version, target.Status.BlueGreen)
+}
+
+// Initialization can finish before the first upgrade reconciliation records
+// the bootstrap revision. Recover it on the private registration copy so the
+// version and revision come from one publication and reach status together.
+func registrationPublication(ctx context.Context, reader client.Reader, target *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
+	if target.Status.CurrentVersion == "" && target.Status.BlueGreen == nil && target.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
+		sts, blue, err := workload.InitialBluePool(ctx, reader, target)
+		if err != nil || blue != nil || target.Status.AcceptedUpgradeStrategy == api.UpdateStrategyBlueGreen {
+			target.Status.BlueGreen = blue
+			return sts, err
+		}
+	}
+	return voterPublication(ctx, reader, target)
 }
 
 // The cache may postpone a spelling correction. Confirm each change
@@ -59,7 +72,7 @@ func (a *Applications) mayNeedVersionChange(ctx context.Context, cluster *api.Op
 	return err != nil || portworkload.SettledVoterVersion(cluster, sts, cluster.Status.CurrentVersion) != cluster.Status.CurrentVersion
 }
 
-func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, version string) error {
+func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, version string, blue *api.BlueGreenStatus) error {
 	err := adminopsstatus.MutateWithReader(ctx, reader, a.config.Client, cluster, func(live *api.OpenBaoCluster) error {
 		if live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused ||
 			live.Annotations[constants.AnnotationRestoreHold] != "" || live.Status.CurrentVersion != cluster.Status.CurrentVersion ||
@@ -67,6 +80,7 @@ func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, c
 			return fmt.Errorf("installation changed before version registration")
 		}
 		live.Status.CurrentVersion = version
+		live.Status.BlueGreen = blue
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
 	if err != nil {
@@ -111,7 +125,7 @@ func voterPublication(ctx context.Context, reader client.Reader, cluster *api.Op
 }
 
 func registrationEvidence(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, string, error) {
-	sts, err := voterPublication(ctx, reader, cluster)
+	sts, err := registrationPublication(ctx, reader, cluster)
 	if err != nil || sts == nil || (cluster.Status.CurrentVersion != "" && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate) {
 		return sts, "", err
 	}
