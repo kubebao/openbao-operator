@@ -82,12 +82,17 @@ func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
 	return v.generation == strconv.FormatInt(cluster.Generation, 10)
 }
 
+func (v voterTemplate) sourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
+	source, err := strconv.ParseInt(v.generation, 10, 64)
+	return source, err == nil && source > 0 && source <= cluster.Generation
+}
+
 // Blue can recover a pin from the active StatefulSet. Carry its tag only
 // across a continuous request. An intervening generation could have
 // replaced the tag, even when the pinned digest has not changed.
 func (v voterTemplate) retainsSource(cluster *api.OpenBaoCluster, image string) bool {
-	generation, err := strconv.ParseInt(v.generation, 10, 64)
-	if err != nil || generation < 1 || generation > cluster.Generation || cluster.Generation-generation > 1 {
+	generation, ok := v.sourceGeneration(cluster)
+	if !ok || cluster.Generation-generation > 1 {
 		return false
 	}
 	return v.image == image && v.version == cluster.Spec.Version && v.matchesRequestedImage(cluster)
@@ -202,9 +207,8 @@ func (v voterTemplate) observedSourceGeneration(cluster *api.OpenBaoCluster) (in
 		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
 		return 0, false
 	}
-	source, err := strconv.ParseInt(v.generation, 10, 64)
-	if err != nil || source < 1 || source > cluster.Generation ||
-		v.image == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != v.image {
+	source, ok := v.sourceGeneration(cluster)
+	if !ok || v.image == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != v.image {
 		return 0, false
 	}
 	return source, true

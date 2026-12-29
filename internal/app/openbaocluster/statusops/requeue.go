@@ -3,6 +3,7 @@ package statusops
 import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -10,11 +11,8 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func determineStatusRequeue(
-	logger logr.Logger,
-	state *StatusState,
-	original, cluster *openbaov1alpha1.OpenBaoCluster,
-) recon.Result {
+func determineStatusRequeue(logger logr.Logger, input PolicyInput) recon.Result {
+	state, original, cluster := input.State, input.Original, input.Cluster
 	if state == nil || original == nil || cluster == nil {
 		return recon.Result{}
 	}
@@ -31,15 +29,33 @@ func determineStatusRequeue(
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	// Health does not watch Pods. Even if all voters are Ready now, the
-	// next replacement can finish before the steady-state refresh.
-	template := meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionVoterTemplateCurrent))
-	rolling := cluster.Status.Upgrade != nil || template != nil && template.Reason == ReasonRolloutInProgress
-	if rolling && !state.UpgradeFailed {
+	if refreshVoters(input) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
 	return requeueReaders(logger, state, original.Status.ReadReplicas, portworkload.DesiredReaders(cluster.Spec.ReadReplicas))
+}
+
+// Health does not watch Pods. A replacement can finish between steady-state checks.
+func refreshVoters(input PolicyInput) bool {
+	if input.State.UpgradeFailed {
+		return false
+	}
+	if input.Cluster.Status.Upgrade != nil {
+		return true
+	}
+	template := meta.FindStatusCondition(input.Cluster.Status.Conditions, string(openbaov1alpha1.ConditionVoterTemplateCurrent))
+	if template == nil {
+		return false
+	}
+	if template.Status != metav1.ConditionUnknown {
+		return template.Reason == ReasonRolloutInProgress
+	}
+
+	// Health can observe the edit before the workload controller publishes it.
+	// Limit fast checks to one normal interval if publication stays blocked.
+	elapsed := input.Now.Sub(template.LastTransitionTime.Time)
+	return elapsed >= 0 && elapsed < constants.RequeueStandard && input.State.AwaitingRollingPublication(input.Cluster)
 }
 
 func requeueReaders(

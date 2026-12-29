@@ -156,7 +156,7 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := determineStatusRequeue(logr.Discard(), tt.state, tt.original, tt.cluster)
+			got := determineStatusRequeue(logr.Discard(), PolicyInput{State: tt.state, Original: tt.original, Cluster: tt.cluster})
 			if got.RequeueAfter != tt.want {
 				t.Fatalf("RequeueAfter = %v, want %v", got.RequeueAfter, tt.want)
 			}

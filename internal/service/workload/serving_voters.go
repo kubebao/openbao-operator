@@ -38,6 +38,16 @@ func (v ServingVoters) Available() bool {
 	return v.PublishedReplicas > 0 && v.ReadyReplicas != nil && *v.ReadyReplicas == v.PublishedReplicas
 }
 
+// AwaitingRollingPublication reports that the serving set still carries an
+// earlier request. It cannot predict whether publication will replace a Pod.
+func (v ServingVoters) AwaitingRollingPublication(cluster *api.OpenBaoCluster) bool {
+	if v.StatefulSet == nil || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+		return false
+	}
+	source, ok := readVoterTemplate(v.StatefulSet).sourceGeneration(cluster)
+	return ok && source < cluster.Generation
+}
+
 // PublishedForRequest checks whether the serving template can describe
 // adoption of this request. Blue can be healthy while Green is still joining.
 func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {

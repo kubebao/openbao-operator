@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -345,6 +346,43 @@ func TestReadyVoterRefreshDuringReplacement(t *testing.T) {
 	}
 }
 
+func TestReadyVoterRefreshBeforePublication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, stamp string
+		elapsed     time.Duration
+		blue        bool
+		want        time.Duration
+	}{
+		{name: "publication has not started", stamp: "4", want: constants.RequeueShort},
+		{name: "a write conflict delayed publication", stamp: "4", elapsed: constants.RequeueStandard / 2, want: constants.RequeueShort},
+		{name: "older generation remains blocked", stamp: "4", elapsed: constants.RequeueStandard},
+		{name: "no published generation", stamp: ""},
+		{name: "future generation", stamp: "6"},
+		{name: "invalid generation", stamp: "broken"},
+		{name: "transition timestamp in the future", stamp: "4", elapsed: -time.Second},
+		{name: "idle Blue pool", stamp: "4", blue: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := activePool()
+			c.Status.CurrentVersion = c.Spec.Version
+			if tc.blue {
+				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+				c.Status.BlueGreen = &api.BlueGreenStatus{BlueControllerRevision: "rev", Phase: api.PhaseIdle}
+			}
+			f.StatefulSet.Annotations[constants.AnnotationClusterGeneration] = tc.stamp
+			state := observePool(t, c, f)
+			require.True(t, state.Available())
+			condition := findCondition(t, c, api.ConditionVoterTemplateCurrent)
+			require.Equal(t, metav1.ConditionUnknown, condition.Status)
+			// Status updates from other controllers must not extend the fast checks.
+			now := metav1.NewTime(condition.LastTransitionTime.Add(tc.elapsed))
+			got := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: now})
+			require.Equal(t, tc.want, got.RequeueAfter)
+		})
+	}
+}
+
 func TestRetainedVotersAfterPromotion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -395,7 +433,7 @@ func TestRetainedVotersAfterPromotion(t *testing.T) {
 			require.Equal(t, metav1.ConditionFalse, cond.Status)
 			require.Equal(t, tc.reason, cond.Reason)
 			if tc.reason == ReasonVoterTemplateRetained {
-				require.Zero(t, determineStatusRequeue(logr.Discard(), state, c, c).RequeueAfter)
+				require.Zero(t, determineStatusRequeue(logr.Discard(), PolicyInput{State: state, Original: c, Cluster: c, Now: metav1.Now()}).RequeueAfter)
 			}
 		})
 	}
@@ -414,7 +452,7 @@ func TestServingBlueCannotProveCandidateAdoption(t *testing.T) {
 	require.Equal(t, activeVoterVersion, c.Status.OpenBao.Version)
 	require.Nil(t, c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
-	require.Zero(t, determineStatusRequeue(logr.Discard(), state, c, c).RequeueAfter)
+	require.Zero(t, determineStatusRequeue(logr.Discard(), PolicyInput{State: state, Original: c, Cluster: c, Now: metav1.Now()}).RequeueAfter)
 }
 
 func TestPartialPoolCannotReportWholePool(t *testing.T) {
