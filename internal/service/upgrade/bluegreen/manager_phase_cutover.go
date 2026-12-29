@@ -59,8 +59,6 @@ func (m *Manager) handlePhaseDemotingBlue(ctx context.Context, logger logr.Logge
 		return phaseOutcome{}, fmt.Errorf("blue/green status is nil")
 	}
 
-	metrics := m.markBlueGreenStepDown(cluster)
-
 	greenSnapshots, err := m.ensureGreenReadyForBlueDemotion(ctx, logger, cluster)
 	if err != nil {
 		return phaseOutcome{}, err
@@ -69,15 +67,11 @@ func (m *Manager) handlePhaseDemotingBlue(ctx context.Context, logger logr.Logge
 		return requeueAfterOutcome(constants.RequeueShort), nil
 	}
 
-	previousLastJobFailure := cluster.Status.BlueGreen.LastJobFailure
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionDemoteBlueNonVotersStepDown, "demotion job failure threshold exceeded")
 	if err != nil {
 		return phaseOutcome{}, err
 	}
 	if !step.Completed {
-		if cluster.Status.BlueGreen.LastJobFailure != "" && cluster.Status.BlueGreen.LastJobFailure != previousLastJobFailure {
-			metrics.IncrementStepDownFailures()
-		}
 		return step.Outcome, nil
 	}
 

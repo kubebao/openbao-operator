@@ -17,7 +17,6 @@ func TestCurrentBlueGreenPhaseDefaultsToIdle(t *testing.T) {
 	require.Equal(t, openbaov1alpha1.PhaseIdle, core.CurrentBlueGreenPhase(nil))
 	status := &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseSyncing}
 	require.Equal(t, openbaov1alpha1.PhaseSyncing, core.CurrentBlueGreenPhase(status))
-	require.False(t, core.IsBlueGreenRollbackSet(status))
 }
 
 func TestInitializeBlueGreenManualPromotion(t *testing.T) {

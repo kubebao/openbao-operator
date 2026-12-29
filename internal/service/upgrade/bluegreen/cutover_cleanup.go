@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -18,17 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
-
-func (m *Manager) markBlueGreenStepDown(cluster *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	_, counted := core.MarkUpgradeMetricsStepDownCounted(cluster.Namespace, cluster.Name, time.Now())
-	if counted {
-		metrics.IncrementStepDownTotal()
-	}
-	return metrics
-}
 
 func (m *Manager) ensureGreenReadyForBlueDemotion(
 	ctx context.Context,

@@ -109,6 +109,11 @@ For BlueGreen, `RolledBack` also covers a discarded candidate that never became 
 After cleanup, the operator clears the rollback timer, reason, and retry count in `status.blueGreen`.
 Use `last.executionID` and `last.outcome` to check the completed attempt.
 
+The BlueGreen upgrade counters track recorded phase changes. A rollback counts as one failure when
+recovery starts. A successful promotion can finish after the operator restores the read replicas.
+The operator records `openbao_upgrade_duration_seconds` only when it knows both timestamps for the
+same execution. Its version labels identify the accepted upgrade, even if you edit the request again.
+
 An older checkpoint or a preparatory snapshot can lack an execution identity or a confirmed target.
 An absent report does not prove that the cluster is idle. Use the documented checks for the operation
 you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with

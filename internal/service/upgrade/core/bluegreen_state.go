@@ -15,11 +15,6 @@ func CurrentBlueGreenPhase(status *openbaov1alpha1.BlueGreenStatus) openbaov1alp
 	return status.Phase
 }
 
-// IsBlueGreenRollbackSet reports whether rollback tracking has started.
-func IsBlueGreenRollbackSet(status *openbaov1alpha1.BlueGreenStatus) bool {
-	return status != nil && status.RollbackStartTime != nil
-}
-
 // InitializeBlueGreenManualPromotion snapshots the promotion policy before
 // issuing an operation ID. A resumed upgrade keeps the accepted policy.
 func InitializeBlueGreenManualPromotion(status *openbaov1alpha1.BlueGreenStatus, config *openbaov1alpha1.UpgradeConfig) {

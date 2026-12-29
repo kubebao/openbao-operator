@@ -663,11 +663,6 @@ func TestHandlePhaseDemotingBlue_Branches(t *testing.T) {
 		if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhaseCleanup {
 			t.Fatalf("handlePhaseDemotingBlue() outcome = %+v, want advance to Cleanup", outcome)
 		}
-		state, ok := core.GetUpgradeMetricsSession(cluster.Namespace, cluster.Name)
-		if !ok || !state.StepDownCounted {
-			t.Fatal("expected step-down metrics state to be recorded")
-		}
-		core.DeleteUpgradeMetricsSession(cluster.Namespace, cluster.Name)
 	})
 }
 
