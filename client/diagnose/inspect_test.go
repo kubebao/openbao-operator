@@ -145,3 +145,21 @@ func TestReadReplicaRegistrationUsesOneGeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestUnconfirmedUpgradeTimesDoNotHideARecordedFailure(t *testing.T) {
+	t.Parallel()
+	c := input(t).Observation
+	c.Reference.Identity.Group = "kubebao.org"
+	c.Reference.APIVersion = "kubebao.org/v1alpha1"
+	at := *c.Reference.CollectedAt.Value
+	next := at.Add(time.Minute)
+	c.LastUpgrade = &evidence.UpgradeRecord{
+		State: evidence.ObjectReported, ExecutionID: "last", Strategy: "RollingUpdate",
+		FromVersion: "2.6.1", TargetVersion: "2.6.3", Outcome: "Failed", FinishedAt: &next,
+	}
+	result, err := diagnose.Inspect(*c, at)
+	if err != nil || !slices.Contains(result.Missing, diagnose.RuleUpgrade) ||
+		!slices.ContainsFunc(result.Findings, func(f diagnose.Finding) bool { return f.Rule == diagnose.RuleUpgrade }) {
+		t.Fatalf("future completion: %+v, %v", result, err)
+	}
+}

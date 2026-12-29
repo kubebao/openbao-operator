@@ -41,18 +41,47 @@ func (u *UpgradeRecord) Validate(active bool) error {
 		(u.Strategy != "RollingUpdate" && u.Strategy != "BlueGreen") {
 		return ErrInvalidEvidence
 	}
-	if u.StartedAt != nil && !validInstant(*u.StartedAt) ||
-		u.FinishedAt != nil && (!validInstant(*u.FinishedAt) || u.StartedAt != nil && u.FinishedAt.Before(*u.StartedAt)) {
-		return ErrInvalidEvidence
-	}
-	if active {
-		if u.Outcome != "" || u.FinishedAt != nil || !u.validStage() {
-			return ErrInvalidEvidence
-		}
-	} else if u.Stage != "" || !slices.Contains([]string{"Succeeded", "Failed", "RolledBack", "Cancelled"}, u.Outcome) {
+	if !u.validTimes() || !u.validProgress(active) {
 		return ErrInvalidEvidence
 	}
 	return nil
+}
+
+func (u UpgradeRecord) validTimes() bool {
+	if u.StartedAt != nil && !validInstant(*u.StartedAt) {
+		return false
+	}
+	return u.FinishedAt == nil || validInstant(*u.FinishedAt) &&
+		(u.StartedAt == nil || !u.FinishedAt.Before(*u.StartedAt))
+}
+
+func (u UpgradeRecord) validProgress(active bool) bool {
+	if active {
+		return u.Outcome == "" && u.FinishedAt == nil && u.validStage()
+	}
+	if u.Stage != "" {
+		return false
+	}
+	if u.Outcome == "RolledBack" {
+		return u.Strategy == "BlueGreen"
+	}
+	return slices.Contains([]string{"Succeeded", "Failed", "Cancelled"}, u.Outcome)
+}
+
+// UpgradeFailure returns the most recent reported failure if the last attempt
+// failed. Older controllers expose only the rolling checkpoint. An incomplete
+// record must not reinstate a checkpoint from a different execution.
+func (c Cluster) UpgradeFailure() (reason string, at *time.Time) {
+	if last := c.LastUpgrade; last != nil {
+		if last.State == ObjectReported && last.Outcome == "Failed" {
+			return last.Outcome, last.FinishedAt
+		}
+		return "", nil
+	}
+	if c.Upgrade.State != ObjectReported || c.Upgrade.Failure.State != ObjectReported {
+		return "", nil
+	}
+	return c.Upgrade.Failure.Reason.Reported(), c.Upgrade.Failure.At.Value
 }
 
 func validUpgradeVersion(s string) bool {

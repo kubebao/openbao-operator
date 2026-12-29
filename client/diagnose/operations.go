@@ -4,19 +4,29 @@ import "github.com/kubebao/openbao-operator/client/evidence"
 
 func upgradeFailure(cluster evidence.Cluster) evaluation {
 	result := evaluation{state: CoverageEvaluated, reason: ReasonNone}
-	if current := cluster.ActiveUpgrade; current != nil && current.State == evidence.ObjectInvalid {
-		result.insufficient(ReasonMissingField)
-	}
-	if last := cluster.LastUpgrade; last != nil {
-		switch {
-		case last.State != evidence.ObjectReported:
+	read := *cluster.Reference.CollectedAt.Value
+	for _, attempt := range []*evidence.UpgradeRecord{cluster.ActiveUpgrade, cluster.LastUpgrade} {
+		if attempt == nil {
+			continue
+		}
+		if attempt.State != evidence.ObjectReported {
 			result.insufficient(ReasonMissingField)
-		case last.Outcome == "Failed":
+		}
+		if attempt.StartedAt != nil && attempt.StartedAt.After(read) || attempt.FinishedAt != nil && attempt.FinishedAt.After(read) {
+			result.insufficient(ReasonTime)
+		}
+	}
+	if cluster.LastUpgrade != nil {
+		if reason, _ := cluster.UpgradeFailure(); reason != "" {
 			result.add(finding(cluster, RuleUpgrade, SeverityWarning,
 				"The last completed upgrade attempt failed. Check its execution ID before retrying.", "status.operations.upgrade.last"))
 		}
 		return result
 	}
+	return rollingFailure(cluster, result)
+}
+
+func rollingFailure(cluster evidence.Cluster, result evaluation) evaluation {
 	switch cluster.Upgrade.State {
 	case evidence.ObjectAbsent, evidence.ObjectNull:
 		return result

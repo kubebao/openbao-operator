@@ -33,6 +33,12 @@ func upgradeRecord(root map[string]any, fieldName string) *evidence.UpgradeRecor
 	if state == evidence.ObjectUnknown || state == evidence.ObjectAbsent {
 		return nil
 	}
+	active := fieldName == "active"
+	_, hasOutcome := raw["outcome"]
+	_, hasStage := raw["stage"]
+	if active && hasOutcome || !active && hasStage {
+		return &evidence.UpgradeRecord{State: evidence.ObjectInvalid}
+	}
 	started, finished := timestamp(raw, "startedAt"), timestamp(raw, "finishedAt")
 	u := &evidence.UpgradeRecord{
 		StartedAt: started.Value, FinishedAt: finished.Value,
@@ -43,7 +49,7 @@ func upgradeRecord(root map[string]any, fieldName string) *evidence.UpgradeRecor
 		Stage:         text(raw, true, "stage").Reported(),
 		Outcome:       text(raw, true, "outcome").Reported(),
 	}
-	if started.State == evidence.ValueInvalid || finished.State == evidence.ValueInvalid || u.Validate(fieldName == "active") != nil {
+	if started.State == evidence.ValueInvalid || finished.State == evidence.ValueInvalid || u.Validate(active) != nil {
 		return &evidence.UpgradeRecord{State: evidence.ObjectInvalid}
 	}
 	return u

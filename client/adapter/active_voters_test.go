@@ -123,3 +123,25 @@ func TestConflictingAttemptsDoNotHideVoterFacts(t *testing.T) {
 		t.Fatalf("conflicting executions=%+v/%+v ready=%+v err=%v", c.ActiveUpgrade, c.LastUpgrade, c.ReadyReplicas, err)
 	}
 }
+
+func TestRejectUpgradeRecordsWithIncompatibleFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ which, fields string }{
+		{"active", `"stage":"UpdatingVoters","outcome":123`},
+		{"active", `"stage":"UpdatingVoters","outcome":null`},
+		{"active", `"stage":"UpdatingVoters","finishedAt":"2026-01-01T10:00:00Z"`},
+		{"last", `"outcome":"Succeeded","stage":false`},
+		{"last", `"outcome":"RolledBack"`},
+	} {
+		raw := clusterWith(t, `"operations":{"upgrade":{"`+tc.which+`":{
+  "executionID":"run-2","strategy":"RollingUpdate","fromVersion":"2.6.1","targetVersion":"2.6.2",`+tc.fields+`}}}`)
+		c, err := adapter.ProjectCluster(nativeDocument(raw), nativeOptions())
+		record := c.ActiveUpgrade
+		if tc.which == "last" {
+			record = c.LastUpgrade
+		}
+		if err != nil || record == nil || *record != (evidence.UpgradeRecord{State: evidence.ObjectInvalid}) {
+			t.Errorf("wrong projection for %s %s: %+v, %v", tc.which, tc.fields, record, err)
+		}
+	}
+}
