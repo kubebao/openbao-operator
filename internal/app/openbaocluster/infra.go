@@ -21,7 +21,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -31,15 +30,10 @@ import (
 )
 
 const (
-	defaultImageVerificationFailurePolicyBlock = "Block"
-
 	infraImageVerificationTimeout = 5 * time.Second
 	infraRequeueShort             = 5 * time.Second
 )
 
-type verifyImageFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error)
-type verifyOperatorImageFunc func(ctx context.Context, logger logr.Logger, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error)
-type imageVerificationEnabledFunc func(cluster *openbaov1alpha1.OpenBaoCluster) bool
 type oidcDiscoveryStatusCodeFunc func(err error) (int, bool)
 type ScaleDownPodClient interface {
 	IsLeader(ctx context.Context) (bool, error)
@@ -70,15 +64,6 @@ type InfraOIDCRuntime struct {
 	DiscoveryStatusCode oidcDiscoveryStatusCodeFunc
 }
 
-// InfraImageVerificationRuntime groups image verification collaborators.
-type InfraImageVerificationRuntime struct {
-	OperatorImageVerifier              imageverify.Verifier
-	VerifyImageFunc                    verifyImageFunc
-	VerifyOperatorImage                verifyOperatorImageFunc
-	IsMainImageVerificationEnabled     imageVerificationEnabledFunc
-	IsOperatorImageVerificationEnabled imageVerificationEnabledFunc
-}
-
 // InfraEventRuntime groups event emission dependencies.
 type InfraEventRuntime struct {
 	Recorder events.EventRecorder
@@ -102,7 +87,7 @@ type InfraDependencies struct {
 	Kubernetes        InfraKubernetesRuntime
 	OIDC              InfraOIDCRuntime
 	InitManager       initmanagerport.Manager
-	ImageVerification InfraImageVerificationRuntime
+	ImageVerification RuntimeImageVerificationConfig
 	Events            InfraEventRuntime
 	Pods              InfraPodRuntime
 	ScaleDown         InfraScaleDownRuntime

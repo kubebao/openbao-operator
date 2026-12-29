@@ -22,7 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 type testApplicationsOptions struct {
@@ -78,23 +77,6 @@ func newTestOpenBaoClusterApplications(options testApplicationsOptions) *appopen
 		ImageVerification: appopenbaocluster.RuntimeImageVerificationConfig{
 			ImageVerifier:         imageVerifier,
 			OperatorImageVerifier: imageVerifier,
-			Infra: appopenbaocluster.InfraImageVerificationRuntime{
-				OperatorImageVerifier: imageVerifier,
-				VerifyImageFunc: func(
-					ctx context.Context,
-					logger logr.Logger,
-					cluster *openbaov1alpha1.OpenBaoCluster,
-					imageRef string,
-				) (string, error) {
-					if !portsecurity.IsMainImageVerificationEnabled(cluster) {
-						return "", nil
-					}
-					return portsecurity.VerifyImageForCluster(ctx, logger, imageVerifier, cluster, imageRef)
-				},
-				VerifyOperatorImage:                portsecurity.VerifyOperatorImageForCluster,
-				IsMainImageVerificationEnabled:     portsecurity.IsMainImageVerificationEnabled,
-				IsOperatorImageVerificationEnabled: portsecurity.IsOperatorImageVerificationEnabled,
-			},
 		},
 	})
 }

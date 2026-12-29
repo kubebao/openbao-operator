@@ -65,7 +65,6 @@ type RuntimeRaft interface {
 type RuntimeImageVerificationConfig struct {
 	ImageVerifier         imageverify.Verifier
 	OperatorImageVerifier imageverify.Verifier
-	Infra                 InfraImageVerificationRuntime
 }
 
 // RuntimeApplicationsConfig contains the process-level collaborators required
@@ -111,7 +110,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			DiscoverOIDCConfig:  config.OIDC.Discover,
 			DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
 		},
-		ImageVerification: config.ImageVerification.Infra,
+		ImageVerification: config.ImageVerification,
 		Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
 		Pods: InfraPodRuntime{
 			ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error) {

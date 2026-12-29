@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/go-logr/logr"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,9 +12,7 @@ import (
 	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
-	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 func buildOpenBaoClusterApplications(
@@ -36,33 +33,6 @@ func buildOpenBaoClusterApplications(
 		OpenBao:           runtime.openBaoRuntime,
 		ImageVerification: runtime.imageVerificationRuntime,
 	})
-}
-
-func openBaoClusterImageVerificationRuntime(
-	imageVerifier imageverify.Verifier,
-	operatorImageVerifier imageverify.Verifier,
-) appopenbaocluster.RuntimeImageVerificationConfig {
-	return appopenbaocluster.RuntimeImageVerificationConfig{
-		ImageVerifier:         imageVerifier,
-		OperatorImageVerifier: operatorImageVerifier,
-		Infra: appopenbaocluster.InfraImageVerificationRuntime{
-			OperatorImageVerifier: operatorImageVerifier,
-			VerifyImageFunc: func(
-				ctx context.Context,
-				logger logr.Logger,
-				cluster *openbaov1alpha1.OpenBaoCluster,
-				imageRef string,
-			) (string, error) {
-				if !portsecurity.IsMainImageVerificationEnabled(cluster) {
-					return "", nil
-				}
-				return portsecurity.VerifyImageForCluster(ctx, logger, imageVerifier, cluster, imageRef)
-			},
-			VerifyOperatorImage:                portsecurity.VerifyOperatorImageForCluster,
-			IsMainImageVerificationEnabled:     portsecurity.IsMainImageVerificationEnabled,
-			IsOperatorImageVerificationEnabled: portsecurity.IsOperatorImageVerificationEnabled,
-		},
-	}
 }
 
 func openBaoClusterPodClientFactory(

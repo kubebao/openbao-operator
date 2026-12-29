@@ -139,7 +139,10 @@ func buildControllerProcessRuntime(
 				clientFactory,
 			),
 		},
-		imageVerificationRuntime: openBaoClusterImageVerificationRuntime(imageVerifier, operatorImageVerifier),
+		imageVerificationRuntime: appopenbaocluster.RuntimeImageVerificationConfig{
+			ImageVerifier:         imageVerifier,
+			OperatorImageVerifier: operatorImageVerifier,
+		},
 	}, nil
 }
 

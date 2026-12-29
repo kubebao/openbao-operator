@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/go-containerregistry/pkg/name"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
 
@@ -28,6 +29,15 @@ var openBaoOfficialRepositories = map[string]struct{}{
 	"openbao/openbao":         {},
 	"ghcr.io/openbao/openbao": {},
 	"quay.io/openbao/openbao": {},
+}
+
+// FailurePolicy applies the CRD default to main and helper images.
+// Only an explicit Warn policy permits an unverified reference.
+func FailurePolicy(cfg *openbaov1alpha1.ImageVerificationConfig) string {
+	if cfg != nil && cfg.FailurePolicy == "Warn" {
+		return cfg.FailurePolicy
+	}
+	return constants.ImageVerificationFailurePolicyBlock
 }
 
 // VerifyImageForCluster verifies an image reference using the cluster's ImageVerification configuration.

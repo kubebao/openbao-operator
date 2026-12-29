@@ -592,43 +592,42 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 	assert.Equal(t, "https://issuer.example/keys", oidc.JWKSURL)
 }
 
-func TestInfraReconciler_VerifyInitContainerImageDigest_UsesResolvedDefaultImage(t *testing.T) {
+type recordingImageVerifier struct {
+	refs   []string
+	digest string
+}
+
+func (v *recordingImageVerifier) Verify(_ context.Context, ref string, _ imageverify.VerifyConfig) (string, error) {
+	v.refs = append(v.refs, ref)
+	return v.digest, nil
+}
+
+func TestResolveVerifiedImages(t *testing.T) {
 	t.Setenv(constants.EnvOperatorVersion, "1.2.3")
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile: openbaov1alpha1.ProfileHardened,
-		},
-	}
-
-	var verifiedImage string
-	r := &infraReconciler{deps: InfraDependencies{
-		ImageVerification: InfraImageVerificationRuntime{
-			VerifyOperatorImage: func(_ context.Context, _ logr.Logger, _ imageverify.Verifier, _ *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
-				verifiedImage = imageRef
-				return "ghcr.io/kubebao/openbao-init@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
-			},
-		},
+	cluster := &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
+		Profile: openbaov1alpha1.ProfileHardened, Version: "2.4.4", Image: "ghcr.io/openbao/openbao:2.4.4",
 	}}
-
-	initImage, err := r.resolveInitContainerImage(cluster)
+	main := &recordingImageVerifier{digest: "ghcr.io/openbao/openbao@sha256:" + strings.Repeat("a", 64)}
+	helper := &recordingImageVerifier{digest: "ghcr.io/kubebao/openbao-init@sha256:" + strings.Repeat("b", 64)}
+	r := &infraReconciler{deps: InfraDependencies{ImageVerification: RuntimeImageVerificationConfig{
+		ImageVerifier: main, OperatorImageVerifier: helper,
+	}}}
+	got, err := r.resolveVerifiedImages(t.Context(), logr.Discard(), cluster)
 	if err != nil {
-		t.Fatalf("resolveInitContainerImage() error = %v", err)
+		t.Fatal(err)
 	}
-	if initImage != "ghcr.io/kubebao/openbao-init:1.2.3" {
-		t.Fatalf("resolveInitContainerImage() = %q, want %q", initImage, "ghcr.io/kubebao/openbao-init:1.2.3")
-	}
+	assert.Equal(t, []string{cluster.Spec.Image}, main.refs)
+	assert.Equal(t, []string{"ghcr.io/kubebao/openbao-init:1.2.3"}, helper.refs)
+	assert.Equal(t, resolvedInfraImages{mainImage: main.digest, initImage: helper.digest}, got)
 
-	digest, err := r.verifyInitContainerImageDigest(context.Background(), logr.Discard(), cluster, initImage)
+	cluster.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: false}
+	got, err = r.resolveVerifiedImages(t.Context(), logr.Discard(), cluster)
 	if err != nil {
-		t.Fatalf("verifyInitContainerImageDigest() error = %v", err)
+		t.Fatal(err)
 	}
-	if digest != "ghcr.io/kubebao/openbao-init@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
-		t.Fatalf("verifyInitContainerImageDigest() = %q", digest)
-	}
-	if verifiedImage != initImage {
-		t.Fatalf("verified image = %q, want %q", verifiedImage, initImage)
-	}
+	assert.Len(t, main.refs, 1)
+	assert.Len(t, helper.refs, 2)
+	assert.Equal(t, resolvedInfraImages{mainImage: cluster.Spec.Image, initImage: helper.digest}, got)
 }
 
 func TestComputeStatefulSetSpec_BlueGreenCleanupRetainsStatefulSetName(t *testing.T) {

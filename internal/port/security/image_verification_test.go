@@ -74,3 +74,18 @@ func TestHelperVerificationDefaultsRejectUnrecognizedRepositories(t *testing.T) 
 		})
 	}
 }
+
+func TestImageVerificationFailurePolicy(t *testing.T) {
+	if got := FailurePolicy(nil); got != "Block" {
+		t.Fatalf("no policy: got %q, want Block", got)
+	}
+	for _, policy := range []string{"", "Block", "Warn", "warn", " Warn ", "unknown"} {
+		want := "Block"
+		if policy == "Warn" {
+			want = "Warn"
+		}
+		if got := FailurePolicy(&openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: policy}); got != want {
+			t.Errorf("failurePolicy %q: got %q, want %q", policy, got, want)
+		}
+	}
+}

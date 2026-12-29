@@ -40,7 +40,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/controller/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
-	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 func TestSetupWithManager_ReconcilesClusterInSingleTenantMode(t *testing.T) {
@@ -457,12 +456,6 @@ func startOpenBaoClusterManager(t *testing.T, namespace string, singleTenant boo
 			ImageVerification: appopenbaocluster.RuntimeImageVerificationConfig{
 				ImageVerifier:         imageVerifier,
 				OperatorImageVerifier: imageVerifier,
-				Infra: appopenbaocluster.InfraImageVerificationRuntime{
-					OperatorImageVerifier:              imageVerifier,
-					VerifyOperatorImage:                portsecurity.VerifyOperatorImageForCluster,
-					IsMainImageVerificationEnabled:     portsecurity.IsMainImageVerificationEnabled,
-					IsOperatorImageVerificationEnabled: portsecurity.IsOperatorImageVerificationEnabled,
-				},
 			},
 		}),
 	}
