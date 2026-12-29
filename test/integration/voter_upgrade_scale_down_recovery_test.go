@@ -190,6 +190,11 @@ func growFrozenVoters(t *testing.T, initial int32, version string) (*voterScaleD
 
 func (f *voterScaleDownFixture) growUnderPartition(t *testing.T, frozen *appsv1.StatefulSet) *appsv1.StatefulSet {
 	t.Helper()
+	return f.growAndObserve(t, frozen, *frozen.Spec.Replicas+2)
+}
+
+func (f *voterScaleDownFixture) growAndObserve(t *testing.T, frozen *appsv1.StatefulSet, present int32) *appsv1.StatefulSet {
+	t.Helper()
 	initial := *frozen.Spec.Replicas
 	target := initial + 2
 	f.cluster.Spec.Replicas = target
@@ -211,14 +216,20 @@ func (f *voterScaleDownFixture) growUnderPartition(t *testing.T, frozen *appsv1.
 
 	// A count change invalidates the previous preparation. New voters
 	// must join at the serving revision before the attempt can bind.
-	createPoolClaimRange(t, f.cluster, f.cluster.Name, initial, target)
-	grown.Status.ObservedGeneration = grown.Generation
-	grown.Status.Replicas, grown.Status.ReadyReplicas, grown.Status.CurrentReplicas = target, target, target
-	require.NoError(t, k8sClient.Status().Update(ctx, grown))
-	createVoterPodsFrom(t, f.original, grown, initial, scaleDownInitialVersion)
-	f.raft.voters = int(target)
-
+	f.observeGrowth(t, grown, initial, present)
 	return grown
+}
+
+func (f *voterScaleDownFixture) observeGrowth(t *testing.T, grown *appsv1.StatefulSet, first, present int32) {
+	t.Helper()
+	createPoolClaimRange(t, f.cluster, f.cluster.Name, first, present)
+	grown.Status.ObservedGeneration = grown.Generation
+	grown.Status.Replicas, grown.Status.ReadyReplicas, grown.Status.CurrentReplicas = present, present, present
+	require.NoError(t, k8sClient.Status().Update(ctx, grown))
+	pods := grown.DeepCopy()
+	pods.Spec.Replicas = &present
+	createVoterPodsFrom(t, f.original, pods, first, scaleDownInitialVersion)
+	f.raft.voters = int(present)
 }
 
 func TestWithdrawAfterFrozenGrowth(t *testing.T) {
@@ -248,6 +259,13 @@ func TestWithdrawAfterFrozenGrowth(t *testing.T) {
 }
 
 func TestWithdrawalRestoresServingMountBeforeReadiness(t *testing.T) {
+	for _, present := range []int32{2, 3} {
+		t.Run(fmt.Sprintf("%d-present", present), func(t *testing.T) { checkWithdrawalRestoresServingMount(t, present) })
+	}
+}
+
+func checkWithdrawalRestoresServingMount(t *testing.T, present int32) {
+	t.Helper()
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
 	f := newVoterScaleDownFixtureWithSetup(t, 1, func(c *api.OpenBaoCluster) { c.Spec.Image = "" })
 	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
@@ -259,7 +277,7 @@ func TestWithdrawalRestoresServingMountBeforeReadiness(t *testing.T) {
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	frozen := f.reconcile(t)
 	reportVoterRollout(t, f.original, frozen, 1, scaleDownInitialVersion)
-	grown := f.growUnderPartition(t, frozen)
+	grown := f.growAndObserve(t, frozen, present)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, k8sClient.Get(ctx, key, cm))
 	require.Len(t, cm.Data, 2)
@@ -269,9 +287,11 @@ func TestWithdrawalRestoresServingMountBeforeReadiness(t *testing.T) {
 	}
 	require.NoError(t, f.operator.Update(ctx, cm))
 	pod := &corev1.Pod{}
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: grown.Name + "-2"}, pod))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: grown.Name + "-1"}, pod))
 	pod.Status.Conditions[0].Status = corev1.ConditionFalse
 	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	grown.Status.ReadyReplicas--
+	require.NoError(t, k8sClient.Status().Update(ctx, grown))
 	f.cluster.Spec.Version = scaleDownInitialVersion
 	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "warn"}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
@@ -285,6 +305,13 @@ func TestWithdrawalRestoresServingMountBeforeReadiness(t *testing.T) {
 	require.Equal(t, both.Data, cm.Data, "restore only the missing key at the original hash")
 	pod.Status.Conditions[0].Status = corev1.ConditionTrue
 	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	// OrderedReady can now create the final voter. Only the complete
+	// serving population permits the template to change.
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(grown), grown))
+	if present < 3 {
+		require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
+	}
+	f.observeGrowth(t, grown, present, 3)
 	require.Equal(t, f.original.Spec.Template, f.beforeUpgrade(t).Spec.Template)
 }
 

@@ -118,13 +118,19 @@ func (v voterTemplate) ordinalReleased(ordinal int32) bool {
 	return v.partition != nil && ordinal >= *v.partition
 }
 
-func (v voterTemplate) partitionFrozen() bool {
+// A partition can hold the entire requested range before OrderedReady
+// creates every Pod. A verified retained Pod identifies its mount then.
+func (v voterTemplate) holdsAllOrdinals() bool {
 	sts := v.sts
 	return v.retry == "" && sts.Spec.Replicas != nil &&
 		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
 		v.partition != nil && *v.partition >= *sts.Spec.Replicas &&
-		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas &&
 		sts.Status.UpdatedReplicas == 0
+}
+
+func (v voterTemplate) partitionFrozen() bool {
+	return v.holdsAllOrdinals() && v.sts.Status.ObservedGeneration >= v.sts.Generation &&
+		v.sts.Status.Replicas == *v.sts.Spec.Replicas
 }
 
 func (v voterTemplate) frozenAtCurrentRevision() bool {
