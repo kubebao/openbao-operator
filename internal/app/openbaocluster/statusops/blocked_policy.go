@@ -16,196 +16,65 @@ type BlockedPolicyInput struct {
 	Now                           metav1.Time
 }
 
-// ApplyPausedPolicy marks status evaluations that cannot run while
-// reconciliation is paused.
+// ApplyPausedPolicy marks observations suspended by spec.paused.
 func ApplyPausedPolicy(input BlockedPolicyInput) {
-	cluster := input.Cluster
-	clearVoterObservations(cluster, reasonPaused)
-	applyPolicyReconciliationCondition(cluster, input.Now, reasonPaused)
-	if cluster.Status.Phase == "" {
-		cluster.Status.Phase = openbaov1alpha1.ClusterPhaseInitializing
-	}
-
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown, reasonPaused, "Reconciliation is paused; availability is not being evaluated")
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionDegraded, metav1.ConditionFalse, reasonPaused, "Cluster is paused; no new degradation has been evaluated")
-	ApplyTLSReadyCondition(cluster, ConditionResult{
-		Status:  metav1.ConditionUnknown,
-		Reason:  reasonPaused,
-		Message: "TLS readiness is not being evaluated while reconciliation is paused",
-	})
-	ApplyAPIServerNetworkReadyCondition(cluster, ConditionResult{
-		Status:  metav1.ConditionUnknown,
-		Reason:  reasonPaused,
-		Message: "Kubernetes API egress readiness is not being evaluated while reconciliation is paused",
-	})
-
-	if portopenbao.UsesACMEMode(cluster) {
-		ApplyACMEIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "ACME integration prerequisites are not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionACMEIntegrationReady))
-	}
-
-	if portopenbao.HasAuditFileStorage(cluster) {
-		ApplyAuditFileStorageReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "Audit file storage readiness is not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionAuditFileStorageReady))
-	}
-
-	if cluster.Spec.Gateway != nil && cluster.Spec.Gateway.Enabled {
-		ApplyGatewayIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "Gateway integration prerequisites are not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionGatewayIntegrationReady))
-	}
-
-	if cluster.Spec.Ingress != nil && cluster.Spec.Ingress.Enabled {
-		ApplyIngressIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "Ingress integration prerequisites are not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionIngressIntegrationReady))
-	}
-
-	if cluster.Spec.Backup != nil {
-		ApplyBackupConfigurationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "Backup Job prerequisites are not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionBackupConfigurationReady))
-	}
-
-	if input.CloudUnsealIdentityApplicable {
-		ApplyCloudUnsealIdentityReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonPaused,
-			Message: "Cloud KMS unseal identity prerequisites are not being evaluated while reconciliation is paused",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionCloudUnsealIdentityReady))
-	}
-
-	ApplyUserAccessBootstrapCondition(cluster, input.Now)
+	input.apply(reasonPaused, "while reconciliation is paused")
 }
 
-// ApplyProfileNotSetPolicy marks status evaluations that cannot run until the
-// cluster profile is set.
+// ApplyProfileNotSetPolicy reports prerequisites blocked by a missing profile.
 func ApplyProfileNotSetPolicy(input BlockedPolicyInput) {
-	clearVoterObservations(input.Cluster, ReasonProfileNotSet)
+	input.apply(ReasonProfileNotSet, "until spec.profile is set")
+}
+
+func (input BlockedPolicyInput) apply(reason, when string) {
 	cluster := input.Cluster
-	applyPolicyReconciliationCondition(cluster, input.Now, ReasonProfileNotSet)
-	if cluster.Status.Phase == "" {
-		cluster.Status.Phase = openbaov1alpha1.ClusterPhaseInitializing
+	status := &cluster.Status
+	set := func(kind openbaov1alpha1.ConditionType, value metav1.ConditionStatus, message string) {
+		setClusterConditionResult(cluster, kind, ConditionResult{Status: value, Reason: reason, Message: message})
+	}
+	status.OpenBao = nil
+	status.Voters = nil
+	set(openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, "Voter Pods are not being evaluated")
+	meta.RemoveStatusCondition(&status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
+	applyPolicyReconciliationCondition(cluster, input.Now, reason)
+	if status.Phase == "" {
+		status.Phase = openbaov1alpha1.ClusterPhaseInitializing
 	}
 
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse, ReasonProfileNotSet, "spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set")
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionDegraded, metav1.ConditionTrue, ReasonProfileNotSet, "spec.profile is not set; defaults may be inappropriate for production and could lead to insecure deployment")
-	ApplyTLSReadyCondition(cluster, ConditionResult{
-		Status:  metav1.ConditionUnknown,
-		Reason:  ReasonProfileNotSet,
-		Message: "TLS readiness is not being evaluated until spec.profile is set",
-	})
-	ApplyAPIServerNetworkReadyCondition(cluster, ConditionResult{
-		Status:  metav1.ConditionUnknown,
-		Reason:  ReasonProfileNotSet,
-		Message: "Kubernetes API egress readiness is not being evaluated until spec.profile is set",
-	})
-
-	if portopenbao.UsesACMEMode(cluster) {
-		ApplyACMEIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "ACME integration prerequisites are not being evaluated until spec.profile is set",
-		})
+	if reason == reasonPaused {
+		set(openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown,
+			"Reconciliation is paused; availability is not being evaluated")
+		set(openbaov1alpha1.ConditionDegraded, metav1.ConditionFalse,
+			"Cluster is paused; no new degradation has been evaluated")
 	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionACMEIntegrationReady))
+		set(openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse,
+			"spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set")
+		set(openbaov1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			"spec.profile is not set; defaults may be inappropriate for production and could lead to insecure deployment")
 	}
 
-	if portopenbao.HasAuditFileStorage(cluster) {
-		ApplyAuditFileStorageReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "Audit file storage readiness is not being evaluated until spec.profile is set",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionAuditFileStorageReady))
+	// Keep the ACME cache result from the last observation. Its contract
+	// has no Paused or ProfileNotSet reason.
+	mark := func(p prerequisite, applies bool, message string) {
+		if !applies {
+			p.Remove(cluster)
+			return
+		}
+		p.Apply(cluster, ConditionResult{Status: metav1.ConditionUnknown, Reason: reason, Message: message + " " + when})
 	}
+	spec := &cluster.Spec
+	mark(TLSReady, true, "TLS readiness is not being evaluated")
+	mark(APIServerNetworkReady, true, "Kubernetes API egress readiness is not being evaluated")
+	mark(ACMEIntegrationReady, portopenbao.UsesACMEMode(cluster), "ACME integration prerequisites are not being evaluated")
+	mark(AuditFileStorageReady, portopenbao.HasAuditFileStorage(cluster), "Audit file storage readiness is not being evaluated")
+	mark(GatewayIntegrationReady, spec.Gateway != nil && spec.Gateway.Enabled, "Gateway integration prerequisites are not being evaluated")
+	mark(IngressIntegrationReady, spec.Ingress != nil && spec.Ingress.Enabled, "Ingress integration prerequisites are not being evaluated")
+	mark(BackupConfigurationReady, spec.Backup != nil, "Backup Job prerequisites are not being evaluated")
+	mark(CloudUnsealIdentityReady, input.CloudUnsealIdentityApplicable, "Cloud KMS unseal identity prerequisites are not being evaluated")
 
-	if cluster.Spec.Gateway != nil && cluster.Spec.Gateway.Enabled {
-		ApplyGatewayIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "Gateway integration prerequisites are not being evaluated until spec.profile is set",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionGatewayIntegrationReady))
+	if reason == ReasonProfileNotSet {
+		set(openbaov1alpha1.ConditionProductionReady, metav1.ConditionFalse,
+			"Cluster cannot be considered production-ready until spec.profile is explicitly set")
 	}
-
-	if cluster.Spec.Ingress != nil && cluster.Spec.Ingress.Enabled {
-		ApplyIngressIntegrationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "Ingress integration prerequisites are not being evaluated until spec.profile is set",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionIngressIntegrationReady))
-	}
-
-	if cluster.Spec.Backup != nil {
-		ApplyBackupConfigurationReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "Backup Job prerequisites are not being evaluated until spec.profile is set",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionBackupConfigurationReady))
-	}
-
-	if input.CloudUnsealIdentityApplicable {
-		ApplyCloudUnsealIdentityReadyCondition(cluster, ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonProfileNotSet,
-			Message: "Cloud KMS unseal identity prerequisites are not being evaluated until spec.profile is set",
-		})
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionCloudUnsealIdentityReady))
-	}
-
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionProductionReady, metav1.ConditionFalse, ReasonProfileNotSet, "Cluster cannot be considered production-ready until spec.profile is explicitly set")
 	ApplyUserAccessBootstrapCondition(cluster, input.Now)
-}
-
-func clearVoterObservations(cluster *openbaov1alpha1.OpenBaoCluster, reason string) {
-	cluster.Status.OpenBao = nil
-	cluster.Status.Voters = nil
-	setBlockedCondition(cluster, openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, reason, "Voter Pods are not being evaluated")
-	meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
-}
-
-func setBlockedCondition(
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	conditionType openbaov1alpha1.ConditionType,
-	status metav1.ConditionStatus,
-	reason string,
-	message string,
-) {
-	setClusterConditionResult(cluster, conditionType, ConditionResult{
-		Status:  status,
-		Reason:  reason,
-		Message: message,
-	})
 }
