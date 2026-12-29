@@ -104,7 +104,7 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 			case "status lag":
 				c.Status.ReadReplicas = &api.ReadReplicaStatus{HealthyReplicas: 1}
 			}
-			err := m.guardReadPoolOnWithdrawal(ctx, c, readVoterTemplate(v), desired)
+			err := m.guardPoolsOnWithdrawal(ctx, c, readVoterTemplate(v), desired)
 			if change == "new pool" {
 				require.NoError(t, err)
 			} else {

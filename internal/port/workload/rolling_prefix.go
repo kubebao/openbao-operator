@@ -183,9 +183,18 @@ func PrefixCorrectionPending(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSe
 		*rolling.Partition < *sts.Spec.Replicas || voterTemplateSettled(sts) {
 		return true
 	}
-	// A frozen upgrade must remain withdrawable. Single-voter upgrades
-	// can hold a partition without publishing a deferred fingerprint.
-	return *sts.Spec.Replicas > 1 && !strings.HasPrefix(sts.Annotations[constants.AnnotationVoterRolloutTemplate], DeferredVoterTemplatePrefix)
+	// A single-voter prefix hold can protect several voters after a
+	// count change. Keep it withdrawable until the fingerprint is restored.
+	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
+	return *sts.Spec.Replicas > 1 && !strings.HasPrefix(marker, DeferredVoterTemplatePrefix) &&
+		!ExpandedVoterPrefixHold(sts)
+}
+
+// ExpandedVoterPrefixHold identifies a single voter's prefix change
+// after growth but before publication of a multi-voter fingerprint.
+func ExpandedVoterPrefixHold(sts *appsv1.StatefulSet) bool {
+	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 1 && sts.Annotations[constants.AnnotationVoterRolloutTemplate] == "" &&
+		HasVoterPrefixHold(sts) && HasDistinctVoterRevisions(sts)
 }
 
 // HasDistinctVoterRevisions reports whether Kubernetes has identified a
@@ -236,7 +245,7 @@ const (
 // RetainedBlueVoter identifies a revision held across a BlueGreen handoff.
 // A later prefix edit can lock its own partition after the handoff finishes.
 func RetainedBlueVoter(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return cluster.Status.BlueGreen != nil && sts.Status.CurrentRevision != sts.Status.UpdateRevision && !HasVoterPrefixHold(sts)
+	return retainsBlueRevision(cluster, sts) && sts.Status.CurrentRevision != sts.Status.UpdateRevision && !HasVoterPrefixHold(sts)
 }
 
 // HasVoterPrefixHold checks that the current StatefulSet acquired the prefix lock.

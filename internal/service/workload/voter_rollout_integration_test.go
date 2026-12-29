@@ -551,6 +551,7 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 	c.Generation++
 	if converted {
+		c.Status.BlueGreen.BlueControllerRevision = sts.Status.CurrentRevision
 		publish("normal voter discovery", "serving")
 		require.Equal(t, n, portworkload.VoterPartition(sts))
 	}
@@ -572,6 +573,13 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 	if n > 1 {
 		_, ok := NewManager(live, testScheme, "").ObserveVoterUpgrade(c, sts)
 		require.True(t, ok)
+	}
+	if converted {
+		// A later upgrade uses the same StatefulSet but no longer
+		// depends on the retired pool for discovery.
+		sts.Status.CurrentRevision = "ordinary-serving"
+		spec.Replicas = c.Spec.Replicas
+		require.Equal(t, VoterChange{Replicas: n + 2, Action: GrowServingVoters}, AssessVoters(c, sts, spec))
 	}
 }
 

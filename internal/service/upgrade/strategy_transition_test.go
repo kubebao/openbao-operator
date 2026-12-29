@@ -104,13 +104,35 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			require.Nil(t, bg.RollbackStartTime)
 			require.Empty(t, bg.RollbackReason)
 			require.Zero(t, bg.RollbackAttempt)
+			require.Equal(t, tt.controllerRevision, bg.BlueControllerRevision)
 			if tt.desired == openbaov1alpha1.UpdateStrategyRollingUpdate {
 				require.Equal(t, "preserved-history", bg.PreUpgradeSnapshotJobName)
 				return
 			}
 			require.Empty(t, bg.BlueRevision)
-			require.Equal(t, tt.controllerRevision, bg.BlueControllerRevision)
 		})
+	}
+}
+
+// The StatefulSet name remains stable after a promotion. Only the original
+// retained revision can still discover the retired Blue pool.
+func TestRollingGrowthUsesCurrentControllerRevision(t *testing.T) {
+	for _, n := range []int32{1, 3} {
+		cluster := healthyStrategyTransitionCluster(openbaov1alpha1.UpdateStrategyBlueGreen, openbaov1alpha1.UpdateStrategyRollingUpdate, "green")
+		cluster.Spec.Replicas = n
+		sts := steadyStrategyStatefulSet(cluster, "bao-green", "green", "joining")
+		normalizeStrategyTransitionStatus(cluster, openbaov1alpha1.UpdateStrategyRollingUpdate, sts)
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Spec.Replicas += 2
+		cluster.Spec.Version = "2.7.4"
+		sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, n)
+		sts.Status.UpdateRevision = "normal"
+		require.Equal(t, n, portworkload.RollingVoters(cluster, sts), "first replace the joining revision")
+		cluster.Status.CurrentVersion = cluster.Spec.Version
+		cluster.Spec.Version = "2.7.5"
+		sts.Status.CurrentRevision, sts.Status.UpdateRevision = "normal", "next"
+		require.Equal(t, n+2, portworkload.RollingVoters(cluster, sts), "grow on normal discovery before the next replacement")
+		require.False(t, portworkload.RetainedBlueVoter(cluster, sts))
 	}
 }
 

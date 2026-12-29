@@ -130,14 +130,7 @@ func (m *Manager) voterPod(ctx context.Context, sts *appsv1.StatefulSet, name st
 // The UID-bound hold permits reader recovery only. AdminOps still requires
 // the normal publication evidence before it can release a voter.
 func (v voterTemplate) canRestoreReaderImage(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if v.hasReplacementHold() || !v.frozenAtCurrentRevision() {
-		return false
-	}
-	if v.singleVoterPrefixHold(cluster) {
-		source, ok := v.observedSourceGeneration(cluster)
-		return ok && source < cluster.Generation && v.hasDistinctRevisions()
-	}
-	return v.heldPrefixImage(cluster) && v.observedFrozen(cluster)
+	return (v.singleVoterPrefixHold(cluster) || v.heldPrefixImage(cluster)) && v.canWithdrawVoters(cluster)
 }
 
 // A prefix edit can reach the readers while every voter still runs the

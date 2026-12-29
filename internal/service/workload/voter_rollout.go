@@ -52,7 +52,7 @@ func (m *Manager) prepareVoterTemplateRollout(
 		return err
 	}
 	template := readVoterTemplate(existing)
-	if err := m.guardReadPoolOnWithdrawal(ctx, cluster, template, desired); err != nil {
+	if err := m.guardPoolsOnWithdrawal(ctx, cluster, template, desired); err != nil {
 		return err
 	}
 	if spec.RestartAt != nil && (*existing.Spec.Replicas > 1 || cluster.Spec.Replicas > 1) {

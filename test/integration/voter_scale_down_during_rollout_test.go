@@ -502,7 +502,7 @@ func createVoterPodsFrom(t *testing.T, old, sts *appsv1.StatefulSet, first int32
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
 	owner := metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
 	for ordinal := first; ordinal < *sts.Spec.Replicas; ordinal++ {
-		template, revision, registered := old.Spec.Template.DeepCopy(), "old", scaleDownInitialVersion
+		template, revision, registered := old.Spec.Template.DeepCopy(), sts.Status.CurrentRevision, scaleDownInitialVersion
 		if ordinal >= sts.Status.CurrentReplicas {
 			template, revision, registered = sts.Spec.Template.DeepCopy(), sts.Status.UpdateRevision, version
 		}

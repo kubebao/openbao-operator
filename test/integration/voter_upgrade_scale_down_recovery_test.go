@@ -175,43 +175,106 @@ func TestGrowthRequiresRetainedConfig(t *testing.T) {
 	require.EqualValues(t, 3, *held.Spec.Replicas)
 }
 
+// growFrozenVoters stops after the count write, before the next
+// reconciliation can bind the expanded population to an attempt.
+func growFrozenVoters(t *testing.T, initial int32, version string) (*voterScaleDownFixture, *appsv1.StatefulSet) {
+	t.Helper()
+	f := newVoterScaleDownFixtureWithSetup(t, initial, func(c *api.OpenBaoCluster) { c.Spec.Image = "" })
+	f.cluster.Spec.Version = version
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	frozen := f.reconcile(t)
+	require.Equal(t, initial, portworkload.VoterPartition(frozen))
+	reportVoterRollout(t, f.original, frozen, initial, scaleDownInitialVersion)
+	return f, f.growUnderPartition(t, frozen)
+}
+
+func (f *voterScaleDownFixture) growUnderPartition(t *testing.T, frozen *appsv1.StatefulSet) *appsv1.StatefulSet {
+	t.Helper()
+	initial := *frozen.Spec.Replicas
+	target := initial + 2
+	f.cluster.Spec.Replicas = target
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+
+	// A count edit can land between publication and recording the attempt.
+	// Keep every ordinal on the old revision, including the two new voters.
+	held := f.beforeUpgrade(t)
+	require.EqualValues(t, initial, *held.Spec.Replicas)
+	require.EqualValues(t, target, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, frozen.Spec.Template, held.Spec.Template)
+	require.Equal(t, held.Spec, f.beforeUpgrade(t).Spec, "wait for the new partition to be observed")
+	held.Status.ObservedGeneration = held.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, held))
+	grown := f.beforeUpgrade(t)
+	require.EqualValues(t, target, *grown.Spec.Replicas)
+	require.EqualValues(t, target, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
+
+	// A count change invalidates the previous preparation. New voters
+	// must join at the serving revision before the attempt can bind.
+	createPoolClaimRange(t, f.cluster, f.cluster.Name, initial, target)
+	grown.Status.ObservedGeneration = grown.Generation
+	grown.Status.Replicas, grown.Status.ReadyReplicas, grown.Status.CurrentReplicas = target, target, target
+	require.NoError(t, k8sClient.Status().Update(ctx, grown))
+	createVoterPodsFrom(t, f.original, grown, initial, scaleDownInitialVersion)
+	f.raft.voters = int(target)
+
+	return grown
+}
+
+func TestWithdrawAfterFrozenGrowth(t *testing.T) {
+	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
+	for _, tc := range []struct{ name, version string }{{"version", scaleDownTargetVersion}, {"prefix", "v" + scaleDownInitialVersion}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, grown := growFrozenVoters(t, 1, tc.version)
+			f.cluster.Spec.Version = scaleDownInitialVersion
+			require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			// The StatefulSet can still report all three Ready while one
+			// of the new Pods has already lost readiness.
+			pod := &corev1.Pod{}
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: grown.Namespace, Name: grown.Name + "-2"}, pod))
+			pod.Status.Conditions[0].Status = corev1.ConditionFalse
+			require.NoError(t, k8sClient.Status().Update(ctx, pod))
+			require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec, "wait for every retained voter")
+			pod.Status.Conditions[0].Status = corev1.ConditionTrue
+			require.NoError(t, k8sClient.Status().Update(ctx, pod))
+			withdrawn := f.beforeUpgrade(t)
+			require.Equal(t, f.original.Spec.Template, withdrawn.Spec.Template)
+			require.Equal(t, grown.Spec.UpdateStrategy, withdrawn.Spec.UpdateStrategy)
+			require.Equal(t, grown.Spec.Replicas, withdrawn.Spec.Replicas)
+			require.Empty(t, withdrawn.Annotations[constants.AnnotationVoterTemplateRepair])
+			require.Empty(t, f.raft.steps)
+		})
+	}
+}
+
+func TestGrowthRepairsFrozenConfigBeforeReadiness(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	frozen := publishFrozenVoterUpgrade(t, f)
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	original := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, original))
+	require.NoError(t, f.operator.Delete(ctx, original))
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: frozen.Name + "-0"}, pod))
+	pod.Status.Conditions = nil
+	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	f.cluster.Spec.Replicas = 5
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	require.Equal(t, frozen.Spec, f.beforeUpgrade(t).Spec)
+	recovered := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, recovered))
+	require.NotEqual(t, original.UID, recovered.UID)
+	require.Equal(t, original.Data, recovered.Data)
+	require.Equal(t, frozen.Spec, f.beforeUpgrade(t).Spec, "the actual Pod is unready despite the stale StatefulSet count")
+}
+
 func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
 	for _, initial := range []int32{1, 3} {
 		for _, version := range []string{scaleDownTargetVersion, "v" + scaleDownInitialVersion} {
 			t.Run(fmt.Sprintf("%d-to-%d-%s", initial, initial+2, version), func(t *testing.T) {
-				f := newVoterScaleDownFixtureWithSetup(t, initial, func(c *api.OpenBaoCluster) { c.Spec.Image = "" })
-				f.cluster.Spec.Version = version
-				require.NoError(t, k8sClient.Update(ctx, f.cluster))
-				frozen := f.reconcile(t)
-				require.Equal(t, initial, portworkload.VoterPartition(frozen))
-				reportVoterRollout(t, f.original, frozen, initial, scaleDownInitialVersion)
+				f, frozen := growFrozenVoters(t, initial, version)
 				target := initial + 2
-				f.cluster.Spec.Replicas = target
-				require.NoError(t, k8sClient.Update(ctx, f.cluster))
-
-				// A count edit can land between publication and recording the attempt.
-				// Keep every ordinal on the old revision, including the two new voters.
-				held := f.beforeUpgrade(t)
-				require.EqualValues(t, initial, *held.Spec.Replicas)
-				require.EqualValues(t, target, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
-				require.Equal(t, frozen.Spec.Template, held.Spec.Template)
-				require.Equal(t, held.Spec, f.beforeUpgrade(t).Spec, "wait for the new partition to be observed")
-				held.Status.ObservedGeneration = held.Generation
-				require.NoError(t, k8sClient.Status().Update(ctx, held))
-				grown := f.beforeUpgrade(t)
-				require.EqualValues(t, target, *grown.Spec.Replicas)
-				require.EqualValues(t, target, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
-				require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
-
-				// A count change invalidates the previous preparation. New voters
-				// must join at the serving revision before the attempt can bind.
-				createPoolClaimRange(t, f.cluster, f.cluster.Name, initial, target)
-				grown.Status.ObservedGeneration = grown.Generation
-				grown.Status.Replicas, grown.Status.ReadyReplicas, grown.Status.CurrentReplicas = target, target, target
-				require.NoError(t, k8sClient.Status().Update(ctx, grown))
-				createVoterPodsFrom(t, f.original, grown, initial, scaleDownInitialVersion)
-				f.raft.voters = int(target)
 				refreshed := f.reconcile(t)
 				if initial == 1 {
 					require.NotEmpty(t, refreshed.Annotations[constants.AnnotationVoterRolloutTemplate], "restore the multi-voter marker from the exact published template")

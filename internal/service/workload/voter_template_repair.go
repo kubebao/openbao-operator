@@ -21,11 +21,23 @@ import (
 
 // Readers can run the target image before AdminOps releases a voter. Check
 // the live pool even if the withdrawal also removes it from the spec.
-func (m *Manager) guardReadPoolOnWithdrawal(
+func (m *Manager) guardPoolsOnWithdrawal(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet,
 ) error {
-	if !template.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
+	image := portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)
+	if !template.withdrawalRequested(cluster, image) {
 		return nil
+	}
+	// A single voter can grow before Workload restores the fingerprint.
+	// Verify that every original and new voter still serves the requested image.
+	if template.marker == "" && *template.sts.Spec.Replicas > 1 {
+		pods, err := m.currentPodsOnImage(ctx, template.sts, image, cluster.Status.CurrentVersion, false)
+		if err != nil {
+			return err
+		}
+		if pods == nil {
+			return portworkload.ErrVoterTemplateRolloutPending
+		}
 	}
 	held := fmt.Errorf("%w: cannot confirm that the read pool is on the original OpenBao image", portworkload.ErrVoterTemplateRolloutPending)
 	reads := &appsv1.StatefulSet{}
@@ -58,7 +70,10 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		// The voters can have a second target while the readers still have
 		// the first one. Require a matching server registration on every
 		// reader before restoring an image other than the held voter target.
-		pods, err = m.readersOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
+		if reads.Status.CurrentRevision != reads.Status.UpdateRevision {
+			return held
+		}
+		pods, err = m.currentPodsOnImage(ctx, reads, published, cluster.Status.CurrentVersion, published != requested)
 		if err != nil {
 			return err
 		}
@@ -92,28 +107,27 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 		s.ReadyReplicas == 0 && s.AvailableReplicas == 0 && s.CurrentReplicas == 0 && s.UpdatedReplicas == 0
 }
 
-func (m *Manager) readersOnImage(
-	ctx context.Context, reads *appsv1.StatefulSet, image, version string, requireRegistration bool,
+func (m *Manager) currentPodsOnImage(
+	ctx context.Context, pool *appsv1.StatefulSet, image, version string, requireRegistration bool,
 ) ([]*corev1.Pod, error) {
-	if reads.Spec.Replicas == nil || *reads.Spec.Replicas <= 0 ||
-		reads.Status.ObservedGeneration < reads.Generation || reads.Status.CurrentRevision == "" ||
-		reads.Status.CurrentRevision != reads.Status.UpdateRevision ||
-		reads.Status.Replicas != *reads.Spec.Replicas || !allReplicasCurrentAndReady(reads) {
+	if pool.Spec.Replicas == nil || *pool.Spec.Replicas <= 0 ||
+		pool.Status.ObservedGeneration < pool.Generation || pool.Status.CurrentRevision == "" ||
+		pool.Status.Replicas != *pool.Spec.Replicas || !allReplicasCurrentAndReady(pool) {
 		return nil, nil
 	}
-	pods := make([]*corev1.Pod, *reads.Spec.Replicas)
-	for ordinal := range *reads.Spec.Replicas {
-		pod := &corev1.Pod{}
-		key := client.ObjectKey{Namespace: reads.Namespace, Name: fmt.Sprintf("%s-%d", reads.Name, ordinal)}
-		if err := m.reader.Get(ctx, key, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil, nil
-			}
-			return nil, fmt.Errorf("check reader %s before upgrade withdrawal: %w", key.Name, err)
+	pods := make([]*corev1.Pod, *pool.Spec.Replicas)
+	for ordinal := range *pool.Spec.Replicas {
+		name := fmt.Sprintf("%s-%d", pool.Name, ordinal)
+		pod, err := m.voterPod(ctx, pool, name)
+		if err != nil {
+			return nil, fmt.Errorf("check %s before upgrade withdrawal: %w", name, err)
+		}
+		if pod == nil {
+			return nil, nil
 		}
 		pods[ordinal] = pod
-		actual, registered := observedPodImage(reads, pod, version)
-		if actual != image || !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != reads.Status.CurrentRevision ||
+		actual, registered := observedPodImage(pool, pod, version)
+		if actual == "" || actual != image || !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != pool.Status.CurrentRevision ||
 			(requireRegistration && !registered) {
 			return nil, nil
 		}

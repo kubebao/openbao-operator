@@ -29,7 +29,7 @@ func TestVoterRestartSource(t *testing.T) {
 		}},
 		{name: "partial partition", set: func(s *appsv1.StatefulSet) { *s.Spec.UpdateStrategy.RollingUpdate.Partition = 2 }},
 		{name: "updated voter", set: func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas = 1 }},
-		{name: "unready voter", pod: func(p *corev1.Pod) { p.Status.Conditions = nil }},
+		{name: "unready voter", want: original, pod: func(p *corev1.Pod) { p.Status.Conditions = nil }},
 		{name: "foreign voter", pod: func(p *corev1.Pod) { p.OwnerReferences[0].UID = "earlier-voters" }},
 		{name: "voter on another revision", pod: func(p *corev1.Pod) { p.Labels[appsv1.StatefulSetRevisionLabel] = published }},
 		{name: "missing voter", pod: func(p *corev1.Pod) { p.Name = "voters-1" }},
@@ -65,13 +65,14 @@ func TestVoterRestartSource(t *testing.T) {
 				tc.pod(pod)
 			}
 			before := set.DeepCopy()
-			source, err := workloadOwnershipManager(cluster, []client.Object{pod}...).voterRestartSource(t.Context(), set)
+			source, ready, err := workloadOwnershipManager(cluster, []client.Object{pod}...).voterRestartSource(t.Context(), set)
 			require.Equal(t, before, set)
 			if tc.want == "" {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			require.Equal(t, tc.want == published || len(pod.Status.Conditions) > 0, ready)
 			require.Equal(t, tc.want, source.Spec.Template.Spec.Volumes[0].Name)
 			if tc.want == original {
 				require.Equal(t, original, source.Spec.Template.Annotations[configHashAnnotation])

@@ -66,7 +66,7 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 	// existing full partition without replacing a voter.
 	current := *v.sts.Spec.Replicas
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canRefreshFrozenVoters(cluster) {
+		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canWithdrawVoters(cluster) {
 		return withdrawVoterUpgrade
 	}
 	// Finish the published count and version before changing either.

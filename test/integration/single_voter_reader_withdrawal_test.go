@@ -62,7 +62,7 @@ func TestWithdrawSingleVoterPrefixBeforeReaderReduction(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
 	installStatefulSetMutationPolicy(t)
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
-	for _, change := range []string{"remove pool", "request zero", "different reader version", "restore v after bare registration"} {
+	for _, change := range []string{"remove pool", "request zero", "expand voters first", "different reader version", "restore v after bare registration"} {
 		t.Run(change, func(t *testing.T) {
 			originalVersion, targetVersion := scaleDownInitialVersion, "v"+scaleDownInitialVersion
 			if change == "restore v after bare registration" {
@@ -112,6 +112,9 @@ func TestWithdrawSingleVoterPrefixBeforeReaderReduction(t *testing.T) {
 			target := readPool()
 			require.Equal(t, "openbao/openbao:"+c.Spec.Version, target.Annotations[constants.AnnotationResolvedMainImage])
 			replaceReader(target)
+			if change == "expand voters first" {
+				held = f.growUnderPartition(t, held)
+			}
 			markDepartingPodUnavailable(t, f.operator, target, false)
 			target.Status.CurrentReplicas = 0
 			target.Status.CurrentRevision = "previous"
@@ -153,7 +156,7 @@ func TestWithdrawSingleVoterPrefixBeforeReaderReduction(t *testing.T) {
 			require.Empty(t, f.raft.steps)
 			voters.Status.ObservedGeneration = voters.Generation
 			voters.Status.UpdateRevision = voters.Status.CurrentRevision
-			voters.Status.UpdatedReplicas = 1
+			voters.Status.UpdatedReplicas = *voters.Spec.Replicas
 			require.NoError(t, k8sClient.Status().Update(ctx, voters))
 			f.reconcile(t)
 			require.Equal(t, [][2]int32{{1, 0}}, f.raft.steps)

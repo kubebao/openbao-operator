@@ -106,7 +106,10 @@ func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster, image str
 	staleTarget := pendingVersionUpgrade(cluster) && !v.publishedUpgrade(cluster) &&
 		v.version != "" && semver.SameVersion(v.version, cluster.Spec.Version)
 	stalePrefix := v.heldPrefixImage(cluster) && !v.currentGeneration(cluster)
-	return (staleTarget || stalePrefix || v.withdrawalRequested(cluster, image)) && v.canRefreshFrozenVoters(cluster)
+	if v.withdrawalRequested(cluster, image) {
+		return v.canWithdrawVoters(cluster)
+	}
+	return (staleTarget || stalePrefix) && v.observedFrozen(cluster) && allReplicasCurrentAndReady(v.sts)
 }
 
 func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image string) bool {
@@ -124,9 +127,17 @@ func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image st
 	return v.changesVersion(cluster) && portworkload.SameServerVersion(cluster)
 }
 
-// Refresh or withdraw a template only while the partition protects every voter.
-func (v voterTemplate) canRefreshFrozenVoters(cluster *api.OpenBaoCluster) bool {
-	return v.observedFrozen(cluster) && allReplicasCurrentAndReady(v.sts)
+// A withdrawal needs either the original fingerprint or the protected
+// single-voter publication. Neither proof permits activation.
+func (v voterTemplate) canWithdrawVoters(cluster *api.OpenBaoCluster) bool {
+	if v.hasReplacementHold() || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
+		return false
+	}
+	if v.marker != "" {
+		return v.observedFrozen(cluster)
+	}
+	source, ok := v.observedSourceGeneration(cluster)
+	return ok && source < cluster.Generation
 }
 
 func (v voterTemplate) holdsUpgradeGrowth(cluster *api.OpenBaoCluster) bool {

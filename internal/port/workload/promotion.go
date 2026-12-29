@@ -80,8 +80,16 @@ func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 // discovery settings for joining the retired cluster. A partition can
 // commit before the rolling template, leaving the revisions equal.
 func PromotedVotersHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return isPromotedPool(cluster, sts) && (sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType ||
-		VoterPartition(sts) > 0 || HasDistinctVoterRevisions(sts))
+	return isPromotedPool(cluster, sts) && retainsBlueRevision(cluster, sts) &&
+		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType ||
+			VoterPartition(sts) > 0 || HasDistinctVoterRevisions(sts))
+}
+
+// A stable pool name survives later upgrades. Older handoffs recorded
+// only the name, so keep the hold when the exact revision is unknown.
+func retainsBlueRevision(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	bg := cluster.Status.BlueGreen
+	return bg != nil && (bg.BlueControllerRevision == "" || sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision == bg.BlueControllerRevision)
 }
 
 func isPromotedPool(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {

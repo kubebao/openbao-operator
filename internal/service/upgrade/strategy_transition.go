@@ -443,8 +443,12 @@ func normalizeStrategyTransitionStatus(
 		}
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		cluster.Status.BlueGreen.BlueRevision = strings.TrimSpace(activeStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision])
-		cluster.Status.BlueGreen.BlueControllerRevision = strings.TrimSpace(activeStatefulSet.Status.CurrentRevision)
 		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(image)
+	}
+	// Capture the exact revision in both directions. The StatefulSet name
+	// survives later rolling replacements that change how new voters join.
+	if bg := cluster.Status.BlueGreen; bg != nil {
+		bg.BlueControllerRevision = strings.TrimSpace(activeStatefulSet.Status.CurrentRevision)
 	}
 	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
 }
