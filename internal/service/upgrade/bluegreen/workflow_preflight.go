@@ -47,7 +47,7 @@ func (m *Manager) finalizeUpgradeTerminalState(
 	if err := m.releaseUpgradeLockIfHeld(ctx, logger, cluster); err != nil {
 		return err
 	}
-	core.FinalizeBlueGreenTerminalState(cluster, promoteGreenToBlue)
+	core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, promoteGreenToBlue)
 	return nil
 }
 
@@ -99,9 +99,7 @@ func (m *Manager) prepareBlueGreenReconcile(
 
 	m.handleUnexpectedPromoteRequest(logger, cluster, acknowledgements)
 
-	upgradeActive, upgradeNeeded := core.BlueGreenUpgradeState(cluster)
-
-	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster, upgradeActive, upgradeNeeded); handled || err != nil {
+	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
 		return res, true, err
 	}
 
@@ -121,7 +119,7 @@ func (m *Manager) prepareBlueGreenReconcile(
 		return res, true, err
 	}
 
-	if shouldWaitForSteadyReadReplicaDrain(cluster) {
+	if shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
 		if result, waiting, err := m.ensureSteadyReadReplicasScaledDown(ctx, logger, cluster); waiting || err != nil {
 			return result, true, err
 		}
@@ -130,8 +128,8 @@ func (m *Manager) prepareBlueGreenReconcile(
 	return recon.Result{}, false, nil
 }
 
-func shouldWaitForSteadyReadReplicaDrain(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return core.CurrentBlueGreenPhase(cluster) != openbaov1alpha1.PhaseRestoringReadReplicas
+func shouldWaitForSteadyReadReplicaDrain(status *openbaov1alpha1.BlueGreenStatus) bool {
+	return core.CurrentBlueGreenPhase(status) != openbaov1alpha1.PhaseRestoringReadReplicas
 }
 
 func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) {
@@ -139,9 +137,7 @@ func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *op
 	if promoteRequest == "" {
 		return
 	}
-	if core.CurrentBlueGreenPhase(cluster) == openbaov1alpha1.PhaseSyncing &&
-		cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.ManualPromotionRequired {
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.Phase == openbaov1alpha1.PhaseSyncing && bg.ManualPromotionRequired {
 		return
 	}
 
@@ -152,7 +148,7 @@ func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *op
 }
 
 func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if core.CurrentBlueGreenPhase(cluster) != openbaov1alpha1.PhaseIdle {
+	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) != openbaov1alpha1.PhaseIdle {
 		return nil
 	}
 
@@ -166,11 +162,13 @@ func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Log
 	return nil
 }
 
-func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, upgradeActive, upgradeNeeded bool) (bool, recon.Result, error) {
-	if !upgradeActive && !upgradeNeeded {
+func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
+	phase := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen)
+	upgradeActive := phase != openbaov1alpha1.PhaseIdle
+	if !upgradeActive && (cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version) {
 		return false, recon.Result{}, nil
 	}
-	lockResult, err := core.AcquireUpgradeLockWithReader(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", core.CurrentBlueGreenPhase(cluster)))
+	lockResult, err := core.AcquireUpgradeLockWithReader(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", phase))
 	if err != nil {
 		return true, recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)
 	}
@@ -187,7 +185,7 @@ func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logge
 }
 
 func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
-	if core.CurrentBlueGreenPhase(cluster) != openbaov1alpha1.PhaseIdle {
+	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) != openbaov1alpha1.PhaseIdle {
 		return false, recon.Result{}, nil
 	}
 

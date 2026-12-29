@@ -15,49 +15,23 @@ func TestCurrentBlueGreenPhaseDefaultsToIdle(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t, openbaov1alpha1.PhaseIdle, core.CurrentBlueGreenPhase(nil))
-	require.Equal(t, openbaov1alpha1.PhaseIdle, core.CurrentBlueGreenPhase(&openbaov1alpha1.OpenBaoCluster{}))
-}
-
-func TestBlueGreenUpgradeState(t *testing.T) {
-	t.Parallel()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version: "2.5.0",
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.0",
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase: openbaov1alpha1.PhaseSyncing,
-			},
-		},
-	}
-
-	active, needed := core.BlueGreenUpgradeState(cluster)
-	require.True(t, active)
-	require.True(t, needed)
-	require.False(t, core.IsBlueGreenRollbackSet(cluster))
+	status := &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseSyncing}
+	require.Equal(t, openbaov1alpha1.PhaseSyncing, core.CurrentBlueGreenPhase(status))
+	require.False(t, core.IsBlueGreenRollbackSet(status))
 }
 
 func TestInitializeBlueGreenManualPromotion(t *testing.T) {
 	t.Parallel()
 
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-					AutoPromote: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{},
-		},
-	}
+	status := &openbaov1alpha1.BlueGreenStatus{}
+	config := &openbaov1alpha1.UpgradeConfig{BlueGreen: &openbaov1alpha1.BlueGreenConfig{}}
+	core.InitializeBlueGreenManualPromotion(status, config)
+	require.True(t, status.ManualPromotionRequired)
 
-	require.True(t, core.BlueGreenStartEventPending(cluster))
-	core.InitializeBlueGreenManualPromotion(cluster)
-	require.True(t, cluster.Status.BlueGreen.ManualPromotionRequired)
+	status.OperationID = "started"
+	config.BlueGreen.AutoPromote = true
+	core.InitializeBlueGreenManualPromotion(status, config)
+	require.True(t, status.ManualPromotionRequired)
 }
 
 func TestFinalizeBlueGreenTerminalState(t *testing.T) {
@@ -84,7 +58,7 @@ func TestFinalizeBlueGreenTerminalState(t *testing.T) {
 
 	core.CaptureBlueGreenTarget(cluster)
 	cluster.Spec.Image = "openbao:2.6.2"
-	core.FinalizeBlueGreenTerminalState(cluster, true)
+	core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, true)
 
 	require.Equal(t, openbaov1alpha1.PhaseIdle, cluster.Status.BlueGreen.Phase)
 	require.Equal(t, "green", cluster.Status.BlueGreen.BlueRevision)

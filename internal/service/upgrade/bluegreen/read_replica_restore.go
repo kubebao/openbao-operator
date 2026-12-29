@@ -20,20 +20,20 @@ func shouldRestoreSteadyReadReplicas(cluster *openbaov1alpha1.OpenBaoCluster) bo
 
 func beginSteadyReadReplicaRestore(
 	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
+	status *openbaov1alpha1.BlueGreenStatus,
 ) {
-	if cluster == nil || cluster.Status.BlueGreen == nil {
+	if status == nil {
 		return
 	}
 
-	if greenRevision := cluster.Status.BlueGreen.GreenRevision; greenRevision != "" {
-		cluster.Status.BlueGreen.BlueRevision = greenRevision
-		cluster.Status.BlueGreen.BlueControllerRevision = ""
+	if greenRevision := status.GreenRevision; greenRevision != "" {
+		status.BlueRevision = greenRevision
+		status.BlueControllerRevision = ""
 	}
-	core.PromoteBlueGreenTarget(cluster)
-	cluster.Status.BlueGreen.GreenRevision = ""
-	cluster.Status.BlueGreen.ManualPromotionRequired = false
-	core.ClearBlueGreenRollback(cluster.Status.BlueGreen)
+	core.PromoteBlueGreenTarget(status)
+	status.GreenRevision = ""
+	status.ManualPromotionRequired = false
+	core.ClearBlueGreenRollback(status)
 
 	logger.Info("Blue/green cleanup complete; restoring steady read replicas before finalizing upgrade")
 }

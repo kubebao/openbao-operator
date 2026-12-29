@@ -8,45 +8,25 @@ import (
 )
 
 // CurrentBlueGreenPhase returns the current blue/green phase, defaulting to Idle.
-func CurrentBlueGreenPhase(cluster *openbaov1alpha1.OpenBaoCluster) openbaov1alpha1.BlueGreenPhase {
-	if cluster == nil || cluster.Status.BlueGreen == nil {
+func CurrentBlueGreenPhase(status *openbaov1alpha1.BlueGreenStatus) openbaov1alpha1.BlueGreenPhase {
+	if status == nil {
 		return openbaov1alpha1.PhaseIdle
 	}
-	return cluster.Status.BlueGreen.Phase
+	return status.Phase
 }
 
 // IsBlueGreenRollbackSet reports whether rollback tracking has started.
-func IsBlueGreenRollbackSet(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil &&
-		cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.RollbackStartTime != nil
+func IsBlueGreenRollbackSet(status *openbaov1alpha1.BlueGreenStatus) bool {
+	return status != nil && status.RollbackStartTime != nil
 }
 
-// BlueGreenUpgradeState reports whether a blue/green upgrade is active and needed.
-func BlueGreenUpgradeState(cluster *openbaov1alpha1.OpenBaoCluster) (upgradeActive bool, upgradeNeeded bool) {
-	return CurrentBlueGreenPhase(cluster) != openbaov1alpha1.PhaseIdle,
-		cluster != nil && cluster.Status.CurrentVersion != "" && cluster.Spec.Version != cluster.Status.CurrentVersion
-}
-
-// BlueGreenStartEventPending reports whether the start event should still be emitted.
-func BlueGreenStartEventPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster == nil ||
-		cluster.Status.BlueGreen == nil ||
-		cluster.Status.BlueGreen.OperationID == ""
-}
-
-// InitializeBlueGreenManualPromotion snapshots the current auto-promote mode for a new upgrade.
-func InitializeBlueGreenManualPromotion(cluster *openbaov1alpha1.OpenBaoCluster) {
-	if cluster == nil ||
-		cluster.Status.BlueGreen == nil ||
-		cluster.Spec.Upgrade == nil ||
-		cluster.Status.BlueGreen.GreenRevision != "" ||
-		cluster.Status.BlueGreen.OperationID != "" {
+// InitializeBlueGreenManualPromotion snapshots the promotion policy before
+// issuing an operation ID. A resumed upgrade keeps the accepted policy.
+func InitializeBlueGreenManualPromotion(status *openbaov1alpha1.BlueGreenStatus, config *openbaov1alpha1.UpgradeConfig) {
+	if status == nil || config == nil || status.GreenRevision != "" || status.OperationID != "" {
 		return
 	}
-
-	cluster.Status.BlueGreen.ManualPromotionRequired = cluster.Spec.Upgrade.BlueGreen != nil &&
-		!cluster.Spec.Upgrade.BlueGreen.AutoPromote
+	status.ManualPromotionRequired = config.BlueGreen != nil && !config.BlueGreen.AutoPromote
 }
 
 // AdvanceBlueGreenPhase starts a new phase timer and clears per-phase job
@@ -104,18 +84,18 @@ func ResetBlueGreenTransientState(status *openbaov1alpha1.BlueGreenStatus) {
 
 // FinalizeBlueGreenTerminalState applies the shared status transition for a
 // completed or aborted blue/green flow.
-func FinalizeBlueGreenTerminalState(cluster *openbaov1alpha1.OpenBaoCluster, promoteGreenToBlue bool) {
-	if cluster == nil || cluster.Status.BlueGreen == nil {
+func FinalizeBlueGreenTerminalState(status *openbaov1alpha1.BlueGreenStatus, promoteGreenToBlue bool) {
+	if status == nil {
 		return
 	}
 
 	if promoteGreenToBlue {
-		cluster.Status.BlueGreen.BlueRevision = cluster.Status.BlueGreen.GreenRevision
-		cluster.Status.BlueGreen.BlueControllerRevision = ""
-		PromoteBlueGreenTarget(cluster)
+		status.BlueRevision = status.GreenRevision
+		status.BlueControllerRevision = ""
+		PromoteBlueGreenTarget(status)
 	}
 
-	ResetBlueGreenTransientState(cluster.Status.BlueGreen)
+	ResetBlueGreenTransientState(status)
 }
 
 // CaptureBlueGreenTarget records the target before any Green resources are created.
@@ -128,8 +108,7 @@ func CaptureBlueGreenTarget(cluster *openbaov1alpha1.OpenBaoCluster) {
 }
 
 // PromoteBlueGreenTarget retains the image and population that actually became stable.
-func PromoteBlueGreenTarget(cluster *openbaov1alpha1.OpenBaoCluster) {
-	status := cluster.Status.BlueGreen
+func PromoteBlueGreenTarget(status *openbaov1alpha1.BlueGreenStatus) {
 	if status.GreenImage != "" {
 		status.BlueImage = status.GreenImage
 	}

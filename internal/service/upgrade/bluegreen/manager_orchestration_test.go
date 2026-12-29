@@ -93,7 +93,10 @@ func TestManager_MaybeAcquireUpgradeLock_Contention(t *testing.T) {
 	mgr := &Manager{client: k8sClient, reader: k8sClient, scheme: scheme}
 
 	t.Run("not active upgrade requeues on contention", func(t *testing.T) {
-		handled, result, err := mgr.maybeAcquireUpgradeLock(context.Background(), logr.Discard(), cluster.DeepCopy(), false, true)
+		pending := cluster.DeepCopy()
+		pending.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+		pending.Status.CurrentVersion, pending.Spec.Version = "2.4.4", "2.5.0"
+		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), pending)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -106,7 +109,7 @@ func TestManager_MaybeAcquireUpgradeLock_Contention(t *testing.T) {
 	})
 
 	t.Run("active upgrade returns explicit error on contention", func(t *testing.T) {
-		handled, result, err := mgr.maybeAcquireUpgradeLock(context.Background(), logr.Discard(), cluster.DeepCopy(), true, true)
+		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster.DeepCopy())
 		if !handled {
 			t.Fatalf("expected handled=true")
 		}
@@ -126,7 +129,9 @@ func TestManager_MaybeAcquireUpgradeLock_SuccessAndNoop(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		mgr := &Manager{}
 
-		handled, result, err := mgr.maybeAcquireUpgradeLock(context.Background(), logr.Discard(), cluster, false, false)
+		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+		cluster.Status.CurrentVersion = cluster.Spec.Version
+		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -148,7 +153,8 @@ func TestManager_MaybeAcquireUpgradeLock_SuccessAndNoop(t *testing.T) {
 			Build()
 		mgr := &Manager{client: client, scheme: scheme}
 
-		handled, result, err := mgr.maybeAcquireUpgradeLock(context.Background(), logr.Discard(), cluster, false, true)
+		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -634,7 +640,6 @@ func TestManager_FinalizeBlueGreenMetrics_StateTransitions(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		cluster.Namespace = "metrics-success"
 		cluster.Name = strings.ReplaceAll(t.Name(), "/", "-")
-		cluster.Status.CurrentVersion = "2.4.4"
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		core.SetUpgradeMetricsSession(cluster.Namespace, cluster.Name, core.UpgradeMetricsSessionState{StartedAt: time.Now().Add(-5 * time.Minute)})
 
@@ -650,7 +655,6 @@ func TestManager_FinalizeBlueGreenMetrics_StateTransitions(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		cluster.Namespace = "metrics-failure"
 		cluster.Name = strings.ReplaceAll(t.Name(), "/", "-")
-		cluster.Status.CurrentVersion = "2.4.4"
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		core.SetUpgradeMetricsSession(cluster.Namespace, cluster.Name, core.UpgradeMetricsSessionState{StartedAt: time.Now().Add(-5 * time.Minute)})
 

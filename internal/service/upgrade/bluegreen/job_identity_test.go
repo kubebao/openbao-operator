@@ -73,7 +73,7 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 
 				// Rollback leaves completed executor Jobs until their TTL expires.
 				blueRevision, greenRevision := cluster.Status.BlueGreen.BlueRevision, cluster.Status.BlueGreen.GreenRevision
-				core.FinalizeBlueGreenTerminalState(cluster, false)
+				core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, false)
 				manager.recordBlueGreenUpgradeStart(logr.Discard(), cluster)
 				require.NotEmpty(t, cluster.Status.BlueGreen.OperationID)
 				require.NotEqual(t, previousID, cluster.Status.BlueGreen.OperationID)

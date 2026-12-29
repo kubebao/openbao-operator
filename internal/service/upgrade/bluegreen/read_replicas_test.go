@@ -177,12 +177,12 @@ func TestShouldWaitForSteadyReadReplicaDrain(t *testing.T) {
 
 	cluster := newBlueGreenCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	if !shouldWaitForSteadyReadReplicaDrain(cluster) {
+	if !shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
 		t.Fatal("expected cleanup phase to keep waiting for steady read replica drain")
 	}
 
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
-	if shouldWaitForSteadyReadReplicaDrain(cluster) {
+	if shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
 		t.Fatal("expected restoring-read-replicas phase to stop waiting for steady read replica drain")
 	}
 }

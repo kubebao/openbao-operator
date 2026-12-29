@@ -49,7 +49,7 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 		return err
 	}
 	if status.Phase == openbaov1alpha1.PhaseRestoringReadReplicas {
-		core.PromoteBlueGreenTarget(cluster)
+		core.PromoteBlueGreenTarget(status)
 	}
 	if status.BlueReplicas > 0 {
 		return nil

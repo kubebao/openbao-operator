@@ -29,8 +29,8 @@ func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cl
 		return requeueStandard(), nil
 	}
 
-	initialPhase := core.CurrentBlueGreenPhase(cluster)
-	initialRollbackSet := core.IsBlueGreenRollbackSet(cluster)
+	initialPhase := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen)
+	initialRollbackSet := core.IsBlueGreenRollbackSet(cluster.Status.BlueGreen)
 
 	defer m.finalizeBlueGreenMetrics(metrics, strategy, cluster, initialPhase, initialRollbackSet)
 

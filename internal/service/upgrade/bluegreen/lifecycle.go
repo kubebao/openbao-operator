@@ -16,7 +16,8 @@ import (
 )
 
 func (m *Manager) recordBlueGreenUpgradeStart(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
-	if !core.BlueGreenStartEventPending(cluster) {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.OperationID != "" {
 		return
 	}
 	logger.Info("Starting blue/green upgrade",
@@ -30,12 +31,10 @@ func (m *Manager) recordBlueGreenUpgradeStart(logger logr.Logger, cluster *openb
 		cluster.Spec.Version,
 	))
 
-	core.InitializeBlueGreenManualPromotion(cluster)
-	if cluster.Status.BlueGreen != nil {
-		// An idle status retains the last Job as history until the next admission.
-		cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = ""
-		cluster.Status.BlueGreen.OperationID = executorOperationIDPrefix + string(uuid.NewUUID())
-	}
+	core.InitializeBlueGreenManualPromotion(bg, cluster.Spec.Upgrade)
+	// An idle status retains the last Job as history until the next admission.
+	bg.PreUpgradeSnapshotJobName = ""
+	bg.OperationID = executorOperationIDPrefix + string(uuid.NewUUID())
 }
 
 func blueGreenPreUpgradeSnapshotEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
@@ -113,7 +112,7 @@ func (m *Manager) completeBlueGreenUpgrade(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (phaseOutcome, error) {
 	if shouldRestoreSteadyReadReplicas(cluster) {
-		beginSteadyReadReplicaRestore(logger, cluster)
+		beginSteadyReadReplicaRestore(logger, cluster.Status.BlueGreen)
 		return advance(openbaov1alpha1.PhaseRestoringReadReplicas), nil
 	}
 

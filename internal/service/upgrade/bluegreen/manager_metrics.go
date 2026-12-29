@@ -13,7 +13,7 @@ func (m *Manager) finalizeBlueGreenMetrics(metrics *upgrade.Metrics, strategy st
 		return
 	}
 
-	phase := core.CurrentBlueGreenPhase(cluster)
+	phase := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen)
 	inProgress := phase != openbaov1alpha1.PhaseIdle
 	metrics.SetInProgress(inProgress)
 	if inProgress {
@@ -25,10 +25,8 @@ func (m *Manager) finalizeBlueGreenMetrics(metrics *upgrade.Metrics, strategy st
 	}
 
 	startedAt := time.Now()
-	if cluster.Status.BlueGreen != nil {
-		if cluster.Status.BlueGreen.StartTime != nil {
-			startedAt = cluster.Status.BlueGreen.StartTime.Time
-		}
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.StartTime != nil {
+		startedAt = bg.StartTime.Time
 	}
 
 	transition := core.ReconcileUpgradeMetricsSession(
@@ -37,7 +35,7 @@ func (m *Manager) finalizeBlueGreenMetrics(metrics *upgrade.Metrics, strategy st
 		initialPhase != openbaov1alpha1.PhaseIdle,
 		inProgress,
 		initialRollbackSet,
-		core.IsBlueGreenRollbackSet(cluster),
+		core.IsBlueGreenRollbackSet(cluster.Status.BlueGreen),
 		startedAt,
 		time.Now(),
 	)
