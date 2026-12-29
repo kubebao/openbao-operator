@@ -2270,19 +2270,35 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
 				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
 				g.Expect(updated.Status.BlueGreen.OperationID).To(BeEmpty())
+				g.Expect(updated.Status.BlueGreen.RollbackStartTime).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
+				g.Expect(updated.Status.Operations).NotTo(BeNil())
+				report := updated.Status.Operations.Upgrade
+				g.Expect(report).NotTo(BeNil())
+				g.Expect(report.Active).To(BeNil())
+				g.Expect(report.Last).NotTo(BeNil())
+				g.Expect(report.Last.ExecutionID).To(Equal(firstOperationID))
+				g.Expect(report.Last.Outcome).To(Equal(openbaov1alpha1.UpgradeRolledBack))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying rollback used the captured three-node populations")
-			repairName := upgrade.ExecutorJobName(gatedCluster.Name, bluegreen.ActionRepairConsensus, firstOperationID+"/rollback", blueRevision, greenRevision)
-			repairJob := &batchv1.Job{}
-			Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: repairName}, repairJob)).To(Succeed())
-			repairEnv := make(map[string]string)
-			for _, variable := range repairJob.Spec.Template.Spec.Containers[0].Env {
-				repairEnv[variable.Name] = variable.Value
+			By("Verifying rollback removed Green non-voters using the captured populations")
+			rollbackJob := func(action bluegreen.ExecutorAction) types.NamespacedName {
+				name := upgrade.ExecutorJobName(gatedCluster.Name, action, firstOperationID+"/rollback", blueRevision, greenRevision)
+				return types.NamespacedName{Namespace: tenantNamespace, Name: name}
 			}
-			Expect(repairEnv[constants.EnvClusterReplicas]).To(Equal("3"))
-			Expect(repairEnv[constants.EnvUpgradeBlueReplicas]).To(Equal("3"))
+			removal := &batchv1.Job{}
+			Expect(admin.Get(ctx, rollbackJob(bluegreen.ActionRemoveGreenPeers), removal)).To(Succeed())
+			Expect(metav1.IsControlledBy(removal, beforeRollback)).To(BeTrue())
+			Expect(jobSucceeded(removal)).To(BeTrue())
+			removalEnv := make(map[string]string)
+			for _, variable := range removal.Spec.Template.Spec.Containers[0].Env {
+				removalEnv[variable.Name] = variable.Value
+			}
+			Expect(removalEnv[constants.EnvUpgradeAction]).To(Equal(string(bluegreen.ActionRemoveGreenPeers)))
+			Expect(removalEnv[constants.EnvClusterReplicas]).To(Equal("3"))
+			Expect(removalEnv[constants.EnvUpgradeBlueReplicas]).To(Equal("3"))
+			repairErr := admin.Get(ctx, rollbackJob(bluegreen.ActionRepairConsensus), &batchv1.Job{})
+			Expect(apierrors.IsNotFound(repairErr)).To(BeTrue(), "Green was never promoted. No quorum repair was required. Got %v", repairErr)
 
 			By("Verifying rollback retires Green data claims and preserves Blue data claims")
 			for name := range greenClaims {

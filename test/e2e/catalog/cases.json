@@ -2740,7 +2740,7 @@
       "Recording Blue and Green data claims before rollback",
       "Requesting rollback while increasing the desired replica count",
       "Waiting for rollback to finish before requesting another upgrade",
-      "Verifying rollback used the captured three-node populations",
+      "Verifying rollback removed Green non-voters using the captured populations",
       "Verifying rollback retires Green data claims and preserves Blue data claims",
       "Requesting the same target again while completed Jobs remain",
       "Verifying the new attempt completes fresh join and sync Jobs while old Jobs remain",
