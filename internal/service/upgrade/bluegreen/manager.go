@@ -125,20 +125,23 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 }
 
 func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, report *upgrade.ReconcileResult) (recon.Result, error) {
-	updateStrategy := string(portworkload.EffectiveStrategy(cluster))
+	bg := cluster.Status.BlueGreen
+	phase := "nil"
+	if bg != nil {
+		phase = string(bg.Phase)
+	}
 	logger.Info("Manager reconciling",
-		"updateStrategy", updateStrategy,
+		"updateStrategy", string(portworkload.EffectiveStrategy(cluster)),
 		"currentVersion", cluster.Status.CurrentVersion,
 		"specVersion", cluster.Spec.Version,
 		"initialized", cluster.Status.Initialized,
-		"blueGreenPhase", blueGreenPhaseString(cluster))
+		"blueGreenPhase", phase)
 
 	handled, result := m.handleBreakGlassAck(logger, cluster)
 	if handled {
 		return result, nil
 	}
 
-	bg := cluster.Status.BlueGreen
 	recoveringCleanup := bg != nil && bg.Phase == openbaov1alpha1.PhaseRollbackCleanup && bg.GreenReplicas <= 0
 	if err := m.ensureExecutionState(ctx, cluster); err != nil {
 		return recon.Result{}, err

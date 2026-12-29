@@ -48,7 +48,7 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 	pod.DeletionTimestamp, pod.Finalizers = &now, []string{"test.example/hold"}
 	scheme := newBlueGreenTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).
-		WithObjects(cluster, succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster)), green, blue, cache, pod).Build()
+		WithObjects(cluster, succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen)), green, blue, cache, pod).Build()
 	m := &Manager{client: c, reader: c, scheme: scheme, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
 
 	for range 2 {
@@ -100,7 +100,7 @@ func TestRollbackCannotUseRequestedSizeForMissingGreen(t *testing.T) {
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
 	// The old executor used the three requested voters. Its success cannot
 	// account for Green ordinals 3 and 4 when the original count is lost.
-	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 	objects := make([]client.Object, 0, 7)
 	objects = append(objects, cluster, removal)
 	for i := range 5 {
@@ -127,7 +127,7 @@ func TestRollbackPersistsRecoveredCountBeforeCheckingRemoval(t *testing.T) {
 	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, "legacy"
 	bg.BlueReplicas = cluster.Spec.Replicas
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
-	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 	sts := executionTestStatefulSet(cluster, bg.GreenRevision, 5, cluster.Spec.Image)
 	scheme := newBlueGreenTestScheme(t)
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, removal, sts).Build()
@@ -158,7 +158,7 @@ func TestDiscardBeforeGreenPublication(t *testing.T) {
 	// An older controller recorded the omitted input verbatim.
 	bg.GreenImage = ""
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
-	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 	scheme := newBlueGreenTestScheme(t)
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, peerRemoval).Build()
 	start := func() *Manager {
@@ -198,7 +198,7 @@ func TestManualDiscardWaitsForPeerRemovalAndStorage(t *testing.T) {
 	sts := newManagedCleanupStatefulSet(cluster, bg.GreenRevision)
 	sts.Spec.Replicas = &bg.GreenReplicas
 	claim := rollbackDataClaim(cluster, "data-example-green-0")
-	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 	completed := peerRemoval.Status.DeepCopy()
 	peerRemoval.Status.Conditions = nil
 	peerRemoval.Status.Succeeded = 0
@@ -390,7 +390,7 @@ func TestRollbackCleanupRequiresRemovedPeersAndBlueLeader(t *testing.T) {
 			cluster := newPhaseMachineCluster()
 			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
 			cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
-			job := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+			job := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 			if !tc.removed {
 				job.Status.Conditions = nil
 				job.Status.Succeeded = 0

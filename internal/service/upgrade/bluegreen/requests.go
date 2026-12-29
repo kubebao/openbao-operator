@@ -10,13 +10,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-func blueGreenPhaseString(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Status.BlueGreen == nil {
-		return "nil"
-	}
-	return string(cluster.Status.BlueGreen.Phase)
-}
-
 func (m *Manager) handleManualRollbackRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (bool, recon.Result, error) {
 	rollbackRequest := upgrade.PendingRequests(cluster).Rollback
 	if rollbackRequest == "" {

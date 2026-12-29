@@ -15,76 +15,54 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
-func (m *Manager) shouldHaltForBreakGlass(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster.Status.BreakGlass == nil || !cluster.Status.BreakGlass.Active {
-		return false
-	}
-	if cluster.Spec.BreakGlassAck == cluster.Status.BreakGlass.Nonce {
-		return false
-	}
-	logger.Info("Cluster is in break glass mode; halting blue/green reconciliation",
-		"breakGlassReason", cluster.Status.BreakGlass.Reason,
-		"breakGlassNonce", cluster.Status.BreakGlass.Nonce)
-	return true
-}
-
+// Handle an active hold before any workload or Job reconciliation. Commit
+// an acknowledgement on its own pass before attempting another rollback Job.
 func (m *Manager) handleBreakGlassAck(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (handled bool, result recon.Result) {
-	if cluster.Status.BreakGlass == nil || !cluster.Status.BreakGlass.Active {
+	hold := cluster.Status.BreakGlass
+	if hold == nil || !hold.Active {
 		return false, recon.Result{}
 	}
-
-	if cluster.Status.BreakGlass.Nonce == "" || cluster.Spec.BreakGlassAck != cluster.Status.BreakGlass.Nonce {
+	if hold.Nonce == "" || cluster.Spec.BreakGlassAck != hold.Nonce {
+		logger.Info("Waiting for break glass acknowledgement", "reason", hold.Reason)
 		return true, recon.Result{}
 	}
 
 	now := metav1.Now()
-	cluster.Status.BreakGlass.Active = false
-	cluster.Status.BreakGlass.AcknowledgedAt = &now
+	hold.Active = false
+	hold.AcknowledgedAt = &now
 
-	logger.Info("Break glass acknowledged; resuming automation", "reason", cluster.Status.BreakGlass.Reason)
+	logger.Info("Break glass acknowledged; resuming automation", "reason", hold.Reason)
 	logging.LogAuditEvent(logger, logging.EventBreakGlassAcknowledged, map[string]string{
 		"cluster_namespace": cluster.Namespace,
 		"cluster_name":      cluster.Name,
-		"reason":            string(cluster.Status.BreakGlass.Reason),
+		"reason":            string(hold.Reason),
 	})
-	m.emitNormalEvent(cluster, ReasonBreakGlassAcknowledged, "Break glass acknowledged for reason %s", cluster.Status.BreakGlass.Reason)
+	m.emitNormalEvent(cluster, ReasonBreakGlassAcknowledged, "Break glass acknowledged for reason %s", hold.Reason)
 
-	if shouldResumeBlueGreenRollbackAfterBreakGlassAck(cluster) {
-		cluster.Status.BlueGreen.RollbackAttempt++
-		cluster.Status.BlueGreen.JobFailureCount = 0
-		cluster.Status.BlueGreen.LastJobFailure = ""
-		return true, requeueShort()
+	if bg := cluster.Status.BlueGreen; bg != nil && rollbackHeldAt(bg.Phase, hold.Reason) {
+		bg.RollbackAttempt++
+		bg.JobFailureCount = 0
+		bg.LastJobFailure = ""
 	}
-
 	return true, requeueShort()
 }
 
 const breakGlassNonceBytes = 16
 
-func rollbackRunID(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Status.BlueGreen == nil {
+func rollbackRunID(bg *openbaov1alpha1.BlueGreenStatus) string {
+	if bg == nil {
 		return "rollback"
 	}
 	runID := "rollback"
-	if cluster.Status.BlueGreen.RollbackAttempt > 0 {
-		runID = fmt.Sprintf("rollback-retry-%d", cluster.Status.BlueGreen.RollbackAttempt)
+	if bg.RollbackAttempt > 0 {
+		runID = fmt.Sprintf("rollback-retry-%d", bg.RollbackAttempt)
 	}
-	return operationScopedRunID(cluster.Status.BlueGreen.OperationID, runID)
+	return operationScopedRunID(bg.OperationID, runID)
 }
 
-func shouldResumeBlueGreenRollbackAfterBreakGlassAck(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil || cluster.Status.BlueGreen == nil || cluster.Status.BreakGlass == nil {
-		return false
-	}
-
-	switch cluster.Status.BreakGlass.Reason {
-	case openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed:
-		return cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseRollingBack
-	case openbaov1alpha1.BreakGlassReasonRollbackCleanupPeerRemovalFailed:
-		return cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseRollbackCleanup
-	default:
-		return false
-	}
+func rollbackHeldAt(phase openbaov1alpha1.BlueGreenPhase, reason openbaov1alpha1.BreakGlassReason) bool {
+	return (phase == openbaov1alpha1.PhaseRollingBack && reason == openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed) ||
+		(phase == openbaov1alpha1.PhaseRollbackCleanup && reason == openbaov1alpha1.BreakGlassReasonRollbackCleanupPeerRemovalFailed)
 }
 
 func (m *Manager) enterBreakGlassRollbackConsensusRepairFailed(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) {

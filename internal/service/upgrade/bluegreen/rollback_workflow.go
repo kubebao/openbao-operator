@@ -61,7 +61,7 @@ func (m *Manager) ensureRollbackExecutorJob(
 		logger,
 		cluster,
 		action,
-		rollbackRunID(cluster),
+		rollbackRunID(cluster.Status.BlueGreen),
 		blueRevision,
 		greenRevision,
 		m.clientConfig,

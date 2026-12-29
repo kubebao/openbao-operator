@@ -830,7 +830,7 @@ func TestHandlePhaseRollingBack_AdvancesWhenConsensusIsRepaired(t *testing.T) {
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollingBack
 	bluePod := newRevisionPod(cluster, cluster.Status.BlueGreen.BlueRevision, "blue-0")
-	job := succeededExecutorJobWithRunID(cluster, ActionRepairConsensus, rollbackRunID(cluster))
+	job := succeededExecutorJobWithRunID(cluster, ActionRepairConsensus, rollbackRunID(cluster.Status.BlueGreen))
 	manager := &Manager{
 		client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(bluePod, job).Build(),
 		scheme: scheme,
@@ -863,7 +863,7 @@ func TestHandlePhaseRollbackCleanup_FinalizesRollback(t *testing.T) {
 		Holder:    core.UpgradeOperationLockHolder,
 		Message:   "blue/green upgrade phase RollbackCleanup",
 	}
-	job := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	job := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 	greenStatefulSet := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name + "-" + cluster.Status.BlueGreen.GreenRevision,
@@ -936,7 +936,7 @@ func TestHandlePhaseRollbackCleanup_EntersBreakGlassWhenPeerRemovalFails(t *test
 	scheme := newBlueGreenTestScheme(t)
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
-	job := failedExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	job := failedExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))
 
 	manager := &Manager{
 		client: fake.NewClientBuilder().

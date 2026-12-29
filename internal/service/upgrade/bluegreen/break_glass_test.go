@@ -2,6 +2,7 @@ package bluegreen
 
 import (
 	"encoding/hex"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,129 +13,48 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-func TestRollbackRunID_TableDriven(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		cluster  *openbaov1alpha1.OpenBaoCluster
-		expected string
+func TestRollbackRunID(t *testing.T) {
+	for _, tc := range []struct {
+		status *openbaov1alpha1.BlueGreenStatus
+		want   string
 	}{
-		{
-			name: "default rollback run id without bluegreen",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Status: openbaov1alpha1.OpenBaoClusterStatus{},
-			},
-			expected: "rollback",
-		},
-		{
-			name: "default rollback run id when attempt is zero",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{RollbackAttempt: 0},
-				},
-			},
-			expected: "rollback",
-		},
-		{
-			name: "retry rollback run id when attempt is positive",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{RollbackAttempt: 3},
-				},
-			},
-			expected: "rollback-retry-3",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := rollbackRunID(tt.cluster); got != tt.expected {
-				t.Fatalf("rollbackRunID() = %q, want %q", got, tt.expected)
-			}
-		})
+		{nil, "rollback"},
+		{&openbaov1alpha1.BlueGreenStatus{}, "rollback"},
+		{&openbaov1alpha1.BlueGreenStatus{OperationID: "legacy", RollbackAttempt: 3}, "rollback-retry-3"},
+		{&openbaov1alpha1.BlueGreenStatus{OperationID: "bg-v2-a", RollbackAttempt: 1}, "bg-v2-a/rollback-retry-1"},
+	} {
+		if got := rollbackRunID(tc.status); got != tc.want {
+			t.Fatalf("rollbackRunID(%+v) = %q, want %q", tc.status, got, tc.want)
+		}
 	}
 }
 
-func TestShouldHaltForBreakGlass_TableDriven(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		cluster  *openbaov1alpha1.OpenBaoCluster
-		expected bool
-	}{
-		{
-			name: "does not halt when breakglass status is absent",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec:   openbaov1alpha1.OpenBaoClusterSpec{},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{},
-			},
-			expected: false,
-		},
-		{
-			name: "does not halt when breakglass is inactive",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: "nonce"},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BreakGlass: &openbaov1alpha1.BreakGlassStatus{
-						Active: false,
-						Nonce:  "nonce",
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "does not halt when breakglass was acknowledged",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: "nonce-a"},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BreakGlass: &openbaov1alpha1.BreakGlassStatus{
-						Active: true,
-						Nonce:  "nonce-a",
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "halts when breakglass is active and not acknowledged",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: "other"},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BreakGlass: &openbaov1alpha1.BreakGlassStatus{
-						Active: true,
-						Nonce:  "nonce-a",
-					},
-				},
-			},
-			expected: true,
-		},
-		{
-			name: "halts when ack is lexicographically smaller but not equal",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: "a"},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BreakGlass: &openbaov1alpha1.BreakGlassStatus{
-						Active: true,
-						Nonce:  "z",
-					},
-				},
-			},
-			expected: true,
-		},
-	}
-
-	mgr := &Manager{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := mgr.shouldHaltForBreakGlass(logr.Discard(), tt.cluster); got != tt.expected {
-				t.Fatalf("shouldHaltForBreakGlass() = %v, want %v", got, tt.expected)
+func TestBreakGlassPrecedesUpgradeWork(t *testing.T) {
+	for _, ack := range []string{"", "a", "z", "nonce"} {
+		// Any attempt to read or create a Job before the acknowledgement
+		// is committed would use an unconfigured client.
+		mgr := &Manager{}
+		bg := &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseRollbackCleanup, JobFailureCount: 2}
+		hold := &openbaov1alpha1.BreakGlassStatus{
+			Active: true, Nonce: "nonce", Reason: openbaov1alpha1.BreakGlassReasonRollbackCleanupPeerRemovalFailed,
+		}
+		cluster := &openbaov1alpha1.OpenBaoCluster{
+			Spec:   openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: ack},
+			Status: openbaov1alpha1.OpenBaoClusterStatus{BlueGreen: bg, BreakGlass: hold},
+		}
+		before := cluster.DeepCopy()
+		outcome, err := mgr.Reconcile(t.Context(), logr.Discard(), cluster)
+		if err != nil {
+			t.Fatalf("ack %q: %v", ack, err)
+		}
+		if ack != "nonce" {
+			if outcome.RequeueAfter != 0 || !reflect.DeepEqual(before, cluster) {
+				t.Fatalf("ack %q changed held state or requested a retry", ack)
 			}
-		})
+		} else if hold.Active || hold.AcknowledgedAt == nil || bg.RollbackAttempt != 1 ||
+			bg.JobFailureCount != 0 || outcome.RequeueAfter != constants.RequeueShort {
+			t.Fatalf("matching acknowledgement did not stage a retry: hold=%+v bg=%+v", hold, bg)
+		}
 	}
 }
 
@@ -158,6 +78,15 @@ func TestHandleBreakGlassAck_TableDriven(t *testing.T) {
 			},
 			wantHandled:      false,
 			wantRequeueShort: false,
+		},
+		{
+			name: "noop when breakglass is inactive",
+			cluster: &openbaov1alpha1.OpenBaoCluster{
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{BreakGlassAck: "nonce"},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{
+					BreakGlass: &openbaov1alpha1.BreakGlassStatus{Active: false, Nonce: "nonce"},
+				},
+			},
 		},
 		{
 			name: "holds when breakglass nonce does not match ack",

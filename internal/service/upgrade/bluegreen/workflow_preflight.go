@@ -93,10 +93,6 @@ func (m *Manager) prepareBlueGreenReconcile(
 		return result, true, err
 	}
 
-	if m.shouldHaltForBreakGlass(logger, cluster) {
-		return requeueStandard(), true, nil
-	}
-
 	m.handleUnexpectedPromoteRequest(logger, cluster, acknowledgements)
 
 	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
