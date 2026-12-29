@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -83,35 +84,54 @@ func validationHookJobName(clusterName, operationID, greenRevision, specHash str
 	return fmt.Sprintf("%s-%s", base, suffix)
 }
 
-func validationHookStatusCopy(status *openbaov1alpha1.BlueGreenValidationHookStatus) *openbaov1alpha1.BlueGreenValidationHookStatus {
-	if status == nil {
-		return nil
-	}
-	copy := *status
-	return &copy
-}
-
-func blueGreenStatusCopy(status *openbaov1alpha1.BlueGreenStatus) *openbaov1alpha1.BlueGreenStatus {
-	if status == nil {
-		return nil
-	}
-	copy := *status
-	copy.ValidationHook = validationHookStatusCopy(status.ValidationHook)
-	return &copy
-}
-
-func (m *Manager) persistBlueGreenStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// Write only the receipt and its operation ID. A later pass may have
+// changed the phase or already committed the Job while this pass waited.
+func (m *Manager) persistValidationHook(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, operationID string, next *openbaov1alpha1.BlueGreenValidationHookStatus) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
-	desired := blueGreenStatusCopy(cluster.Status.BlueGreen)
+	before := cluster.Status.BlueGreen
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		obj.Status.BlueGreen = desired
+		live := obj.Status.BlueGreen
+		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || !sameHookCheckpoint(live, before) {
+			return fmt.Errorf("validation hook checkpoint changed")
+		}
+		live.OperationID = operationID
+		live.ValidationHook = next.DeepCopy()
+		// Invalidate an approval prompt with the new receipt. The process
+		// can stop before the workflow returns to its outer decision writer.
+		if live.Phase == openbaov1alpha1.PhaseSyncing {
+			invalidatePromotionHold(obj.Status.Operations, operationID)
+		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to persist blue/green validation hook status: %w", err)
 	}
 	return nil
+}
+
+func sameHookCheckpoint(live, before *openbaov1alpha1.BlueGreenStatus) bool {
+	return live != nil && before != nil && live.Phase == before.Phase && live.OperationID == before.OperationID &&
+		live.GreenRevision == before.GreenRevision && live.BlueRevision == before.BlueRevision &&
+		reflect.DeepEqual(live.ValidationHook, before.ValidationHook)
+}
+
+func invalidatePromotionHold(ops *openbaov1alpha1.ClusterOperationsStatus, operationID string) {
+	if ops == nil || ops.Upgrade == nil || ops.Upgrade.Active == nil {
+		return
+	}
+	active := ops.Upgrade.Active
+	if active.Strategy == openbaov1alpha1.UpdateStrategyBlueGreen && active.ExecutionID == operationID && active.Stage == openbaov1alpha1.UpgradeStageAwaitingPromotion {
+		active.Stage = openbaov1alpha1.UpgradeStageSyncing
+	}
+}
+
+func (m *Manager) clearValidationHook(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	id := cluster.Status.BlueGreen.OperationID
+	if cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseIdle {
+		id = ""
+	}
+	return m.persistValidationHook(ctx, cluster, id, nil)
 }
 
 func validationHookIdentity(
@@ -154,7 +174,7 @@ func (m *Manager) prepareValidationHookExecution(
 	operationID, greenRevision, specHash, jobName string,
 ) error {
 	now := metav1.Now()
-	cluster.Status.BlueGreen.ValidationHook = &openbaov1alpha1.BlueGreenValidationHookStatus{
+	receipt := &openbaov1alpha1.BlueGreenValidationHookStatus{
 		OperationID:   operationID,
 		GreenRevision: greenRevision,
 		SpecHash:      specHash,
@@ -162,7 +182,7 @@ func (m *Manager) prepareValidationHookExecution(
 		JobName:       jobName,
 		PreparedAt:    &now,
 	}
-	return m.persistBlueGreenStatus(ctx, cluster)
+	return m.persistValidationHook(ctx, cluster, operationID, receipt)
 }
 
 func validationHookJobMatchesReceipt(job *batchv1.Job, receipt *openbaov1alpha1.BlueGreenValidationHookStatus) error {
@@ -319,9 +339,9 @@ func (m *Manager) buildValidationHookJob(
 }
 
 func (m *Manager) markValidationHookUnknown(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	receipt := cluster.Status.BlueGreen.ValidationHook
+	receipt := cluster.Status.BlueGreen.ValidationHook.DeepCopy()
 	receipt.Stage = openbaov1alpha1.BlueGreenValidationHookStageUnknown
-	return m.persistBlueGreenStatus(ctx, cluster)
+	return m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt)
 }
 
 func (m *Manager) persistValidationHookCreated(
@@ -329,12 +349,12 @@ func (m *Manager) persistValidationHookCreated(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	job *batchv1.Job,
 ) error {
-	receipt := cluster.Status.BlueGreen.ValidationHook
+	receipt := cluster.Status.BlueGreen.ValidationHook.DeepCopy()
 	now := metav1.Now()
 	receipt.Stage = openbaov1alpha1.BlueGreenValidationHookStageCreated
 	receipt.JobUID = job.UID
 	receipt.CreatedAt = &now
-	return m.persistBlueGreenStatus(ctx, cluster)
+	return m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt)
 }
 
 func (m *Manager) commitAndCreateValidationHookJob(
@@ -343,7 +363,7 @@ func (m *Manager) commitAndCreateValidationHookJob(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	hook *openbaov1alpha1.ValidationHookConfig,
 ) (*JobResult, error) {
-	receipt := cluster.Status.BlueGreen.ValidationHook
+	receipt := cluster.Status.BlueGreen.ValidationHook.DeepCopy()
 	job, err := m.buildValidationHookJob(ctx, logger, cluster, receipt, hook)
 	if err != nil {
 		return nil, err
@@ -355,10 +375,12 @@ func (m *Manager) commitAndCreateValidationHookJob(
 	now := metav1.Now()
 	receipt.Stage = openbaov1alpha1.BlueGreenValidationHookStageCommitted
 	receipt.CommittedAt = &now
-	if err := m.persistBlueGreenStatus(ctx, cluster); err != nil {
+	if err := m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt); err != nil {
 		return nil, err
 	}
-	receipt = cluster.Status.BlueGreen.ValidationHook
+	if !hookCommitted(cluster.Status.BlueGreen, receipt) {
+		return nil, fmt.Errorf("validation hook commitment changed before Job creation")
+	}
 
 	logger.Info("Creating pre-promotion validation hook Job", "job", receipt.JobName, "operationID", receipt.OperationID)
 	if err := m.client.Create(ctx, job); err != nil {
@@ -384,11 +406,17 @@ func (m *Manager) commitAndCreateValidationHookJob(
 	return jobResultFromJob(job), nil
 }
 
+func hookCommitted(bg *openbaov1alpha1.BlueGreenStatus, receipt *openbaov1alpha1.BlueGreenValidationHookStatus) bool {
+	return bg != nil && bg.Phase == openbaov1alpha1.PhaseSyncing && bg.OperationID == receipt.OperationID &&
+		bg.GreenRevision == receipt.GreenRevision && validationHookStatusMatches(bg.ValidationHook, receipt.OperationID, receipt.GreenRevision, receipt.SpecHash, receipt.JobName) &&
+		bg.ValidationHook.Stage == openbaov1alpha1.BlueGreenValidationHookStageCommitted
+}
+
 func (m *Manager) observePersistedValidationHook(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*JobResult, bool, error) {
-	receipt := cluster.Status.BlueGreen.ValidationHook
+	receipt := cluster.Status.BlueGreen.ValidationHook.DeepCopy()
 	job, err := m.readValidationHookJob(ctx, cluster, receipt)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -420,7 +448,7 @@ func (m *Manager) observePersistedValidationHook(
 	} else {
 		receipt.TerminalResult = openbaov1alpha1.BlueGreenValidationHookResultFailed
 	}
-	if err := m.persistBlueGreenStatus(ctx, cluster); err != nil {
+	if err := m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt); err != nil {
 		return nil, false, err
 	}
 	return result, true, nil
@@ -458,8 +486,7 @@ func (m *Manager) reconcilePrePromotionHookJob(
 			return nil, false, nil
 		}
 		if strings.TrimSpace(cluster.Status.BlueGreen.OperationID) == "" {
-			cluster.Status.BlueGreen.OperationID = string(uuid.NewUUID())
-			if err := m.persistBlueGreenStatus(ctx, cluster); err != nil {
+			if err := m.persistValidationHook(ctx, cluster, string(uuid.NewUUID()), nil); err != nil {
 				return nil, false, err
 			}
 			return nil, true, nil
@@ -547,22 +574,11 @@ func (m *Manager) reconcileValidationHookOutsideSyncing(
 			cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup {
 			return true, recon.Result{}, fmt.Errorf("validation hook execution %s was not committed before phase %s", receipt.OperationID, cluster.Status.BlueGreen.Phase)
 		}
-		cluster.Status.BlueGreen.ValidationHook = nil
-		if cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseIdle {
-			cluster.Status.BlueGreen.OperationID = ""
-		}
-		if err := m.persistBlueGreenStatus(ctx, cluster); err != nil {
-			return true, recon.Result{}, err
-		}
-		return true, requeueShort(), nil
 	case openbaov1alpha1.BlueGreenValidationHookStageCommitted,
 		openbaov1alpha1.BlueGreenValidationHookStageCreated:
-		result, receiptAdvanced, err := m.observePersistedValidationHook(ctx, cluster)
+		_, _, err := m.observePersistedValidationHook(ctx, cluster)
 		if err != nil {
 			return true, recon.Result{}, err
-		}
-		if receiptAdvanced || result == nil || result.Running {
-			return true, requeueShort(), nil
 		}
 		return true, requeueShort(), nil
 	case openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved:
@@ -570,17 +586,13 @@ func (m *Manager) reconcileValidationHookOutsideSyncing(
 			return true, recon.Result{}, err
 		}
 		logger.Info("Deleted terminal pre-promotion validation hook Job", "job", receipt.JobName, "operationID", receipt.OperationID)
-		cluster.Status.BlueGreen.ValidationHook = nil
-		if cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseIdle {
-			cluster.Status.BlueGreen.OperationID = ""
-		}
-		if err := m.persistBlueGreenStatus(ctx, cluster); err != nil {
-			return true, recon.Result{}, err
-		}
-		return true, requeueShort(), nil
 	case openbaov1alpha1.BlueGreenValidationHookStageUnknown:
 		return true, recon.Result{}, fmt.Errorf("pre-promotion hook execution %s is Unknown and will not be recreated automatically", receipt.OperationID)
 	default:
 		return true, recon.Result{}, fmt.Errorf("pre-promotion hook execution %s has invalid stage %q", receipt.OperationID, receipt.Stage)
 	}
+	if err := m.clearValidationHook(ctx, cluster); err != nil {
+		return true, recon.Result{}, err
+	}
+	return true, requeueShort(), nil
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -139,10 +140,25 @@ func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
 	bg.GreenRevision = manager.calculateRevision(cluster)
 	core.CaptureBlueGreenTarget(cluster)
 	bg.GreenVersion = "2.5.0-build.5"
-	_, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
+	bg.OperationID = "legacy-attempt"
+	before := cluster.DeepCopy()
+	result, err := manager.completeBlueGreenUpgrade(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
 	require.Equal(t, cluster.Spec.Version, bg.GreenVersion)
+
+	live := before.DeepCopy()
+	writer := func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, apply func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+		return apply(live)
+	}
+	require.NoError(t, upgrade.CommitTransition(t.Context(), writer, before, cluster, upgrade.ReconcileResult{BlueGreen: &result.observation}))
+	require.Equal(t, "2.5.0+build.5", live.Status.CurrentVersion)
+	require.NotNil(t, live.Status.Operations)
+	last := live.Status.Operations.Upgrade.Last
+	require.NotNil(t, last)
+	require.Equal(t, "legacy-attempt", last.ExecutionID)
+	require.Equal(t, openbaov1alpha1.UpgradeSucceeded, last.Outcome)
+	require.Equal(t, live.Status.CurrentVersion, last.TargetVersion)
 }
 
 const (

@@ -34,12 +34,18 @@ func TestRollingReportRetainsOnlyConfirmedResults(t *testing.T) {
 	require.Equal(t, "VoterTimeout", report.Last.Reason)
 	require.Equal(t, &end, report.Last.FinishedAt)
 	failed := report.Last.DeepCopy()
+	// A snapshot requested after the failure restarts readiness checks only.
+	before := attempt.DeepCopy()
+	attempt.StartedAt = &metav1.Time{Time: time.Unix(300, 0)}
+	ReportRolling(&status, before)
+	require.Equal(t, failed, report.Last)
 	retry := attempt.DeepCopy()
+	retry.StartedAt = &start
 	retry.ExecutionID = "retry"
 	retry.Failure = nil
 	status.Upgrade = retry
 	ReportRolling(&status, attempt)
-	require.Equal(t, "retry", report.Active.ExecutionID)
+	require.Equal(t, retry.ExecutionID, report.Active.ExecutionID)
 	require.Equal(t, failed, report.Last)
 	retry.CompletedAt = &end
 	ReportRolling(&status, nil)
@@ -48,7 +54,7 @@ func TestRollingReportRetainsOnlyConfirmedResults(t *testing.T) {
 	ReportRolling(&status, nil)
 	require.Nil(t, report.Active)
 	require.Equal(t, api.UpgradeSucceeded, report.Last.Outcome)
-	require.Equal(t, "retry", report.Last.ExecutionID)
+	require.Equal(t, retry.ExecutionID, report.Last.ExecutionID)
 	require.Empty(t, report.Last.Reason)
 	last := report.Last.DeepCopy()
 	status.Upgrade = nil
@@ -59,6 +65,32 @@ func TestRollingReportRetainsOnlyConfirmedResults(t *testing.T) {
 	ReportRolling(&status, retry)
 	require.Equal(t, api.UpgradeCancelled, report.Last.Outcome)
 	require.Equal(t, "cancelled", report.Last.ExecutionID)
+}
+
+func TestRollingAttemptStartSurvivesReadinessRestart(t *testing.T) {
+	start, failed, restarted := metav1.NewTime(time.Unix(100, 0)), metav1.NewTime(time.Unix(200, 0)), metav1.NewTime(time.Unix(300, 0))
+	initial := &api.UpgradeProgress{ExecutionID: "initial", FromVersion: "2.4.0", TargetVersion: "2.4.1", StartedAt: &start}
+	active := initial.DeepCopy()
+	active.StartedAt = &restarted
+	status := api.OpenBaoClusterStatus{CurrentVersion: "2.4.0", Upgrade: active}
+	ReportRolling(&status, initial)
+	require.Equal(t, &start, status.Operations.Upgrade.Active.StartedAt)
+	ReportRolling(&status, active)
+	require.Equal(t, &start, status.Operations.Upgrade.Active.StartedAt)
+	// Recover a failed pre-report checkpoint after its timer has shifted.
+	status.Operations = nil
+	active.Failure = &api.ControllerErrorStatus{At: &failed, Reason: "VoterTimeout"}
+	retry := active.DeepCopy()
+	retry.ExecutionID = "after-recovery"
+	retry.Failure = nil
+	status.Upgrade = retry
+	ReportRolling(&status, active)
+	report := status.Operations.Upgrade
+	require.Equal(t, initial.ExecutionID, report.Last.ExecutionID)
+	require.Nil(t, report.Last.StartedAt)
+	require.Equal(t, &failed, report.Last.FinishedAt)
+	require.Equal(t, retry.ExecutionID, report.Active.ExecutionID)
+	require.Equal(t, &restarted, report.Active.StartedAt)
 }
 
 func TestBlueGreenReportSeparatesHoldFromSync(t *testing.T) {
@@ -112,10 +144,16 @@ func TestBlueGreenReportSeparatesHoldFromSync(t *testing.T) {
 	observed.BlueGreen.AwaitingPromotion = false
 	commit(c.DeepCopy())
 	require.Equal(t, api.UpgradeStageSyncing, c.Status.Operations.Upgrade.Active.Stage)
+	c.Status.BlueGreen.JobFailureCount = 1
 	previous = c.DeepCopy()
 	c.Generation++
 	observed.BlueGreen.AwaitingPromotion = true
 	require.ErrorContains(t, CommitTransition(t.Context(), writer, previous, previous.DeepCopy(), observed), "observation changed")
+	// A successful executor retry resets the failure count on the same pass.
+	next = previous.DeepCopy()
+	next.Status.BlueGreen.JobFailureCount = 0
+	require.ErrorContains(t, CommitTransition(t.Context(), writer, previous, next, observed), "observation changed")
+	require.Equal(t, api.UpgradeStageSyncing, c.Status.Operations.Upgrade.Active.Stage)
 	require.Equal(t, 4, writes)
 }
 

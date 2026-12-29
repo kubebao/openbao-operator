@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +19,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func testBlueGreenAdminOpsMutator(c client.Client) adminops.StatusMutator {
@@ -113,6 +115,84 @@ func prepareAndCreateValidationHook(t *testing.T, cluster *openbaov1alpha1.OpenB
 	return job
 }
 
+func TestValidationHookReplacesPromotionHoldInSameWrite(t *testing.T) {
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	key := client.ObjectKeyFromObject(cluster)
+	require.NoError(t, live.Get(t.Context(), key, cluster))
+	cluster.Status.CurrentVersion = "2.4.0"
+	cluster.Status.BlueGreen.GreenVersion = "2.5.0"
+	cluster.Status.BlueGreen.ManualPromotionRequired = true
+	cluster.Status.Operations = &openbaov1alpha1.ClusterOperationsStatus{Upgrade: &openbaov1alpha1.UpgradeReport{
+		Active: &openbaov1alpha1.ActiveUpgrade{UpgradeExecution: openbaov1alpha1.UpgradeExecution{
+			ExecutionID: "operation-1", Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, FromVersion: "2.4.0", TargetVersion: "2.5.0",
+		}, Stage: openbaov1alpha1.UpgradeStageAwaitingPromotion},
+	}}
+	require.NoError(t, live.Status().Update(t.Context(), cluster))
+	original := cluster.DeepCopy()
+	_, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	// Interrupt the pass before the runner can publish any other change.
+	stored := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, live.Get(t.Context(), key, stored))
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStagePrepared, stored.Status.BlueGreen.ValidationHook.Stage)
+	require.Equal(t, openbaov1alpha1.UpgradeStageSyncing, stored.Status.Operations.Upgrade.Active.Stage)
+	require.NoError(t, upgrade.CommitTransition(t.Context(), manager.adminOpsMutator, original, cluster, upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}}))
+	require.Equal(t, stored.Status, cluster.Status, "the outer decision must retain the saved receipt and report")
+}
+
+func TestValidationHookRejectsStaleCheckpoint(t *testing.T) {
+	for name, change := range map[string]func(*openbaov1alpha1.OpenBaoCluster){
+		"attempt":  func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.OperationID = "superseding-operation" },
+		"revision": func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.GreenRevision = "updated-revision" },
+		"phase":    func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.Phase = openbaov1alpha1.PhasePromoting },
+		"receipt": func(c *openbaov1alpha1.OpenBaoCluster) {
+			c.Status.BlueGreen.ValidationHook = &openbaov1alpha1.BlueGreenValidationHookStatus{Stage: openbaov1alpha1.BlueGreenValidationHookStageCommitted}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+			key := client.ObjectKeyFromObject(cluster)
+			stored := cluster.DeepCopy()
+			require.NoError(t, live.Get(t.Context(), key, stored))
+			change(stored)
+			require.NoError(t, live.Status().Update(t.Context(), stored))
+			_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+			require.ErrorContains(t, err, "checkpoint changed")
+			require.Nil(t, cluster.Status.BlueGreen.ValidationHook)
+			got := &openbaov1alpha1.OpenBaoCluster{}
+			require.NoError(t, live.Get(t.Context(), key, got))
+			require.Equal(t, stored.Status.BlueGreen, got.Status.BlueGreen)
+			require.Equal(t, stored.ResourceVersion, got.ResourceVersion)
+		})
+	}
+}
+
+func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) {
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	stale := cluster.DeepCopy()
+	stale.Generation++
+	_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), stale, hook)
+	require.ErrorContains(t, err, "checkpoint changed")
+	_, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	persist := manager.adminOpsMutator
+	manager.adminOpsMutator = func(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, change func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+		if err := persist(ctx, c, change, policy); err != nil {
+			return err
+		}
+		// The receipt was accepted, but a newer decision won the read-back.
+		c.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollingBack
+		return nil
+	}
+	_, _, err = manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.ErrorContains(t, err, "commitment changed")
+	var jobs batchv1.JobList
+	require.NoError(t, live.List(t.Context(), &jobs))
+	require.Empty(t, jobs.Items)
+}
+
 func TestValidationHookIdentityIncludesAttemptRevisionAndNormalizedSpec(t *testing.T) {
 	t.Parallel()
 
@@ -196,7 +276,7 @@ func TestValidationHookMissingAfterCommitmentBecomesUnknown(t *testing.T) {
 	cluster.Status.BlueGreen.ValidationHook.Stage = openbaov1alpha1.BlueGreenValidationHookStageCommitted
 	now := metav1.Now()
 	cluster.Status.BlueGreen.ValidationHook.CommittedAt = &now
-	if err := manager.persistBlueGreenStatus(context.Background(), cluster); err != nil {
+	if err := k8sClient.Status().Update(t.Context(), cluster); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,7 +322,7 @@ func TestValidationHookRetainedUntilTerminalReceiptAndPhaseAdvance(t *testing.T)
 	}
 
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhasePromoting
-	if err := manager.persistBlueGreenStatus(context.Background(), cluster); err != nil {
+	if err := k8sClient.Status().Update(t.Context(), cluster); err != nil {
 		t.Fatal(err)
 	}
 	handled, resultAfter, err := manager.reconcileValidationHookOutsideSyncing(context.Background(), logr.Discard(), cluster)

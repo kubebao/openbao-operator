@@ -432,9 +432,12 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.NoError(t, err)
 	require.True(t, ready)
 	require.Equal(t, job.Name, name)
+	failed := cluster.Status.Operations.Upgrade.Last.DeepCopy()
+	require.Equal(t, api.UpgradeFailed, failed.Outcome)
 	require.NoError(t, manager.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, live.Get(ctx, key, cluster))
 	require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.Equal(t, failed, cluster.Status.Operations.Upgrade.Last, "a late snapshot does not change the previous failure")
 }
 
 func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {

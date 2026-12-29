@@ -28,7 +28,7 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 	return mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		pending := outcome.Acknowledgements
 		if reportChanged {
-			if !sameObservation(obj, original, transitionChanged) {
+			if !sameObservation(obj, original, transitionChanged, outcome.BlueGreen.AwaitingPromotion) {
 				return fmt.Errorf("upgrade observation changed during reconciliation")
 			}
 			obj.Status.Operations = report
@@ -45,9 +45,12 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 	}, adminops.ForceOwnershipOnConflict)
 }
 
-// A hold can change without advancing the phase. Reject a stale observation
-// even when no strategy or request token changes in the same write.
-func sameObservation(live, original *openbaov1alpha1.OpenBaoCluster, transitionChanged bool) bool {
+// A promotion hold depends on the sync duration and verification settings
+// in the generation that the workflow observed, even on an executor retry.
+func sameObservation(live, original *openbaov1alpha1.OpenBaoCluster, transitionChanged, awaitingPromotion bool) bool {
+	if awaitingPromotion && live.Generation != original.Generation {
+		return false
+	}
 	return reflect.DeepEqual(live.Status.Operations, original.Status.Operations) &&
 		live.Status.CurrentVersion == original.Status.CurrentVersion &&
 		(transitionChanged || (live.Generation == original.Generation && SameStrategyState(live, original)))
@@ -60,9 +63,11 @@ func nextUpgradeReport(original, cluster *openbaov1alpha1.OpenBaoCluster, observ
 		return nil
 	}
 	next := cluster.Status
-	next.Operations = original.Status.Operations.DeepCopy()
+	// A validation hook can already have committed its receipt and cleared
+	// the prompt. Compare against that read-back to avoid publishing it twice.
+	next.Operations = cluster.Status.Operations.DeepCopy()
 	reportBlueGreen(&original.Status, &next, *observed)
-	if reflect.DeepEqual(next.Operations, original.Status.Operations) {
+	if reflect.DeepEqual(next.Operations, cluster.Status.Operations) {
 		return nil
 	}
 	return next.Operations

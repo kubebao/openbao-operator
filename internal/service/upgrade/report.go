@@ -21,22 +21,43 @@ func upgradeReport(status *api.OpenBaoClusterStatus) *api.UpgradeReport {
 func ReportRolling(status *api.OpenBaoClusterStatus, before *api.UpgradeProgress) {
 	progress := status.Upgrade
 	if before != nil && (progress == nil || before.ExecutionID != progress.ExecutionID) {
-		publishRolling(status, before, true)
+		publishRolling(status, before, before, true)
 	}
 	if progress != nil {
-		publishRolling(status, progress, false)
+		publishRolling(status, progress, before, false)
 	}
 }
 
-func publishRolling(status *api.OpenBaoClusterStatus, progress *api.UpgradeProgress, retired bool) {
+// The readiness deadline can restart after a snapshot. Preserve the time
+// first reported for this execution, including a failure retained on retry.
+func rollingStart(report *api.UpgradeReport, progress, before *api.UpgradeProgress) *metav1.Time {
+	if active := report.Active; active != nil && active.Strategy == api.UpdateStrategyRollingUpdate && active.ExecutionID == progress.ExecutionID {
+		return active.StartedAt.DeepCopy()
+	}
+	if last := report.Last; last != nil && last.Strategy == api.UpdateStrategyRollingUpdate && last.ExecutionID == progress.ExecutionID {
+		return last.StartedAt.DeepCopy()
+	}
+	start := progress.StartedAt
+	if before != nil && before.ExecutionID == progress.ExecutionID && before.StartedAt != nil {
+		start = before.StartedAt
+	}
+	// A recovered checkpoint can predate public reports and already contain
+	// the new deadline. Omit a start that cannot belong to this failure.
+	if end := UpgradeFailureAt(progress); end != nil && start != nil && end.Before(start) {
+		return nil
+	}
+	return start.DeepCopy()
+}
+
+func publishRolling(status *api.OpenBaoClusterStatus, progress, before *api.UpgradeProgress, retired bool) {
 	if progress.ExecutionID == "" || progress.FromVersion == "" || progress.TargetVersion == "" {
 		return // Do not assign an identity to a legacy checkpoint.
 	}
+	report := upgradeReport(status)
 	execution := api.UpgradeExecution{
 		ExecutionID: progress.ExecutionID, Strategy: api.UpdateStrategyRollingUpdate,
-		FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion, StartedAt: progress.StartedAt.DeepCopy(),
+		FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion, StartedAt: rollingStart(report, progress, before),
 	}
-	report := upgradeReport(status)
 	report.Active = nil
 	switch {
 	case UpgradeFailed(progress):
@@ -67,7 +88,7 @@ func reportBlueGreen(before, after *api.OpenBaoClusterStatus, observed BlueGreen
 		return
 	}
 	stage := blueGreenStage(bg.Phase, observed.AwaitingPromotion)
-	execution, ok := greenExecution(before, bg)
+	execution, ok := greenExecution(before, bg.OperationID, bg.GreenVersion)
 	if !ok || stage == "" {
 		return
 	}
@@ -77,13 +98,13 @@ func reportBlueGreen(before, after *api.OpenBaoClusterStatus, observed BlueGreen
 	upgradeReport(after).Active = &api.ActiveUpgrade{UpgradeExecution: execution, Stage: stage}
 }
 
-func greenExecution(before *api.OpenBaoClusterStatus, bg *api.BlueGreenStatus) (api.UpgradeExecution, bool) {
-	if bg.OperationID == "" || bg.GreenVersion == "" || before.CurrentVersion == "" {
+func greenExecution(before *api.OpenBaoClusterStatus, id, target string) (api.UpgradeExecution, bool) {
+	if id == "" || target == "" || before.CurrentVersion == "" {
 		return api.UpgradeExecution{}, false
 	}
 	execution := api.UpgradeExecution{
-		ExecutionID: bg.OperationID, Strategy: api.UpdateStrategyBlueGreen,
-		FromVersion: before.CurrentVersion, TargetVersion: bg.GreenVersion,
+		ExecutionID: id, Strategy: api.UpdateStrategyBlueGreen,
+		FromVersion: before.CurrentVersion, TargetVersion: target,
 	}
 	if ops := before.Operations; ops != nil && ops.Upgrade != nil {
 		if a := ops.Upgrade.Active; a != nil && a.Strategy == execution.Strategy && a.ExecutionID == execution.ExecutionID {
@@ -99,7 +120,13 @@ func finishBlueGreen(before, after *api.OpenBaoClusterStatus, outcome api.Upgrad
 	if bg == nil || next == nil || bg.Phase == api.PhaseIdle || next.GreenRevision != "" {
 		return
 	}
-	execution, ok := greenExecution(before, bg)
+	// Completion can recover the exact version from a matching revision.
+	// Older checkpoints may contain the spelling used in a Pod label.
+	target := bg.GreenVersion
+	if outcome == api.UpgradeSucceeded && next.GreenVersion != "" {
+		target = next.GreenVersion
+	}
+	execution, ok := greenExecution(before, bg.OperationID, target)
 	if !ok {
 		return
 	}
