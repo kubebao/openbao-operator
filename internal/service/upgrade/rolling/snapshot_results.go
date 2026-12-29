@@ -13,7 +13,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
@@ -25,14 +24,16 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 	job *batchv1.Job,
 ) (bool, error) {
 	state := snapshothelpers.JobStateFromBatchJob(job)
-	if portworkload.SameServerVersion(cluster) {
-		if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
-			return false, err
-		}
+	if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
+		return false, err
 	}
 	switch state {
 	case snapshothelpers.JobStateFailed:
-		return m.handleFailedPreUpgradeBackupJob(ctx, logger, cluster, job.Name)
+		logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotFailed, map[string]string{
+			"cluster_namespace": cluster.Namespace, "cluster_name": cluster.Name, "job": job.Name,
+		})
+		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", job.Name)
+		return false, operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying", job.Name, cluster.Generation))
 	case snapshothelpers.JobStateSucceeded:
 		m.recordSuccessfulPreUpgradeBackupJob(logger, cluster, job.Name)
 		return true, nil
@@ -73,56 +74,6 @@ func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, acti
 		return fmt.Errorf("configure cleanup of pre-upgrade snapshot Job %s: %w", job.Name, err)
 	}
 	return nil
-}
-
-func (m *Manager) handleFailedPreUpgradeBackupJob(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-) (bool, error) {
-	if portworkload.SameServerVersion(cluster) {
-		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", jobName)
-		return false, operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed,
-			fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying", jobName, cluster.Generation))
-	}
-	expectedJobName := m.backupJobName(cluster)
-	failedCount, err := m.countFailedPreUpgradeBackupJobs(ctx, cluster, expectedJobName)
-	if err != nil {
-		return false, fmt.Errorf("failed to count failed backup jobs: %w", err)
-	}
-
-	maxRetries := upgrade.DefaultMaxPreUpgradeBackupRetries
-	if failedCount >= maxRetries {
-		logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotFailed, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"job":               jobName,
-			"attempts":          fmt.Sprintf("%d", failedCount),
-		})
-		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot failed after %d attempts; last Job was %s", failedCount, jobName)
-		return false, operatorerrors.WithReason(
-			upgrade.ReasonPreUpgradeBackupFailed,
-			fmt.Errorf("pre-upgrade backup failed after %d attempts (max retries exceeded); manual intervention required", failedCount),
-		)
-	}
-
-	logger.Info("Deleting failed pre-upgrade backup job for retry",
-		"job", jobName,
-		"attempt", failedCount+1,
-		"maxRetries", maxRetries)
-	if err := m.deletePreUpgradeBackupJob(ctx, cluster, jobName); err != nil {
-		return false, fmt.Errorf("failed to delete failed backup job %s: %w", jobName, err)
-	}
-
-	logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotRetry, map[string]string{
-		"cluster_namespace": cluster.Namespace,
-		"cluster_name":      cluster.Name,
-		"job":               jobName,
-		"attempt":           fmt.Sprintf("%d", failedCount+1),
-		"max_retries":       fmt.Sprintf("%d", maxRetries),
-	})
-	return false, nil
 }
 
 func (m *Manager) recordSuccessfulPreUpgradeBackupJob(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) {

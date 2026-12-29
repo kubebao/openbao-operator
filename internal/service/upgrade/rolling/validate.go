@@ -6,7 +6,6 @@ import (
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -28,7 +27,7 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 	}
 
 	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot &&
-		progress.PreUpgradeSnapshotJobName == "" && portworkload.SameServerVersion(cluster) {
+		progress.PreUpgradeSnapshotJobName == "" {
 		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
 		if err != nil {
 			return err

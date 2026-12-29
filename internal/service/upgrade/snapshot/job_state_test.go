@@ -16,6 +16,9 @@ func TestJobStateFromBatchJob(t *testing.T) {
 		want JobState
 	}{
 		{name: "nil job", job: nil, want: JobStateNone},
+		{name: "between retries", job: &batchv1.Job{Status: batchv1.JobStatus{Failed: 1}}, want: JobStateRunning},
+		{name: "finishing", job: &batchv1.Job{Status: batchv1.JobStatus{Succeeded: 1}}, want: JobStateRunning},
+		{name: "still active", job: &batchv1.Job{Status: batchv1.JobStatus{Active: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}, want: JobStateRunning},
 		{
 			name: "succeeded job",
 			job: &batchv1.Job{

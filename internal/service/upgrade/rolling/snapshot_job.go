@@ -8,9 +8,6 @@ import (
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -18,25 +15,13 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 // findExistingPreUpgradeBackupJob finds an existing pre-upgrade backup job for this cluster.
 // It returns nil when the current generation has no Job.
 func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, error) {
-	expectedJobName := m.backupJobName(cluster)
-	job, err := opslifecycle.ReadManagedJob(ctx, m.jobReader(), types.NamespacedName{
-		Name:      expectedJobName,
-		Namespace: cluster.Namespace,
-	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "observe pre-upgrade backup")
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to get backup job %s: %w", expectedJobName, err)
-	}
-
-	return job, nil
+	return snapshot.ReadJob(ctx, m.jobReader(), cluster, m.backupJobName(cluster))
 }
 
 // backupJobName generates a deterministic name for a pre-upgrade backup job.
@@ -107,7 +92,7 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 }
 
 func (m *Manager) snapshotAcknowledged(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (bool, error) {
-	if job.Spec.TTLSecondsAfterFinished != nil || !kube.JobSucceeded(job) {
+	if job.Spec.TTLSecondsAfterFinished != nil || kube.JobTerminalCondition(job) != batchv1.JobComplete {
 		return false, nil
 	}
 	if progress := cluster.Status.Upgrade; progress != nil {
@@ -120,74 +105,4 @@ func (m *Manager) snapshotAcknowledged(ctx context.Context, cluster *openbaov1al
 	}
 	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
 	return err == nil && state == portworkload.PrefixUnchanged, err
-}
-
-// countFailedPreUpgradeBackupJobs counts failed pre-upgrade backup jobs that belong
-// to the current upgrade attempt name family (expected name and optional suffixes).
-func (m *Manager) countFailedPreUpgradeBackupJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, expectedJobName string) (int, error) {
-	jobList := &batchv1.JobList{}
-	if err := m.jobReader().List(ctx, jobList, client.InNamespace(cluster.Namespace), snapshotLabels(cluster)); err != nil {
-		return 0, fmt.Errorf("failed to list backup jobs: %w", err)
-	}
-
-	count := 0
-	for i := range jobList.Items {
-		job := &jobList.Items[i]
-		if !isCurrentAttemptPreUpgradeBackupJobName(job.Name, expectedJobName) {
-			continue
-		}
-		if err := opslifecycle.RequireManagedJobOwner(
-			"count failed pre-upgrade backup",
-			job,
-			cluster,
-			openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		); err != nil {
-			return 0, err
-		}
-		if kube.JobFailed(job) {
-			count++
-		}
-	}
-	return count, nil
-}
-
-func isCurrentAttemptPreUpgradeBackupJobName(name string, expected string) bool {
-	name = strings.TrimSpace(name)
-	expected = strings.TrimSpace(expected)
-	if name == "" || expected == "" {
-		return false
-	}
-	if name == expected {
-		return true
-	}
-	return strings.HasPrefix(name, expected+"-")
-}
-
-// deletePreUpgradeBackupJob deletes a specific pre-upgrade backup job.
-func (m *Manager) deletePreUpgradeBackupJob(
-	ctx context.Context,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-) error {
-	job, err := opslifecycle.ReadManagedJob(ctx, m.jobReader(), types.NamespacedName{
-		Name:      jobName,
-		Namespace: cluster.Namespace,
-	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "delete pre-upgrade backup")
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil // Already deleted
-		}
-		return fmt.Errorf("failed to get job: %w", err)
-	}
-
-	// Use propagation policy to delete pods as well
-	propagation := metav1.DeletePropagationBackground
-	if err := m.client.Delete(ctx, job, &client.DeleteOptions{
-		PropagationPolicy: &propagation,
-		Preconditions:     &metav1.Preconditions{UID: &job.UID},
-	}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete job: %w", err)
-	}
-
-	return nil
 }

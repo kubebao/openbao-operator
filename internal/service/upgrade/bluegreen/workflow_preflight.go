@@ -12,6 +12,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 func (m *Manager) shouldReconcileBlueGreen(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
@@ -198,7 +199,7 @@ func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger,
 		if err != nil {
 			return true, recon.Result{}, err
 		}
-		if job.Running {
+		if job == snapshot.JobStateRunning {
 			return true, requeueShort(), nil
 		}
 	}

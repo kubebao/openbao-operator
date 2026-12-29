@@ -13,7 +13,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -34,17 +33,15 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	}
 	// A retry can span multiple reconciles. Recheck the snapshot request
 	// even after reset preparation has switched the voters to OnDelete.
-	if portworkload.SameServerVersion(cluster) {
-		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return errRetrySnapshotPending
-		}
-		if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
-			return err
-		}
+	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errRetrySnapshotPending
+	}
+	if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
+		return err
 	}
 	if err := m.resetRolloutPodsForRetry(ctx, logger, cluster); err != nil {
 		return err

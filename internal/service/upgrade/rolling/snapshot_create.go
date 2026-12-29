@@ -7,6 +7,7 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -113,8 +114,11 @@ func (m *Manager) buildPreUpgradeBackupJob(
 
 	// Keep the result until the rolling checkpoint records success or a
 	// later generation supersedes the request.
-	if portworkload.SameServerVersion(cluster) {
-		job.Spec.TTLSecondsAfterFinished = nil
+	job.Spec.TTLSecondsAfterFinished = nil
+	// Keep retry accounting on the Job, including across controller
+	// restarts. Prefix-only changes still require operator intervention.
+	if !portworkload.SameServerVersion(cluster) {
+		job.Spec.BackoffLimit = ptr.To(int32(upgrade.DefaultMaxPreUpgradeBackupRetries))
 	}
 
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {

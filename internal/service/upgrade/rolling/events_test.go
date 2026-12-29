@@ -316,7 +316,8 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 				},
 			},
 			Status: batchv1.JobStatus{
-				Succeeded: 1,
+				Succeeded:  1,
+				Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 			},
 		}, cluster)
 

@@ -37,7 +37,7 @@ func (m *Manager) prepareRollingSnapshot(
 		}
 		return progress.PreUpgradeSnapshotJobName, true, nil
 	}
-	if cluster.Status.Upgrade != nil && portworkload.SameServerVersion(cluster) {
+	if cluster.Status.Upgrade != nil {
 		// An opt-in after release cannot capture the original cluster.
 		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
 		if err != nil || !held {
@@ -45,7 +45,7 @@ func (m *Manager) prepareRollingSnapshot(
 		}
 	}
 	ready, err := m.handlePreUpgradeSnapshot(ctx, logger, cluster)
-	if err != nil || !ready || !portworkload.SameServerVersion(cluster) {
+	if err != nil || !ready {
 		return "", ready, err
 	}
 	return m.backupJobName(cluster), true, nil
