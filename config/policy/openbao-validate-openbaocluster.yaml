@@ -297,7 +297,11 @@ spec:
         variables.rolling_target_version_core.split(".").map(part, int(part))
     - name: rolling_upgrade_progress_started
       expression: >-
-        oldObject != null && has(oldObject.status) && has(oldObject.status.upgrade) && (oldObject.status.upgrade.currentPartition < oldObject.spec.replicas || (has(oldObject.status.upgrade.completedPods) && size(oldObject.status.upgrade.completedPods) > 0))
+        oldObject != null && has(oldObject.status) && has(oldObject.status.upgrade) &&
+        (oldObject.status.upgrade.currentPartition <
+          (has(oldObject.status.upgrade.inputs) && has(oldObject.status.upgrade.inputs.replicas)
+            ? oldObject.status.upgrade.inputs.replicas : oldObject.spec.replicas) ||
+         (has(oldObject.status.upgrade.completedPods) && size(oldObject.status.upgrade.completedPods) > 0))
     - name: custom_executables_authorized
       expression: >-
         authorizer.group("kubebao.org").resource("openbaoclusters").namespace(request.namespace).name(object.metadata.name).check("usecustomexecutables").allowed() ||

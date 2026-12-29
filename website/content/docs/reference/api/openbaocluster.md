@@ -2158,8 +2158,8 @@ _Appears in:_
 
 
 
-RollingUpgradeInputs records the requested image and pool sizes at the
-start of a rolling upgrade. ExecutionID binds the resolved voter template.
+RollingUpgradeInputs records the image and pool sizes accepted for a rolling
+upgrade. ExecutionID binds the resolved voter template.
 
 
 
@@ -2169,7 +2169,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `image` _string_ | Image is the submitted image reference before digest resolution. |  |  |
-| `replicas` _integer_ | Replicas is the requested voter count for this attempt. |  | Minimum: 1 <br /> |
+| `replicas` _integer_ | Replicas counts the voters that must finish this upgrade. A pending<br />reduction can make this count higher than spec.replicas. |  | Minimum: 1 <br /> |
 | `readReplicas` _integer_ | ReadReplicas is the number of readers that must converge before a voter can change. |  | Minimum: 0 <br /> |
 
 

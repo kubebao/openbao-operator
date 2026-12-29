@@ -4446,7 +4446,7 @@
         },
         {
           "name": "rolling_upgrade_progress_started",
-          "expression": "oldObject != null \u0026\u0026 has(oldObject.status) \u0026\u0026 has(oldObject.status.upgrade) \u0026\u0026 (oldObject.status.upgrade.currentPartition \u003c oldObject.spec.replicas || (has(oldObject.status.upgrade.completedPods) \u0026\u0026 size(oldObject.status.upgrade.completedPods) \u003e 0))"
+          "expression": "oldObject != null \u0026\u0026 has(oldObject.status) \u0026\u0026 has(oldObject.status.upgrade) \u0026\u0026 (oldObject.status.upgrade.currentPartition \u003c\n  (has(oldObject.status.upgrade.inputs) \u0026\u0026 has(oldObject.status.upgrade.inputs.replicas)\n    ? oldObject.status.upgrade.inputs.replicas : oldObject.spec.replicas) ||\n (has(oldObject.status.upgrade.completedPods) \u0026\u0026 size(oldObject.status.upgrade.completedPods) \u003e 0))"
         },
         {
           "name": "custom_executables_authorized",
@@ -5273,7 +5273,7 @@
           },
           {
             "name": "rolling_upgrade_progress_started",
-            "expression": "oldObject != null \u0026\u0026 has(oldObject.status) \u0026\u0026 has(oldObject.status.upgrade) \u0026\u0026 (oldObject.status.upgrade.currentPartition \u003c oldObject.spec.replicas || (has(oldObject.status.upgrade.completedPods) \u0026\u0026 size(oldObject.status.upgrade.completedPods) \u003e 0))"
+            "expression": "oldObject != null \u0026\u0026 has(oldObject.status) \u0026\u0026 has(oldObject.status.upgrade) \u0026\u0026 (oldObject.status.upgrade.currentPartition \u003c\n\n  (has(oldObject.status.upgrade.inputs) \u0026\u0026 has(oldObject.status.upgrade.inputs.replicas)\n    ? oldObject.status.upgrade.inputs.replicas : oldObject.spec.replicas) ||\n (has(oldObject.status.upgrade.completedPods) \u0026\u0026 size(oldObject.status.upgrade.completedPods) \u003e 0))"
           },
           {
             "name": "custom_executables_authorized",

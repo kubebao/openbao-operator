@@ -7808,8 +7808,9 @@ spec:
                         minimum: 0
                         type: integer
                       replicas:
-                        description: Replicas is the requested voter count for this
-                          attempt.
+                        description: |-
+                          Replicas counts the voters that must finish this upgrade. A pending
+                          reduction can make this count higher than spec.replicas.
                         format: int32
                         minimum: 1
                         type: integer

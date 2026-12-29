@@ -21,12 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// RollingUpgradeInputs records the requested image and pool sizes at the
-// start of a rolling upgrade. ExecutionID binds the resolved voter template.
+// RollingUpgradeInputs records the image and pool sizes accepted for a rolling
+// upgrade. ExecutionID binds the resolved voter template.
 type RollingUpgradeInputs struct {
 	// Image is the submitted image reference before digest resolution.
 	Image string `json:"image"`
-	// Replicas is the requested voter count for this attempt.
+	// Replicas counts the voters that must finish this upgrade. A pending
+	// reduction can make this count higher than spec.replicas.
 	// +kubebuilder:validation:Minimum=1
 	Replicas int32 `json:"replicas"`
 	// ReadReplicas is the number of readers that must converge before a voter can change.

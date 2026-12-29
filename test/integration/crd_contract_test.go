@@ -2247,42 +2247,59 @@ func TestVAP_OpenBaoCluster_RejectsDowngradeBelowCurrentVersion(t *testing.T) {
 }
 
 func TestVAP_OpenBaoCluster_RejectsRollingTargetRegressionAfterRolloutStarts(t *testing.T) {
-	namespace := newTestNamespace(t)
-	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
+	for _, tc := range []struct {
+		name      string
+		partition int32
+		completed []int32
+		accepted  int32
+	}{
+		{"legacy completed pod", 3, []int32{2}, 0},
+		{"legacy partition", 2, nil, 0},
+		{"reduction pending before any completion", 4, nil, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			namespace := newTestNamespace(t)
+			waitForOpenBaoClusterAdmissionPolicies(t, namespace)
 
-	cluster := newMinimalClusterObj(namespace, "cluster-rolling-target-regression")
-	cluster.Spec.Version = "2.6.0"
-	cluster.Spec.Image = "openbao/openbao:2.6.0"
-	if err := k8sClient.Create(ctx, cluster); err != nil {
-		t.Fatalf("create OpenBaoCluster: %v", err)
-	}
+			cluster := newMinimalClusterObj(namespace, "cluster-rolling-target-regression")
+			cluster.Spec.Replicas = 3
+			cluster.Spec.Version = "2.6.0"
+			cluster.Spec.Image = "openbao/openbao:2.6.0"
+			if err := k8sClient.Create(ctx, cluster); err != nil {
+				t.Fatalf("create OpenBaoCluster: %v", err)
+			}
 
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.CurrentVersion = testOpenBaoVersion244
-		status.Upgrade = &openbaov1alpha1.UpgradeProgress{
-			FromVersion:      testOpenBaoVersion244,
-			TargetVersion:    "2.6.0",
-			CurrentPartition: 2,
-			CompletedPods:    []int32{2},
-		}
-	})
+			updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Initialized = true
+				status.CurrentVersion = testOpenBaoVersion244
+				status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					FromVersion:      testOpenBaoVersion244,
+					TargetVersion:    "2.6.0",
+					CurrentPartition: tc.partition,
+					CompletedPods:    tc.completed,
+				}
+				if tc.accepted > 0 {
+					status.Upgrade.Inputs = &openbaov1alpha1.RollingUpgradeInputs{Replicas: tc.accepted, Image: cluster.Spec.Image}
+				}
+			})
 
-	var latest openbaov1alpha1.OpenBaoCluster
-	key := types.NamespacedName{Namespace: namespace, Name: cluster.Name}
-	if err := k8sClient.Get(ctx, key, &latest); err != nil {
-		t.Fatalf("get OpenBaoCluster: %v", err)
-	}
+			var latest openbaov1alpha1.OpenBaoCluster
+			key := types.NamespacedName{Namespace: namespace, Name: cluster.Name}
+			if err := k8sClient.Get(ctx, key, &latest); err != nil {
+				t.Fatalf("get OpenBaoCluster: %v", err)
+			}
 
-	original := latest.DeepCopy()
-	latest.Spec.Version = testOpenBaoVersion250
-	latest.Spec.Image = testOpenBaoImage250
+			original := latest.DeepCopy()
+			latest.Spec.Version = testOpenBaoVersion250
+			latest.Spec.Image = testOpenBaoImage250
 
-	err := k8sClient.Patch(ctx, &latest, client.MergeFrom(original))
-	requireAdmissionDenied(t, err)
-	wantMessage := "spec.version cannot be reduced below status.upgrade.targetVersion after rolling progress has started."
-	if !strings.Contains(err.Error(), wantMessage) {
-		t.Fatalf("unexpected error message: %v", err)
+			err := k8sClient.Patch(ctx, &latest, client.MergeFrom(original))
+			requireAdmissionDenied(t, err)
+			wantMessage := "spec.version cannot be reduced below status.upgrade.targetVersion after rolling progress has started."
+			if !strings.Contains(err.Error(), wantMessage) {
+				t.Fatalf("unexpected error message: %v", err)
+			}
+		})
 	}
 }
 
