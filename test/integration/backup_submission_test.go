@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,10 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			name: "another Job reserved by the same holder on conflict", conflict: true, wantLock: nextBackup,
 			change: func(t *testing.T, c *api.OpenBaoCluster) {
 				t.Helper()
-				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = nextBackup.DeepCopy() })
+				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+					s.OperationLock = nextBackup.DeepCopy()
+					s.ControllerState.Backup = &api.BackupOperationState{JobName: "newer-backup"}
+				})
 			},
 			retry: checkUnusedBackupReservation,
 		},
@@ -65,7 +69,10 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			name: "same holder starts a different submission on conflict", conflict: true, wantLock: submitting,
 			change: func(t *testing.T, c *api.OpenBaoCluster) {
 				t.Helper()
-				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = submitting.DeepCopy() })
+				updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+					s.OperationLock = submitting.DeepCopy()
+					s.ControllerState.Backup = &api.BackupOperationState{JobName: "newer-backup", Submitting: true}
+				})
 			},
 			retry: func(t *testing.T, reconcile func() backupSubmissionPass) {
 				t.Helper()
@@ -78,7 +85,10 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 		},
 		{name: "restore takeover", wantLock: restoreLock, change: func(t *testing.T, c *api.OpenBaoCluster) {
 			t.Helper()
-			updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) { s.OperationLock = restoreLock.DeepCopy() })
+			updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+				s.OperationLock = restoreLock.DeepCopy()
+				s.ControllerState.Backup = nil
+			})
 			hold(t, c)
 		}},
 	} {
@@ -128,12 +138,18 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 				if !ok || sub != "status" || changed || tc.change == nil {
 					return persist()
 				}
-				lock := c.Status.OperationLock
-				if lock == nil || lock.Operation != api.ClusterOperationBackup {
+				// The client decodes the API response into c. Inspect the merge
+				// patch itself to race the reservation or the submission.
+				data, err := patch.Data(c)
+				require.NoError(t, err)
+				var delta api.OpenBaoCluster
+				require.NoError(t, json.Unmarshal(data, &delta))
+				state := delta.Status.ControllerState
+				if state == nil || state.Backup == nil {
 					return persist()
 				}
 				if tc.conflict {
-					if !strings.HasPrefix(lock.Message, "submitting backup job ") {
+					if !state.Backup.Submitting {
 						return persist()
 					}
 					changed = true
@@ -142,7 +158,8 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 					require.True(t, apierrors.IsConflict(err), "expected a stale submission patch, got %v", err)
 					return err
 				}
-				require.True(t, strings.HasPrefix(lock.Message, "backup job "))
+				require.NotEmpty(t, state.Backup.JobName)
+				require.False(t, state.Backup.Submitting)
 				if err := persist(); err != nil {
 					return err
 				}
@@ -272,6 +289,7 @@ func checkUnusedBackupReservation(t *testing.T, reconcile func() backupSubmissio
 		require.Equal(t, api.ClusterOperationBackup, pass.cluster.Status.OperationLock.Operation)
 		require.Equal(t, constants.ControllerNameOpenBaoCluster+"/backup", pass.cluster.Status.OperationLock.Holder)
 		require.Equal(t, "backup job "+name, pass.cluster.Status.OperationLock.Message)
+		require.Equal(t, &api.BackupOperationState{JobName: name}, pass.cluster.Status.ControllerState.Backup)
 		require.Equal(t, "request", pass.cluster.Status.Backup.LastHandledManualTrigger)
 		require.NotContains(t, pass.cluster.Annotations, constants.AnnotationTriggerBackup)
 	}
