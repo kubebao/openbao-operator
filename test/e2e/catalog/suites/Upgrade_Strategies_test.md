@@ -12,7 +12,7 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | `upgrade-bluegreen-snapshot-promotion` | executes Blue/Green upgrade cycle with pre-upgrade snapshot | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `bluegreen`, `e2e-anchor` |
 | `upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6` | aborts before promotion when the pre-promotion hook fails | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `bluegreen`, `verification`, `failure` |
 | `upgrade-bluegreen-executor-failure-auto-abort` | induces executor failure and validates retry plus auto-abort behavior | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `e2e-anchor` |
-| `upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935` | triggers late-phase rollback after promotion failures and recovers when auth is restored | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `rollback` |
+| `upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935` | rolls back automatically when the upgrade policy denies promotion | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `rollback` |
 | `upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87` | recovers a failed rolling upgrade after a retry request clears stale state | active | `lifecycle-job-owner-proof`, `rolling-retry-rendered-target` | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `recovery`, `e2e-anchor` |
 | `upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8` | retries a failed rolling pre-upgrade snapshot before starting rollout | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `snapshot`, `recovery` |
 | `upgrade-rolling-happy-path` | performs rolling upgrade | active | `lifecycle-job-owner-proof` | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `e2e-anchor`, `read-replicas`, `read-replicas-rolling` |
@@ -117,17 +117,18 @@ Recorded checkpoints:
 
 ## `upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935`
 
-Path: `Upgrade Strategies > Late-Phase Rollback Scenarios > triggers late-phase rollback after promotion failures and recovers when auth is restored`
+Path: `Upgrade Strategies > Late-Phase Rollback Scenarios > rolls back automatically when the upgrade policy denies promotion`
 
 State: `active`
+
+Generated fallback ID: `upgrade-strategies-rolls-back-automatically-when-the-upgrade-d78e2d5e`
 
 Covers: _none_
 
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `rollback`
 
 Recorded checkpoints:
-- Checking the retry captured the missing role before restoring access for recovery
-- Checking that the same retry failed and consensus repair succeeded without intervention
+- Checking the promotion retry failed and consensus repair succeeded under the same policy
 
 
 ## `upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87`
@@ -223,8 +224,4 @@ Covers: _none_
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen`
 
 Recorded checkpoints:
-- Writing a secret before upgrade
-- Verifying Blue pods are still on initial version and Green pods are on target version
-- Requesting rollback from the failed promotion
-- Checking that the consensus repair Job failed and the same execution is held
 - Verifying secret persists in safe mode

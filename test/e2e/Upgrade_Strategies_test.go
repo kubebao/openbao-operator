@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,11 +26,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	configbuilder "github.com/kubebao/openbao-operator/internal/adapter/config"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
@@ -422,9 +425,8 @@ func restartUpgradeController(ctx context.Context, admin client.Client, namespac
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
-func createRecoveryCluster(ctx context.Context, admin client.Client, namespace, name, version string, options openbaov1alpha1.BlueGreenConfig) *openbaov1alpha1.OpenBaoCluster {
-	GinkgoHelper()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
+func recoveryCluster(namespace, name, version string, options openbaov1alpha1.BlueGreenConfig) *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget, Profile: openbaov1alpha1.ProfileDevelopment,
@@ -445,17 +447,43 @@ func createRecoveryCluster(ctx context.Context, admin client.Client, namespace, 
 			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 		},
 	}
+}
+
+// Reject only promotion so that the controller can submit consensus repair
+// at any time, including while the test is waiting for the retry to finish.
+func denyPromotion(cluster *openbaov1alpha1.OpenBaoCluster) {
+	GinkgoHelper()
+	const grant = `path "sys/storage/raft/promote" { capabilities = ["update"] }`
+	const deny = `path "sys/storage/raft/promote" { capabilities = ["deny"] }`
+	for _, policy := range configbuilder.OperatorPolicies(cluster) {
+		if policy.Name != portauth.PolicyNameUpgrade {
+			continue
+		}
+		Expect(strings.Count(policy.Policy, grant)).To(Equal(1), "expected one promotion grant in the upgrade policy")
+		init := cluster.Spec.SelfInit
+		init.Requests = append(init.Requests, openbaov1alpha1.SelfInitRequest{
+			Name: "deny-voter-promotion", Operation: openbaov1alpha1.SelfInitOperationUpdate,
+			Path:   "sys/policies/acl/" + policy.Name,
+			Policy: &openbaov1alpha1.SelfInitPolicy{Policy: strings.Replace(policy.Policy, grant, deny, 1)},
+		})
+		return
+	}
+	Fail("the bootstrap configuration has no upgrade policy")
+}
+
+func createRecoveryCluster(ctx context.Context, admin client.Client, cluster *openbaov1alpha1.OpenBaoCluster) {
+	GinkgoHelper()
 	Expect(admin.Create(ctx, cluster)).To(Succeed())
 	Eventually(func(g Gomega) {
 		current := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(cluster), current)).To(Succeed())
+		g.Expect(current.UID).To(Equal(cluster.UID))
 		g.Expect(current.Status.Initialized).To(BeTrue())
-		g.Expect(current.Status.CurrentVersion).To(Equal(version))
+		g.Expect(current.Status.CurrentVersion).To(Equal(cluster.Spec.Version))
 		g.Expect(current.Status.ReadyReplicas).To(Equal(cluster.Spec.Replicas))
 		g.Expect(current.Status.BlueGreen).NotTo(BeNil())
 		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-	return cluster
 }
 
 // Pin the execution and both revisions at admission. A later
@@ -483,6 +511,7 @@ func startRecoveryUpgrade(ctx context.Context, admin client.Client, source *open
 		g.Expect(bg).NotTo(BeNil())
 		g.Expect(bg.Phase).To(BeElementOf(openbaov1alpha1.PhaseDeployingGreen, openbaov1alpha1.PhaseJoiningMesh, openbaov1alpha1.PhaseSyncing))
 		g.Expect(bg.GreenRevision).NotTo(BeEmpty())
+		g.Expect(bg.GreenRevision).NotTo(Equal(bg.BlueRevision))
 		g.Expect(bg.OperationID).NotTo(BeEmpty())
 		g.Expect(current.Status.Operations).NotTo(BeNil())
 		g.Expect(current.Status.Operations.Upgrade).NotTo(BeNil())
@@ -545,35 +574,73 @@ func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
 	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 }
 
-// Change only the executor role. A missing role fails the Job without
-// replacing any of the policies installed by the operator.
-func (a recoveryAttempt) failPromotion(ctx context.Context) {
+func (a recoveryAttempt) failPromotion(ctx context.Context, role string) {
 	GinkgoHelper()
-	By("Requesting promotion with a missing upgrade role")
+	By("Requesting promotion and checking that the promotion Job fails")
 	token := time.Now().UTC().Format(time.RFC3339Nano)
 	current := a.cluster(ctx, Default)
 	original := current.DeepCopy()
-	current.Spec.Upgrade.JWTAuthRole = invalidUpgradeJWTAuthRole
+	current.Spec.Upgrade.JWTAuthRole = role
 	current.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Promote: token}
 	Expect(a.admin.Patch(ctx, current, client.MergeFrom(original))).To(Succeed())
 	Eventually(func(g Gomega) {
 		live := a.cluster(ctx, g)
 		g.Expect(live.Status.UpgradeRequests).NotTo(BeNil())
 		g.Expect(live.Status.UpgradeRequests.LastHandledPromote).To(Equal(token))
-		g.Expect(live.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhasePromoting))
 		job := a.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "")
 		g.Expect(job.Spec.Template.Spec.Containers).NotTo(BeEmpty())
-		g.Expect(containerEnvValue(job.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(invalidUpgradeJWTAuthRole))
+		g.Expect(containerEnvValue(job.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(role))
 		g.Expect(jobFailed(job)).To(BeTrue())
 	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 }
 
+// Health can observe the repaired generation first. Wait for the
+// Lifecycle controller to evaluate the hold at that generation.
 func (a recoveryAttempt) restoreRole(ctx context.Context) {
 	GinkgoHelper()
 	current := a.cluster(ctx, Default)
 	original := current.DeepCopy()
+	Expect(current.Spec.Upgrade.JWTAuthRole).To(Equal(invalidUpgradeJWTAuthRole))
 	current.Spec.Upgrade.JWTAuthRole = portauth.RoleNameUpgrade
 	Expect(a.admin.Patch(ctx, current, client.MergeFrom(original))).To(Succeed())
+	Expect(current.Generation).To(BeNumerically(">", original.Generation))
+
+	cfg, err := ctrlconfig.GetConfig()
+	Expect(err).NotTo(HaveOccurred())
+	api, err := kubernetes.NewForConfig(cfg)
+	Expect(err).NotTo(HaveOccurred())
+	limit := int64(256 * 1024)
+	Eventually(func(g Gomega) {
+		pods, err := listControllerPods(ctx, a.admin, operatorNamespace)
+		g.Expect(err).NotTo(HaveOccurred())
+		observed := false
+		for _, pod := range pods {
+			logs, err := api.CoreV1().Pods(operatorNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{
+				Container: "manager", LimitBytes: &limit,
+			}).DoRaw(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			if sawRecoveryHold(logs, current.UID, current.Generation) {
+				observed = true
+				break
+			}
+		}
+		g.Expect(observed).To(BeTrue(), "Lifecycle has not observed the hold at generation %d", current.Generation)
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
+func sawRecoveryHold(logs []byte, uid types.UID, generation int64) bool {
+	for line := range bytes.SplitSeq(logs, []byte("\n")) {
+		var record struct {
+			Message    string    `json:"msg"`
+			UID        types.UID `json:"clusterUID"`
+			Generation int64     `json:"generation"`
+		}
+		if json.Unmarshal(line, &record) == nil && record.UID == uid && record.Generation == generation &&
+			record.Message == "Waiting for break glass acknowledgement" {
+			return true
+		}
+	}
+	return false
 }
 
 func (a recoveryAttempt) expectRecoveryHold(ctx context.Context, g Gomega, reason openbaov1alpha1.BreakGlassReason) *openbaov1alpha1.OpenBaoCluster {
@@ -597,14 +664,15 @@ func (a recoveryAttempt) resumeRecovery(ctx context.Context, reason openbaov1alp
 	By("Repairing the upgrade role and checking that the failed Job still requires acknowledgement")
 	nonce := a.expectRecoveryHold(ctx, Default, reason).Status.BreakGlass.Nonce
 	// Keep the acknowledgement value out of failed assertions.
-	sameHold := func(live *openbaov1alpha1.OpenBaoCluster) bool { return live.Status.BreakGlass.Nonce == nonce }
+	sameHold := func(live *openbaov1alpha1.OpenBaoCluster) bool {
+		return live.Status.BreakGlass.Nonce == nonce && live.Spec.BreakGlassAck == ""
+	}
 	failedUID := a.job(ctx, Default, action, rollbackRunID).UID
 	a.restoreRole(ctx)
 	Eventually(func(g Gomega) {
 		live := a.expectRecoveryHold(ctx, g, reason)
 		g.Expect(live.Spec.Upgrade.JWTAuthRole).To(Equal(portauth.RoleNameUpgrade))
 		g.Expect(sameHold(live)).To(BeTrue(), "repair must preserve the original hold")
-		g.Expect(live.Status.ObservedGeneration).To(Equal(live.Generation))
 		g.Expect(live.Status.BlueGreen.RollbackAttempt).To(BeZero())
 		failed := a.job(ctx, g, action, rollbackRunID)
 		g.Expect(failed.UID).To(Equal(failedUID))
@@ -2986,10 +3054,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 
 			maxFailures := int32(2)
-			failureCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+			failureCluster = recoveryCluster(tenantNamespace, "failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
 				AutoPromote: true, MaxJobFailures: &maxFailures,
 				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			})
+			createRecoveryCluster(ctx, admin, failureCluster)
 		})
 
 		AfterAll(func() {
@@ -3064,10 +3133,12 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 
 			maxFailures := int32(2)
-			rollbackFailCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "rollback-failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+			rollbackFailCluster = recoveryCluster(tenantNamespace, "rollback-failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
 				AutoPromote: false, MaxJobFailures: &maxFailures,
 				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			})
+			denyPromotion(rollbackFailCluster)
+			createRecoveryCluster(ctx, admin, rollbackFailCluster)
 		})
 
 		AfterAll(func() {
@@ -3076,26 +3147,17 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 		})
 
-		It("triggers late-phase rollback after promotion failures and recovers when auth is restored", Label(
+		It("rolls back automatically when the upgrade policy denies promotion", Label(
 			"case:upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
 		), func() {
 			attempt := startRecoveryUpgrade(ctx, admin, rollbackFailCluster, targetVersion, portauth.RoleNameUpgrade)
 			attempt.waitForPromotion(ctx)
-			attempt.failPromotion(ctx)
-			By("Checking the retry captured the missing role before restoring access for recovery")
-			var retryUID types.UID
+			attempt.failPromotion(ctx, portauth.RoleNameUpgrade)
+			By("Checking the promotion retry failed and consensus repair succeeded under the same policy")
 			Eventually(func(g Gomega) {
 				retry := attempt.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "retry-1")
 				g.Expect(retry.Spec.Template.Spec.Containers).NotTo(BeEmpty())
-				g.Expect(containerEnvValue(retry.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(invalidUpgradeJWTAuthRole))
-				retryUID = retry.UID
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-			attempt.restoreRole(ctx)
-
-			By("Checking that the same retry failed and consensus repair succeeded without intervention")
-			Eventually(func(g Gomega) {
-				retry := attempt.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "retry-1")
-				g.Expect(retry.UID).To(Equal(retryUID))
+				g.Expect(containerEnvValue(retry.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(portauth.RoleNameUpgrade))
 				g.Expect(jobFailed(retry)).To(BeTrue())
 				g.Expect(jobSucceeded(attempt.job(ctx, g, bluegreen.ActionRepairConsensus, rollbackRunID))).To(BeTrue())
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
@@ -3113,12 +3175,15 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			tenantNamespace string
 			tenantFW        *framework.Framework
 			chaosCluster    *openbaov1alpha1.OpenBaoCluster
+			bypassLabels    map[string]string
 			attempt         recoveryAttempt
 			initialVersion  string
 			targetVersion   string
 			admin           client.Client
 			cfg             *rest.Config
 		)
+
+		const secretPath = "secret/safemode-test"
 
 		BeforeAll(func() {
 			var err error
@@ -3137,26 +3202,16 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Skip(fmt.Sprintf("Safe mode chaos test skipped: from version (%s) equals to version (%s). Set E2E_UPGRADE_TO_VERSION to a different version to test upgrades.", initialVersion, targetVersion))
 			}
 
-			chaosCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "safemode-chaos-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+			chaosCluster = recoveryCluster(tenantNamespace, "safemode-chaos-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
 				AutoPromote:  false,
 				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: false},
 				Verification: &openbaov1alpha1.VerificationConfig{MinSyncDuration: "30s"},
 			})
-		})
+			createRecoveryCluster(ctx, admin, chaosCluster)
 
-		AfterAll(func() {
-			if tenantFW != nil {
-				cleanupUpgradeFixture(ctx, tenantFW)
-			}
-		})
-
-		It("enters safe mode when rollback consensus repair job fails", Label(
-			"case:upgrade-bluegreen-safe-mode-consensus-repair-failure",
-		), func() {
 			By("Writing a secret before upgrade")
-			secretPath := "secret/safemode-test"
 			secretData := map[string]string{"foo": "bar", "version": "v1"}
-			bypassLabels := map[string]string{
+			bypassLabels = map[string]string{
 				constants.LabelOpenBaoCluster:   chaosCluster.Name,
 				constants.LabelOpenBaoComponent: "backup",
 			}
@@ -3171,40 +3226,23 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			attempt = startRecoveryUpgrade(ctx, admin, chaosCluster, targetVersion, portauth.RoleNameUpgrade)
 			attempt.waitForPromotion(ctx)
 
-			By("Verifying Blue pods are still on initial version and Green pods are on target version")
+			By("Verifying the version of each Blue and Green voter Pod")
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-
-				blueRevision := updated.Status.BlueGreen.BlueRevision
-				greenRevision := updated.Status.BlueGreen.GreenRevision
-
-				// Verify Blue Pods
-				bluePods := &corev1.PodList{}
-				g.Expect(admin.List(ctx, bluePods,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{constants.LabelOpenBaoRevision: blueRevision},
-				)).To(Succeed())
-				g.Expect(bluePods.Items).To(HaveLen(int(chaosCluster.Spec.Replicas)))
-				for _, pod := range bluePods.Items {
-					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, initialVersion)
-				}
-
-				// Verify Green Pods
-				greenPods := &corev1.PodList{}
-				g.Expect(admin.List(ctx, greenPods,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{constants.LabelOpenBaoRevision: greenRevision},
-				)).To(Succeed())
-				g.Expect(greenPods.Items).To(HaveLen(int(chaosCluster.Spec.Replicas)))
-				for _, pod := range greenPods.Items {
-					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, targetVersion)
+				bg := attempt.started.Status.BlueGreen
+				for revision, version := range map[string]string{bg.BlueRevision: initialVersion, bg.GreenRevision: targetVersion} {
+					set := resourceidentity.VoterStatefulSetName(attempt.started, revision)
+					for ordinal := range chaosCluster.Spec.Replicas {
+						pod := &corev1.Pod{}
+						key := types.NamespacedName{Namespace: tenantNamespace, Name: fmt.Sprintf("%s-%d", set, ordinal)}
+						g.Expect(admin.Get(ctx, key, pod)).To(Succeed())
+						e2ehelpers.ExpectOpenBaoPodVersion(g, *pod, version)
+					}
 				}
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			// Manual rollback requires consensus repair once promotion has started.
 			// Wait for the failed Job to finish before requesting rollback.
-			attempt.failPromotion(ctx)
+			attempt.failPromotion(ctx, invalidUpgradeJWTAuthRole)
 			By("Requesting rollback from the failed promotion")
 			rollback := time.Now().UTC().Format(time.RFC3339Nano)
 			live := attempt.cluster(ctx, Default)
@@ -3222,6 +3260,17 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(jobFailed(attempt.job(ctx, g, bluegreen.ActionRepairConsensus, rollbackRunID))).To(BeTrue())
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
+		})
+
+		AfterAll(func() {
+			if tenantFW != nil {
+				cleanupUpgradeFixture(ctx, tenantFW)
+			}
+		})
+
+		It("enters safe mode when rollback consensus repair job fails", Label(
+			"case:upgrade-bluegreen-safe-mode-consensus-repair-failure",
+		), func() {
 			By("Verifying secret persists in safe mode")
 			Eventually(func(g Gomega) {
 				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, chaosCluster.Name)

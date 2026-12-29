@@ -23,7 +23,8 @@ func (m *Manager) handleBreakGlassAck(logger logr.Logger, cluster *openbaov1alph
 		return false, recon.Result{}
 	}
 	if hold.Nonce == "" || cluster.Spec.BreakGlassAck != hold.Nonce {
-		logger.Info("Waiting for break glass acknowledgement", "reason", hold.Reason)
+		logger.Info("Waiting for break glass acknowledgement", "reason", hold.Reason,
+			"clusterUID", cluster.UID, "generation", cluster.Generation)
 		return true, recon.Result{}
 	}
 
