@@ -97,7 +97,7 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 						return err
 					},
 				})
-				require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, tt.acknowledgements))
+				require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, upgrade.ReconcileResult{Acknowledgements: tt.acknowledgements}))
 				stored := &openbaov1alpha1.OpenBaoCluster{}
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 				require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)
@@ -155,7 +155,7 @@ func TestAdminOpsAcknowledgementAndTransitionWriteFailures(t *testing.T) {
 					return c.SubResource(subresource).Apply(ctx, obj, opts...)
 				},
 			})
-			err := upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(c, c), original, desired, acknowledgements)
+			err := upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(c, c), original, desired, upgrade.ReconcileResult{Acknowledgements: acknowledgements})
 			require.ErrorIs(t, err, writeErr)
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
@@ -186,7 +186,7 @@ func TestAdminOpsPendingUpgradeAcknowledgementSurvivesCheckpoint(t *testing.T) {
 				return nil
 			}, adminops.RespectOwnership))
 			require.Nil(t, cluster.Status.UpgradeRequests, "checkpoint read-back contains only observed acknowledgements")
-			require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, k8sClient), original, cluster, tt.acknowledgements))
+			require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, k8sClient), original, cluster, upgrade.ReconcileResult{Acknowledgements: tt.acknowledgements}))
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 			require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)

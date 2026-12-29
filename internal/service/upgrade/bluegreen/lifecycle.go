@@ -152,7 +152,9 @@ func (m *Manager) finalizeCompletedBlueGreenUpgrade(
 	))
 	m.emitNormalEvent(cluster, ReasonUpgradeComplete, "Blue/green upgrade completed for target version %s", completedVersion)
 
-	return requeueAfterOutcome(constants.RequeueShort), nil
+	outcome := requeueAfterOutcome(constants.RequeueShort)
+	outcome.observation.Outcome = openbaov1alpha1.UpgradeSucceeded
+	return outcome, nil
 }
 
 func (m *Manager) completeBlueGreenRollback(
@@ -172,5 +174,7 @@ func (m *Manager) completeBlueGreenRollback(
 		"reason":            rollbackReason,
 	})
 
-	return done(), nil
+	outcome := done()
+	outcome.observation.Outcome = openbaov1alpha1.UpgradeRolledBack
+	return outcome, nil
 }

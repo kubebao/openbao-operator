@@ -519,9 +519,12 @@ type OpenBaoClusterStatus struct {
 	// exists for this cluster (the root token was auto-revoked).
 	// +optional
 	SelfInitialized bool `json:"selfInitialized,omitempty"`
-	// Upgrade tracks the state of an in-progress upgrade (if any).
-	// When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
-	// the pod-by-pod rolling update with leader step-down.
+	// Operations reports progress and confirmed results for accepted operations.
+	// +optional
+	Operations *ClusterOperationsStatus `json:"operations,omitempty"`
+	// Upgrade is the rolling recovery checkpoint. For progress and results,
+	// read operations.upgrade.
+	// The checkpoint can remain after an attempt finishes or fails.
 	// +optional
 	// +kubebuilder:validation:Nullable
 	Upgrade *UpgradeProgress `json:"upgrade,omitempty"`

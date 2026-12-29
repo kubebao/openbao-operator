@@ -12,19 +12,27 @@ import (
 // CommitTransition records a strategy or promotion decision and its request
 // receipt together. Checkpoints written by the workflow itself always come
 // from the live read, including when a conflict requires a retry.
-func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, original, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements RequestAcknowledgements) error {
+func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, original, cluster *openbaov1alpha1.OpenBaoCluster, outcome ReconcileResult) error {
 	if original == nil || cluster == nil || cluster.UID != original.UID {
 		return fmt.Errorf("cluster UID changed during upgrade reconciliation")
 	}
 	transitionChanged := !SameStrategyState(original, cluster)
-	if !transitionChanged && acknowledgements.IsEmpty() {
+	report := nextUpgradeReport(original, cluster, outcome.BlueGreen)
+	reportChanged := report != nil
+	if !transitionChanged && !reportChanged && outcome.Acknowledgements.IsEmpty() {
 		return nil
 	}
 	if mutate == nil {
 		return fmt.Errorf("upgrade transition requires a status writer")
 	}
 	return mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		pending := acknowledgements
+		pending := outcome.Acknowledgements
+		if reportChanged {
+			if !sameObservation(obj, original, transitionChanged) {
+				return fmt.Errorf("upgrade observation changed during reconciliation")
+			}
+			obj.Status.Operations = report
+		}
 		// Acknowledging a recovery hold can advance the rollback attempt.
 		// Check and persist both parts of the transition together on every retry.
 		if transitionChanged {
@@ -35,6 +43,29 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 
 		return pending.ApplyTo(original, obj)
 	}, adminops.ForceOwnershipOnConflict)
+}
+
+// A hold can change without advancing the phase. Reject a stale observation
+// even when no strategy or request token changes in the same write.
+func sameObservation(live, original *openbaov1alpha1.OpenBaoCluster, transitionChanged bool) bool {
+	return reflect.DeepEqual(live.Status.Operations, original.Status.Operations) &&
+		live.Status.CurrentVersion == original.Status.CurrentVersion &&
+		(transitionChanged || (live.Generation == original.Generation && SameStrategyState(live, original)))
+}
+
+// Only report the active workflow. A read-back from a rolling checkpoint
+// may have populated Operations before this commit.
+func nextUpgradeReport(original, cluster *openbaov1alpha1.OpenBaoCluster, observed *BlueGreenObservation) *openbaov1alpha1.ClusterOperationsStatus {
+	if observed == nil {
+		return nil
+	}
+	next := cluster.Status
+	next.Operations = original.Status.Operations.DeepCopy()
+	reportBlueGreen(&original.Status, &next, *observed)
+	if reflect.DeepEqual(next.Operations, original.Status.Operations) {
+		return nil
+	}
+	return next.Operations
 }
 
 func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pending *RequestAcknowledgements) error {

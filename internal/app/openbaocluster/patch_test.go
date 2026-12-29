@@ -177,7 +177,7 @@ func TestClusterStatusRejectsMixedObservations(t *testing.T) {
 	next.UID = "successor"
 	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).Build()
 	require.ErrorContains(t, PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, next, "test"), "UID changed")
-	require.ErrorContains(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, next, upgrade.RequestAcknowledgements{}), "UID changed")
+	require.ErrorContains(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, next, upgrade.ReconcileResult{}), "UID changed")
 }
 
 func TestUpgradeTransitionPreservesUnrelatedFields(t *testing.T) {
@@ -227,7 +227,7 @@ func TestUpgradeTransitionPreservesUnrelatedFields(t *testing.T) {
 		}).
 		Build()
 
-	if err := upgrade.CommitTransition(context.Background(), adminopsstatus.NewMutator(k8sClient, k8sClient), original, desired, upgrade.RequestAcknowledgements{Promote: "req-1"}); err != nil {
+	if err := upgrade.CommitTransition(context.Background(), adminopsstatus.NewMutator(k8sClient, k8sClient), original, desired, upgrade.ReconcileResult{Acknowledgements: upgrade.RequestAcknowledgements{Promote: "req-1"}}); err != nil {
 		t.Fatalf("CommitTransition() error = %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestUpgradeGuardsRollbackTransitions(t *testing.T) {
 	patch := func(before, desired, current *openbaov1alpha1.OpenBaoCluster) error {
 		c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
 			WithStatusSubresource(current).WithObjects(current.DeepCopy()).Build()
-		return upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), before, desired, ack)
+		return upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), before, desired, upgrade.ReconcileResult{Acknowledgements: ack})
 	}
 
 	// A second Job failure needs a new hold even if both ignored requests changed.
@@ -339,7 +339,7 @@ func TestOperationPreservesNewerError(t *testing.T) {
 				WithStatusSubresource(live).WithObjects(live).Build()
 			require.NoError(t, RecordOperationError(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, desired.Status.AdminOps.LastError))
 			ack := upgrade.RequestAcknowledgements{Promote: "handled"}
-			require.NoError(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, ack))
+			require.NoError(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, upgrade.ReconcileResult{Acknowledgements: ack}))
 			require.Equal(t, live.Status.AdminOps, desired.Status.AdminOps)
 			require.Equal(t, "handled", desired.Status.UpgradeRequests.LastHandledPromote)
 		})
@@ -395,7 +395,7 @@ func TestPatchAdminOpsOwnedFields_IgnoresManagerOwnedChanges(t *testing.T) {
 					},
 				}).Build()
 
-			require.NoError(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, upgrade.RequestAcknowledgements{}))
+			require.NoError(t, upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, upgrade.ReconcileResult{}))
 			require.Zero(t, applies, "manager-owned changes must not trigger a final status write")
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))

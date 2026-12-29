@@ -27,7 +27,7 @@ type Runner struct {
 func (r Runner) Reconcile(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster) (recon.Result, error) {
 	original := cluster.DeepCopy()
 	result, err := r.Strategy.Reconcile(ctx, logger, cluster)
-	if saveErr := CommitTransition(ctx, r.Mutate, original, cluster, RequestAcknowledgements{}); saveErr != nil {
+	if saveErr := CommitTransition(ctx, r.Mutate, original, cluster, ReconcileResult{}); saveErr != nil {
 		return recon.Result{}, fmt.Errorf("commit upgrade strategy: %w", errors.Join(err, saveErr))
 	}
 	if err != nil || result.RequeueAfter > 0 {
@@ -38,7 +38,7 @@ func (r Runner) Reconcile(ctx context.Context, logger logr.Logger, cluster *api.
 	for _, run := range [...]Workflow{r.BlueGreen, r.Rolling} {
 		original = cluster.DeepCopy()
 		outcome, runErr := run(ctx, logger, cluster)
-		if saveErr := CommitTransition(ctx, r.Mutate, original, cluster, outcome.Acknowledgements); saveErr != nil {
+		if saveErr := CommitTransition(ctx, r.Mutate, original, cluster, outcome); saveErr != nil {
 			return recon.Result{}, fmt.Errorf("commit upgrade progress: %w", errors.Join(runErr, saveErr))
 		}
 		if runErr != nil || outcome.RequeueAfter > 0 {

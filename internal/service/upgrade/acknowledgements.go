@@ -8,10 +8,18 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
-// ReconcileResult identifies the requests handled by one upgrade workflow.
+// ReconcileResult identifies the requests and observations from one upgrade workflow.
 type ReconcileResult struct {
 	recon.Result
 	Acknowledgements RequestAcknowledgements
+	BlueGreen        *BlueGreenObservation
+}
+
+// BlueGreenObservation reports decisions that the phase alone cannot convey.
+// Only the workflow that completes an attempt can report its outcome.
+type BlueGreenObservation struct {
+	AwaitingPromotion bool
+	Outcome           openbaov1alpha1.UpgradeOutcome
 }
 
 // RequestAcknowledgements contains the exact request tokens handled during a

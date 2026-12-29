@@ -64,6 +64,7 @@ func MutateAndPatchRollingCheckpointWithReader(
 	return mutateAdminOpsStatus(ctx, reader, c, observed, mutate, func(current, desired *openbaov1alpha1.OpenBaoCluster) error {
 		next := current.DeepCopy()
 		next.Status.Upgrade = desired.Status.Upgrade
+		next.Status.Operations = desired.Status.Operations
 		if requests := desired.Status.UpgradeRequests; requests != nil {
 			if next.Status.UpgradeRequests == nil {
 				next.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{}

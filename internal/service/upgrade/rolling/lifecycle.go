@@ -18,6 +18,19 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
+// commitProgress publishes the operator-facing result in the same write as
+// the checkpoint. Retry the projection against the writer's fresh read.
+func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		before := obj.Status.Upgrade.DeepCopy()
+		if err := mutate(obj); err != nil {
+			return err
+		}
+		upgrade.ReportRolling(&obj.Status, before)
+		return nil
+	}, policy)
+}
+
 func (m *Manager) recordUpgradeCompletion(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *openbaov1alpha1.UpgradeProgress,
 ) error {
@@ -30,7 +43,7 @@ func (m *Manager) recordUpgradeCompletion(
 		completedAt := metav1.Now()
 		progress.CompletedAt = &completedAt
 	}
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		current := obj.Status.Upgrade
 		if current == nil || progress.TargetVersion == "" || obj.Generation != cluster.Generation ||
 			obj.Status.CurrentVersion != cluster.Status.CurrentVersion ||
@@ -65,7 +78,7 @@ func (m *Manager) patchUpgradeStatus(
 	}
 
 	var attempted bool
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if observed == nil || obj.Status.Upgrade == nil || cluster.Status.Upgrade == nil ||
 			cluster.Status.Upgrade.ExecutionID != observed.ExecutionID {
 			return rollingAttemptChanged()
@@ -106,7 +119,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 	if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
 		return err
 	}
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if !canRetireUpgrade(cluster, obj, expected) {
 			return rollingAttemptChanged()
 		}

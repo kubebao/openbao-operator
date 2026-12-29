@@ -460,6 +460,14 @@ resources:
       - path: status.operationLock
         classification: informational
         owner: lifecycle-status
+      - path: status.operations
+        classification: stable-automation
+        owner: upgrade-status
+        omission: No confirmed attempt with a known identity and target has been reported.
+        rationale: Identify each attempt by cluster UID and execution ID. Keep the last confirmed outcome during a retry.
+      - path: status.operations.upgrade.last.reason
+        classification: informational
+        rationale: Reason codes can expand independently of outcomes.
       - path: status.phase
         classification: stable-automation
         owner: status-controller
@@ -480,7 +488,7 @@ resources:
         owner: upgrade-status
       - path: status.upgrade.completedAt
         classification: informational
-        rationale: Records verified rollout completion until the status controller publishes the target version.
+        rationale: Records completion in the same write as the installed version until Lifecycle retires the checkpoint.
       - path: status.upgrade.executionID
         classification: informational
         omission: legacy in-flight upgrade keeps legacy Job names until an explicit retry

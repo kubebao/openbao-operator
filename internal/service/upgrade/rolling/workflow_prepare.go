@@ -144,7 +144,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	// Only expose progress to the outer status writer after the checkpoint
 	// succeeds. The request can change while the partition is being locked.
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if err := confirmRollingStart(cluster, obj); err != nil {
 			return err
 		}

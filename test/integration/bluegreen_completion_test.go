@@ -73,11 +73,20 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	require.Equal(t, revision, current.Status.BlueGreen.BlueRevision)
 	require.Empty(t, current.Status.BlueGreen.GreenRevision)
 	require.Empty(t, current.Status.BlueGreen.OperationID)
+	require.NotNil(t, current.Status.Operations)
+	require.NotNil(t, current.Status.Operations.Upgrade)
+	report := current.Status.Operations.Upgrade.DeepCopy()
+	require.Nil(t, report.Active)
+	require.NotNil(t, report.Last)
+	require.Equal(t, openbaov1alpha1.UpgradeSucceeded, report.Last.Outcome)
+	require.Equal(t, "promoted-attempt", report.Last.ExecutionID)
+	require.Equal(t, target, report.Last.TargetVersion)
 	current.Spec.Image = "mirror.example/openbao:" + target
 	require.NoError(t, k8sClient.Update(ctx, current))
 	require.Zero(t, reconcile())
 	current = read()
 	require.Empty(t, current.Status.BlueGreen.GreenVersion)
+	require.Equal(t, report, current.Status.Operations.Upgrade)
 	require.Equal(t, revision, current.Status.BlueGreen.BlueRevision)
 	require.Nil(t, current.Status.OperationLock)
 }
@@ -105,7 +114,7 @@ func TestBlueGreenCompletionRejectsSupersededAttempt(t *testing.T) {
 		return nil
 	}, adminops.RespectOwnership))
 	patch := func(desired *openbaov1alpha1.OpenBaoCluster) error {
-		return upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(operator, operator), original, desired, upgrade.RequestAcknowledgements{})
+		return upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(operator, operator), original, desired, upgrade.ReconcileResult{})
 	}
 	require.Error(t, patch(completed))
 	// An unrelated write from the same observation must preserve the newer attempt.

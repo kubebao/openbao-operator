@@ -495,8 +495,8 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("handlePhaseSyncing() error = %v", err)
 		}
-		if outcome.kind != phaseOutcomeHold {
-			t.Fatalf("handlePhaseSyncing() outcome = %+v, want hold", outcome)
+		if outcome.kind != phaseOutcomeHold || !outcome.observation.AwaitingPromotion {
+			t.Fatalf("handlePhaseSyncing() outcome = %+v, want manual approval", outcome)
 		}
 	})
 
@@ -594,7 +594,7 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 			Build()
 		manager := &Manager{client: client, reader: client, scheme: scheme}
 
-		result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
+		result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}})
 		if err != nil {
 			t.Fatalf("executeStateMachine() error = %v", err)
 		}

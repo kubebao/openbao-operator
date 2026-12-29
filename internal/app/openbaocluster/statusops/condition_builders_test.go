@@ -198,7 +198,11 @@ func TestBuildUpgradingCondition(t *testing.T) {
 						Phase:                   openbaov1alpha1.PhaseSyncing,
 						GreenRevision:           "green-abc",
 						ManualPromotionRequired: true,
+						OperationID:             "upgrade-1",
 					},
+					Operations: &openbaov1alpha1.ClusterOperationsStatus{Upgrade: &openbaov1alpha1.UpgradeReport{Active: &openbaov1alpha1.ActiveUpgrade{
+						UpgradeExecution: openbaov1alpha1.UpgradeExecution{ExecutionID: "upgrade-1", Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}, Stage: openbaov1alpha1.UpgradeStageAwaitingPromotion,
+					}}},
 				},
 			},
 			wantStatus: metav1.ConditionTrue,

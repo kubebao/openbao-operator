@@ -79,7 +79,7 @@ func TestStrategySelectionRequiresSameInstallation(t *testing.T) {
 			write := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
 				return apply(live)
 			}
-			err := CommitTransition(t.Context(), write, before, decided, RequestAcknowledgements{})
+			err := CommitTransition(t.Context(), write, before, decided, ReconcileResult{})
 			require.ErrorContains(t, err, "installation changed")
 			require.Equal(t, api.UpdateStrategyRollingUpdate, live.Status.AcceptedUpgradeStrategy)
 		})

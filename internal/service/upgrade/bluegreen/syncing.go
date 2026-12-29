@@ -101,5 +101,5 @@ func (m *Manager) decideSyncPromotion(logger logr.Logger, cluster *openbaov1alph
 	logger.Info("Blue/green upgrade is waiting for manual approval",
 		"promoteRequestField", upgrade.RequestPromoteFieldPath)
 	m.emitNormalEvent(cluster, ReasonBlueGreenHoldEntered, "Blue/green upgrade is waiting for promotion approval for target version %s", cluster.Spec.Version)
-	return hold(), nil
+	return phaseOutcome{kind: phaseOutcomeHold, observation: upgrade.BlueGreenObservation{AwaitingPromotion: true}}, nil
 }

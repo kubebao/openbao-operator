@@ -90,7 +90,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 		return err
 	}
 
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		return acceptRetry(cluster, obj, retryRequest, executionID)
 	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to patch retry status: %w", err)

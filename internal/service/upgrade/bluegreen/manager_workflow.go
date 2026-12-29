@@ -11,7 +11,7 @@ import (
 )
 
 // reconcileBlueGreen is the internal reconcile method that handles blue/green upgrades.
-func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, report *upgrade.ReconcileResult) (recon.Result, error) {
 	if !m.shouldReconcileBlueGreen(logger, cluster) {
 		return recon.Result{}, nil
 	}
@@ -34,7 +34,7 @@ func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cl
 
 	defer m.finalizeBlueGreenMetrics(metrics, strategy, cluster, initialPhase, initialRollbackSet)
 
-	if result, done, err := m.prepareBlueGreenReconcile(ctx, logger, cluster, acknowledgements); done || err != nil {
+	if result, done, err := m.prepareBlueGreenReconcile(ctx, logger, cluster, &report.Acknowledgements); done || err != nil {
 		return result, err
 	}
 
@@ -42,5 +42,5 @@ func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cl
 		"currentVersion", cluster.Status.CurrentVersion,
 		"specVersion", cluster.Spec.Version)
 
-	return m.executeStateMachine(ctx, logger, cluster, acknowledgements)
+	return m.executeStateMachine(ctx, logger, cluster, report)
 }

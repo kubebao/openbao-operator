@@ -97,7 +97,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 		}
 		refreshDeadline = job == nil
 	}
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || upgrade.RollingExecution(obj).Spec.Version != progress.TargetVersion ||
 			obj.DeletionTimestamp != nil || progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" ||
 			!equality.Semantic.DeepEqual(obj.Status.Upgrade, progress) {

@@ -130,7 +130,7 @@ func buildBlueGreenUpgradeMessage(cluster *openbaov1alpha1.OpenBaoCluster) strin
 	case openbaov1alpha1.PhaseSyncing:
 		if manualApprovalRequired(cluster) {
 			return fmt.Sprintf(
-				"Blue/green upgrade from %s to %s is syncing Green revision %s. Manual promotion is required for this upgrade. Next step: set %s to a new non-empty value when you want the operator to promote Green.",
+				"Blue/green upgrade from %s to %s has synchronized Green revision %s. To approve promotion, set %s to a new non-empty value.",
 				from,
 				to,
 				greenRevision,
@@ -191,9 +191,17 @@ func blueGreenVersionRange(cluster *openbaov1alpha1.OpenBaoCluster) (string, str
 }
 
 func manualApprovalRequired(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil &&
-		cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.ManualPromotionRequired
+	if cluster == nil || cluster.Status.BlueGreen == nil || !cluster.Status.BlueGreen.ManualPromotionRequired {
+		return false
+	}
+	ops := cluster.Status.Operations
+	if ops == nil || ops.Upgrade == nil || ops.Upgrade.Active == nil {
+		return false
+	}
+	active := ops.Upgrade.Active
+	return active.Strategy == openbaov1alpha1.UpdateStrategyBlueGreen &&
+		active.ExecutionID != "" && active.ExecutionID == cluster.Status.BlueGreen.OperationID &&
+		active.Stage == openbaov1alpha1.UpgradeStageAwaitingPromotion
 }
 
 func rollbackReasonSentence(reason string) string {

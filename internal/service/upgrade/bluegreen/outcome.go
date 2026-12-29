@@ -24,6 +24,7 @@ type phaseOutcome struct {
 	after            time.Duration
 	reason           string
 	acknowledgements upgrade.RequestAcknowledgements
+	observation      upgrade.BlueGreenObservation
 }
 
 func (o phaseOutcome) validate() error {

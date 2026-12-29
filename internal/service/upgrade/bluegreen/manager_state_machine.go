@@ -49,7 +49,7 @@ func (m *Manager) reconcilePhase(ctx context.Context, logger logr.Logger, cluste
 	}
 }
 
-func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, report *upgrade.ReconcileResult) (recon.Result, error) {
 	logger = logger.WithValues("phase", cluster.Status.BlueGreen.Phase)
 	outcome, err := m.reconcilePhase(ctx, logger, cluster)
 	if err != nil {
@@ -57,7 +57,8 @@ func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, c
 	}
 	result, err := m.applyOutcome(logger, cluster, outcome)
 	if err == nil {
-		acknowledgements.Merge(outcome.acknowledgements)
+		report.Acknowledgements.Merge(outcome.acknowledgements)
+		report.BlueGreen = &outcome.observation
 	}
 	return result, err
 }

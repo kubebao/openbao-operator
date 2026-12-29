@@ -119,11 +119,12 @@ func requeueAfter(duration time.Duration) recon.Result {
 // For Green resources (StatefulSet and snapshot Jobs), we verify and pin digests here to ensure the
 // target images are validated when ImageVerification is enabled.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
-	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
+	outcome.BlueGreen = &upgrade.BlueGreenObservation{}
+	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome)
 	return outcome, err
 }
 
-func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, report *upgrade.ReconcileResult) (recon.Result, error) {
 	updateStrategy := string(portworkload.EffectiveStrategy(cluster))
 	logger.Info("Manager reconciling",
 		"updateStrategy", updateStrategy,
@@ -151,12 +152,12 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return requeueShort(), nil
 	}
 
-	if handled, result, err := m.handleManualRollbackRequest(logger, cluster, acknowledgements); handled || err != nil {
+	if handled, result, err := m.handleManualRollbackRequest(logger, cluster, &report.Acknowledgements); handled || err != nil {
 		return result, err
 	}
 	if err := portopenbao.ValidateSealPlugins(cluster); err != nil {
 		return recon.Result{}, operatorerrors.WrapPermanentConfig(err)
 	}
 
-	return m.reconcileBlueGreen(ctx, logger, cluster, acknowledgements)
+	return m.reconcileBlueGreen(ctx, logger, cluster, report)
 }
