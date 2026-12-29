@@ -6,6 +6,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -17,6 +18,32 @@ func executionTestStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, revision 
 	sts.Spec.Replicas = &replicas
 	sts.Spec.Template.Spec.Containers[0].Image = image
 	return sts
+}
+
+func TestEnsureExecutionStateClearsOnlyAnIdleRollbackCheckpoint(t *testing.T) {
+	t.Parallel()
+	manager := &Manager{}
+	started := metav1.Now()
+	for _, phase := range []openbaov1alpha1.BlueGreenPhase{
+		openbaov1alpha1.PhaseIdle, openbaov1alpha1.PhaseRollingBack, openbaov1alpha1.PhaseRollbackCleanup,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			cluster := newPhaseMachineCluster()
+			bg := cluster.Status.BlueGreen
+			bg.Phase = phase
+			bg.BlueReplicas, bg.GreenReplicas, bg.GreenImage = 3, 3, "openbao:2.5.0"
+			if phase == openbaov1alpha1.PhaseIdle {
+				bg.GreenRevision, bg.GreenImage, bg.GreenReplicas = "", "", 0
+			}
+			expected := bg.DeepCopy()
+			bg.RollbackStartTime, bg.RollbackReason, bg.RollbackAttempt = &started, "discard candidate", 3
+			if phase != openbaov1alpha1.PhaseIdle {
+				expected = bg.DeepCopy()
+			}
+			require.NoError(t, manager.ensureExecutionState(t.Context(), cluster))
+			require.Equal(t, expected, cluster.Status.BlueGreen)
+		})
+	}
 }
 
 func TestEnsureExecutionStateRecoversLegacyWorkloads(t *testing.T) {

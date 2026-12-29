@@ -94,7 +94,7 @@ func TestFinalizeBlueGreenTerminalState(t *testing.T) {
 	require.Nil(t, cluster.Status.BlueGreen.StartTime)
 	require.Zero(t, cluster.Status.BlueGreen.JobFailureCount)
 	require.Empty(t, cluster.Status.BlueGreen.LastJobFailure)
-	require.NotNil(t, cluster.Status.BlueGreen.RollbackStartTime)
+	require.Nil(t, cluster.Status.BlueGreen.RollbackStartTime)
 }
 
 func TestResetBlueGreenTransientStatePreservesOperationUntilHookCleanup(t *testing.T) {
@@ -164,9 +164,9 @@ func TestBlueGreenTransitionState(t *testing.T) {
 			wantPhase:  openbaov1alpha1.PhaseIdle, phaseTimer: clearTimer, rollbackTimer: preserveTimer, clearFailures: true,
 		},
 		{
-			name:       "terminal reset retains rollback history",
+			name:       "terminal reset clears the rollback checkpoint",
 			transition: core.ResetBlueGreenTransientState,
-			wantPhase:  openbaov1alpha1.PhaseIdle, phaseTimer: clearTimer, rollbackTimer: preserveTimer, clearFailures: true, terminal: true,
+			wantPhase:  openbaov1alpha1.PhaseIdle, phaseTimer: clearTimer, rollbackTimer: clearTimer, clearFailures: true, terminal: true,
 		},
 	}
 	for _, tt := range tests {
@@ -207,12 +207,15 @@ func TestBlueGreenTransitionState(t *testing.T) {
 				require.Equal(t, before.JobFailureCount, status.JobFailureCount)
 				require.Equal(t, before.LastJobFailure, status.LastJobFailure)
 			}
-			if tt.rollbackTimer == restartTimer {
-				require.Equal(t, "new rollback", status.RollbackReason)
-			} else {
-				require.Equal(t, before.RollbackReason, status.RollbackReason)
+			wantReason, wantAttempt := before.RollbackReason, before.RollbackAttempt
+			switch tt.rollbackTimer {
+			case restartTimer:
+				wantReason = "new rollback"
+			case clearTimer:
+				wantReason, wantAttempt = "", 0
 			}
-			require.Equal(t, before.RollbackAttempt, status.RollbackAttempt)
+			require.Equal(t, wantReason, status.RollbackReason)
+			require.Equal(t, wantAttempt, status.RollbackAttempt)
 			require.Equal(t, before.BlueRevision, status.BlueRevision)
 			require.Equal(t, before.BlueImage, status.BlueImage)
 			if tt.terminal {

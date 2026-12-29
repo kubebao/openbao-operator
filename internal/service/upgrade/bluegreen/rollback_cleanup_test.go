@@ -36,6 +36,9 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
 	cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 	cluster.Status.BlueGreen.OperationID = "bg-v2-rollback"
+	bg := cluster.Status.BlueGreen
+	started := metav1.Now()
+	bg.RollbackReason, bg.RollbackStartTime, bg.RollbackAttempt = "retire candidate", &started, 2
 	green := rollbackDataClaim(cluster, "data-example-green-0")
 	green.Finalizers = []string{"test.example/hold"}
 	blue := rollbackDataClaim(cluster, "data-example-blue-0")
@@ -65,6 +68,9 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(green), green))
 		require.NotNil(t, green.DeletionTimestamp)
 		require.Equal(t, deploymentNameSuffix, cluster.Status.BlueGreen.GreenRevision)
+		require.Equal(t, &started, bg.RollbackStartTime)
+		require.Equal(t, "retire candidate", bg.RollbackReason)
+		require.EqualValues(t, 2, bg.RollbackAttempt)
 	}
 	green.Finalizers = nil
 	require.NoError(t, c.Update(t.Context(), green))
@@ -72,6 +78,10 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, phaseOutcomeDone, outcome.kind)
 	require.Equal(t, openbaov1alpha1.PhaseIdle, cluster.Status.BlueGreen.Phase)
+	require.Equal(t, openbaov1alpha1.UpgradeRolledBack, outcome.observation.Outcome)
+	require.Nil(t, bg.RollbackStartTime)
+	require.Empty(t, bg.RollbackReason)
+	require.Zero(t, bg.RollbackAttempt)
 	for _, preserved := range []*corev1.PersistentVolumeClaim{blue, cache} {
 		got := &corev1.PersistentVolumeClaim{}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(preserved), got))

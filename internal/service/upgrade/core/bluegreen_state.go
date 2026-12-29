@@ -77,12 +77,21 @@ func BeginBlueGreenRollback(status *openbaov1alpha1.BlueGreenStatus, reason stri
 	status.Phase = openbaov1alpha1.PhaseRollingBack
 }
 
+// ClearBlueGreenRollback drops the retry identity and timer for a settled
+// attempt. The upgrade report retains the outcome independently.
+func ClearBlueGreenRollback(status *openbaov1alpha1.BlueGreenStatus) {
+	status.RollbackReason = ""
+	status.RollbackStartTime = nil
+	status.RollbackAttempt = 0
+}
+
 // ResetBlueGreenTransientState clears in-flight blue/green fields after a terminal transition.
 func ResetBlueGreenTransientState(status *openbaov1alpha1.BlueGreenStatus) {
 	if status == nil {
 		return
 	}
 	AdvanceBlueGreenPhase(status, openbaov1alpha1.PhaseIdle)
+	ClearBlueGreenRollback(status)
 	status.GreenRevision = ""
 	status.GreenImage = ""
 	status.GreenVersion = ""

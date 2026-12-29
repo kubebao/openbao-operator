@@ -33,19 +33,9 @@ func beginSteadyReadReplicaRestore(
 	core.PromoteBlueGreenTarget(cluster)
 	cluster.Status.BlueGreen.GreenRevision = ""
 	cluster.Status.BlueGreen.ManualPromotionRequired = false
-	maybeResetBlueGreenRollbackState(cluster)
+	core.ClearBlueGreenRollback(cluster.Status.BlueGreen)
 
 	logger.Info("Blue/green cleanup complete; restoring steady read replicas before finalizing upgrade")
-}
-
-func maybeResetBlueGreenRollbackState(cluster *openbaov1alpha1.OpenBaoCluster) {
-	if cluster == nil || cluster.Status.BlueGreen == nil || cluster.Status.BlueGreen.RollbackStartTime == nil {
-		return
-	}
-
-	cluster.Status.BlueGreen.RollbackReason = ""
-	cluster.Status.BlueGreen.RollbackStartTime = nil
-	cluster.Status.BlueGreen.RollbackAttempt = 0
 }
 
 func readReplicaRestoreComplete(cluster *openbaov1alpha1.OpenBaoCluster) bool {
