@@ -118,7 +118,7 @@ func TestBuildDegradedCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildDegradedCondition(tt.cluster, tt.upgradeFailed)
+			cond := buildDegradedCondition(&tt.cluster.Spec, &tt.cluster.Status, tt.upgradeFailed)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionDegraded), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -227,7 +227,7 @@ func TestBuildUpgradingCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUpgradingCondition(tt.cluster)
+			cond := buildUpgradingCondition(&tt.cluster.Status, tt.cluster.Spec.Version)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUpgrading), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)

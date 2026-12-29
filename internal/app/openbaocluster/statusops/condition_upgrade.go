@@ -7,6 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 const (
@@ -14,86 +15,42 @@ const (
 	upgradeRequestPromoteFieldPath = "spec.upgrade.requests.promote"
 )
 
-// buildUpgradingCondition builds the Upgrading condition based on upgrade state.
-// ObservedGeneration and LastTransitionTime must be set by the caller.
-func buildUpgradingCondition(cluster *openbaov1alpha1.OpenBaoCluster) metav1.Condition {
-	rollingUpgradeInProgress := cluster.Status.Upgrade != nil
-	upgradeFailed := rollingUpgradeInProgress && rollingUpgradeFailed(cluster.Status.Upgrade)
-
-	blueGreenInProgress := cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.Phase != "" &&
-		cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle
-
-	if upgradeFailed && cluster.Status.Upgrade != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionUpgrading),
-			Status:  metav1.ConditionFalse,
-			Reason:  rollingUpgradeFailureReason(cluster.Status.Upgrade),
-			Message: buildRollingUpgradeFailedMessage(cluster),
-		}
-	}
-
-	if rollingUpgradeInProgress && !upgradeFailed {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionUpgrading),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonInProgress,
-			Message: buildRollingUpgradeInProgressMessage(cluster),
-		}
-	}
-
-	if blueGreenInProgress && cluster.Status.BlueGreen != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionUpgrading),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonInProgress,
-			Message: buildBlueGreenUpgradeMessage(cluster),
-		}
-	}
-
-	return metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionUpgrading),
-		Status:  metav1.ConditionFalse,
-		Reason:  reasonIdle,
-		Message: "No upgrade is currently in progress",
-	}
+func blueGreenInProgress(bg *openbaov1alpha1.BlueGreenStatus) bool {
+	return bg != nil && bg.Phase != "" && bg.Phase != openbaov1alpha1.PhaseIdle
 }
 
-func buildBreakGlassConditionMessage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	message := "Break glass mode is active."
-	if cluster != nil && cluster.Status.BreakGlass != nil {
-		if detail := strings.TrimSpace(cluster.Status.BreakGlass.Message); detail != "" {
-			message = ensureSentence(detail)
-		}
+// The recorded target takes precedence over a later spec edit. Only older
+// BlueGreen checkpoints can lack a target and need the requested version.
+func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus, requestedVersion string) metav1.Condition {
+	cond := metav1.Condition{Type: string(openbaov1alpha1.ConditionUpgrading), Status: metav1.ConditionTrue, Reason: ReasonInProgress}
+	rolling, bg := status.Upgrade, status.BlueGreen
+	switch {
+	case upgrade.UpgradeFailed(rolling):
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = upgrade.UpgradeFailureReason(rolling)
+		cond.Message = buildRollingUpgradeFailedMessage(rolling)
+	case rolling != nil:
+		from, to := rollingVersionRange(rolling)
+		cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress (partition=%d).", from, to, rolling.CurrentPartition)
+	case blueGreenInProgress(bg):
+		from, to := blueGreenVersionRange(status, requestedVersion)
+		cond.Message = buildBlueGreenUpgradeMessage(bg, from, to, status.BreakGlass, manualApprovalRequired(bg, status.Operations))
+	default:
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = reasonIdle
+		cond.Message = "No upgrade is currently in progress"
 	}
+	return cond
+}
 
+func buildBreakGlassConditionMessage(detail string) string {
+	message := ensureSentence(fallbackLabel(detail, "Break glass mode is active."))
 	return message + " Next step: follow status.breakGlass.steps and set spec.breakGlassAck to status.breakGlass.nonce when it is safe to resume automation."
 }
 
-func buildRollingUpgradeInProgressMessage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	from, to := rollingVersionRange(cluster)
-
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return fmt.Sprintf("Rolling upgrade from %s to %s is in progress.", from, to)
-	}
-
-	return fmt.Sprintf(
-		"Rolling upgrade from %s to %s is in progress (partition=%d).",
-		from,
-		to,
-		cluster.Status.Upgrade.CurrentPartition,
-	)
-}
-
-func buildRollingUpgradeFailedMessage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	from, to := rollingVersionRange(cluster)
-	detail := "The operator recorded a failure."
-	if cluster != nil && cluster.Status.Upgrade != nil {
-		if message := rollingUpgradeFailureMessage(cluster.Status.Upgrade); message != "" {
-			detail = ensureSentence(message)
-		}
-	}
-
+func buildRollingUpgradeFailedMessage(progress *openbaov1alpha1.UpgradeProgress) string {
+	from, to := rollingVersionRange(progress)
+	detail := ensureSentence(fallbackLabel(upgrade.UpgradeFailureMessage(progress), "The operator recorded a failure."))
 	return fmt.Sprintf(
 		"Rolling upgrade from %s to %s is paused. %s Next step: set %s to a new non-empty value on this OpenBaoCluster to retry.",
 		from,
@@ -103,22 +60,17 @@ func buildRollingUpgradeFailedMessage(cluster *openbaov1alpha1.OpenBaoCluster) s
 	)
 }
 
-func buildBlueGreenUpgradeMessage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	from, to := blueGreenVersionRange(cluster)
-	if cluster == nil || cluster.Status.BlueGreen == nil {
-		return fmt.Sprintf("Blue/green upgrade from %s to %s is in progress.", from, to)
-	}
-
-	if cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active {
+func buildBlueGreenUpgradeMessage(
+	status *openbaov1alpha1.BlueGreenStatus,
+	from, to string,
+	hold *openbaov1alpha1.BreakGlassStatus,
+	awaitingApproval bool,
+) string {
+	if hold != nil && hold.Active {
 		return fmt.Sprintf(
 			"Blue/green upgrade from %s to %s is paused in break glass mode. %s",
-			from,
-			to,
-			buildBreakGlassConditionMessage(cluster),
-		)
+			from, to, buildBreakGlassConditionMessage(hold.Message))
 	}
-
-	status := cluster.Status.BlueGreen
 	greenRevision := fallbackLabel(status.GreenRevision, "pending")
 	blueRevision := fallbackLabel(status.BlueRevision, "current")
 
@@ -128,7 +80,7 @@ func buildBlueGreenUpgradeMessage(cluster *openbaov1alpha1.OpenBaoCluster) strin
 	case openbaov1alpha1.PhaseJoiningMesh:
 		return fmt.Sprintf("Blue/green upgrade from %s to %s is joining Green revision %s to the Raft mesh.", from, to, greenRevision)
 	case openbaov1alpha1.PhaseSyncing:
-		if manualApprovalRequired(cluster) {
+		if awaitingApproval {
 			return fmt.Sprintf(
 				"Blue/green upgrade from %s to %s has synchronized Green revision %s. To approve promotion, set %s to a new non-empty value.",
 				from,
@@ -165,42 +117,31 @@ func buildBlueGreenUpgradeMessage(cluster *openbaov1alpha1.OpenBaoCluster) strin
 			blueRevision,
 			rollbackReasonSentence(status.RollbackReason),
 		)
+	case openbaov1alpha1.PhaseIdle:
+		return "No upgrade is currently in progress"
 	default:
 		return fmt.Sprintf("Blue/green upgrade from %s to %s is in phase %s.", from, to, status.Phase)
 	}
 }
 
-func rollingVersionRange(cluster *openbaov1alpha1.OpenBaoCluster) (string, string) {
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return fallbackLabel("", "unknown"), fallbackLabel("", "unknown")
-	}
-
-	return fallbackLabel(cluster.Status.Upgrade.FromVersion, "unknown"), fallbackLabel(cluster.Status.Upgrade.TargetVersion, "unknown")
+func rollingVersionRange(progress *openbaov1alpha1.UpgradeProgress) (string, string) {
+	return fallbackLabel(progress.FromVersion, "unknown"), fallbackLabel(progress.TargetVersion, "unknown")
 }
 
-func blueGreenVersionRange(cluster *openbaov1alpha1.OpenBaoCluster) (string, string) {
-	if cluster == nil {
-		return "unknown", "unknown"
-	}
-
-	target := cluster.Spec.Version
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenVersion != "" {
+func blueGreenVersionRange(status *openbaov1alpha1.OpenBaoClusterStatus, target string) (string, string) {
+	if bg := status.BlueGreen; bg != nil && bg.GreenVersion != "" {
 		target = bg.GreenVersion
 	}
-	return fallbackLabel(cluster.Status.CurrentVersion, "unknown"), fallbackLabel(target, "unknown")
+	return fallbackLabel(status.CurrentVersion, "unknown"), fallbackLabel(target, "unknown")
 }
 
-func manualApprovalRequired(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil || cluster.Status.BlueGreen == nil || !cluster.Status.BlueGreen.ManualPromotionRequired {
-		return false
-	}
-	ops := cluster.Status.Operations
-	if ops == nil || ops.Upgrade == nil || ops.Upgrade.Active == nil {
+func manualApprovalRequired(bg *openbaov1alpha1.BlueGreenStatus, ops *openbaov1alpha1.ClusterOperationsStatus) bool {
+	if !bg.ManualPromotionRequired || ops == nil || ops.Upgrade == nil || ops.Upgrade.Active == nil {
 		return false
 	}
 	active := ops.Upgrade.Active
 	return active.Strategy == openbaov1alpha1.UpdateStrategyBlueGreen &&
-		active.ExecutionID != "" && active.ExecutionID == cluster.Status.BlueGreen.OperationID &&
+		active.ExecutionID != "" && active.ExecutionID == bg.OperationID &&
 		active.Stage == openbaov1alpha1.UpgradeStageAwaitingPromotion
 }
 
@@ -233,22 +174,4 @@ func ensureSentence(message string) string {
 	default:
 		return message + "."
 	}
-}
-
-func rollingUpgradeFailureReason(progress *openbaov1alpha1.UpgradeProgress) string {
-	if progress == nil || progress.Failure == nil {
-		return ""
-	}
-	return strings.TrimSpace(progress.Failure.Reason)
-}
-
-func rollingUpgradeFailureMessage(progress *openbaov1alpha1.UpgradeProgress) string {
-	if progress == nil || progress.Failure == nil {
-		return ""
-	}
-	return strings.TrimSpace(progress.Failure.Message)
-}
-
-func rollingUpgradeFailed(progress *openbaov1alpha1.UpgradeProgress) bool {
-	return rollingUpgradeFailureReason(progress) != ""
 }

@@ -49,8 +49,6 @@ type StatusState struct {
 	BackupInProgress bool
 
 	// Upgrade state (computed from cluster.Status).
-	UpgradeFailed            bool
-	UpgradeInProgress        bool
-	RollingUpgradeInProgress bool
-	BlueGreenInProgress      bool
+	UpgradeFailed     bool
+	UpgradeInProgress bool
 }

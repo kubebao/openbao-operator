@@ -11,6 +11,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // buildAvailableCondition builds the Available condition based on replica counts.
@@ -47,54 +48,41 @@ func buildAvailableCondition(desired, readyReplicas int32) metav1.Condition {
 // buildDegradedCondition builds the Degraded condition based on cluster state.
 // ObservedGeneration and LastTransitionTime must be set by the caller.
 func buildDegradedCondition(
-	cluster *openbaov1alpha1.OpenBaoCluster,
+	spec *openbaov1alpha1.OpenBaoClusterSpec,
+	status *openbaov1alpha1.OpenBaoClusterStatus,
 	upgradeFailed bool,
 ) metav1.Condition {
-	if cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active {
+	if status.BreakGlass != nil && status.BreakGlass.Active {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,
 			Reason:  reasonBreakGlassRequired,
-			Message: buildBreakGlassConditionMessage(cluster),
+			Message: buildBreakGlassConditionMessage(status.BreakGlass.Message),
 		}
 	}
 
-	if upgradeFailed && cluster.Status.Upgrade != nil {
+	if upgradeFailed && status.Upgrade != nil {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,
-			Reason:  rollingUpgradeFailureReason(cluster.Status.Upgrade),
-			Message: buildRollingUpgradeFailedMessage(cluster),
+			Reason:  upgrade.UpgradeFailureReason(status.Upgrade),
+			Message: buildRollingUpgradeFailedMessage(status.Upgrade),
 		}
 	}
 
-	if cluster.Status.Workload != nil && cluster.Status.Workload.LastError != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionDegraded),
-			Status:  metav1.ConditionTrue,
-			Reason:  cluster.Status.Workload.LastError.Reason,
-			Message: cluster.Status.Workload.LastError.Message,
+	if status.Workload != nil && status.Workload.LastError != nil {
+		return degraded(status.Workload.LastError)
+	}
+	if status.AdminOps != nil && status.AdminOps.LastError != nil {
+		return degraded(status.AdminOps.LastError)
+	}
+	if spec.ReconcilePolicies && status.Workload != nil && status.Workload.PolicyReconciliation != nil {
+		if last := status.Workload.PolicyReconciliation.LastError; last != nil {
+			return degraded(last)
 		}
 	}
 
-	if cluster.Status.AdminOps != nil && cluster.Status.AdminOps.LastError != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionDegraded),
-			Status:  metav1.ConditionTrue,
-			Reason:  cluster.Status.AdminOps.LastError.Reason,
-			Message: cluster.Status.AdminOps.LastError.Message,
-		}
-	}
-	if cluster.Spec.ReconcilePolicies && cluster.Status.Workload != nil && cluster.Status.Workload.PolicyReconciliation != nil {
-		if policyError := cluster.Status.Workload.PolicyReconciliation.LastError; policyError != nil {
-			return metav1.Condition{
-				Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue,
-				Reason: policyError.Reason, Message: policyError.Message,
-			}
-		}
-	}
-
-	selfInitEnabled := cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled
+	selfInitEnabled := spec.SelfInit != nil && spec.SelfInit.Enabled
 	if !selfInitEnabled {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
@@ -110,6 +98,10 @@ func buildDegradedCondition(
 		Reason:  reasonReconciling,
 		Message: "No degradation has been recorded by the controller",
 	}
+}
+
+func degraded(last *openbaov1alpha1.ControllerErrorStatus) metav1.Condition {
+	return metav1.Condition{Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue, Reason: last.Reason, Message: last.Message}
 }
 
 // buildBackupCondition builds the BackingUp condition based on backup job state.

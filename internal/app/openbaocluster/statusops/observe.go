@@ -65,16 +65,8 @@ func GatherState(
 	state := &StatusState{}
 
 	// Compute upgrade state from cluster.Status.
-	state.RollingUpgradeInProgress = cluster.Status.Upgrade != nil
-	if state.RollingUpgradeInProgress && upgrade.UpgradeFailed(cluster.Status.Upgrade) {
-		state.UpgradeFailed = true
-	}
-
-	state.BlueGreenInProgress = cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.Phase != "" &&
-		cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle
-
-	state.UpgradeInProgress = (state.RollingUpgradeInProgress && !state.UpgradeFailed) || state.BlueGreenInProgress
+	state.UpgradeFailed = upgrade.UpgradeFailed(cluster.Status.Upgrade)
+	state.UpgradeInProgress = (cluster.Status.Upgrade != nil && !state.UpgradeFailed) || blueGreenInProgress(cluster.Status.BlueGreen)
 
 	if err := gatherBackupState(ctx, reader, cluster, state, labelCfg); err != nil {
 		return nil, err
