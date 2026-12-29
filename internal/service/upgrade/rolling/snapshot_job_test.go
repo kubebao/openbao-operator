@@ -1350,14 +1350,17 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 	const newUID = "replacement-voter-uid"
 	for _, tc := range []struct {
-		name        string
-		replan      bool
-		interrupted bool
-		reverted    bool
-		invalidate  func(*retryResetPlan)
+		name          string
+		replan        bool
+		versionChange bool
+		interrupted   bool
+		reverted      bool
+		invalidate    func(*retryResetPlan)
 	}{
 		{name: "replacement on the first correction"},
 		{name: "replacement survives replanning", replan: true},
+		{name: "version upgrade replanned after replacement", versionChange: true, replan: true},
+		{name: "version upgrade replanned during recreation", versionChange: true, replan: true, interrupted: true},
 		{name: "correction during recreation", interrupted: true},
 		{name: "replan during recreation", interrupted: true, replan: true},
 		{name: "restored template before another correction", interrupted: true, reverted: true},
@@ -1375,7 +1378,9 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 2
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = false
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			if !tc.versionChange {
+				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			}
 			if tc.reverted {
 				// A probe correction can restore the original template without changing the image.
 				cluster.Spec.Version = cluster.Status.CurrentVersion

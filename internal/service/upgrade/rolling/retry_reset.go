@@ -306,7 +306,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 	if found && previous.Context == identity {
 		return previous, validateRetryResetPlan(sts, previous)
 	}
-	sameAttempt := found && held && portworkload.SameServerVersion(cluster) && previous.sameAttempt(identity)
+	sameAttempt := found && held && previous.sameAttempt(identity)
 	if sameAttempt {
 		if err := validateRetryResetPlan(sts, previous); err != nil {
 			return previous, err
