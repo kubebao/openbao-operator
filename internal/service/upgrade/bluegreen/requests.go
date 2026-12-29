@@ -1,7 +1,6 @@
 package bluegreen
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -18,7 +17,7 @@ func blueGreenPhaseString(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return string(cluster.Status.BlueGreen.Phase)
 }
 
-func (m *Manager) handleManualRollbackRequest(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (bool, recon.Result, error) {
+func (m *Manager) handleManualRollbackRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (bool, recon.Result, error) {
 	if !upgrade.RollbackRequestPending(cluster) {
 		return false, recon.Result{}, nil
 	}
@@ -62,14 +61,6 @@ func (m *Manager) handleManualRollbackRequest(ctx context.Context, logger logr.L
 		"rollbackRequest", rollbackRequest,
 		"phase", cluster.Status.BlueGreen.Phase,
 		"rollbackRequestField", upgrade.RequestRollbackFieldPath)
-
-	if recovery == upgrade.DiscardCandidate {
-		if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
-			return false, recon.Result{}, fmt.Errorf("failed to abort upgrade via %s: %w", upgrade.RequestRollbackFieldPath, err)
-		}
-		acknowledgements.Rollback = rollbackRequest
-		return true, recon.Result{}, nil
-	}
 
 	result, err := m.triggerRollback(logger, cluster, fmt.Sprintf("manual rollback request via %s", upgrade.RequestRollbackFieldPath))
 	if err == nil {

@@ -26,6 +26,7 @@ func TestBlueGreenRollbackCleanupWaitsForDataDeletion(t *testing.T) {
 	namespace := newTestNamespace(t)
 	cluster := newMinimalClusterObj(namespace, "rollback-data")
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
+		Requests: &openbaov1alpha1.UpgradeRequestConfig{Rollback: "2026-03-10T12:05:00Z"},
 		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade",
 	}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
@@ -38,7 +39,7 @@ func TestBlueGreenRollbackCleanupWaitsForDataDeletion(t *testing.T) {
 			GreenReplicas: cluster.Spec.Replicas,
 			GreenImage:    cluster.Spec.Image,
 			GreenVersion:  cluster.Spec.Version,
-			Phase:         openbaov1alpha1.PhaseRollbackCleanup, BlueRevision: "blue",
+			Phase:         openbaov1alpha1.PhaseSyncing, BlueRevision: "blue",
 			GreenRevision: "green", OperationID: "bg-v2-cleanup",
 		}
 	})
@@ -75,16 +76,19 @@ func TestBlueGreenRollbackCleanupWaitsForDataDeletion(t *testing.T) {
 	require.NoError(t, k8sClient.Create(ctx, mount))
 	require.NoError(t, k8sClient.Delete(ctx, mount, client.GracePeriodSeconds(0)))
 	verifier := security.NewImageVerifier(logr.Discard(), k8sClient, nil)
-	manager := bluegreen.NewManager(
-		newControllerClient(t), k8sScheme, nil, nil, portopenbao.ClientConfig{}, verifier, verifier, "",
-	).WithReader(k8sClient)
 	reconcile := func() {
 		t.Helper()
+		manager := bluegreen.NewManager(
+			newControllerClient(t), k8sScheme, nil, nil, portopenbao.ClientConfig{}, verifier, verifier, "",
+		).WithReader(k8sClient)
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NoError(t, k8sClient.Status().Update(ctx, cluster))
 	}
+	reconcile()
+	require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, cluster.Status.BlueGreen.Phase)
+	require.Equal(t, "green", cluster.Status.BlueGreen.GreenRevision)
 	reconcile()
 	job := findUpgradeJobByAction(t, namespace, string(bluegreen.ActionRemoveGreenPeers))
 	markJobSucceeded(t, job)

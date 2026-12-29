@@ -107,29 +107,6 @@ func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.
 	return snapshot.JobStateFromBatchJob(job), nil
 }
 
-// abortUpgrade aborts the blue/green upgrade by cleaning up Green resources.
-func (m *Manager) abortUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if cluster.Status.BlueGreen == nil {
-		return nil
-	}
-
-	greenRevision := cluster.Status.BlueGreen.GreenRevision
-	if greenRevision == "" {
-		return nil
-	}
-
-	logger.Info("Aborting blue/green upgrade", "greenRevision", greenRevision)
-	if err := m.cleanupGreenStatefulSet(ctx, logger, cluster); err != nil {
-		return fmt.Errorf("failed to cleanup Green StatefulSet during abort: %w", err)
-	}
-	if err := m.finalizeUpgradeTerminalState(ctx, logger, cluster, false); err != nil {
-		return err
-	}
-
-	logger.Info("Blue/green upgrade aborted successfully")
-	return nil
-}
-
 func (m *Manager) completeBlueGreenUpgrade(
 	ctx context.Context,
 	logger logr.Logger,

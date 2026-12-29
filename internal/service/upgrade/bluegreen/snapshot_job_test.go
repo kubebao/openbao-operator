@@ -611,6 +611,10 @@ func TestSnapshotBeforeBlueGreenRelease(t *testing.T) {
 	require.Equal(t, "attempt", withdrawn.Status.BlueGreen.OperationID)
 	different := c.DeepCopy()
 	different.Spec.Version = "9.9.9"
+	handled, result, err = m.handleNoUpgradeNeeded(ctx, testLogger(), different)
+	require.NoError(t, err)
+	require.True(t, handled, "target validation must not release a running snapshot")
+	require.Positive(t, result.RequeueAfter)
 	_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), different)
 	require.NoError(t, err)
 	require.True(t, waiting)

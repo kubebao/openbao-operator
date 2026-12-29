@@ -109,7 +109,7 @@ func (m *Manager) prepareBlueGreenReconcile(
 		return res, true, err
 	}
 
-	if handled, res, err := m.maybeHandleTargetRevisionDrift(ctx, logger, cluster); handled || err != nil {
+	if handled, res, err := m.maybeHandleTargetRevisionDrift(logger, cluster); handled || err != nil {
 		return res, true, err
 	}
 
@@ -191,10 +191,9 @@ func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger,
 		return false, recon.Result{}, nil
 	}
 
-	// A withdrawn request cannot release the upgrade lock while its
-	// snapshot still reads the source voters.
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.OperationID != "" && bg.PreUpgradeSnapshotJobName != "" &&
-		(cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version) {
+	// Settle the accepted snapshot before validating any replacement
+	// request. Validation can release the upgrade lock on error.
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.OperationID != "" && bg.PreUpgradeSnapshotJobName != "" {
 		job, err := m.observeSnapshot(ctx, cluster)
 		if err != nil {
 			return true, recon.Result{}, err
@@ -244,7 +243,7 @@ func (m *Manager) ensureIdleAndCleanupGreen(ctx context.Context, logger logr.Log
 // the desired Green revision changes mid-upgrade. This prevents the operator
 // from silently continuing an outdated target after spec.version/image/replicas
 // were changed by the user.
-func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
+func (m *Manager) maybeHandleTargetRevisionDrift(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
 	if cluster.Status.BlueGreen == nil {
 		return false, recon.Result{}, nil
 	}
@@ -278,7 +277,7 @@ func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger log
 		"currentVersion", cluster.Status.CurrentVersion,
 		"targetVersion", cluster.Spec.Version)
 
-	result, err := m.triggerRollbackOrAbort(ctx, logger, cluster, upgrade.ReasonVersionMismatch)
+	result, err := m.recoverUpgrade(logger, cluster, upgrade.ReasonVersionMismatch)
 	if err != nil {
 		return true, recon.Result{}, err
 	}
@@ -296,8 +295,6 @@ func (m *Manager) maybeAbortUpgrade(ctx context.Context, logger logr.Logger, clu
 	if !shouldAbort {
 		return false, recon.Result{}, nil
 	}
-	if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
-		return true, recon.Result{}, fmt.Errorf("failed to abort upgrade: %w", err)
-	}
-	return true, requeueShort(), nil
+	result, err := m.recoverUpgrade(logger, cluster, "Green Pod failed before promotion")
+	return true, result, err
 }

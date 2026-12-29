@@ -42,11 +42,6 @@ func TestPhaseOutcomeValidate_TableDriven(t *testing.T) {
 			wantErr: "rollback outcome requires reason",
 		},
 		{
-			name:    "abort requires reason",
-			outcome: phaseOutcome{kind: phaseOutcomeAbort},
-			wantErr: "abort outcome requires reason",
-		},
-		{
 			name:    "hold requires no extra fields",
 			outcome: hold(),
 		},
@@ -216,7 +211,7 @@ func TestApplyOutcome_StateTransitionInvariants(t *testing.T) {
 			before := cluster.DeepCopy()
 			mgr := &Manager{}
 
-			result, err := mgr.applyOutcome(context.Background(), logr.Discard(), cluster, tt.outcome)
+			result, err := mgr.applyOutcome(logr.Discard(), cluster, tt.outcome)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("applyOutcome() unexpected error: %v", err)

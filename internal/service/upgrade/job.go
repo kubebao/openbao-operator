@@ -187,14 +187,13 @@ func observedExecutorResult(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv
 
 func executorResultFromJob(job *batchv1.Job) *executorJobResult {
 	jobName := job.Name
-	if kube.JobSucceeded(job) {
+	switch kube.JobTerminalCondition(job) {
+	case batchv1.JobComplete:
 		return &executorJobResult{
 			Name:      jobName,
 			Succeeded: true,
 		}
-	}
-
-	if kube.JobFailed(job) {
+	case batchv1.JobFailed:
 		return &executorJobResult{
 			Name:   jobName,
 			Failed: true,

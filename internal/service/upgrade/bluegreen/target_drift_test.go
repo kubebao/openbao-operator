@@ -45,7 +45,7 @@ func TestCleanupPreservesTargetAfterSpecDrift(t *testing.T) {
 			manager.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 			manager.reader = manager.client
 			manager.scheme = scheme
-			handled, _, err := manager.maybeHandleTargetRevisionDrift(t.Context(), logr.Discard(), cluster)
+			handled, _, err := manager.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
 			if err != nil || handled {
 				t.Fatalf("drift did not continue cleanup: handled=%v err=%v", handled, err)
 			}
@@ -53,7 +53,7 @@ func TestCleanupPreservesTargetAfterSpecDrift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := manager.applyOutcome(t.Context(), logr.Discard(), cluster, outcome); err != nil {
+			if _, err := manager.applyOutcome(logr.Discard(), cluster, outcome); err != nil {
 				t.Fatal(err)
 			}
 			if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRestoringReadReplicas {

@@ -351,6 +351,13 @@ func findUpgradeJobByAction(t *testing.T, namespace, action string) *batchv1.Job
 func markJobSucceeded(t *testing.T, job *batchv1.Job) {
 	t.Helper()
 	job.Status.Succeeded = 1
+	finished := metav1.Now()
+	job.Status.StartTime = &finished
+	job.Status.CompletionTime = &finished
+	job.Status.Conditions = []batchv1.JobCondition{
+		{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: finished},
+		{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: finished},
+	}
 	if err := k8sClient.Status().Update(ctx, job); err != nil {
 		t.Fatalf("update job status: %v", err)
 	}

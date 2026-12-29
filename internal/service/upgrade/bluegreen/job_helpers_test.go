@@ -70,7 +70,7 @@ func TestRunExecutorJob_FailedJob_RetriesWithRunIDWhenEnabled(t *testing.T) {
 			Name:      jobName,
 			Namespace: cluster.Namespace,
 		},
-		Status: batchv1.JobStatus{Failed: 1},
+		Status: batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
 	}, cluster)
 
 	c := fake.NewClientBuilder().
@@ -165,7 +165,7 @@ func TestRunExecutorJob_FailedJob_DoesNotRetryWhenAutoRollbackDisabled(t *testin
 			Name:      jobName,
 			Namespace: cluster.Namespace,
 		},
-		Status: batchv1.JobStatus{Failed: 1},
+		Status: batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
 	}, cluster)
 
 	c := fake.NewClientBuilder().
@@ -206,7 +206,7 @@ func TestRunExecutorJob_FailedJob_DoesNotRetryWhenAutoRollbackDisabled(t *testin
 	}
 }
 
-func TestRunExecutorJob_FailedJob_TriggersAbortWhenMaxFailuresReached(t *testing.T) {
+func TestRunExecutorJob_FailedJob_TriggersCleanupWhenMaxFailuresReached(t *testing.T) {
 	t.Setenv(constants.EnvOperatorVersion, "1.0.0")
 	scheme := runtime.NewScheme()
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -253,7 +253,7 @@ func TestRunExecutorJob_FailedJob_TriggersAbortWhenMaxFailuresReached(t *testing
 			Name:      jobName,
 			Namespace: cluster.Namespace,
 		},
-		Status: batchv1.JobStatus{Failed: 1},
+		Status: batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
 	}, cluster)
 
 	c := fake.NewClientBuilder().
@@ -275,15 +275,12 @@ func TestRunExecutorJob_FailedJob_TriggersAbortWhenMaxFailuresReached(t *testing
 		t.Fatalf("expected outcome %s, got %s", phaseOutcomeRollback, step.Outcome.kind)
 	}
 
-	_, err = mgr.applyOutcome(context.Background(), logr.Discard(), cluster, step.Outcome)
+	_, err = mgr.applyOutcome(logr.Discard(), cluster, step.Outcome)
 	if err != nil {
 		t.Fatalf("applyOutcome: %v", err)
 	}
-	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-		t.Fatalf("expected phase Idle after abort, got %s", cluster.Status.BlueGreen.Phase)
-	}
-	if cluster.Status.BlueGreen.GreenRevision != "" {
-		t.Fatalf("expected greenRevision to be cleared after abort, got %q", cluster.Status.BlueGreen.GreenRevision)
+	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision == "" {
+		t.Fatal("failure must preserve Green for cleanup")
 	}
 	if cluster.Status.BlueGreen.JobFailureCount != 0 {
 		t.Fatalf("expected JobFailureCount to be reset after abort, got %d", cluster.Status.BlueGreen.JobFailureCount)

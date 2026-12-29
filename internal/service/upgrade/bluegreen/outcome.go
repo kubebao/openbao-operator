@@ -15,7 +15,6 @@ const (
 	phaseOutcomeRequeueAfter phaseOutcomeKind = "requeueAfter"
 	phaseOutcomeHold         phaseOutcomeKind = "hold"
 	phaseOutcomeRollback     phaseOutcomeKind = "rollback"
-	phaseOutcomeAbort        phaseOutcomeKind = "abort"
 	phaseOutcomeDone         phaseOutcomeKind = "done"
 )
 
@@ -37,7 +36,7 @@ func (o phaseOutcome) validate() error {
 		if o.after <= 0 {
 			return fmt.Errorf("requeueAfter outcome requires after > 0")
 		}
-	case phaseOutcomeRollback, phaseOutcomeAbort:
+	case phaseOutcomeRollback:
 		if o.reason == "" {
 			return fmt.Errorf("%s outcome requires reason", o.kind)
 		}

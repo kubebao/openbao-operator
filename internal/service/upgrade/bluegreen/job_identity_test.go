@@ -64,6 +64,9 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 				require.Len(t, jobs.Items, 1)
 				oldJob.Status.Succeeded = 1
 				require.NoError(t, c.Status().Update(ctx, oldJob))
+				require.False(t, run(), "a Pod counter does not settle a membership change")
+				oldJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				require.NoError(t, c.Status().Update(ctx, oldJob))
 				require.True(t, run())
 
 				// Rollback leaves completed executor Jobs until their TTL expires.
@@ -86,6 +89,7 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 						continue
 					}
 					job.Status.Succeeded = 1
+					job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 					require.NoError(t, c.Status().Update(ctx, job))
 				}
 				require.True(t, run())

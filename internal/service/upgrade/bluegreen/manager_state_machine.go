@@ -55,14 +55,14 @@ func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, c
 	if err != nil {
 		return recon.Result{}, err
 	}
-	result, err := m.applyOutcome(ctx, logger, cluster, outcome)
+	result, err := m.applyOutcome(logger, cluster, outcome)
 	if err == nil {
 		acknowledgements.Merge(outcome.acknowledgements)
 	}
 	return result, err
 }
 
-func (m *Manager) applyOutcome(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, outcome phaseOutcome) (recon.Result, error) {
+func (m *Manager) applyOutcome(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, outcome phaseOutcome) (recon.Result, error) {
 	if err := outcome.validate(); err != nil {
 		return recon.Result{}, err
 	}
@@ -84,12 +84,7 @@ func (m *Manager) applyOutcome(ctx context.Context, logger logr.Logger, cluster 
 	case phaseOutcomeHold:
 		return recon.Result{}, nil
 	case phaseOutcomeRollback:
-		return m.triggerRollbackOrAbort(ctx, logger, cluster, outcome.reason)
-	case phaseOutcomeAbort:
-		if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
-			return recon.Result{}, err
-		}
-		return recon.Result{}, nil
+		return m.recoverUpgrade(logger, cluster, outcome.reason)
 	case phaseOutcomeDone:
 		return recon.Result{}, nil
 	default:

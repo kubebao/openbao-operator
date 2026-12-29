@@ -319,7 +319,7 @@ func TestManager_ReconcileBlueGreen_BlocksUnsupportedTargetVersion(t *testing.T)
 func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 	t.Parallel()
 
-	t.Run("early phase aborts and requeues when desired revision changes", func(t *testing.T) {
+	t.Run("early phase schedules cleanup when desired revision changes", func(t *testing.T) {
 		scheme := newBlueGreenTestScheme(t)
 		cluster := newBlueGreenCluster()
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
@@ -339,7 +339,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 			Build()
 		mgr := &Manager{client: client, scheme: scheme}
 
-		handled, result, err := mgr.maybeHandleTargetRevisionDrift(context.Background(), logr.Discard(), cluster)
+		handled, result, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -349,14 +349,8 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 		if result.RequeueAfter != constants.RequeueShort {
 			t.Fatalf("requeueAfter=%v, want %v", result.RequeueAfter, constants.RequeueShort)
 		}
-		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-			t.Fatalf("phase = %s, want Idle", cluster.Status.BlueGreen.Phase)
-		}
-		if cluster.Status.BlueGreen.GreenRevision != "" {
-			t.Fatalf("green revision = %q, want empty", cluster.Status.BlueGreen.GreenRevision)
-		}
-		if cluster.Status.OperationLock != nil {
-			t.Fatalf("expected operation lock to be released, got %+v", cluster.Status.OperationLock)
+		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != staleGreenRevision || cluster.Status.OperationLock == nil {
+			t.Fatal("drift must retain the original candidate and reservation until cleanup")
 		}
 	})
 
@@ -370,7 +364,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 			cluster.Status.BlueGreen.GreenRevision = staleGreenRevision
 
 			mgr := &Manager{}
-			handled, _, err := mgr.maybeHandleTargetRevisionDrift(context.Background(), logr.Discard(), cluster)
+			handled, _, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -392,7 +386,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 		cluster.Status.BlueGreen.GreenRevision = staleGreenRevision
 
 		mgr := &Manager{}
-		handled, result, err := mgr.maybeHandleTargetRevisionDrift(context.Background(), logr.Discard(), cluster)
+		handled, result, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

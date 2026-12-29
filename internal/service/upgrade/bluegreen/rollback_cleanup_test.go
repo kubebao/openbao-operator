@@ -18,6 +18,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 func rollbackDataClaim(cluster *openbaov1alpha1.OpenBaoCluster, name string) *corev1.PersistentVolumeClaim {
@@ -74,6 +76,81 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 		require.Equal(t, preserved.UID, got.UID)
 		require.Nil(t, got.DeletionTimestamp)
 	}
+}
+
+func TestManualDiscardWaitsForPeerRemovalAndStorage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cluster := newPhaseMachineCluster()
+	bg := cluster.Status.BlueGreen
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseSyncing, "bg-v2-discard"
+	core.CaptureBlueGreenTarget(cluster)
+	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Rollback: "2026-03-10T12:05:00Z"}
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	sts := newManagedCleanupStatefulSet(cluster, bg.GreenRevision)
+	claim := rollbackDataClaim(cluster, "data-example-green-0")
+	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	completed := peerRemoval.Status.DeepCopy()
+	peerRemoval.Status.Conditions = nil
+	peerRemoval.Status.Succeeded = 0
+	peerRemoval.Status.Active = 1
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, sts, claim, peerRemoval).Build()
+	restart := func() *Manager {
+		return &Manager{client: cli, reader: cli, scheme: scheme, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+	}
+	var ack upgrade.RequestAcknowledgements
+	handled, result, err := restart().handleManualRollbackRequest(logr.Discard(), cluster, &ack)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, cluster.Spec.Upgrade.Requests.Rollback, ack.Rollback)
+	require.Positive(t, result.RequeueAfter)
+	require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, bg.Phase)
+	require.NotNil(t, cluster.Status.OperationLock)
+	resume := func() {
+		t.Helper()
+		cluster = cluster.DeepCopy()
+		mgr := restart()
+		require.NoError(t, mgr.ensureExecutionState(ctx, cluster))
+		_, err := mgr.handlePhaseRollbackCleanup(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+	}
+	resume()
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+	peerRemoval.Status = *completed
+	require.NoError(t, cli.Status().Update(ctx, peerRemoval))
+	resume()
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(sts), sts)))
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+	require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, cluster.Status.BlueGreen.Phase)
+	resume()
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(claim), claim)))
+	require.NotNil(t, cluster.Status.OperationLock)
+	resume()
+	require.Equal(t, openbaov1alpha1.PhaseIdle, cluster.Status.BlueGreen.Phase)
+	require.Nil(t, cluster.Status.OperationLock)
+	restart().recordBlueGreenUpgradeStart(logr.Discard(), cluster)
+	require.NotEqual(t, bg.OperationID, cluster.Status.BlueGreen.OperationID)
+}
+func TestDiscardCannotRaceJoin(t *testing.T) {
+	t.Parallel()
+	cluster := newPhaseMachineCluster()
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+	join := succeededExecutorJob(cluster, ActionJoinGreenNonVoters)
+	join.Labels = map[string]string{constants.LabelOpenBaoCluster: cluster.Name, constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade}
+	join.Annotations["openbao.org/upgrade-action"] = string(ActionJoinGreenNonVoters)
+	join.Status.Active = 1
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(join).Build()
+	mgr := &Manager{reader: cli}
+	outcome, err := mgr.handlePhaseRollbackCleanup(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind)
+	join.Status.Active = 0
+	require.NoError(t, cli.Status().Update(t.Context(), join))
+	running, err := mgr.forwardJobRunning(t.Context(), cluster)
+	require.NoError(t, err)
+	require.False(t, running)
 }
 
 func TestRetireRollbackGreenDataOwnershipAndReferences(t *testing.T) {

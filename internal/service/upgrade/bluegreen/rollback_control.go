@@ -13,9 +13,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-// checkAbortConditions checks if the upgrade should be aborted due to Green cluster failures.
-// Abort deletes the Green StatefulSet, so it only applies while Green holds no Raft votes.
-// Once promotion starts, Green failures must go through the rollback workflow instead.
+// Green failure before promotion requires peer removal but no vote repair.
+// After promotion starts, the consensus workflow determines recovery.
 func (m *Manager) checkAbortConditions(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	if cluster.Status.BlueGreen == nil || upgrade.RecoveryForPhase(cluster.Status.BlueGreen.Phase) != upgrade.DiscardCandidate {
 		return false, nil
@@ -69,8 +68,8 @@ func (m *Manager) refuseRollback(logger logr.Logger, cluster *openbaov1alpha1.Op
 	return requeueStandard()
 }
 
-// triggerRollbackOrAbort decides whether to abort early phases or trigger a full rollback in later phases.
-func (m *Manager) triggerRollbackOrAbort(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
+// recoverUpgrade uses the last persisted phase to decide how to recover.
+func (m *Manager) recoverUpgrade(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
 	phase := cluster.Status.BlueGreen.Phase
 	recovery := upgrade.RecoveryForPhase(phase)
 	switch recovery {
@@ -92,21 +91,19 @@ func (m *Manager) triggerRollbackOrAbort(ctx context.Context, logger logr.Logger
 	})
 	m.emitWarningEvent(cluster, ReasonUpgradeFailed, "Blue/green upgrade failed: %s", reason)
 
-	if recovery == upgrade.DiscardCandidate {
-		logger.Info("Aborting upgrade due to failures in early phase", "phase", phase, "reason", reason)
-		if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("failed to abort upgrade: %w", err)
-		}
-		return recon.Result{}, nil
-	}
-
-	logger.Info("Triggering rollback due to failures in late phase", "phase", phase, "reason", reason)
 	return m.triggerRollback(logger, cluster, reason)
 }
 
 // triggerRollback initiates rollback from any phase.
 func (m *Manager) triggerRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
-	core.BeginBlueGreenRollback(cluster.Status.BlueGreen, reason)
+	bg := cluster.Status.BlueGreen
+	discard := upgrade.RecoveryForPhase(bg.Phase) == upgrade.DiscardCandidate
+	core.BeginBlueGreenRollback(bg, reason)
+	if discard {
+		// Even non-voters may have joined Raft and acquired data. Persist
+		// cleanup before removing peers, then wait for Pods and PVCs to leave.
+		core.AdvanceBlueGreenPhase(bg, openbaov1alpha1.PhaseRollbackCleanup)
+	}
 
 	logger.Info("Rollback initiated", "reason", reason)
 	logging.LogAuditEvent(logger, logging.EventRollbackInitiated, map[string]string{

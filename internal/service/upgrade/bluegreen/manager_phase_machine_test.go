@@ -540,7 +540,7 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 		}
 	})
 
-	t.Run("aborts before promotion when pre-promotion hook fails in an early phase", func(t *testing.T) {
+	t.Run("schedules cleanup when the pre-promotion hook fails", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := newBlueGreenTestScheme(t)
@@ -587,34 +587,12 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("executeStateMachine() error = %v", err)
 		}
-		if result.RequeueAfter != 0 {
-			t.Fatalf("executeStateMachine() result = %+v, want terminal abort without requeue", result)
+		if result.RequeueAfter <= 0 || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != greenRevision || cluster.Status.OperationLock == nil {
+			t.Fatal("early failure must preserve Green and the reservation until cleanup")
 		}
-		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-			t.Fatalf("phase = %s, want Idle", cluster.Status.BlueGreen.Phase)
+		if err := client.Get(t.Context(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: greenStatefulSet.Namespace}, &appsv1.StatefulSet{}); err != nil {
+			t.Fatalf("lost Green before peer removal: %v", err)
 		}
-		if cluster.Status.BlueGreen.GreenRevision != "" {
-			t.Fatalf("green revision = %q, want empty after abort", cluster.Status.BlueGreen.GreenRevision)
-		}
-		if cluster.Status.BlueGreen.RollbackStartTime != nil {
-			t.Fatal("rollback start time set; early pre-promotion hook failure should abort before cutover")
-		}
-		if cluster.Status.OperationLock != nil {
-			t.Fatalf("operation lock = %+v, want released", cluster.Status.OperationLock)
-		}
-
-		staleGreen := &appsv1.StatefulSet{}
-		err = client.Get(context.Background(), types.NamespacedName{
-			Name:      greenStatefulSet.Name,
-			Namespace: greenStatefulSet.Namespace,
-		}, staleGreen)
-		if err == nil {
-			t.Fatal("green StatefulSet still exists after pre-promotion abort")
-		}
-		if !apierrors.IsNotFound(err) {
-			t.Fatalf("get green StatefulSet after abort: %v", err)
-		}
-
 		promoteJobName := upgrade.ExecutorJobName(
 			cluster.Name,
 			ActionPromoteGreenVoters,
@@ -833,7 +811,7 @@ func TestHandlePhaseCleanup_Branches(t *testing.T) {
 		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseCleanup {
 			t.Fatal("phase handler advanced before its outcome was applied")
 		}
-		result, err := manager.applyOutcome(t.Context(), logr.Discard(), cluster, outcome)
+		result, err := manager.applyOutcome(logr.Discard(), cluster, outcome)
 		if err != nil || result.RequeueAfter != constants.RequeueShort {
 			t.Fatalf("applyOutcome() = %+v, %v, want short requeue", result, err)
 		}

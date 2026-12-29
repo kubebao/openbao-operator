@@ -17,7 +17,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -193,7 +192,7 @@ func TestCheckAbortConditions_TableDriven(t *testing.T) {
 	})
 }
 
-func TestMaybeAbortUpgrade_OnlyDeletesGreenBeforePromotion(t *testing.T) {
+func TestMaybeAbortUpgrade_OnlyDiscardsBeforePromotion(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -244,23 +243,21 @@ func TestMaybeAbortUpgrade_OnlyDeletesGreenBeforePromotion(t *testing.T) {
 			}
 
 			greenErr := client.Get(context.Background(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: greenStatefulSet.Namespace}, &appsv1.StatefulSet{})
-			if tt.wantAbort {
-				if greenErr == nil {
-					t.Fatal("green StatefulSet still exists after early-phase abort")
-				}
-				return
-			}
 			if greenErr != nil {
 				t.Fatalf("green StatefulSet deleted in phase %s: %v", tt.phase, greenErr)
 			}
-			if cluster.Status.BlueGreen.Phase != tt.phase {
-				t.Fatalf("phase = %s, want %s", cluster.Status.BlueGreen.Phase, tt.phase)
+			want := tt.phase
+			if tt.wantAbort {
+				want = openbaov1alpha1.PhaseRollbackCleanup
+			}
+			if cluster.Status.BlueGreen.Phase != want {
+				t.Fatalf("phase = %s, want %s", cluster.Status.BlueGreen.Phase, want)
 			}
 		})
 	}
 }
 
-func TestMaybeAbortUpgrade_CleansUpGreenAndReleasesLock(t *testing.T) {
+func TestMaybeAbortUpgrade_PreservesGreenAndLockUntilCleanup(t *testing.T) {
 	scheme := newBlueGreenTestScheme(t)
 	cluster := newBlueGreenCluster()
 	cluster.Status.BlueGreen.GreenRevision = deploymentNameSuffix
@@ -295,19 +292,12 @@ func TestMaybeAbortUpgrade_CleansUpGreenAndReleasesLock(t *testing.T) {
 	if result.RequeueAfter != constants.RequeueShort {
 		t.Fatalf("maybeAbortUpgrade() requeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueShort)
 	}
-	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-		t.Fatalf("phase = %s, want Idle", cluster.Status.BlueGreen.Phase)
-	}
-	if cluster.Status.BlueGreen.GreenRevision != "" {
-		t.Fatalf("green revision = %q, want empty", cluster.Status.BlueGreen.GreenRevision)
-	}
-	if cluster.Status.OperationLock != nil {
-		t.Fatal("operation lock still held after abort")
-	}
 
-	staleGreen := &appsv1.StatefulSet{}
-	if err := client.Get(context.Background(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: greenStatefulSet.Namespace}, staleGreen); err == nil {
-		t.Fatal("green StatefulSet still exists after abort")
+	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != deploymentNameSuffix || cluster.Status.OperationLock == nil {
+		t.Fatal("discard must retain the candidate and operation lock until cleanup")
+	}
+	if err := client.Get(t.Context(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: cluster.Namespace}, &appsv1.StatefulSet{}); err != nil {
+		t.Fatalf("lost Green before peer removal: %v", err)
 	}
 }
 
@@ -366,10 +356,10 @@ func TestFinalizeUpgradeTerminalStatePromotesGreenToBlue(t *testing.T) {
 	}
 }
 
-func TestTriggerRollbackOrAbort_EarlyAndLatePhase(t *testing.T) {
+func TestRecoverUpgrade_EarlyAndLatePhase(t *testing.T) {
 	scheme := newBlueGreenTestScheme(t)
 
-	t.Run("early phase aborts upgrade", func(t *testing.T) {
+	t.Run("early phase schedules cleanup", func(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
 		cluster.Status.BlueGreen.GreenRevision = "green"
@@ -380,15 +370,12 @@ func TestTriggerRollbackOrAbort_EarlyAndLatePhase(t *testing.T) {
 			Build()
 
 		manager := &Manager{client: client, scheme: scheme}
-		result, err := manager.triggerRollbackOrAbort(context.Background(), logr.Discard(), cluster, "sync failed")
+		result, err := manager.recoverUpgrade(logr.Discard(), cluster, "sync failed")
 		if err != nil {
-			t.Fatalf("triggerRollbackOrAbort() error = %v", err)
+			t.Fatalf("recoverUpgrade() error = %v", err)
 		}
-		if result != (recon.Result{}) {
-			t.Fatalf("triggerRollbackOrAbort() result = %v, want zero", result)
-		}
-		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-			t.Fatalf("phase = %s, want Idle", cluster.Status.BlueGreen.Phase)
+		if result.RequeueAfter <= 0 || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup {
+			t.Fatal("expected queued peer and storage cleanup")
 		}
 	})
 
@@ -402,9 +389,9 @@ func TestTriggerRollbackOrAbort_EarlyAndLatePhase(t *testing.T) {
 
 		manager := &Manager{}
 
-		result, err := manager.triggerRollbackOrAbort(context.Background(), logr.Discard(), cluster, "cleanup failed")
+		result, err := manager.recoverUpgrade(logr.Discard(), cluster, "cleanup failed")
 		if err != nil {
-			t.Fatalf("triggerRollbackOrAbort() error = %v", err)
+			t.Fatalf("recoverUpgrade() error = %v", err)
 		}
 		if result.RequeueAfter != constants.RequeueShort {
 			t.Fatalf("requeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueShort)
@@ -436,9 +423,9 @@ func TestTriggerRollbackOrAbort_EarlyAndLatePhase(t *testing.T) {
 			recorder := events.NewFakeRecorder(10)
 			manager := &Manager{recorder: recorder}
 
-			result, err := manager.triggerRollbackOrAbort(context.Background(), logr.Discard(), cluster, "cleanup peer removal job failure threshold exceeded")
+			result, err := manager.recoverUpgrade(logr.Discard(), cluster, "cleanup peer removal job failure threshold exceeded")
 			if err != nil {
-				t.Fatalf("triggerRollbackOrAbort() error = %v", err)
+				t.Fatalf("recoverUpgrade() error = %v", err)
 			}
 			if result.RequeueAfter != constants.RequeueStandard {
 				t.Fatalf("requeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueStandard)

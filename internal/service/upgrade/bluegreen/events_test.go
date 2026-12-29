@@ -126,7 +126,7 @@ func TestHandleManualRollbackRequest_EmitsRollbackStartedEvent(t *testing.T) {
 	manager := &Manager{recorder: recorder}
 
 	var acknowledgements upgrade.RequestAcknowledgements
-	handled, result, err := manager.handleManualRollbackRequest(context.Background(), logr.Discard(), cluster, &acknowledgements)
+	handled, result, err := manager.handleManualRollbackRequest(logr.Discard(), cluster, &acknowledgements)
 	if err != nil {
 		t.Fatalf("handleManualRollbackRequest() error = %v", err)
 	}
@@ -166,7 +166,7 @@ func TestHandleManualRollbackRequest_RefusedAfterBluePeerRemoval(t *testing.T) {
 			manager := &Manager{recorder: recorder}
 
 			var acknowledgements upgrade.RequestAcknowledgements
-			handled, _, err := manager.handleManualRollbackRequest(context.Background(), logr.Discard(), cluster, &acknowledgements)
+			handled, _, err := manager.handleManualRollbackRequest(logr.Discard(), cluster, &acknowledgements)
 			if err != nil {
 				t.Fatalf("handleManualRollbackRequest() error = %v", err)
 			}
@@ -196,7 +196,7 @@ func TestHandleManualRollbackRequest_IgnoresStaleRequestWhenIdle(t *testing.T) {
 	manager := &Manager{}
 
 	var acknowledgements upgrade.RequestAcknowledgements
-	handled, result, err := manager.handleManualRollbackRequest(context.Background(), logr.Discard(), cluster, &acknowledgements)
+	handled, result, err := manager.handleManualRollbackRequest(logr.Discard(), cluster, &acknowledgements)
 	if err != nil {
 		t.Fatalf("handleManualRollbackRequest() error = %v", err)
 	}
