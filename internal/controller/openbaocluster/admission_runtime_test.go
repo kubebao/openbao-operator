@@ -74,7 +74,7 @@ func newAdmissionRuntimeTestContext(t *testing.T) (*openbaov1alpha1.OpenBaoClust
 	scheme := newOpenBaoClusterTestScheme(t)
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example",
+			Name: "example", Finalizers: []string{openbaov1alpha1.OpenBaoClusterFinalizer},
 			Namespace: "default",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{

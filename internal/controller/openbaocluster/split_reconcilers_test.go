@@ -40,7 +40,7 @@ func TestLifecycleReconcilerReconcile_UsesAPIReaderWhenAvailable(t *testing.T) {
 	scheme := newOpenBaoClusterTestScheme(t)
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "adminops-api-reader",
+			Name: "lifecycle-api-reader", Finalizers: []string{openbaov1alpha1.OpenBaoClusterFinalizer},
 			Namespace: "default",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -62,7 +62,7 @@ func TestLifecycleReconcilerReconcile_UsesAPIReaderWhenAvailable(t *testing.T) {
 		parent: &OpenBaoClusterReconciler{
 			Client: cachedClient,
 			ControllerRuntime: ControllerRuntime{
-				APIReader: apiReader,
+				SingleTenantMode: true, APIReader: apiReader,
 			},
 		},
 	}
@@ -162,7 +162,7 @@ func TestLifecycleReconciler_SteadyStateRequeue(t *testing.T) {
 	}
 }
 
-func TestWorkloadAndAdminOpsWaitForClusterFinalizer(t *testing.T) {
+func TestLifecycleEstablishesFinalizerBeforeRepair(t *testing.T) {
 	t.Parallel()
 
 	scheme := newOpenBaoClusterTestScheme(t)
@@ -191,24 +191,16 @@ func TestWorkloadAndAdminOpsWaitForClusterFinalizer(t *testing.T) {
 		},
 	}
 
-	tests := []struct {
-		name       string
-		reconciler admissionRuntimeTestReconciler
-	}{
-		{name: "lifecycle", reconciler: &lifecycleReconciler{parent: parent}},
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
+	result, err := (&lifecycleReconciler{parent: parent}).Reconcile(t.Context(), request)
+	if err != nil || result.RequeueAfter != 0 {
+		t.Fatalf("establish finalizer: %v, %v", result, err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := tt.reconciler.Reconcile(context.Background(), ctrl.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
-			})
-			if err != nil {
-				t.Fatalf("Reconcile() error = %v", err)
-			}
-			if result.RequeueAfter != constants.RequeueShort {
-				t.Fatalf("Reconcile() requeueAfter = %s, want %s", result.RequeueAfter, constants.RequeueShort)
-			}
-		})
+	if err := fakeClient.Get(t.Context(), request.NamespacedName, cluster); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
+		t.Fatal("missing cluster finalizer")
 	}
 }
 
@@ -228,7 +220,7 @@ func TestReconcilers_PauseWhenTenantNamespaceProvisioningIsIncomplete(t *testing
 		{
 			name: "status",
 			newReconciler: func(parent *OpenBaoClusterReconciler) admissionRuntimeTestReconciler {
-				return &openBaoClusterStatusReconciler{parent: parent}
+				return &healthReconciler{parent: parent}
 			},
 		},
 	}
@@ -253,7 +245,7 @@ func TestReconcilers_PauseWhenTenantNamespaceProvisioningIsIncomplete(t *testing
 	}
 }
 
-func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateInSingleTenantMode(t *testing.T) {
+func TestHealthReconciler_BypassesTenantOnboardingGateInSingleTenantMode(t *testing.T) {
 	t.Parallel()
 
 	cluster, parent := newTenantOnboardingTestContext(t, true)
@@ -266,7 +258,7 @@ func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateInSingleTena
 		t.Fatalf("Update() paused cluster: %v", err)
 	}
 
-	reconciler := &openBaoClusterStatusReconciler{parent: parent}
+	reconciler := &healthReconciler{parent: parent}
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
 	})
@@ -278,7 +270,7 @@ func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateInSingleTena
 	}
 }
 
-func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateWhenRoleBindingExists(t *testing.T) {
+func TestHealthReconciler_BypassesTenantOnboardingGateWhenRoleBindingExists(t *testing.T) {
 	t.Parallel()
 
 	cluster, parent := newTenantOnboardingTestContext(t, false, &rbacv1.RoleBinding{
@@ -300,7 +292,7 @@ func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateWhenRoleBind
 		t.Fatalf("Update() paused cluster: %v", err)
 	}
 
-	reconciler := &openBaoClusterStatusReconciler{parent: parent}
+	reconciler := &healthReconciler{parent: parent}
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
 	})
@@ -312,7 +304,7 @@ func TestOpenBaoClusterStatusReconciler_BypassesTenantOnboardingGateWhenRoleBind
 	}
 }
 
-func TestOpenBaoClusterStatusReconciler_FinalizerAddUsesMergePatch(t *testing.T) {
+func TestLifecycleReconciler_FinalizerAddUsesMergePatch(t *testing.T) {
 	t.Parallel()
 
 	scheme := newOpenBaoClusterTestScheme(t)
@@ -351,7 +343,7 @@ func TestOpenBaoClusterStatusReconciler_FinalizerAddUsesMergePatch(t *testing.T)
 		},
 		Applications: newStatusTestApplications(fakeClient, scheme),
 	}
-	reconciler := &openBaoClusterStatusReconciler{parent: parent}
+	reconciler := &lifecycleReconciler{parent: parent}
 
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
@@ -378,7 +370,7 @@ func TestOpenBaoClusterStatusReconciler_FinalizerAddUsesMergePatch(t *testing.T)
 	}
 }
 
-func TestOpenBaoClusterStatusReconciler_FinalizerRemoveUsesMergePatch(t *testing.T) {
+func TestLifecycleReconciler_FinalizerRemoveUsesMergePatch(t *testing.T) {
 	t.Parallel()
 
 	scheme := newOpenBaoClusterTestScheme(t)
@@ -421,7 +413,7 @@ func TestOpenBaoClusterStatusReconciler_FinalizerRemoveUsesMergePatch(t *testing
 		},
 		Applications: newStatusTestApplications(fakeClient, scheme),
 	}
-	reconciler := &openBaoClusterStatusReconciler{parent: parent}
+	reconciler := &lifecycleReconciler{parent: parent}
 
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},
@@ -440,7 +432,7 @@ func TestOpenBaoClusterStatusReconciler_FinalizerRemoveUsesMergePatch(t *testing
 	}
 }
 
-func TestOpenBaoClusterStatusReconciler_DeletionBypassesTenantOnboarding(t *testing.T) {
+func TestLifecycleReconciler_DeletionBypassesTenantOnboarding(t *testing.T) {
 	t.Parallel()
 
 	scheme := newOpenBaoClusterTestScheme(t)
@@ -468,7 +460,7 @@ func TestOpenBaoClusterStatusReconciler_DeletionBypassesTenantOnboarding(t *test
 		},
 		Applications: newStatusTestApplications(fakeClient, scheme),
 	}
-	reconciler := &openBaoClusterStatusReconciler{parent: parent}
+	reconciler := &lifecycleReconciler{parent: parent}
 
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace},

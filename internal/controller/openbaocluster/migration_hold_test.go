@@ -103,7 +103,7 @@ func TestAPIMigrationHoldPreservesWorkloadPolicyAndStatusPaths(t *testing.T) {
 	require.Equal(t, 1, workload.calls)
 	require.Equal(t, 1, policy.calls, "authentication/policy repair remains reachable")
 	parent.Applications = newStatusTestApplications(c, scheme)
-	_, err = (&openBaoClusterStatusReconciler{parent: parent}).Reconcile(t.Context(), request)
+	_, err = (&healthReconciler{parent: parent}).Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	current := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), request.NamespacedName, current))

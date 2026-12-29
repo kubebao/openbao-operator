@@ -293,7 +293,7 @@ func TestSetupWithManager_MultiTenantRecreatesDeletedChildrenOnPoll(t *testing.T
 func TestSetupWithManager_RemovesReconcileMetricsAfterDeletion(t *testing.T) {
 	ctx := t.Context()
 	const namespace = "metric-cleanup-test"
-	controllers := []string{"openbaocluster-lifecycle", "openbaocluster-status"}
+	controllers := []string{"openbaocluster-lifecycle", "openbaocluster-health"}
 	liveClient := startOpenBaoClusterManager(t, namespace, true)
 	cluster := newManagerTestCluster(namespace, "metric-cleanup-cluster")
 	cluster.Spec.Paused = true

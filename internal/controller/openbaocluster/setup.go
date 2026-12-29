@@ -50,7 +50,7 @@ func (r *OpenBaoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			ReconcileOnWorkloadError:   true,
 			ReconcileOnAdminOpsError:   true,
 		})).WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: newControllerRateLimiter()}).
-		Named(controllerNameStatus).Complete(&openBaoClusterStatusReconciler{parent: r})
+		Named(controllerNameHealth).Complete(&healthReconciler{parent: r})
 }
 
 func newControllerRateLimiter() workqueue.TypedRateLimiter[ctrl.Request] {

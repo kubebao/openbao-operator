@@ -13,7 +13,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
 )
 
-// patchStatusSSA publishes the Status controller's observation for this generation.
+// patchStatusSSA publishes the Health controller's observation for this generation.
 func (r *OpenBaoClusterReconciler) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cluster.Status.ObservedGeneration = cluster.Generation
 	return appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster)

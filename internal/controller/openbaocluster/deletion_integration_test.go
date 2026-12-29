@@ -127,7 +127,8 @@ var _ = Describe("OpenBaoCluster Deletion", func() {
 			Expect(k8sClient.Create(ctx, pvc)).To(Succeed())
 
 			Expect(k8sClient.Delete(ctx, cluster)).To(Succeed())
-			result, err := reconciler.Reconcile(ctx, req)
+			lifecycle := &lifecycleReconciler{parent: reconciler.parent}
+			result, err := lifecycle.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(k8sClient.Get(ctx, req.NamespacedName, cluster)).To(Succeed())
@@ -139,7 +140,7 @@ var _ = Describe("OpenBaoCluster Deletion", func() {
 			// StatefulSet deletion after observing the held cluster finalizer.
 			sts.Finalizers = nil
 			Expect(k8sClient.Update(ctx, sts)).To(Succeed())
-			_, err = reconciler.Reconcile(ctx, req)
+			_, err = lifecycle.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
 			err = k8sClient.Get(ctx, types.NamespacedName{

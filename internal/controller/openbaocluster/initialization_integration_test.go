@@ -211,6 +211,9 @@ var _ = Describe("OpenBaoCluster Initialization", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			configMap := &corev1.ConfigMap{}
+			// The first pass establishes the finalizer. Its watch event starts repair.
+			_, err = reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
 			configMapKey := types.NamespacedName{
 				Name:      resourceidentity.ConfigInitMapName(cluster),
 				Namespace: cluster.Namespace,

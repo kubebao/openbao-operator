@@ -212,7 +212,7 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 				"openbao_reconcile_duration_seconds_count{",
 				fmt.Sprintf(`namespace="%s"`, f.Namespace),
 				fmt.Sprintf(`name="%s"`, clusterName),
-				`controller="openbaocluster-status"`,
+				`controller="openbaocluster-health"`,
 			)
 			Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
 

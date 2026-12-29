@@ -70,3 +70,23 @@ func TestLifecycleRechecksRequestBeforeOperations(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthNeverFinalizes(t *testing.T) {
+	cluster := migrationHoldCluster()
+	cluster.UID = "retiring"
+	cluster.Spec.Paused = true
+	now := metav1.Now()
+	cluster.DeletionTimestamp = &now
+	scheme := newOpenBaoClusterTestScheme(t)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
+	key := client.ObjectKeyFromObject(cluster)
+	var before, after api.OpenBaoCluster
+	require.NoError(t, c.Get(t.Context(), key, &before))
+	r := &healthReconciler{parent: &OpenBaoClusterReconciler{Client: c, ControllerRuntime: ControllerRuntime{SingleTenantMode: true}}}
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	require.Zero(t, result)
+	require.NoError(t, c.Get(t.Context(), key, &after))
+	require.Equal(t, before.ResourceVersion, after.ResourceVersion)
+	require.Contains(t, after.Finalizers, api.OpenBaoClusterFinalizer)
+}
