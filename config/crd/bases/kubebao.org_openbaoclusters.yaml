@@ -7498,6 +7498,11 @@ spec:
                       lock during reconciliation.
                     format: date-time
                     type: string
+                  requestUID:
+                    description: |-
+                      RequestUID identifies the resource that owns this operation. Reusing
+                      a request name does not transfer ownership to the new object.
+                    type: string
                 type: object
                 x-kubernetes-map-type: atomic
               phase:

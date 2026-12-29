@@ -228,3 +228,21 @@ func TestRestoreHoldReleaseRechecksOwnerOnConflict(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreLockIsBoundToOneRequestUID(t *testing.T) {
+	t.Parallel()
+	f := newRestoreRecoveryFixture(t)
+	target := f.cluster(t)
+	request := f.restore(t)
+	manager := NewManager(f.client, f.scheme, nil, nil, "")
+	target.Status.OperationLock = nil
+	require.NoError(t, f.base.Status().Update(t.Context(), target))
+	_, err := manager.acquireRestoreLock(t.Context(), request, target, nil)
+	require.NoError(t, err)
+	live := f.cluster(t)
+	next := request.DeepCopy()
+	next.UID = "another-uid"
+	live.Status.OperationLock.Message = restoreLockMessage(next)
+	require.False(t, restoreOperationLock(next).IsHeldBy(live.Status.OperationLock))
+	require.True(t, restoreOperationLock(request).IsHeldBy(live.Status.OperationLock))
+}

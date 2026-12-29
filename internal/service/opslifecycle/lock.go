@@ -14,8 +14,9 @@ import (
 
 // OperationLock describes the intended lock identity for a long-running operation.
 type OperationLock struct {
-	Holder    string
-	Operation openbaov1alpha1.ClusterOperation
+	Holder     string
+	RequestUID types.UID
+	Operation  openbaov1alpha1.ClusterOperation
 }
 
 // AcquireOptions configures how lock acquisition should behave.
@@ -61,7 +62,9 @@ func (e *HeldError) Unwrap() error {
 
 // IsHeldBy reports whether status lock matches the expected lock identity.
 func (l OperationLock) IsHeldBy(lock *openbaov1alpha1.OperationLockStatus) bool {
-	return lock != nil && lock.Operation == l.Operation && lock.Holder == l.Holder
+	// Older locks have no UID. The next successful renewal binds one.
+	return lock != nil && lock.Operation == l.Operation && lock.Holder == l.Holder &&
+		(lock.RequestUID == "" || lock.RequestUID == l.RequestUID)
 }
 
 // AcquireWithReader acquires or renews the lock on the cluster status using a
@@ -130,6 +133,7 @@ func acquire(status *openbaov1alpha1.OpenBaoClusterStatus, lock OperationLock, o
 		status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
 	case lock.IsHeldBy(current):
 		current.Message = opts.Message
+		current.RequestUID = lock.RequestUID
 		current.RenewedAt = &now
 		if current.AcquiredAt == nil {
 			current.AcquiredAt = &now
@@ -246,6 +250,7 @@ func newOperationLockStatus(
 ) *openbaov1alpha1.OperationLockStatus {
 	return &openbaov1alpha1.OperationLockStatus{
 		Operation:  lock.Operation,
+		RequestUID: lock.RequestUID,
 		Holder:     lock.Holder,
 		Message:    message,
 		AcquiredAt: &now,

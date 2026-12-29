@@ -547,6 +547,10 @@ type OperationLockStatus struct {
 	// Holder is a stable identifier for the lock holder (controller/component).
 	// +optional
 	Holder string `json:"holder,omitempty"`
+	// RequestUID identifies the resource that owns this operation. Reusing
+	// a request name does not transfer ownership to the new object.
+	// +optional
+	RequestUID types.UID `json:"requestUID,omitempty"`
 	// Message provides human-readable context for why the lock is held.
 	// +optional
 	Message string `json:"message,omitempty"`

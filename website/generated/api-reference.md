@@ -1479,6 +1479,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `operation` _[ClusterOperation](#clusteroperation)_ | Operation is the operation currently holding the lock. |  | Enum: [Upgrade Backup Restore] <br />Optional: \{\} <br /> |
 | `holder` _string_ | Holder is a stable identifier for the lock holder (controller/component). |  | Optional: \{\} <br /> |
+| `requestUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RequestUID identifies the resource that owns this operation. Reusing<br />a request name does not transfer ownership to the new object. |  | Optional: \{\} <br /> |
 | `message` _string_ | Message provides human-readable context for why the lock is held. |  | Optional: \{\} <br /> |
 | `acquiredAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | AcquiredAt is when the lock was first acquired. |  | Optional: \{\} <br /> |
 | `renewedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | RenewedAt is updated when the holder reasserts the lock during reconciliation. |  | Optional: \{\} <br /> |

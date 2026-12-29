@@ -79,6 +79,9 @@ func MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
 		if !equality.Semantic.DeepEqual(backupState(desired), backupState(patchTarget)) {
 			return fmt.Errorf("backup checkpoint was not persisted. Check the installed OpenBaoCluster CRD")
 		}
+		if lock := desired.Status.OperationLock; lock != nil && lock.RequestUID != "" && (patchTarget.Status.OperationLock == nil || patchTarget.Status.OperationLock.RequestUID != lock.RequestUID) {
+			return fmt.Errorf("operation request UID was not persisted. Check the installed OpenBaoCluster CRD")
+		}
 		updated = patchTarget
 		return nil
 	})

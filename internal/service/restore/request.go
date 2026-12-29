@@ -121,7 +121,8 @@ func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRe
 	// Never undo a successor's renewal, even if the holder and timestamps
 	// match. Older locks without a request UID also stay untouched here.
 	check := func(live *api.OpenBaoCluster) error {
-		if live.Status.OperationLock.Message != restoreLockMessage(request) {
+		lock := live.Status.OperationLock
+		if lock.RequestUID == "" && lock.Message != restoreLockMessage(request) {
 			return errRestoreObservationChanged
 		}
 		return nil
