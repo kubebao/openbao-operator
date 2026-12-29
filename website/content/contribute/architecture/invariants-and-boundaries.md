@@ -10,6 +10,8 @@ verifiedBy:
   - internal/app/openbaocluster/operations.go
   - internal/service/upgrade/runner.go
   - internal/service/upgrade/commit.go
+  - internal/service/upgrade/report.go
+  - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/installation_version.go
   - internal/controller/openbaocluster/split_reconcilers_test.go
   - internal/controller/openbaocluster/reconcile_integration_test.go
@@ -106,10 +108,19 @@ names also identify writes from older operator versions. A change to a controlle
 
 | Plane | Owns |
 | --- | --- |
-| Health | Phase, leader, replicas, observed generation and conditions |
+| Health | Phase, leader, replica counts, voter and OpenBao observations, observed generation and conditions |
 | Lifecycle workload | Initialization, self-initialization and workload progress |
-| Lifecycle operations | Accepted version and upgrade strategy, backup, restore, upgrade, BlueGreen, requests, recovery holds and operation errors |
+| Lifecycle operations | Accepted version and upgrade strategy, upgrade report, backup, restore, upgrade and BlueGreen checkpoints, requests, recovery holds and operation errors |
 | Operation lock | `status.operationLock` and the backup reservation in `status.controllerState.backup`, in one optimistic merge patch |
+
+Health uses the same StatefulSet and Pod inventory for the [public observations](/next/docs/reference/status-and-events/#active-voters)
+and conditions. If a promotion changes the active voter pool during a status conflict, Health discards
+the old observation. The spec generation can stay the same throughout a promotion.
+
+Lifecycle records `status.operations.upgrade` in the same write as the upgrade checkpoint.
+Only the workflow that verifies the promotion gate can report `AwaitingPromotion`. Treat the report as
+output. Reconciliation uses the accepted inputs, operation reservation and request receipts to decide
+what to do after a restart.
 
 Lifecycle establishes `status.currentVersion` from the installed workload. It advances the version when an upgrade
 completes. Health preserves a version it still owns from an older release until Lifecycle takes ownership.

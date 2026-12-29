@@ -59,6 +59,31 @@ Render the fully resolved field table for review with:
 go run ./hack/tools/api_inventory --format markdown
 ```
 
+## OpenBaoCluster status compatibility
+
+Keep both the data available to readers and the data required to resume work when you change status.
+These are separate decisions. The served and storage version remains `kubebao.org/v1alpha1`.
+
+| Need | Fields to read | Compatibility decision |
+| --- | --- | --- |
+| Health for the requested spec | `observedGeneration`, `conditions`, `phase` and `readyReplicas` | Preserve existing automation fields. Check each condition's generation. |
+| Readiness and template adoption | `voters` and `VoterTemplateCurrent` | Missing counts are unknown. Never infer a rollout from a version string. |
+| Server observations | `openbao` | A mixed pool can omit the version. Keep `currentVersion` as the installation baseline. |
+| Read-pool membership | `ReadReplicasRegistered` | Keep `RaftMembershipReady` for current consumers. Neither condition establishes voter quorum. |
+| Upgrade progress and outcome | `operations.upgrade` | Match the execution ID within one cluster UID. Never use public results to resume an operation. |
+| Controller recovery | `controllerState`, `operationLock`, `upgrade`, `blueGreen`, `upgradeRequests` and legacy restore data | Retain checkpoints needed by installed controllers, admission rules and recovery. Keep new recovery-only data under `controllerState`. |
+
+For new optional fields, test objects written without the fields and verify that an upgrade with
+unchanged inputs preserves the running workload. Preserve the differences between omitted settings,
+explicit values and inherited defaults. Moving a field requires a migration path for its readers and
+a way to resume any outstanding operation without repeating it.
+
+Before serving a second version, verify round trips across both schemas, field ownership under
+server-side apply, admission rules and owner references, client discovery, and the behavior of the
+CLI, Console and GitOps integrations. Test interrupted upgrades and restores with retained data.
+Serving a new version, changing the storage version and declaring general availability each require
+a separate release decision.
+
 ## CRD compatibility gate
 
 The gate compares the generated CRDs with two committed snapshots offline. Either

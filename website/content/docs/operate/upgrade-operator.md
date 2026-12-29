@@ -156,6 +156,14 @@ controller from starting against an older schema.
    kubectl -n <namespace> describe openbaocluster <name>
    ```
 
+4. Compare the [observed generation and voter status](../../reference/status-and-events/#openbaocluster-status)
+   with the requested generation and replica count. Check that the existing Pods and volumes still belong to
+   the same cluster. An operator upgrade alone does not request an OpenBao version change.
+
+The resource API remains `kubebao.org/v1alpha1`. Existing manifests in that API group need no conversion
+for the new status fields. Apply the matching CRDs first. Older controllers can omit the new fields.
+Do not copy status between resources or edit a checkpoint to make a pending operation appear complete.
+
 ## Recover from a failed operator upgrade
 
 If adding or removing the leading `v` in `spec.version` changes the OpenBao image, keep the current operator

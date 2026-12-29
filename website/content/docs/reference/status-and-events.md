@@ -4,6 +4,8 @@ description: Condition types, phases, Kubernetes Events, and audit-log signals e
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
+  - api/v1alpha1/openbaocluster_upgrade_report.go
+  - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/statusops/policy_reconciliation.go
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaorestore_types.go
@@ -48,14 +50,72 @@ Use `kubectl describe` on the parent custom resource to see status and recent Ev
 
 ## OpenBaoCluster status
 
-`status.phase` is one of `Initializing`, `Running`, `Upgrading`, `BackingUp`, or `Failed`. Conditions provide the
-specific contract.
+A cluster can serve requests while its voters still use an earlier Pod template. Check the observation,
+the running voters and the upgrade separately.
+
+{{< command label="inspect" title="Compare desired and observed state" >}}
+kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
+  uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
+  version: .spec.version, installed: .status.currentVersion, voters: .status.voters,
+  openbao: .status.openbao, upgrade: .status.operations.upgrade,
+  conditions: [.status.conditions[]? |
+    select(.type == "Available" or .type == "VoterTemplateCurrent" or .type == "Degraded")]
+}'
+{{< /command >}}
+
+1. Compare `status.observedGeneration` with `metadata.generation`. Check the `observedGeneration` on
+   each condition you use. If either generation is missing or differs, wait for a current observation.
+   Matching generations alone do not prove that the workload has converged.
+2. Check `Available` and `Degraded`. Use `status.phase` for context. Its possible values are
+   `Initializing`, `Running`, `Upgrading`, `BackingUp` and `Failed`.
+3. Compare the voter counts with `spec.replicas`. For example, three ready voters and one updated voter
+   means that two voters still need the published template. Check `VoterTemplateCurrent` before you
+   conclude that all voters use that template.
+
+### Active voters
+
+The following fields describe the active voter pool. They exclude steady read replicas. A missing value
+means the operator could not establish that fact. A count of zero means the operator observed zero.
+
+| Field under `status` | What the operator observed |
+| --- | --- |
+| `voters.readyReplicas` | Ready replicas reported by the active StatefulSet for its current generation |
+| `voters.updatedReplicas` | Active voter Pods on the published revision and OpenBao image, regardless of readiness |
+| `openbao.initialized` | True after confirmed initialization. Before confirmation, false requires every active voter to report that it is uninitialized. |
+| `openbao.reportedLeader` | Exactly one active voter reports leadership and every voter reports its role |
+| `openbao.sealedReplicas` | The number of sealed voters when all active voters report seal state |
+| `openbao.version` | The same unambiguous version appears on every active voter |
+
+OpenBao publishes its reports through Kubernetes service registration. A leader report alone cannot
+establish Raft quorum. During an upgrade, `openbao.version` can be absent while the voters run different
+versions. It can also be absent when a label cannot distinguish a prerelease from build metadata.
+`status.currentVersion` records the installed version that the operator established or last committed.
+`spec.version` is the requested version.
+
+### Upgrade attempts
+
+Read `status.operations.upgrade` for both RollingUpdate and BlueGreen. Match the cluster UID and the
+full `executionID` before attributing an outcome to a request. The accepted `targetVersion` can differ
+from a newer edit to `spec.version`.
+
+- `active` identifies an attempt in progress. Its `stage` describes the last observed step. For BlueGreen,
+  `Syncing` can include unfinished checks. Only `AwaitingPromotion` indicates that the operator is waiting
+  for [manual promotion](../../operate/upgrades/#control-a-blue-green-promotion).
+- `last` retains one confirmed outcome. A retry gets a new ID, so a failed attempt can appear under
+  `last` while the retry is active. The possible outcomes are `Succeeded`, `Failed`, `RolledBack` and
+  `Cancelled`. An outcome describes that attempt only. Check current health separately.
+
+An older checkpoint or a preparatory snapshot can lack an execution identity or a confirmed target.
+An absent report does not prove that the cluster is idle. Use the documented checks for the operation
+you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with
+the restore test recorded under `status.backup.restoreTest`. A successful backup does not prove a restore.
 
 ### Service and integration conditions
 
 | Type | Signal |
 | --- | --- |
 | `Available` | Ready voter workload replicas |
+| `VoterTemplateCurrent` | All expected active voter Pods use the template published for the observed generation. Unknown while the operator lacks a complete observation. |
 | `TLSReady` | TLS assets required by the selected mode |
 | `ACMEIntegrationReady` | Operator-known ACME reachability and Gateway prerequisites |
 | `ACMECacheReady` | Shared ACME state for HA or blue-green topologies |
@@ -86,7 +146,8 @@ specific contract.
 | `ReadReplicaStorageConfigured` | Equivalent storage selection for the read-replica pool |
 | `ReadReplicasReady` | Desired read-replica Pods are Ready |
 | `ReadServingAvailable` | An observed read replica can serve reads for the validated OpenBao version |
-| `RaftMembershipReady` | Observed voter and non-voter membership matches the declared topology |
+| `ReadReplicasRegistered` | The observed non-voter count matches the requested steady read pool size |
+| `RaftMembershipReady` | The same registration check for existing clients. True when no read replicas are requested. |
 | `ReadReplicasAutopilotHealthy` | Autopilot reports healthy read-replica peers |
 | `Degraded` | A workload, operation, configuration, or break-glass problem needs attention |
 
@@ -94,11 +155,11 @@ specific contract.
 
 | Type | Signal |
 | --- | --- |
-| `OpenBaoInitialized` | Initialization state observed from Kubernetes service-registration labels |
-| `OpenBaoSealed` | Seal state observed from service-registration labels |
+| `OpenBaoInitialized` | Initialization label on voter Pod 0 |
+| `OpenBaoSealed` | Seal label on voter Pod 0 |
 | `OpenBaoLeader` | Leader discovery from service-registration labels |
 
-These three conditions report the labels OpenBao publishes; they are not independent API probes.
+These conditions use registration labels. For a count across the voter pool, use `status.openbao.sealedReplicas`.
 
 ## Policy reconciliation status
 

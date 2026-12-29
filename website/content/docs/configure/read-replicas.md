@@ -74,9 +74,14 @@ the main public Service.
 | --- | --- |
 | `ReadReplicasReady` | The desired number of read Pods is Ready |
 | `ReadServingAvailable` | At least one Ready read Pod reports a serving health state |
-| `RaftMembershipReady` | Observed voters and non-voters match the declared topology |
+| `ReadReplicasRegistered` | The observed non-voter count matches the desired steady read pool size |
+| `RaftMembershipReady` | The same check for existing clients, also true when no read replicas are requested |
 | `ReadReplicasAutopilotHealthy` | Raft Autopilot reports the read peers healthy |
 | `ReadReplicaStorageConfigured` | Read PVC count, binding, size, and StorageClass match the effective contract |
+
+When you request read replicas, check `ReadReplicasRegistered` and its observed generation. An unknown
+or missing result cannot confirm registration. Neither registration condition verifies voter membership
+or quorum.
 
 {{< command label="inspect" title="Inspect read-replica status" >}}
 kubectl -n <namespace> get openbaocluster <name> \

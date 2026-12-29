@@ -11,6 +11,7 @@ verifiedBy:
   - internal/adapter/kube/rolling_prefix.go
   - internal/app/openbaocluster/operations.go
   - internal/service/upgrade/runner.go
+  - internal/service/upgrade/report.go
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down.go
@@ -434,8 +435,15 @@ older operator still require the template to reflect the current cluster generat
 
 ## Control a blue-green promotion
 
-Set `spec.upgrade.blueGreen.autoPromote: false` before the upgrade begins to hold a healthy Green revision in
-`Syncing`. Approve it by changing the one-shot request value:
+Set `spec.upgrade.blueGreen.autoPromote: false` before the upgrade begins. Wait until
+`status.operations.upgrade.active.stage` reports `AwaitingPromotion`. During `Syncing`, a validation hook
+or synchronization check can still be running.
+
+{{< command label="inspect" title="Check which attempt is waiting" >}}
+kubectl -n <namespace> get openbaocluster <name> -o json | jq '.status.operations.upgrade.active'
+{{< /command >}}
+
+Confirm the cluster, execution ID and target version. To approve that promotion, change the one-shot request value.
 
 {{< command label="apply" title="Approve a held promotion" >}}
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
@@ -494,7 +502,8 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-The operator records each rolling attempt in `status.upgrade.executionID`. Treat this value as an opaque identifier.
+The operator records each rolling attempt in `status.upgrade.executionID`. For the active attempt and the
+last outcome, read [upgrade attempts](../../reference/status-and-events/#upgrade-attempts). Treat each ID as opaque.
 Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
 so a retained leader step-down Job cannot satisfy a later attempt.
 If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
@@ -565,5 +574,8 @@ kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get events --sort-by=.lastTimestamp
 {{< /command >}}
 
-Finish only when `status.currentVersion` matches `spec.version` as described above, `status.phase=Running`,
-`Available=True`, all declared replicas are Ready, and Raft membership matches the intended topology.
+Check the outcome for the execution ID you followed. If a retry has started, `last` can still describe
+the previous attempt. Verify [current observations](../../reference/status-and-events/#openbaocluster-status)
+before you finish. Confirm that `status.currentVersion` matches `spec.version` as described above,
+`status.phase=Running`, `Available=True`, `VoterTemplateCurrent=True` and all declared replicas are Ready.
+Verify the expected Raft membership independently.

@@ -93,7 +93,11 @@ best-effort support contract.
 
 ## Pre-GA API lifecycle
 
-The operator currently serves one API version, `kubebao.org/v1alpha1`.
+The operator serves and stores one API version, `kubebao.org/v1alpha1`. Existing clients can keep
+reading the phase, replica count, installed version and conditions. When you adopt the
+[structured observations](../status-and-events/#openbaocluster-status), handle missing fields on
+existing objects. Compare generations before you act on a condition. Avoid parsing message text
+or using internal controller checkpoints as health signals.
 
 | Change | Current contract |
 | --- | --- |
