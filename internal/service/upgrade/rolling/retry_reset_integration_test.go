@@ -4,6 +4,7 @@ package rolling
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -11,10 +12,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -83,61 +82,46 @@ func TestRetryRejectsVoterRecoveryBeforeDelete(t *testing.T) {
 }
 
 func TestRetryTemplateRepairRestoresRollingStrategyThroughRealAPI(t *testing.T) {
-	environment := &envtest.Environment{}
-	config, err := environment.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
-	fixture, cluster, sts, observer := rollingRaftFixture(t, 0)
-	live, err := client.NewWithWatch(config, client.Options{Scheme: fixture.scheme})
-	require.NoError(t, err)
-	cluster.Namespace = "retry-template-real-api"
-	require.NoError(t, live.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cluster.Namespace}}))
-	require.NoError(t, live.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: cluster.Namespace}}))
-	statuses := sts.Status
-	sts.Namespace, sts.UID, sts.ResourceVersion = cluster.Namespace, "", ""
-	sts.Spec.ServiceName = sts.Name
-	sts.Spec.Template.Labels = map[string]string{"app": sts.Name}
-	sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: sts.Spec.Template.Labels}
+	ctx := t.Context()
+	live := newRollingTestAPI(t)
+	_, fixture, _, observer := rollingRaftFixture(t, 0)
+	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+	cluster, sts := publishRollingUpgrade(t, live, workload, "retry-template-real-api", 3)
+	cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "finish-repair"}
+	require.NoError(t, live.Update(ctx, cluster))
+	cluster.Status.Upgrade = fixture.Status.Upgrade.DeepCopy()
+	cluster.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady}
+	seedUpgradeStatus(t, live, cluster)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+
+	// All replacements have returned, but Kubernetes still reports the old
+	// currentRevision until the controller releases the OnDelete hold.
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
-	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
-	sts.Status = appsv1.StatefulSetStatus{}
-	require.NoError(t, live.Create(t.Context(), sts))
-	statuses.CurrentRevision, statuses.ObservedGeneration, statuses.Replicas = oldRaftRevision, sts.Generation, 3
-	sts.Status = statuses
-	require.NoError(t, live.Status().Update(t.Context(), sts))
+	sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(cluster.Generation, 10)
+	require.NoError(t, live.Update(ctx, sts))
+	sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, 0, 3
+	require.NoError(t, live.Status().Update(ctx, sts))
 	identities := map[string]string{}
-	for _, name := range []string{"bao-0", "bao-1", "bao-2"} {
+	for ordinal := range 3 {
+		createRollingVoter(t, live, cluster, sts, ordinal, updatedRaftRevision)
 		pod := &corev1.Pod{}
-		require.NoError(t, fixture.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: name}, pod))
-		status := pod.Status
-		pod.Namespace, pod.UID, pod.ResourceVersion = cluster.Namespace, "", ""
-		pod.Labels["app"] = sts.Name
-		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
-		pod.Status = corev1.PodStatus{}
-		require.NoError(t, live.Create(t.Context(), pod))
-		identities[name] = string(pod.UID)
-		pod.Status = status
-		require.NoError(t, live.Status().Update(t.Context(), pod))
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: sts.Name + "-" + strconv.Itoa(ordinal)}, pod))
+		identities[pod.Name] = string(pod.UID)
 	}
-	manager := &Manager{client: live, reader: live, scheme: fixture.scheme,
-		voterRolloutGuard: workloadsvc.NewManager(live, fixture.scheme, "").WithRaftMembershipReader(observer)}
-	require.Error(t, manager.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
-	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	manager := &Manager{client: live, reader: live, scheme: live.Scheme(), voterRolloutGuard: workload}
+	require.ErrorContains(t, manager.resetRolloutPodsForRetry(ctx, logr.Discard(), cluster), "awaiting a fresh Autopilot observation")
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	for _, name := range []string{"bao-1", "bao-2"} {
-		peer := observer.state.Servers[name]
-		peer.LastContact = refreshedRaftContact
-		observer.state.Servers[name] = peer
-	}
-	require.NoError(t, manager.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
-	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	observer.refresh()
+	require.NoError(t, manager.resetRolloutPodsForRetry(ctx, logr.Discard(), cluster))
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.EqualValues(t, 0, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 	for name, uid := range identities {
 		pod := &corev1.Pod{}
-		require.NoError(t, live.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
 		require.Equal(t, uid, string(pod.UID))
 	}
 }

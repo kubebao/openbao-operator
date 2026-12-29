@@ -35,6 +35,8 @@ type scaleDownDecision struct {
 	fromVersion, targetVersion, startedAt string
 	executionID                           string
 	partition                             int32
+	inputs                                openbaov1alpha1.RollingUpgradeInputs
+	hasInputs, failed, completed          bool
 }
 
 func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoCluster) scaleDownDecision {
@@ -56,6 +58,10 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
 		decision.partition = rolling.CurrentPartition
+		decision.failed, decision.completed = rolling.Failure != nil, rolling.CompletedAt != nil
+		if rolling.Inputs != nil {
+			decision.inputs, decision.hasInputs = *rolling.Inputs, true
+		}
 		if rolling.StartedAt != nil {
 			decision.startedAt = rolling.StartedAt.UTC().Format(time.RFC3339Nano)
 		}
@@ -100,6 +106,9 @@ func (r *infraReconciler) currentScaleDownCluster(
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {
 		return nil, errScaleDownChanged
 	}
+	// Compare the accepted population on both sides. A request to
+	// reduce it can remain pending for the full rolling attempt.
+	current = upgrade.RollingExecution(current)
 	// Only the pass that removed the second voter can finish the same
 	// decrement across a spec edit. It writes no template or configuration.
 	if (current.Generation != observed.Generation && action != finishTwoToOne) ||

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -60,104 +59,58 @@ func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logg
 	}
 	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
+		return client.IgnoreNotFound(err)
 	}
-	hold := sts.Annotations[constants.AnnotationVoterRetryHold]
-	if hold != "" && hold != voterRetryHoldValue {
-		return retryResetWaiting("invalid rolling retry hold")
-	}
-	held := hold == voterRetryHoldValue
 	if err := resourceownership.RequireOwnerProof("prepare rolling retry resets", sts, cluster); err != nil {
 		return err
 	}
 	if sts.DeletionTimestamp != nil {
 		return retryResetWaiting("waiting for voter StatefulSet deletion")
 	}
-	previous, found, err := readRetryResetPlan(sts)
+	plan, err := m.prepareRetryResetPlan(ctx, cluster, sts)
+	if err != nil || plan.Complete {
+		return err
+	}
+	activation := portworkload.VoterActivation{RetryUID: plan.originalUID}
+	step, err := m.observeVoterActivation(ctx, sts, activation)
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+		return operatorerrors.WrapTransientKubernetesAPI(err)
+	}
 	if err != nil {
 		return err
 	}
-	if found && previous.Context == retryResetIdentity(cluster, sts) && previous.Complete {
-		if err := validateRetryResetPlan(sts, previous); err != nil {
+	if step.Action == portworkload.WaitForVoter {
+		return retryResetWaiting("waiting for a previously requested Pod deletion or voter publication")
+	}
+	if step.Action == portworkload.RepairVoter {
+		if err := m.resetOriginalVoter(ctx, logger, cluster, sts, plan, step.Pod); err != nil {
 			return err
 		}
-		if !retryTemplateCurrent(sts, cluster) {
-			return retryResetWaiting("StatefulSet template has not observed the rendered retry target")
-		}
-		return nil // Retry acknowledgement was lost; do not repeat completed repairs.
-	}
-	if replicas > 1 {
-		if err := m.holdVotersForRetry(ctx, cluster, sts); err != nil {
-			return err
-		}
-		held = true
-	}
-	if !retryTemplateCurrent(sts, cluster) {
-		return retryResetWaiting("StatefulSet template has not observed the rendered retry target")
-	}
-	plan, err := m.prepareRetryResetPlan(ctx, cluster, sts, held)
-	if err != nil {
-		return err
-	}
-	pod, err := m.nextRetryResetPod(ctx, sts, plan)
-	if err != nil {
-		return err
-	}
-	if pod != nil {
-		if err := m.guardRetryReset(ctx, logger, cluster, sts, plan, pod); err != nil {
-			return err
-		}
-		err := resourceapply.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
-		if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
-			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("retry voter changed before deletion: %w", err))
-		}
-		if err != nil {
-			return err
-		}
-		logger.Info("Reset voter Pod for rolling retry", "pod", pod.Name, "uid", pod.UID)
 		if replicas > 1 {
 			return retryResetWaiting("waiting for the reset voter to rejoin")
 		}
 	}
-	if held {
+	if sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
 		return m.finishVoterRetryRepairs(ctx, logger, cluster, sts, plan)
 	}
 	return nil
 }
 
-// Keep the checkpoint in descending order. An original Pod that is no longer
-// Ready takes priority because it would block every other replacement.
-func (m *Manager) nextRetryResetPod(ctx context.Context, sts *appsv1.StatefulSet, plan retryResetPlan) (*corev1.Pod, error) {
-	var candidate *corev1.Pod
-	for _, reset := range plan.Pods {
-		pod := &corev1.Pod{}
-		err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: reset.Name}, pod)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if pod.UID != reset.UID || retryPodMatchesTemplate(pod, sts) {
-			continue
-		}
-		if !resourceownership.IsStatefulSetPod(pod, sts) {
-			return nil, retryResetWaiting("retry Pod does not match the StatefulSet owner")
-		}
-		if pod.DeletionTimestamp != nil {
-			return nil, retryResetWaiting("waiting for a previously requested Pod deletion")
-		}
-		if !portworkload.PodReady(pod) {
-			return pod, nil
-		}
-		if candidate == nil {
-			candidate = pod
-		}
+func (m *Manager) resetOriginalVoter(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, plan retryResetPlan, pod *corev1.Pod,
+) error {
+	if err := m.guardRetryReset(ctx, logger, cluster, sts, plan, pod); err != nil {
+		return err
 	}
-	return candidate, nil
+	err := resourceapply.DeleteVoter(ctx, m.jobReader(), m.client, sts, pod)
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("retry voter changed before deletion: %w", err))
+	}
+	if err != nil {
+		return err
+	}
+	logger.Info("Reset voter Pod for rolling retry", "pod", pod.Name, "uid", pod.UID)
+	return nil
 }
 
 func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
@@ -182,11 +135,17 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 		}
 	}
+	return m.checkRetryAuthority(ctx, cluster, sts, plan)
+}
+
+// A Raft observation can outlive the retry request or the mounted
+// configuration. Recheck both before deletion and before releasing the hold.
+func (m *Manager) checkRetryAuthority(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, plan retryResetPlan,
+) error {
 	if err := m.checkVoterConfig(ctx, cluster, sts); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("hold rolling retry reset: %w", err))
 	}
-	// The Raft reads can outlive a retry request or its checkpoint. The Pod
-	// preconditions cannot detect a change to either of those objects.
 	current := &openbaov1alpha1.OpenBaoCluster{}
 	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), current); err != nil {
 		return err
@@ -201,7 +160,8 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 
 func retryTemplateCurrent(sts *appsv1.StatefulSet, cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	resolved := strings.TrimSpace(sts.Annotations[constants.AnnotationResolvedMainImage])
-	return statefulSetTemplateCurrent(sts, cluster) && resolved != "" && strings.TrimSpace(portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)) == resolved
+	return statefulSetTemplateCurrent(sts, cluster) && sts.Status.UpdateRevision != "" &&
+		resolved != "" && strings.TrimSpace(portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)) == resolved
 }
 
 func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
@@ -291,45 +251,63 @@ func (m *Manager) readRetryResetVoter(ctx context.Context, sts *appsv1.StatefulS
 	if err != nil {
 		return nil, err
 	}
-	if planned && !retryVoterIdentified(sts, pod) {
-		return nil, retryResetWaiting("waiting for voter identity before replanning")
+	if !retryVoterIdentified(sts, pod) {
+		return nil, retryResetWaiting("waiting for voter identity before recording retry targets")
 	}
 	return pod, nil
 }
 
-func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, held bool) (retryResetPlan, error) {
-	identity := retryResetIdentity(cluster, sts)
+func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (retryResetPlan, error) {
+	hold := sts.Annotations[constants.AnnotationVoterRetryHold]
+	if hold != "" && hold != voterRetryHoldValue {
+		return retryResetPlan{}, retryResetWaiting("invalid rolling retry hold")
+	}
 	previous, found, err := readRetryResetPlan(sts)
 	if err != nil {
 		return previous, err
 	}
-	if found && previous.Context == identity {
-		return previous, validateRetryResetPlan(sts, previous)
-	}
-	sameAttempt := found && held && previous.sameAttempt(identity)
-	if sameAttempt {
-		if err := validateRetryResetPlan(sts, previous); err != nil {
+	identity := retryResetIdentity(cluster, sts)
+	resuming := found && previous.Context == identity
+	// A completed checkpoint can outlive a lost acknowledgement. Do not
+	// enter OnDelete again or rebuild the list of original Pod UIDs.
+	if *sts.Spec.Replicas > 1 && (!resuming || !previous.Complete) {
+		if err := m.holdVotersForRetry(ctx, cluster, sts); err != nil {
 			return previous, err
 		}
 	}
-	plan := retryResetPlan{Version: 1, Context: identity, PriorReplacement: sameAttempt && previous.PriorReplacement}
-	ordinals := retryResetOrdinals(cluster)
-	if held {
-		ordinals = nil
-		if sts.Spec.Replicas != nil {
-			for n := int32(0); n < *sts.Spec.Replicas; n++ {
-				ordinals = append(ordinals, n)
-			}
-		}
+	if !retryTemplateCurrent(sts, cluster) {
+		return previous, retryResetWaiting("StatefulSet template has not observed the rendered retry target")
 	}
-	sort.Slice(ordinals, func(i, j int) bool { return ordinals[i] > ordinals[j] })
-	partition := portworkload.VoterPartition(sts)
-	for _, ordinal := range ordinals {
-		if !held && ordinal < partition {
-			continue
-		} // Not released: normal advancement owns this replacement.
-		name := portworkload.StableVoterPodName(cluster, ordinal)
-		planned := sameAttempt && previous.originalUID(name) != ""
+	if resuming {
+		return previous, validateRetryResetPlan(sts, previous)
+	}
+	held := sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue
+	if !held && cluster.Status.Upgrade.CurrentPartition == 0 {
+		// A completed single-voter checkpoint has no pending reset.
+		return retryResetPlan{}, nil
+	}
+	if !held || !previous.sameAttempt(identity) {
+		previous = retryResetPlan{}
+	}
+	return m.recordRetryOriginals(ctx, sts, identity, previous, held)
+}
+
+func (m *Manager) recordRetryOriginals(ctx context.Context, sts *appsv1.StatefulSet, identity retryResetContext,
+	previous retryResetPlan, held bool,
+) (retryResetPlan, error) {
+	if err := validateRetryResetPlan(sts, previous); err != nil {
+		return previous, err
+	}
+	plan := retryResetPlan{Version: 1, Context: identity, PriorReplacement: previous.PriorReplacement}
+	// A single voter can still have an unreleased partition. Only normal
+	// advancement may release it. OnDelete holds cover all published voters.
+	first := portworkload.VoterPartition(sts)
+	if first < 0 {
+		return plan, retryResetWaiting("invalid voter partition before retry")
+	}
+	for ordinal := *sts.Spec.Replicas - 1; ordinal >= first; ordinal-- {
+		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
+		planned := previous.originalUID(name) != ""
 		pod, err := m.readRetryResetVoter(ctx, sts, name, planned)
 		if err != nil {
 			return plan, err
@@ -340,7 +318,7 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 		if planned {
 			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(pod)
 		}
-		if retryPodMatchesTemplate(pod, sts) {
+		if portworkload.VoterAtTarget(sts, pod) {
 			continue
 		}
 		plan.Pods = append(plan.Pods, retryResetPod{Name: name, UID: pod.UID})
@@ -351,24 +329,24 @@ func (m *Manager) prepareRetryResetPlan(ctx context.Context, cluster *openbaov1a
 	if len(plan.Pods) == 0 && !held {
 		return plan, nil
 	}
-	data, err := json.Marshal(plan)
-	if err != nil {
-		return plan, err
-	}
 	updated := sts.DeepCopy()
-	if updated.Annotations == nil {
-		updated.Annotations = map[string]string{}
-	}
-	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
+	if err := m.patchRetryResetPlan(ctx, sts, updated, plan); err != nil {
 		return plan, err
 	}
 	*sts = *updated
 	return plan, nil
 }
 
-func retryPodMatchesTemplate(pod *corev1.Pod, sts *appsv1.StatefulSet) bool {
-	return portworkload.PodReady(pod) && portworkload.AtPublishedRevision(sts, pod)
+func (m *Manager) patchRetryResetPlan(ctx context.Context, sts, updated *appsv1.StatefulSet, plan retryResetPlan) error {
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return err
+	}
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
+	return resourceapply.PatchVoterRollout(ctx, m.client, sts, updated)
 }
 
 func validateRetryResetPlan(sts *appsv1.StatefulSet, plan retryResetPlan) error {
@@ -395,17 +373,15 @@ func (m *Manager) finishVoterRetryRepairs(ctx context.Context, logger logr.Logge
 	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
 		return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("wait for repaired voter templates: %w", err))
 	}
+	if err := m.checkRetryAuthority(ctx, cluster, sts, plan); err != nil {
+		return err
+	}
 	// Bind completion to the same checkpoint that selected the last reset.
 	updated := portworkload.WithPartition(sts, 0)
 	delete(updated.Annotations, constants.AnnotationVoterRetryHold)
 	delete(updated.Annotations, constants.AnnotationVoterRetryPartition)
 	plan.Complete = true
-	data, err := json.Marshal(plan)
-	if err != nil {
-		return err
-	}
-	updated.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	err = resourceapply.PatchVoterRollout(ctx, m.client, sts, updated)
+	err := m.patchRetryResetPlan(ctx, sts, updated, plan)
 	if apierrors.IsConflict(err) {
 		return rollingAttemptChanged()
 	}

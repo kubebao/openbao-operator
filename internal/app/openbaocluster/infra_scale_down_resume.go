@@ -35,6 +35,36 @@ func (r *infraReconciler) handleInterruptedScaleDown(
 	return resumed || err != nil
 }
 
+// recoverBeforeUpgrade never initiates a removal. When the voter is absent,
+// the same recovery checks as an interrupted scale-down must still prove
+// the complete retained topology before the count can change.
+func (r *infraReconciler) recoverBeforeUpgrade(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+) bool {
+	sts := voters.sts
+	published := *sts.Spec.Replicas
+	if sts.Status.Replicas > published || r.deps.ScaleDown.Membership == nil {
+		return true
+	}
+	config, err := r.deps.ScaleDown.Membership.ReadRaftConfiguration(ctx, logger, cluster)
+	if err != nil {
+		logger.Info("Waiting for voter membership before upgrade", "reason", err.Error())
+		return true
+	}
+	missing, err := missingLastVoter(cluster, config, published)
+	if err != nil {
+		logger.Info("Waiting for the serving voter population", "reason", err.Error())
+		return true
+	}
+	if !missing {
+		return false
+	}
+	if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, voters.spec.Replicas, false); err != nil {
+		logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
+	}
+	return true
+}
+
 // resumeRemovedPeerScaleDown only finishes a replica decrement whose victim is
 // already absent. It never removes a peer or applies a new workload template.
 func (r *infraReconciler) resumeRemovedPeerScaleDown(
@@ -45,6 +75,13 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 		statefulSetSettledAtReplicas(observed, *observed.Spec.Replicas) {
 		return false, nil
 	}
+	return r.finishRemovedPeerScaleDown(ctx, logger, cluster, observed, desired, readReplica)
+}
+
+func (r *infraReconciler) finishRemovedPeerScaleDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	observed *appsv1.StatefulSet, desired int32, readReplica bool,
+) (bool, error) {
 	if r.deps.ScaleDown.Membership == nil {
 		return false, fmt.Errorf("authenticated membership observation is required to resume scale down")
 	}

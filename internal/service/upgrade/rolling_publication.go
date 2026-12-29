@@ -125,7 +125,10 @@ func MatchesRollingPublication(
 		return publication.Generation == cluster.Generation
 	}
 	attempt, ok := parseRollingAttempt(progress.ExecutionID)
-	return ok && progress.ExecutionID == rollingPublicationID(cluster, sts, publication, attempt)
+	// The first pass can still see a pending reduction. Use the same
+	// accepted count as a resumed attempt. Older IDs used the spec count.
+	voters := portworkload.RollingVoters(cluster, 0)
+	return ok && progress.ExecutionID == rollingPublicationID(cluster, sts, publication, attempt, voters)
 }
 
 // NewRollingPublicationID binds a new attempt to the current voter publication.
@@ -133,13 +136,15 @@ func NewRollingPublicationID(
 	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, publication portworkload.VoterPublication,
 	id string, readiness time.Duration,
 ) string {
+	// The existing digest binds two counts. Bind the selected population
+	// as the execution request. RollingExecution restores it on resume.
 	return rollingPublicationID(cluster, sts, publication, rollingAttemptV1{
 		Generation: cluster.Generation, Attempt: id, ReadinessSeconds: int64(readiness / time.Second),
-	})
+	}, portworkload.RollingVoters(cluster, publication.Replicas))
 }
 
 func rollingPublicationID(
-	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, publication portworkload.VoterPublication, attempt rollingAttemptV1,
+	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, publication portworkload.VoterPublication, attempt rollingAttemptV1, voters int32,
 ) string {
 	if attempt.Generation < 1 || publication.Generation < attempt.Generation || attempt.Attempt == "" {
 		return ""
@@ -151,7 +156,7 @@ func rollingPublicationID(
 		ClusterUID: publication.ClusterUID, StatefulSetUID: publication.StatefulSetUID, rollingAttemptV1: attempt,
 		FromVersion: cluster.Status.CurrentVersion, TargetVersion: publication.Version,
 		RequestedImage: cluster.Spec.Image, ResolvedImage: publication.Image,
-		RequestedReplicas: cluster.Spec.Replicas, Replicas: publication.Replicas,
+		RequestedReplicas: voters, Replicas: publication.Replicas,
 		Revision: publication.Revision, Fingerprint: publication.Fingerprint, Template: sts.Spec.Template,
 	})
 	if err != nil {

@@ -267,7 +267,7 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				return
 			}
 			// Envtest has no StatefulSet controller. Report completion and
-			// verify that the next pass prepares exactly one decrement.
+			// verify the next workload selected after that observation.
 			settled := &appsv1.StatefulSet{}
 			require.NoError(t, k8sClient.Get(ctx, key, settled))
 			before := settled.DeepCopy()
@@ -279,6 +279,13 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			}
 			require.NoError(t, k8sClient.Status().Update(ctx, settled))
 			next := reconcile()
+			if tt.version != "" {
+				require.Empty(t, raft.steps)
+				require.EqualValues(t, 3, *next.Spec.Replicas)
+				require.EqualValues(t, 3, *next.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, tt.image, next.Annotations[constants.AnnotationResolvedMainImage])
+				return
+			}
 			require.Equal(t, [][2]int32{{3, 2}}, raft.steps)
 			require.EqualValues(t, 2, *next.Spec.Replicas)
 			require.Equal(t, settled.Spec.Template, next.Spec.Template)

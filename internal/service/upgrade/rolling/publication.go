@@ -26,16 +26,17 @@ func (m *Manager) executionTemplateObserved(sts *appsv1.StatefulSet, cluster *ap
 	return ok && upgrade.MatchesRollingPublication(cluster, sts, publication)
 }
 
-func bindAttempt(cluster *api.OpenBaoCluster, id string) {
+func attemptInputs(cluster *api.OpenBaoCluster, voters int32) api.RollingUpgradeInputs {
+	inputs := upgrade.RollingRequest(cluster)
+	inputs.Replicas = voters
+	return inputs
+}
+
+func bindAttempt(cluster *api.OpenBaoCluster, id string, inputs api.RollingUpgradeInputs) {
 	progress := cluster.Status.Upgrade
 	progress.ExecutionID = id
 	// Even a single voter needs its accepted target after partition zero.
-	progress.Inputs = ptr.To(upgrade.RollingRequest(cluster))
-}
-
-func inputsPersisted(cluster *api.OpenBaoCluster) bool {
-	inputs := cluster.Status.Upgrade.Inputs
-	return inputs != nil && *inputs == upgrade.RollingRequest(cluster)
+	progress.Inputs = &inputs
 }
 
 func (m *Manager) newRollingPublicationID(sts *appsv1.StatefulSet, cluster *api.OpenBaoCluster, id string) string {

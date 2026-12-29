@@ -77,7 +77,7 @@ func TestStepDownLeader_DoesNotTimeoutFromUpgradeStart(t *testing.T) {
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -131,7 +131,7 @@ func TestStepDownLeader_TimesOutBasedOnJobAge(t *testing.T) {
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -219,7 +219,7 @@ func TestStepDownLeader_FailsWhenSucceededJobStillLeavesTargetAsLeader(t *testin
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod, upgrade.NewMetrics(ns, name))
 	if err == nil {
 		t.Fatal("expected step-down timeout error")
 	}
@@ -307,7 +307,7 @@ func TestStepDownLeader_VerifiesTransferViaAPIWhenLabelsLag(t *testing.T) {
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod, upgrade.NewMetrics(ns, name))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -368,7 +368,7 @@ func TestStepDownLeader_SkipsJobWhenTargetPodIsNotLeader(t *testing.T) {
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -415,14 +415,21 @@ func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + stableRevision, Namespace: testNamespace}}
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: testNamespace}}
+	adoptRetryResetObjects(cluster, sts, target)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, sts, target).Build()
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(target), target))
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) {
 			return true, nil
 		}}, nil
 	}, nil)
 
-	complete, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, podName, upgrade.NewMetrics(testNamespace, name))
+	mgr.WithVoterRolloutGuard(renderingRetryGuard{})
+	complete, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, sts, target, upgrade.NewMetrics(testNamespace, name))
 	if err != nil {
 		t.Fatalf("stepDownLeader() error = %v", err)
 	}
@@ -482,7 +489,7 @@ func TestEnsureTargetPodLeadershipTransferred_SkipsSingleReplicaStepDown(t *test
 		context.Background(),
 		testr.New(t),
 		cluster, sts,
-		rolloutTargetPod{Ordinal: 0, Name: name + "-0"},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0"}},
 		upgrade.NewMetrics(ns, name),
 	)
 	if err != nil {

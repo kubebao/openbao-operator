@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -55,7 +56,7 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	return nil
 }
 
-func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, executionID string) error {
+func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, executionID string, inputs openbaov1alpha1.RollingUpgradeInputs) error {
 	expected := cluster.Status.Upgrade
 	current := obj.Status.Upgrade
 	if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
@@ -73,7 +74,7 @@ func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, exe
 		return rollingAttemptChanged()
 	}
 	clearUpgradeFailureForRetry(obj)
-	bindAttempt(obj, executionID)
+	bindAttempt(obj, executionID, inputs)
 	return nil
 }
 
@@ -85,13 +86,14 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	if expected == nil || retryRequest == "" {
 		return rollingAttemptChanged()
 	}
+	inputs := attemptInputs(cluster, portworkload.RollingVoters(cluster, 0))
 	executionID, err := m.retryExecutionID(ctx, cluster)
 	if err != nil {
 		return err
 	}
 
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		return acceptRetry(cluster, obj, retryRequest, executionID)
+		return acceptRetry(cluster, obj, retryRequest, executionID, inputs)
 	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to patch retry status: %w", err)
 	}
@@ -103,7 +105,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	if progress.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if !inputsPersisted(cluster) || progress.Failure != nil || progress.LastStepDownTime != nil {
+	if !ptr.Equal(progress.Inputs, &inputs) || progress.Failure != nil || progress.LastStepDownTime != nil {
 		return rollingAttemptChanged()
 	}
 
@@ -131,16 +133,6 @@ func (m *Manager) retryExecutionID(ctx context.Context, cluster *openbaov1alpha1
 
 func retryAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, request string) bool {
 	return cluster.Status.UpgradeRequests != nil && cluster.Status.UpgradeRequests.LastHandledRetry == request
-}
-
-func retryResetOrdinals(cluster *openbaov1alpha1.OpenBaoCluster) []int32 {
-	if cluster == nil || cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CurrentPartition <= 0 {
-		return nil
-	}
-
-	return slices.DeleteFunc(attemptOrdinals(cluster.Status.Upgrade), func(ordinal int32) bool {
-		return cluster.Spec.Replicas > 0 && ordinal >= cluster.Spec.Replicas
-	})
 }
 
 func clearUpgradeFailureForRetry(cluster *openbaov1alpha1.OpenBaoCluster) {

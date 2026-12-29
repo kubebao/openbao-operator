@@ -81,17 +81,11 @@ func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 			}
 			source := refreshed.Annotations[constants.AnnotationClusterGeneration]
 			require.Equal(t, strconv.FormatInt(cluster.Generation, 10), source)
-			for _, size := range []int32{4, 3} {
+			for range 2 {
 				applied := f.reconcile(t)
-				require.Equal(t, size, *applied.Spec.Replicas)
-				require.GreaterOrEqual(t, *applied.Spec.UpdateStrategy.RollingUpdate.Partition, size)
-				require.Equal(t, frozen.Spec.Template, applied.Spec.Template)
-				applied.Status.ObservedGeneration = applied.Generation
-				applied.Status.CurrentReplicas, applied.Status.ReadyReplicas, applied.Status.Replicas = size, size, size
-				require.NoError(t, k8sClient.Status().Update(ctx, applied))
-				f.raft.voters = int(size)
+				require.Equal(t, frozen.Spec, applied.Spec)
+				require.Empty(t, f.raft.steps, "revalidating the frozen target cannot authorize a removal")
 			}
-			require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, f.raft.steps)
 		})
 	}
 }
@@ -202,22 +196,10 @@ func testFrozenVoterRefreshBeforeReadScaleDown(t *testing.T, disableReaders bool
 		require.NoError(t, k8sClient.Get(ctx, key, reader))
 		require.Equal(t, original.Spec, reader.Spec)
 	}
-	for _, size := range []int32{4, 3} {
-		got := f.reconcile(t)
-		require.Equal(t, size, *got.Spec.Replicas)
-		require.Equal(t, frozen.Spec.Template, got.Spec.Template)
-		got = f.reconcile(t) // The StatefulSet controller has not observed the decrement.
-		require.Equal(t, size, *got.Spec.Replicas)
-		require.Empty(t, reads.steps, "keep every read peer until the voter write succeeds")
-		require.NoError(t, k8sClient.Get(ctx, key, reader))
-		require.Equal(t, original.Spec, reader.Spec)
-		got.Status.ObservedGeneration = got.Generation
-		got.Status.CurrentReplicas, got.Status.ReadyReplicas, got.Status.Replicas = size, size, size
-		require.NoError(t, k8sClient.Status().Update(ctx, got))
-		f.raft.voters = int(size)
-	}
-	f.reconcile(t)
-	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, f.raft.steps)
+	// The voters keep their full partition while the reader pool converges.
+	got := f.reconcile(t)
+	require.Empty(t, f.raft.steps)
+	require.Equal(t, frozen.Spec, got.Spec)
 	require.Equal(t, [][2]int32{{2, 1}}, reads.steps)
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.EqualValues(t, 1, *reader.Spec.Replicas)
@@ -486,7 +468,6 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	t.Helper()
 	f := newVoterScaleDownFixture(t, 5)
 	cluster, operator, raft := f.cluster, f.operator, f.raft
-	key := client.ObjectKeyFromObject(cluster)
 	reconcile := func() *appsv1.StatefulSet { return f.reconcile(t) }
 	published := publishFrozenVoterUpgrade(t, f)
 	cluster.Spec.Replicas = 3
@@ -494,34 +475,51 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	refreshed := reconcile()
 	require.Equal(t, published.Spec, refreshed.Spec)
 	require.Empty(t, raft.steps)
-	frozen := reconcile()
-	require.Equal(t, published.Spec.Template, frozen.Spec.Template)
-	require.EqualValues(t, 4, *frozen.Spec.Replicas)
-	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
-	require.GreaterOrEqual(t, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition, int32(4))
+	// A previous version could remove a peer while B was frozen, then
+	// stop before it could patch the count. Only finish that decrement.
 	raft.voters = 4
-	frozen.Status.ObservedGeneration = frozen.Generation
-	frozen.Status.CurrentReplicas, frozen.Status.ReadyReplicas, frozen.Status.Replicas = 4, 4, 4
-	require.NoError(t, k8sClient.Status().Update(ctx, frozen))
-
-	// Fail the count patch after Raft removed voter 3. The partition
-	// must keep the original version frozen throughout recovery.
-	f.failReplicaPatch(t, key.Name)
-	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
-	raft.voters = 3
-	interrupted := &appsv1.StatefulSet{}
-	require.NoError(t, k8sClient.Get(ctx, key, interrupted))
-	require.EqualValues(t, 4, *interrupted.Spec.Replicas)
-	require.GreaterOrEqual(t, *interrupted.Spec.UpdateStrategy.RollingUpdate.Partition, int32(4))
+	interrupted := reconcile()
+	require.Equal(t, published.Spec, interrupted.Spec, "a ready Pod is insufficient proof during a revision change")
 	markDepartingPodUnavailable(t, operator, interrupted, terminating)
 
 	resumed := reconcile()
-	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
+	require.Empty(t, raft.steps)
 	expected := interrupted.Spec.DeepCopy()
-	*expected.Replicas = 3
+	*expected.Replicas = 4
 	require.Equal(t, *expected, resumed.Spec)
 	require.Equal(t, interrupted.Annotations, resumed.Annotations)
 	require.Nil(t, cluster.Status.Upgrade)
+	require.Equal(t, *expected, reconcile().Spec, "observe the count patch before starting the next step")
+}
+
+func TestVoterUpgradeRecoversPreviousReduction(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	f.reportSettledPool(t, f.original)
+	// Interrupt the count write on A. The StatefulSet still reports five
+	// ready Pods when the request to upgrade arrives.
+	f.cluster.Spec.Replicas = 3
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	f.failReplicaPatch(t, f.original.Name)
+	require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
+	f.updateVersion(t, scaleDownTargetVersion)
+	f.raft.voters = 3
+	require.Equal(t, f.original.Spec, f.reconcile(t).Spec, "two missing peers cannot establish the decrement")
+	f.raft.voters = 4
+	got := f.reconcile(t)
+	expected := f.original.Spec.DeepCopy()
+	*expected.Replicas = 4
+	require.Equal(t, *expected, got.Spec)
+	require.Equal(t, f.original.Annotations, got.Annotations)
+	require.Equal(t, *expected, f.reconcile(t).Spec)
+
+	got.Status.ObservedGeneration = got.Generation
+	got.Status.Replicas, got.Status.ReadyReplicas, got.Status.CurrentReplicas, got.Status.UpdatedReplicas = 4, 4, 4, 4
+	require.NoError(t, k8sClient.Status().Update(ctx, got))
+	upgrade := f.reconcile(t)
+	require.EqualValues(t, 4, *upgrade.Spec.Replicas)
+	require.EqualValues(t, 4, *upgrade.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, scaleDownTargetVersion, upgrade.Annotations[constants.AnnotationVoterTemplateVersion])
+	require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
 }
 
 func markDepartingPodUnavailable(t *testing.T, operator client.Client, sts *appsv1.StatefulSet, terminating bool) {

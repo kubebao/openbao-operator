@@ -210,21 +210,30 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return recon.Result{}, err
 	}
-	var refreshOnly bool
-	voters.spec.Replicas, refreshOnly = workloadsvc.VoterPublicationReplicas(cluster, voters.sts, voterSpec)
-	wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters)
-	if err != nil {
-		return recon.Result{}, err
+	plan := workloadsvc.AssessVoters(cluster, voters.sts, voterSpec)
+	if (plan.Upgrade() || plan.Action == workloadsvc.FinishVoterRollout) && voters.shrinking() {
+		// Raft may already have removed the highest ordinal, even while
+		// Kubernetes still reports every Pod ready. Resolve that effect first.
+		if r.recoverBeforeUpgrade(ctx, logger, cluster, voters) {
+			return recon.Result{RequeueAfter: infraRequeueShort}, nil
+		}
 	}
-	if wait {
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	// Finish the published rollout at its live count. No new peer
+	// removal or template change is authorized by this decision.
+	voters.spec.Replicas = plan.Replicas
+	if plan.Action == workloadsvc.FinishVoterRollout {
+		_, err := r.finishPublishedVoters(ctx, logger, cluster, voters)
+		return recon.Result{RequeueAfter: infraRequeueShort}, err
+	}
+	if wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters); err != nil || wait {
+		return recon.Result{RequeueAfter: infraRequeueShort}, err
 	}
 
 	reads, err := r.observeStatefulSet(ctx, cluster.Namespace, readSpec)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	change := assessPools(voters, reads, refreshOnly)
+	change := assessPools(voters, reads, plan.RefreshOnly())
 	if change != refreshVoters && reads.shrinking() &&
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
@@ -268,7 +277,7 @@ func (r *infraReconciler) reconcilePoolTemplates(
 	if err := r.newNetworkingManager().Reconcile(ctx, logger, cluster); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster); err != nil {
+	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster, voters.spec.Replicas); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	workload := r.newWorkloadManager()
@@ -341,7 +350,7 @@ func (r *infraReconciler) reconcileReadPool(
 			return recon.Result{}, r.mapManagerReconcileError(err)
 		}
 	}
-	if cluster.Status.Initialized && voters.sts != nil && voters.spec.Replicas > cluster.Spec.Replicas {
+	if cluster.Status.Upgrade != nil && voters.spec.Replicas > cluster.Spec.Replicas {
 		// A retry can retain the published count across a reduction request.
 		return retry, nil
 	}

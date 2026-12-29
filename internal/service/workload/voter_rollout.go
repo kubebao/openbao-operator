@@ -221,7 +221,7 @@ func (m *Manager) restoreFrozenVoterPublication(
 	existing := template.sts
 	if existing.DeletionTimestamp != nil || template.repair != "" ||
 		(template.version != "" && template.version != cluster.Spec.Version) || !template.frozenAtCurrentRevision() ||
-		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas != *existing.Spec.Replicas ||
+		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas > *existing.Spec.Replicas ||
 		image == "" || image != template.image ||
 		!resourceownership.HasManagedControllerOwnerProof(existing, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
 		return portworkload.ErrVoterTemplateRolloutPending
@@ -294,10 +294,10 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	if cluster.Spec.Replicas == current {
 		return true
 	}
-	// A matching template can record a new generation without shrinking the
-	// set, releasing a frozen voter or discarding a retry's Raft observation.
+	// A pending reduction must not change the publication during an
+	// upgrade. A repair still blocks unrelated scale requests.
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		(v.retryHeld(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
+		(v.retryHeld(cluster) || v.publishedUpgrade(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
 		return true
 	}
 	if v.repair != "" {
@@ -449,16 +449,13 @@ func (m *Manager) reconcilePublishedVoterRollout(
 		return recon.Result{}, err
 	}
 	wait := recon.Result{RequeueAfter: constants.RequeueShort}
-	if sts.Spec.Replicas == nil || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
-		return wait, nil
-	}
-	if *sts.Spec.Replicas <= 1 {
+	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 {
 		return recon.Result{}, nil
 	}
-	if template.awaitingRepairTemplate() {
+	if !observedVoterRevision(sts) || template.awaitingRepairTemplate() {
 		return wait, nil
 	}
-	if template.repair == "" && (template.partition == nil || *template.partition == 0) {
+	if template.repair == "" && portworkload.VoterPartition(sts) == 0 {
 		return recon.Result{}, nil
 	}
 
@@ -480,27 +477,33 @@ func (m *Manager) activatePublishedVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 ) (recon.Result, error) {
 	sts := template.sts
-	target, ordinal, err := m.nextVoterReplacement(ctx, template)
+	step, err := (portworkload.VoterActivation{}).Next(sts, func(name string) (*corev1.Pod, error) {
+		return resourceapply.ReadVoter(ctx, m.reader, sts, name)
+	})
 	if apierrors.IsNotFound(err) || errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	if err != nil {
 		return recon.Result{}, err
 	}
-	if target == nil && template.repair != "" {
+	if step.Action == portworkload.WaitForVoter {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if step.Action == portworkload.VerifyVoters && template.repair != "" {
 		return m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
 	}
+	target := step.Pod
 	if err := m.checkActivation(ctx, logger, cluster, sts, target); err != nil {
 		return m.voterRolloutHeld(logger, cluster, target, err)
 	}
-	if template.repair != "" {
+	if step.Action == portworkload.RepairVoter && template.repair != "" {
 		if err := resourceapply.DeleteVoter(ctx, m.reader, m.client, sts, target); err != nil {
 			return m.voterRolloutHeld(logger, cluster, target, err)
 		}
 		logger.Info("Replacing voter for corrected template", "pod", target.Name, "uid", target.UID)
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-	return m.advanceVoterPartition(ctx, logger, sts, ordinal)
+	return m.advanceVoterPartition(ctx, logger, sts, step.Ordinal)
 }
 
 // Check health using the published voter count. Recheck authority using
@@ -532,36 +535,6 @@ func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger,
 	}
 	logger.Info("Advanced voter template rollout", "statefulset", sts.Name, "partition", ordinal)
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
-
-// An ordinary rollout releases the highest ordinal on an old revision.
-// An OnDelete repair prefers an unavailable Pod on an old revision.
-// Wait for Pods already released, including after a controller restart.
-// With no target, return zero to clear the rolling partition.
-func (m *Manager) nextVoterReplacement(ctx context.Context, template voterTemplate) (*corev1.Pod, int32, error) {
-	sts := template.sts
-	var target *corev1.Pod
-	var next int32
-	for ordinal := *sts.Spec.Replicas - 1; ordinal >= 0; ordinal-- {
-		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
-		if err != nil {
-			return nil, 0, err
-		}
-		switch portworkload.AssessVoter(sts, pod, ordinal) {
-		case portworkload.ConfirmVoter:
-			continue
-		case portworkload.WaitForVoter, portworkload.RepairReleasedVoter:
-			return nil, 0, portworkload.ErrVoterRolloutWaiting
-		case portworkload.ReplaceVoter:
-		}
-		if template.repair == "" || !portworkload.PodReady(pod) {
-			return pod, ordinal, nil
-		}
-		if target == nil {
-			target, next = pod, ordinal
-		}
-	}
-	return target, next, nil
 }
 
 func skipVoterRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {

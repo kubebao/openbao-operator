@@ -167,14 +167,15 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 			config.Data = before.Data
 			require.NoError(t, live.Update(ctx, config))
 		})
-		target, _, err := nextRolloutTargetPod(cluster)
-		require.NoError(t, err)
-		_, err = newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, accepted, target, nil)
+		target := &corev1.Pod{}
+		targetKey := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterPodName(cluster, 1)}
+		require.NoError(t, live.Get(ctx, targetKey, target))
+		_, err := newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, accepted, target, nil)
 		require.ErrorIs(t, err, errPartitionRetry)
-		require.ErrorIs(t, newManager().releaseUpgradeVoter(ctx, cluster, accepted, target.Ordinal), errPartitionRetry)
+		require.ErrorIs(t, newManager().releaseUpgradeVoter(ctx, cluster, accepted, 1), errPartitionRetry)
 		_, err = newManager().performPodByPodUpgrade(ctx, logger, cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
 		require.ErrorIs(t, err, errPartitionRetry)
-		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: target.Name}, &corev1.Pod{}))
+		require.NoError(t, live.Get(ctx, targetKey, &corev1.Pod{}))
 	})
 
 	// Resume after the default deadline. The published threshold still gives
@@ -791,7 +792,7 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			}
 			require.NoError(t, live.Update(ctx, cluster))
 			if tc.addReader {
-				_, hold := workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				hold := workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
 				require.True(t, hold, "refresh the voter generation before creating readers")
 			}
 			require.NoError(t, publishAcceptedVoters(t, workload, cluster))
@@ -813,10 +814,10 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			if tc.addReader {
 				// The next pass must let the reader pool start. The resolved
 				// image identifies a return to the original digest.
-				_, hold := workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				hold := workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
 				require.False(t, hold)
 				spec.Image = original
-				_, hold = workloadsvc.VoterPublicationReplicas(cluster, sts, spec)
+				hold = workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
 				require.True(t, hold)
 				return
 			}

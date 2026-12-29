@@ -725,6 +725,7 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 
 	// Create StatefulSet
 	sts := &appsv1.StatefulSet{
+		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3))},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
 			Namespace: "test-ns",
@@ -1884,9 +1885,10 @@ func TestLegacySnapshotRestartsReadinessWithoutStepDown(t *testing.T) {
 			require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 			require.Empty(t, cluster.Status.Upgrade.ExecutionID)
 			// A missing update revision means wait for the first voter, not a timeout.
-			target, err := m.observeTarget(ctx, cluster, sts, pod)
+			step, err := m.nextUpgradeVoter(ctx, cluster, sts)
 			require.NoError(t, err)
-			require.Nil(t, target)
+			require.Equal(t, portworkload.WaitForVoter, step.Action)
+			require.Nil(t, step.Pod)
 		})
 	}
 }

@@ -22,14 +22,19 @@ import (
 
 const retryPreviousImage = "openbao/openbao:2.7.1"
 
-func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
+func requestFailedRetry(t *testing.T, m *Manager, cluster *openbaov1alpha1.OpenBaoCluster) {
 	t.Helper()
-	m, cluster, sts, observer := rollingRaftFixture(t, 2)
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-request"}}
 	require.NoError(t, m.client.Update(t.Context(), cluster))
 	cluster.Status.Upgrade.ExecutionID = "retry-attempt"
 	cluster.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
 	seedUpgradeStatus(t, m.client, cluster)
+}
+
+func raftRetryFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
+	t.Helper()
+	m, cluster, sts, observer := rollingRaftFixture(t, 2)
+	requestFailedRetry(t, m, cluster)
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	require.NoError(t, m.client.Update(t.Context(), sts))
 	pod := &corev1.Pod{}
@@ -144,6 +149,7 @@ func TestRaftRetryRepairsFailedTemplateOneVoterAtATime(t *testing.T) {
 
 func TestRaftRetryReleasesOnDeleteHoldOnlyAfterAllVotersCatchUp(t *testing.T) {
 	m, cluster, sts, observer := rollingRaftFixture(t, 0)
+	requestFailedRetry(t, m, cluster)
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}

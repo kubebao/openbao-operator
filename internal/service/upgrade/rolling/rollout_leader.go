@@ -5,16 +5,16 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -25,30 +25,21 @@ import (
 // currentLeaderPodByLabel returns the current leader from pod labels, if the
 // label state is unambiguous.
 func (m *Manager) currentLeaderPodByLabel(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	podList := &corev1.PodList{}
-	if err := m.jobReader().List(ctx, podList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(map[string]string{
-			constants.LabelAppInstance: cluster.Name,
-			constants.LabelAppName:     constants.LabelValueAppNameOpenBao,
-		}),
-	); err != nil {
+	pods, err := m.getClusterPods(ctx, cluster)
+	if err != nil {
 		return "", fmt.Errorf("failed to list pods: %w", err)
 	}
 
-	leaderPod, found, err := raftops.FindLeaderPodByLabel(podList.Items)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", nil
-	}
-	return leaderPod, nil
+	leader, _, err := raftops.FindLeaderPodByLabel(pods)
+	return leader, err
 }
 
 // stepDownLeader advances the level-triggered leader step-down flow and lets
 // the caller decide when to requeue.
-func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string, metrics *upgrade.Metrics) (bool, error) {
+func (m *Manager) stepDownLeader(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target *corev1.Pod, metrics *upgrade.Metrics,
+) (bool, error) {
 	if cluster.Status.Upgrade == nil {
 		return false, fmt.Errorf("upgrade state is nil")
 	}
@@ -56,48 +47,93 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 		return false, fmt.Errorf("legacy rolling upgrade has no start time; set %s to a new value to retry", upgrade.RequestRetryFieldPath)
 	}
 
-	stepDownJob, settled, err := m.observeStepDown(ctx, cluster, podName, metrics)
+	stepDownJob, settled, err := m.observeStepDown(ctx, cluster, target.Name, metrics)
 	if err != nil || !settled {
 		return false, err
 	}
 	if stepDownJob == nil {
-		targetIsLeader, err := m.isTargetPodLeader(ctx, cluster, podName)
-		if err != nil {
-			logger.V(1).Info("Unable to confirm target pod leadership before step-down; will retry", "pod", podName, "error", err)
-			return false, nil // Requeue
-		}
-		if !targetIsLeader {
-			logger.V(1).Info("Skipping leader step-down because target pod is not leader", "pod", podName)
-			return true, nil
-		}
-
-		metrics.IncrementStepDownTotal()
-
-		logging.LogAuditEvent(logger, logging.EventStepDownStarted, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"pod":               podName,
-			"target_version":    cluster.Status.Upgrade.TargetVersion,
-			"from_version":      cluster.Status.Upgrade.FromVersion,
-		})
-		_, err = upgrade.EnsureExecutorJob(
-			ctx, m.client, m.jobReader(), m.scheme, logger, cluster,
-			upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
-			portworkload.StableVoterRevision(cluster), "", m.clientConfig, m.operatorImageVerifier, m.Platform,
-		)
-		if err != nil {
-			return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
-		}
-		return false, nil
+		return m.startStepDown(ctx, logger, cluster, sts, target, metrics)
 	}
 	if kube.JobTerminalCondition(stepDownJob) == batchv1.JobFailed {
 		metrics.IncrementStepDownFailures()
 		return false, fmt.Errorf("step-down Job %s failed", stepDownJob.Name)
 	}
 
+	transferred, err := m.confirmStepDown(ctx, logger, cluster, target.Name, stepDownJob, metrics)
+	if err != nil || !transferred {
+		return false, err
+	}
+	logger.Info("Leadership transferred successfully", "previousLeader", target.Name)
+	core.SetStepDownPerformed(&cluster.Status)
+	logging.LogAuditEvent(logger, logging.EventStepDownCompleted, map[string]string{
+		"cluster_namespace": cluster.Namespace,
+		"cluster_name":      cluster.Name,
+		"pod":               target.Name,
+	})
+	return true, nil
+}
+
+func (m *Manager) startStepDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	sts *appsv1.StatefulSet, target *corev1.Pod, metrics *upgrade.Metrics,
+) (bool, error) {
+	podName := target.Name
+	targetIsLeader, err := raftops.IsClusterPodLeader(ctx, m.client, m.clientFactory, cluster, podName, raftops.ClusterPodClientOptions{})
+	if err != nil {
+		logger.V(1).Info("Unable to confirm target pod leadership before step-down; will retry", "pod", podName, "error", err)
+		return false, nil // Requeue
+	}
+	if !targetIsLeader {
+		logger.V(1).Info("Skipping leader step-down because target pod is not leader", "pod", podName)
+		return true, nil
+	}
+
+	// The leadership probe can outlive the observed Pod or publication.
+	// Check authority again before handing this voter to an executor.
+	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
+		return false, err
+	}
+	live, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
+		return false, fmt.Errorf("%w: voter publication changed during leader check", errPartitionRetry)
+	}
+	current, err := resourceapply.ReadVoter(ctx, m.jobReader(), live, podName)
+	if err != nil {
+		return false, fmt.Errorf("%w: recheck step-down target: %w", errPartitionRetry, err)
+	}
+	if current.UID != target.UID || current.ResourceVersion != target.ResourceVersion || current.DeletionTimestamp != nil {
+		return false, fmt.Errorf("%w: voter %s changed during leader check", errPartitionRetry, podName)
+	}
+	metrics.IncrementStepDownTotal()
+
+	logging.LogAuditEvent(logger, logging.EventStepDownStarted, map[string]string{
+		"cluster_namespace": cluster.Namespace,
+		"cluster_name":      cluster.Name,
+		"pod":               podName,
+		"target_version":    cluster.Status.Upgrade.TargetVersion,
+		"from_version":      cluster.Status.Upgrade.FromVersion,
+	})
+	_, err = upgrade.EnsureExecutorJob(
+		ctx, m.client, m.jobReader(), m.scheme, logger, cluster,
+		upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
+		portworkload.StableVoterRevision(cluster), "", m.clientConfig, m.operatorImageVerifier, m.Platform,
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
+	}
+	return false, nil
+}
+
+func (m *Manager) confirmStepDown(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	podName string, stepDownJob *batchv1.Job, metrics *upgrade.Metrics,
+) (bool, error) {
 	// Job succeeded - check if the pod we're about to restart is no longer leader.
 	pod := &corev1.Pod{}
-	if err := m.client.Get(ctx, types.NamespacedName{
+	if err := m.jobReader().Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
 		Name:      podName,
 	}, pod); err != nil {
@@ -112,13 +148,6 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 	}
 
 	if present && !stillLeader {
-		logger.Info("Leadership transferred successfully", "previousLeader", podName)
-		core.SetStepDownPerformed(&cluster.Status)
-		logging.LogAuditEvent(logger, logging.EventStepDownCompleted, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"pod":               podName,
-		})
 		return true, nil
 	}
 
@@ -144,13 +173,6 @@ func (m *Manager) stepDownLeader(ctx context.Context, logger logr.Logger, cluste
 		return false, nil // Requeue
 	}
 	if !isLeader {
-		logger.Info("Leadership transferred successfully (verified via API)", "previousLeader", podName)
-		core.SetStepDownPerformed(&cluster.Status)
-		logging.LogAuditEvent(logger, logging.EventStepDownCompleted, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"pod":               podName,
-		})
 		return true, nil
 	}
 
@@ -180,16 +202,4 @@ func rollingStepDownJobName(cluster *openbaov1alpha1.OpenBaoCluster, podName str
 		portworkload.StableVoterRevision(cluster),
 		"",
 	)
-}
-
-func (m *Manager) isTargetPodLeader(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
-	isLeader, err := raftops.IsClusterPodLeader(ctx, m.client, m.clientFactory, cluster, podName, raftops.ClusterPodClientOptions{})
-	if err != nil {
-		if operatorerrors.IsTransientConnection(err) {
-			return false, err
-		}
-		return false, err
-	}
-
-	return isLeader, nil
 }

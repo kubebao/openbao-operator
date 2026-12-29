@@ -39,5 +39,5 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 			cluster.Status.Upgrade.StartedAt = nil
 		}
 	}
-	return m.verifyResumeClusterHealth(ctx, logger, cluster)
+	return m.verifyClusterHealth(ctx, logger, cluster)
 }

@@ -46,6 +46,16 @@ func VoterReplicaCount(sts *appsv1.StatefulSet) (int32, error) {
 	return *sts.Spec.Replicas, nil
 }
 
+// RollingVoters returns the population for the version change. Grow before
+// upgrading and reduce only after the retained voters finish. An accepted
+// attempt keeps its population even if the request changes again.
+func RollingVoters(cluster *openbaov1alpha1.OpenBaoCluster, published int32) int32 {
+	if p := cluster.Status.Upgrade; p != nil && p.Inputs != nil {
+		return p.Inputs.Replicas
+	}
+	return max(cluster.Spec.Replicas, published)
+}
+
 // VoterPublication identifies the template observed by the StatefulSet controller.
 // The partition, current revision and ready count can change during its rollout.
 type VoterPublication struct {

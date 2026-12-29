@@ -47,5 +47,8 @@ func (m *Manager) getVoterRolloutStatefulSet(ctx context.Context, cluster *openb
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", errPartitionRetry, operatorerrors.WrapTransientKubernetesAPI(err))
 	}
+	if progress := cluster.Status.Upgrade; progress != nil && progress.Inputs != nil && progress.Inputs.Replicas != replicas {
+		return nil, 0, fmt.Errorf("%w: published voter count %d differs from accepted count %d", errPartitionRetry, replicas, progress.Inputs.Replicas)
+	}
 	return sts, replicas, nil
 }

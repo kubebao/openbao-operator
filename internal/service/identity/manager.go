@@ -33,11 +33,11 @@ func NewManager(c client.Client, scheme *runtime.Scheme) *Manager {
 }
 
 // Reconcile ensures the cluster ServiceAccount and RBAC resources exist.
-func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters int32) error {
 	if err := m.ensureServiceAccount(ctx, logger, cluster); err != nil {
 		return err
 	}
-	if err := m.ensureRBAC(ctx, logger, cluster); err != nil {
+	if err := m.ensureRBAC(ctx, logger, cluster, voters); err != nil {
 		return err
 	}
 	return nil
@@ -76,12 +76,12 @@ func serviceAccountLabels(cluster *openbaov1alpha1.OpenBaoCluster) map[string]st
 	return labels
 }
 
-func (m *Manager) ensureRBAC(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) ensureRBAC(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters int32) error {
 	saName := resourceidentity.ServiceAccountName(cluster)
 	roleName := saName + "-role"
 	roleBindingName := saName + "-rolebinding"
 
-	podResourceNames := openBaoPodResourceNames(cluster)
+	podResourceNames := openBaoPodResourceNames(cluster, voters)
 
 	role := &rbacv1.Role{
 		TypeMeta: metav1.TypeMeta{
@@ -154,8 +154,8 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
 }
 
-func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
-	voterReplicas := cluster.Spec.Replicas
+func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int32) []string {
+	voterReplicas := max(cluster.Spec.Replicas, voters)
 	if voterReplicas < 3 {
 		voterReplicas = 3
 	}

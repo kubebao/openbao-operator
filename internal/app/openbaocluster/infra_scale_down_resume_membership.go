@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func (r *infraReconciler) confirmScaleDownResumeMembership(
@@ -98,4 +101,37 @@ func scaleDownResumeMembershipIdentity(config *portopenbao.RaftConfigurationResp
 		identity[server.NodeID] = scaleDownResumeMemberIdentity{host: host, voter: server.Voter, leader: server.Leader}
 	}
 	return identity, nil
+}
+
+// A delayed Kubernetes update can hide an acknowledged Raft removal.
+// Resolve the exact Pod addresses, including installations with custom IDs.
+// Only the highest ordinal may be absent.
+func missingLastVoter(cluster *openbaov1alpha1.OpenBaoCluster, config *portopenbao.RaftConfigurationResponse, replicas int32) (bool, error) {
+	members, err := scaleDownResumeMembershipIdentity(config)
+	if err != nil {
+		return false, err
+	}
+	expected := make(map[string]bool, replicas)
+	for i := range replicas {
+		expected[portworkload.StableVoterPodName(cluster, i)] = true
+	}
+	suffix := "." + resourceidentity.HeadlessServiceName(cluster) + "." + cluster.Namespace + ".svc"
+	seen := make(map[string]bool, replicas)
+	for id, member := range members {
+		pod, local := strings.CutSuffix(member.host, suffix)
+		if !member.voter && !expected[id] && !expected[pod] {
+			continue
+		}
+		if !local || !member.voter || !expected[pod] || seen[pod] || (expected[id] && id != pod) {
+			return false, fmt.Errorf("observed Raft voter identity conflicts with the published workload")
+		}
+		seen[pod] = true
+	}
+	if len(seen) == len(expected) {
+		return false, nil
+	}
+	if len(seen)+1 == len(expected) && !seen[portworkload.StableVoterPodName(cluster, replicas-1)] {
+		return true, nil
+	}
+	return false, fmt.Errorf("observed Raft voters do not match the published workload")
 }

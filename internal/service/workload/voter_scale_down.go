@@ -30,26 +30,59 @@ const (
 	checkDeferredVoterInputs
 )
 
-// VoterPublicationReplicas keeps the live count for retry or revalidation.
-// A frozen refresh must finish before either pool can remove a peer.
-func VoterPublicationReplicas(
-	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec,
-) (replicas int32, refreshOnly bool) {
-	requested := spec.Replicas
-	if sts == nil || sts.Spec.Replicas == nil {
-		return requested, false
+// VoterChange selects one intermediate without changing the request.
+type VoterChange struct {
+	Replicas int32
+	Action   VoterAction
+}
+
+type VoterAction uint8
+
+const (
+	ReconcileVoters VoterAction = iota
+	FinishVoterRollout
+	WithdrawVoterUpgrade
+	PrepareVoterUpgrade
+	RefreshVoterUpgrade
+)
+
+// RefreshOnly requires an observation at the published count before either
+// pool changes size. A withdrawal restores the serving version.
+func (v VoterChange) RefreshOnly() bool {
+	return v.Action == WithdrawVoterUpgrade || v.Action == RefreshVoterUpgrade
+}
+
+func (v VoterChange) Upgrade() bool {
+	return v.Action == PrepareVoterUpgrade || v.Action == RefreshVoterUpgrade
+}
+
+func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) VoterChange {
+	request := VoterChange{Replicas: spec.Replicas}
+	if sts == nil || sts.Spec.Replicas == nil || spec.SkipReconciliation {
+		return request
 	}
-	template := readVoterTemplate(sts)
-	// Validate the withdrawal before either pool can remove a peer, even on
-	// a single voter or while Kubernetes is observing the frozen template.
+	v := readVoterTemplate(sts)
+	current := *sts.Spec.Replicas
+	if spec.Replicas <= current && v.retryHeld(cluster) {
+		return VoterChange{Replicas: current}
+	}
+	if skipVoterRollout(cluster) {
+		return request
+	}
 	image := getContainerImage(cluster, spec.Image)
-	if template.withdrawalRequested(cluster, image) || template.needsFrozenRefresh(cluster, image) {
-		return *sts.Spec.Replicas, true
+	switch {
+	case v.withdrawalRequested(cluster, image):
+		return VoterChange{Replicas: current, Action: WithdrawVoterUpgrade}
+	case v.needsFrozenRefresh(cluster, image):
+		return VoterChange{Replicas: current, Action: RefreshVoterUpgrade}
+	case pendingVersionUpgrade(cluster), v.heldPrefixImage(cluster), v.singleVoterPrefixHold(cluster),
+		portworkload.VersionPrefixDiffers(cluster) && image != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec):
+		if v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()) {
+			return VoterChange{Replicas: current, Action: FinishVoterRollout}
+		}
+		return VoterChange{Replicas: portworkload.RollingVoters(cluster, current), Action: PrepareVoterUpgrade}
 	}
-	if requested <= *sts.Spec.Replicas && template.retryHeld(cluster) {
-		return *sts.Spec.Replicas, false
-	}
-	return requested, false
+	return request
 }
 
 func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster, image string) bool {
@@ -248,10 +281,6 @@ func planVoterScaleDown(
 		if portworkload.SettledVoterPromotion(cluster, sts) {
 			return verifyCurrentVoterImage
 		}
-		// Only an observed upgrade with no voters released can proceed to safety checks.
-		if sameImage && template.frozenUpgrade(cluster) {
-			return checkScaleDownSafety
-		}
 		return waitForVoterPublication
 	}
 	if _, observed := template.publication(cluster); !observed || template.deferred {
@@ -299,7 +328,7 @@ func FrozenVoterPublicationForReadRecovery(
 	}
 	v := readVoterTemplate(sts)
 	published, ok := v.upgradePublication(cluster)
-	if !ok || published.Replicas != cluster.Spec.Replicas ||
+	if !ok || published.Replicas != portworkload.RollingVoters(cluster, published.Replicas) ||
 		!v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
 		return portworkload.VoterPublication{}, false
 	}

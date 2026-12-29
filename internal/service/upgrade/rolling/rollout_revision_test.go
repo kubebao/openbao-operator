@@ -45,6 +45,8 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 				Spec:   appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao:new"}}}}},
 				Status: appsv1.StatefulSetStatus{ObservedGeneration: tc.observed, UpdateRevision: "same-revision"}}
 			sts.UID = "voters"
+			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{CurrentPartition: 3}
+			sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 2)
 			if tc.templateImage != "" {
 				sts.Spec.Template.Spec.Containers[0].Image = tc.templateImage
 			}
@@ -53,7 +55,7 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 				Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: tc.podImage}}},
 				Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
 			pod.UID = "target"
-			pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+			adoptRetryResetObjects(cluster, sts, pod)
 			if tc.terminating {
 				now := metav1.Now()
 				pod.DeletionTimestamp = &now
@@ -61,8 +63,8 @@ func TestTargetPodAlreadyRolledOutRequiresObservedTemplate(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod).Build()
 			m := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
-			observed, err := m.observeTarget(t.Context(), cluster, sts, pod.Name)
-			done := portworkload.AssessVoter(sts, observed, 2) == portworkload.ConfirmVoter
+			step, err := m.nextUpgradeVoter(t.Context(), cluster, sts)
+			done := step.Action == portworkload.ConfirmVoter
 			if tc.sourceGeneration != "2" || tc.observed < sts.Generation {
 				require.ErrorIs(t, err, errPartitionRetry)
 			} else {

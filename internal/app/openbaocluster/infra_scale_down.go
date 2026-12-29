@@ -198,9 +198,13 @@ func (r *infraReconciler) reconcileBeforeVoterScaleDown(
 		}
 		return false, nil
 	}
-	manager := r.newWorkloadManager().
-		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
-		WithRecorder(r.deps.Events.Recorder)
+	return r.finishPublishedVoters(ctx, logger, cluster, voters)
+}
+
+func (r *infraReconciler) finishPublishedVoters(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+) (bool, error) {
+	manager := r.newWorkloadManager().WithRecorder(r.deps.Events.Recorder)
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}

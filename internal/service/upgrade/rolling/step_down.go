@@ -83,6 +83,18 @@ func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoClust
 	return job, false, nil
 }
 
+// A checkpoint can outlive a controller that advanced when leadership
+// changed. Wait for its executors before starting another operation.
+func (m *Manager) previousStepDownsSettled(ctx context.Context, cluster *api.OpenBaoCluster, metrics *upgrade.Metrics) (bool, error) {
+	for _, ordinal := range cluster.Status.Upgrade.CompletedPods {
+		pod := portworkload.StableVoterPodName(cluster, ordinal)
+		if _, settled, err := m.observeStepDown(ctx, cluster, pod, metrics); err != nil || !settled {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, action upgradeAction) error {
 	progress := cluster.Status.Upgrade
 	for _, ordinal := range attemptOrdinals(progress) {

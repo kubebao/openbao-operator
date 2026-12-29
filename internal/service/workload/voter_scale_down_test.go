@@ -52,7 +52,7 @@ func TestPlanVoterScaleDown(t *testing.T) {
 			legacyVoters(c, s)
 			s.Status.ReadyReplicas--
 		}},
-		{name: "frozen version", want: checkScaleDownSafety, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+		{name: "frozen version", want: waitForVoterPublication, mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.CurrentVersion = previousVoterVersion
 			s.Annotations[constants.AnnotationClusterGeneration] = "2"
 			*s.Spec.UpdateStrategy.RollingUpdate.Partition = 3
@@ -260,12 +260,10 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(cluster, sts)
 			}
-			count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: 1})
-			require.Equal(t, tt.want, count)
-			require.False(t, refresh)
-			count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: 5})
-			require.EqualValues(t, 5, count)
-			require.False(t, refresh)
+			plan := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 1})
+			require.Equal(t, VoterChange{Replicas: tt.want}, plan)
+			plan = AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 5})
+			require.Equal(t, VoterChange{Replicas: 5}, plan)
 		})
 	}
 }
@@ -358,12 +356,12 @@ func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 
 func TestFrozenVoterPublicationReplicas(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		change  func(*appsv1.StatefulSet)
-		refresh bool
+		name   string
+		change func(*appsv1.StatefulSet)
+		action VoterAction
 	}{
-		{name: "same target at an earlier generation", refresh: true},
-		{name: "unknown target", change: func(s *appsv1.StatefulSet) {
+		{name: "same target at an earlier generation", action: RefreshVoterUpgrade},
+		{name: "unknown target", action: FinishVoterRollout, change: func(s *appsv1.StatefulSet) {
 			delete(s.Annotations, constants.AnnotationVoterTemplateVersion)
 		}},
 		{name: "different target", change: func(s *appsv1.StatefulSet) {
@@ -390,9 +388,12 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 				tt.change(sts)
 			}
 			require.False(t, FrozenVoterUpgrade(cluster, sts), "a stale generation cannot authorize recovery")
-			count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
-			require.Equal(t, tt.refresh, refresh)
-			require.Equal(t, tt.refresh, count == *sts.Spec.Replicas)
+			change := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+			want := tt.action
+			if want == ReconcileVoters {
+				want = PrepareVoterUpgrade
+			}
+			require.Equal(t, VoterChange{Replicas: *sts.Spec.Replicas, Action: want}, change)
 		})
 	}
 }

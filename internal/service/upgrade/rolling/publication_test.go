@@ -53,7 +53,7 @@ func TestRollingExecutionDefersDesiredPools(t *testing.T) {
 	sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 	setStartPublication(cluster, sts)
 	m := &Manager{voterRolloutGuard: renderingRetryGuard{}}
-	bindAttempt(cluster, m.newRollingPublicationID(sts, cluster, "attempt"))
+	bindAttempt(cluster, m.newRollingPublicationID(sts, cluster, "attempt"), upgrade.RollingRequest(cluster))
 	accepted := upgrade.RollingRequest(cluster)
 	require.Same(t, cluster, upgrade.RollingExecution(cluster))
 	cluster.Generation++
@@ -113,7 +113,7 @@ func TestRollingPublicationV1(t *testing.T) {
 			s.Annotations[constants.AnnotationVoterRolloutTemplate] = strings.Repeat("b", 64)
 		}},
 		{"retry hold", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRetryHold] = "true"
+			s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 		}},
 		{"repair", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
@@ -193,6 +193,47 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 	require.Equal(t, upgradeResume, decideUpgrade(active).action)
 	require.Equal(t, revisedUpgradeTarget, live.Spec.Version)
 	require.Equal(t, cluster.Generation, active.Generation)
+}
+
+func TestRollingStartBeforeReduction(t *testing.T) {
+	ctx := t.Context()
+	cluster, objects := rollingLifecycleObjects(false)
+	cluster.Status.Initialized = true
+	cluster.Spec.Replicas = 3
+	sts := objects[0].(*appsv1.StatefulSet)
+	sts.Spec.Replicas = ptr.To(int32(5))
+	setStartPublication(cluster, sts)
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(5))
+	scheme := newScheme()
+	f := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, sts, testClusterCASecret(cluster))
+	for i := range 5 {
+		f.WithObjects(readyRollingTestPod(cluster, i, i == 0))
+	}
+	c := f.Build()
+	m := newManagerWithClientFactory(c, scheme, nil, rollingTestClientFactory(), nil).
+		WithVoterRolloutGuard(renderingRetryGuard{}).WithAdminOpsStatusMutator(testAdminOpsMutator(c))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.NoError(t, m.verifyClusterHealth(ctx, logr.Discard(), cluster))
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, nil, "rolling", ""))
+	require.EqualValues(t, 3, cluster.Spec.Replicas)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.EqualValues(t, 3, cluster.Spec.Replicas)
+	require.EqualValues(t, 5, cluster.Status.Upgrade.CurrentPartition)
+	require.EqualValues(t, 5, cluster.Status.Upgrade.Inputs.Replicas)
+	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
+	require.True(t, m.executionTemplateObserved(sts, cluster), "the first pass still sees the desired count")
+	for _, requested := range []int32{3, 5, 7} {
+		cluster.Spec.Replicas = requested
+		cluster.Generation++
+		active := upgrade.RollingExecution(cluster)
+		require.True(t, m.executionTemplateObserved(sts, active))
+		require.NoError(t, m.verifyClusterHealth(ctx, logr.Discard(), active))
+		require.Equal(t, requested, cluster.Spec.Replicas)
+	}
+
+	// A count change on the StatefulSet invalidates the accepted publication.
+	sts.Spec.Replicas = ptr.To(int32(3))
+	require.False(t, m.executionTemplateObserved(sts, upgrade.RollingExecution(cluster)))
 }
 
 func TestRollingStartRequiresVoterPublication(t *testing.T) {

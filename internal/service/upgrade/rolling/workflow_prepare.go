@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -15,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -117,6 +119,10 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if err != nil {
 		return err
 	}
+	if replicas != portworkload.RollingVoters(cluster, replicas) {
+		return fmt.Errorf("%w: waiting for the requested voter growth", errPartitionRetry)
+	}
+	inputs := attemptInputs(cluster, replicas)
 	// A stale start must not raise the partition of an active upgrade. Read
 	// the cluster after the workload so a later partition write conflicts
 	// with the optimistic patch below.
@@ -149,13 +155,13 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 			return err
 		}
 		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
-		bindAttempt(obj, executionID)
+		bindAttempt(obj, executionID, inputs)
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
-	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob); err != nil {
+	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, inputs); err != nil {
 		return err
 	}
 
@@ -168,14 +174,14 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	return nil
 }
 
-func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string) error {
+func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string, inputs openbaov1alpha1.RollingUpgradeInputs) error {
 	if cluster.Status.Upgrade == nil {
 		return rollingAttemptChanged()
 	}
 	if cluster.Status.Upgrade.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if cluster.Status.Upgrade.ExecutionID != executionID || !inputsPersisted(cluster) {
+	if cluster.Status.Upgrade.ExecutionID != executionID || !ptr.Equal(cluster.Status.Upgrade.Inputs, &inputs) {
 		return rollingAttemptChanged()
 	}
 	return confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob)
@@ -214,7 +220,7 @@ func (m *Manager) recordInProgressMetrics(metrics *upgrade.Metrics, cluster *ope
 
 	upgrade.SetRunningProgressMetrics(
 		metrics,
-		cluster.Spec.Replicas,
+		portworkload.RollingVoters(cluster, 0),
 		len(cluster.Status.Upgrade.CompletedPods),
 		cluster.Status.Upgrade.CurrentPartition,
 	)

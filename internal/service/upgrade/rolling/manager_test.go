@@ -112,6 +112,7 @@ func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -177,6 +178,7 @@ func TestValidateUpgrade_ResumeHealthAllowsOneUnavailableTarget(t *testing.T) {
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -232,6 +234,7 @@ func TestValidateUpgrade_ResumeHealthBlocksQuorumLoss(t *testing.T) {
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -303,6 +306,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutTargetAsPodNotReady(t *testing
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -364,6 +368,7 @@ func TestReconcile_PersistsResumeValidationFailureStatus(t *testing.T) {
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name,
 			Namespace: cluster.Namespace,
@@ -433,6 +438,7 @@ func TestValidateUpgrade_ResumeHealthBlocksNonTargetUnavailableReplica(t *testin
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -505,6 +511,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutNonTargetAsPodNotReady(t *test
 	}
 
 	sts := &appsv1.StatefulSet{
+		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
 		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 		Status: appsv1.StatefulSetStatus{
 			Replicas:      3,
@@ -1408,72 +1415,6 @@ func TestWaitForPodHealthy_LevelTriggered(t *testing.T) {
 
 			if isTimeout != tt.wantTimeout {
 				t.Errorf("timeout detection: got %v, want %v (elapsed: %v)", isTimeout, tt.wantTimeout, elapsed)
-			}
-		})
-	}
-}
-
-func TestNextRolloutTargetPod(t *testing.T) {
-	tests := []struct {
-		name             string
-		currentPartition int32
-		wantComplete     bool
-		wantPodName      string
-		wantPartition    int32
-	}{
-		{
-			name:             "partition 0 - complete",
-			currentPartition: 0,
-			wantComplete:     true,
-		},
-		{
-			name:             "partition 3 - incomplete",
-			currentPartition: 3,
-			wantComplete:     false,
-			wantPodName:      "test-cluster-2",
-			wantPartition:    2,
-		},
-		{
-			name:             "partition 1 - incomplete",
-			currentPartition: 1,
-			wantComplete:     false,
-			wantPodName:      "test-cluster-0",
-			wantPartition:    0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-cluster",
-					Namespace: "default",
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 3,
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Upgrade: &openbaov1alpha1.UpgradeProgress{
-						CurrentPartition: tt.currentPartition,
-					},
-				},
-			}
-
-			target, completed, err := nextRolloutTargetPod(cluster)
-			if err != nil {
-				t.Fatalf("nextRolloutTargetPod() error = %v", err)
-			}
-			if completed != tt.wantComplete {
-				t.Fatalf("completed = %v, want %v", completed, tt.wantComplete)
-			}
-			if tt.wantComplete {
-				return
-			}
-			if target.Name != tt.wantPodName {
-				t.Fatalf("target.Name = %q, want %q", target.Name, tt.wantPodName)
-			}
-			if target.Ordinal != tt.wantPartition {
-				t.Fatalf("target.Ordinal = %d, want %d", target.Ordinal, tt.wantPartition)
 			}
 		})
 	}

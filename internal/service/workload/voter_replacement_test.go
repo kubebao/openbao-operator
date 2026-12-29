@@ -43,7 +43,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 				s.Annotations[constants.AnnotationClusterGeneration] = "2"
 				*s.Spec.UpdateStrategy.RollingUpdate.Partition = 3
 			},
-			resizeYields: true, scaleDown: checkScaleDownSafety,
+			resizeYields: true, scaleDown: waitForVoterPublication,
 		},
 		{
 			name: "frozen promotion retains current voters",

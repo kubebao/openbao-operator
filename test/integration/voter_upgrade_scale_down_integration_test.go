@@ -11,6 +11,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,18 +40,21 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	const restartAt = "2026-12-11T12:00:00Z"
-	t.Run("version change", func(t *testing.T) {
-		testVoterUpgradeDuringStagedScaleDown(t, "", false)
+	t.Run("upgrade at five before reducing to three", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, "", false, 3)
 	})
-	t.Run("defer the read restart until both decrements finish", func(t *testing.T) {
-		testVoterUpgradeDuringStagedScaleDown(t, restartAt, false)
+	t.Run("reader restart and reduction", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, restartAt, false, 3)
 	})
-	t.Run("read replica finishes restarting before the replica edit", func(t *testing.T) {
-		testVoterUpgradeDuringStagedScaleDown(t, restartAt, true)
+	t.Run("reduction requested after publication", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, restartAt, true, 3)
+	})
+	t.Run("withdraw the reduction before completion", func(t *testing.T) {
+		testVoterUpgradeDuringStagedScaleDown(t, "", false, 5)
 	})
 }
 
-func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, laterScaleDown bool) {
+func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, laterScaleDown bool, finalCount int32) {
 	t.Helper()
 	const oldVersion, newVersion = "2.7.2", "2.7.3"
 	ns := newTestNamespace(t)
@@ -72,7 +76,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	})
 
 	operator := newControllerClient(t)
-	raft := &voterScaleDownRecorder{}
+	raft := &rolloutScaleDownRaft{voters: 5, index: 10}
 	infra := app.NewInfraReconciler(app.InfraDependencies{
 		Kubernetes: app.InfraKubernetesRuntime{
 			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
@@ -80,7 +84,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 		OIDC: app.InfraOIDCRuntime{
 			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
 		},
-		ScaleDown: app.InfraScaleDownRuntime{Runtime: raft},
+		ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
 	})
 	key := client.ObjectKeyFromObject(cluster)
 	sts := &appsv1.StatefulSet{}
@@ -112,7 +116,6 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	require.NoError(t, err)
 	defer stream.Stop()
 
-	original := sts.Spec.Template.DeepCopy()
 	if !laterScaleDown {
 		cluster.Spec.Replicas = 3
 	}
@@ -136,60 +139,70 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 			settle(read, "restarted")
 		}
 	}
-	reportFrozen := func(replicas int32) {
-		t.Helper()
-		require.Equal(t, replicas, *sts.Spec.Replicas)
-		sts.Status = appsv1.StatefulSetStatus{
-			ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: replicas,
-			CurrentRevision: "old", UpdateRevision: "new",
-		}
-		require.NoError(t, k8sClient.Status().Update(ctx, sts))
-	}
-	if laterScaleDown {
-		checkReader(restartAt)
-		reportFrozen(5)
-		cluster.Spec.Replicas = 3
-		require.NoError(t, k8sClient.Update(ctx, cluster))
-		reconcile()
-		require.Empty(t, raft.steps)
-		require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
-		reconcile()
-	}
-	require.Equal(t, [][2]int32{{5, 4}}, raft.steps)
-	require.EqualValues(t, 4, *sts.Spec.Replicas)
-	if laterScaleDown {
-		require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
-		reportFrozen(4)
-		reconcile()
-		reportFrozen(3)
-		reconcile()
-	} else {
-		// Reductions never publish pending changes. Check every count and
-		// the subsequent publication separately.
-		require.Equal(t, *original, sts.Spec.Template)
-		checkReader("")
-		settle(sts, "old")
-		reconcile()
-		require.EqualValues(t, 3, *sts.Spec.Replicas)
-		require.Equal(t, *original, sts.Spec.Template)
-		checkReader("")
-		settle(sts, "old")
-		reconcile()
-		checkReader(restartAt)
-	}
-	require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
-	require.EqualValues(t, 3, *sts.Spec.Replicas)
-	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	checkReader(restartAt)
+	require.Empty(t, raft.steps)
+	require.EqualValues(t, 5, *sts.Spec.Replicas)
 	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
+	sts.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: sts.Generation, Replicas: 5, ReadyReplicas: 5, CurrentReplicas: 5,
+		CurrentRevision: "old", UpdateRevision: "new",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	if laterScaleDown || finalCount == 5 {
+		cluster.Spec.Replicas = finalCount
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+	}
+	reconcile()
+	require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
+	reconcile()
+	require.Empty(t, raft.steps)
+	require.EqualValues(t, 5, *sts.Spec.Replicas)
+	require.EqualValues(t, 5, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	requireFrozenVoterWrites(t, stream, sts, cluster.Spec.Image)
 
-	if restartAt != "" {
-		// Once AdminOps completes the upgrade, publish the pending voter restart.
-		settle(sts, "new")
-		updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
-			s.CurrentVersion = newVersion
-		})
+	role := &rbacv1.Role{}
+	roleName := resourceidentity.ServiceAccountName(cluster) + "-role"
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: roleName}, role))
+	var podNames []string
+	for _, rule := range role.Rules {
+		if len(rule.Resources) == 1 && rule.Resources[0] == "pods" {
+			podNames = append(podNames, rule.ResourceNames...)
+		}
+	}
+	require.Contains(t, podNames, "voters-3")
+	require.Contains(t, podNames, "voters-4")
+	require.NotContains(t, podNames, "voters-5")
+
+	// Simulate completed activation. A settled StatefulSet alone cannot
+	// authorize a removal before Lifecycle verifies the installed version.
+	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+	require.NoError(t, operator.Update(ctx, sts))
+	settle(sts, "new")
+	reconcile()
+	require.Empty(t, raft.steps)
+	require.EqualValues(t, 5, *sts.Spec.Replicas)
+	// With no recorded attempt, the controller contains the partition
+	// again. A new generation must be observed before any reduction.
+	require.EqualValues(t, 5, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	settle(sts, "new")
+	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
+		s.CurrentVersion = newVersion
+	})
+	published := sts.Spec.Template.DeepCopy()
+	for count := int32(5); count > finalCount; count-- {
 		reconcile()
+		require.Equal(t, count-1, *sts.Spec.Replicas)
+		require.Equal(t, *published, sts.Spec.Template)
+		settle(sts, "new")
+	}
+	reconcile()
+	require.Equal(t, finalCount, *sts.Spec.Replicas)
+	if finalCount == 5 {
+		require.Empty(t, raft.steps)
+	} else {
+		require.Equal(t, [][2]int32{{5, 4}, {4, 3}}, raft.steps)
+	}
+	if restartAt != "" {
 		require.Equal(t, restartAt, sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
 	}
 }
@@ -202,6 +215,7 @@ func requireFrozenVoterWrites(t *testing.T, stream watch.Interface, sts *appsv1.
 		written, ok := event.Object.(*appsv1.StatefulSet)
 		require.True(t, ok)
 		require.Equal(t, sts.UID, written.UID)
+		require.EqualValues(t, 5, *written.Spec.Replicas, "all five voters must upgrade before any reduction")
 		image := ""
 		for _, container := range written.Spec.Template.Spec.Containers {
 			if container.Name == constants.ContainerBao {

@@ -468,9 +468,9 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 		// frozen publication at the live count before allowing growth.
 		cluster.Generation += 2
 		refreshed := spec
-		var refresh bool
-		refreshed.Replicas, refresh = VoterPublicationReplicas(cluster, accepted, spec)
-		require.True(t, refresh)
+		plan := AssessVoters(cluster, accepted, spec)
+		refreshed.Replicas = plan.Replicas
+		require.True(t, plan.RefreshOnly())
 		require.EqualValues(t, initial, refreshed.Replicas)
 		require.NoError(t, NewManager(writer, testScheme, "").WithReader(live).
 			EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", refreshed))
@@ -480,9 +480,9 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 		require.NotEmpty(t, rollout)
 		require.Equal(t, rollout, stillFrozen.Annotations[constants.AnnotationVoterRolloutTemplate])
 		require.Equal(t, "4", stillFrozen.Annotations[constants.AnnotationClusterGeneration])
-		count, again := VoterPublicationReplicas(cluster, stillFrozen, spec)
-		require.False(t, again)
-		require.EqualValues(t, target, count)
+		next := AssessVoters(cluster, stillFrozen, spec)
+		require.False(t, next.RefreshOnly())
+		require.EqualValues(t, target, next.Replicas)
 	}
 	err = publish()
 	require.True(t, apierrors.IsServiceUnavailable(err), "wanted lost response: %v", err)
@@ -539,21 +539,23 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// can prepare peer removal. Revalidate at the live count first.
 	cluster.Generation++
 	cluster.Spec.Replicas = 3
-	count, refresh := VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
-	require.True(t, refresh)
+	plan := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+	count := plan.Replicas
+	require.True(t, plan.RefreshOnly())
 	require.EqualValues(t, 5, count)
 	publish("superseded")
 	scale := spec
 	scale.Replicas = cluster.Spec.Replicas
-	require.Equal(t, checkScaleDownSafety, planVoterScaleDown(cluster, scale, sts))
+	require.Equal(t, waitForVoterPublication, planVoterScaleDown(cluster, scale, sts))
 	require.True(t, FrozenVoterUpgrade(cluster, sts))
 
-	// No upgrade checkpoint exists while the snapshot is pending. Interrupt
-	// each decrement. Neither attempt can change the frozen partition.
+	// Model recovery of an interrupted count patch from an older operator.
+	// The count patch alone cannot change the frozen partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
-	count, refresh = VoterPublicationReplicas(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
-	require.True(t, refresh)
+	plan = AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+	count = plan.Replicas
+	require.True(t, plan.RefreshOnly())
 	require.EqualValues(t, 5, count)
 	spec.Replicas = count
 	publish("retargeted")

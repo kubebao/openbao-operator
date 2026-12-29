@@ -5,6 +5,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
@@ -86,40 +87,139 @@ func AtPublishedRevision(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	return image == "" || OpenBaoContainerImage(&pod.Spec) == image
 }
 
-// VoterAction is the next operation for one observed ordinal. A release
-// belongs to the StatefulSet controller until a new Pod is ready.
+// VoterAtTarget reports whether the observed Pod runs the published
+// revision and image and is Ready. Raft catch-up is checked separately.
+func VoterAtTarget(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	return PodReady(pod) && AtPublishedRevision(sts, pod)
+}
+
+// VoterAction describes the next check or change to the published pool.
 type VoterAction uint8
 
 const (
 	WaitForVoter VoterAction = iota
-	ReplaceVoter
+	ReleaseVoterPartition
+	RepairVoter
 	ConfirmVoter
-	RepairReleasedVoter
+	VerifyVoters
 )
 
-// AssessVoter uses the live partition, including when a status write was
-// interrupted. A replacement needs a separate disruption check. Only a
-// rolling upgrade can authorize repair of a released, stale image.
-func AssessVoter(sts *appsv1.StatefulSet, pod *corev1.Pod, ordinal int32) VoterAction {
-	if pod == nil || pod.DeletionTimestamp != nil || sts.DeletionTimestamp != nil ||
-		sts.Status.UpdateRevision == "" || sts.Status.ObservedGeneration < sts.Generation {
+// VoterStep binds a decision to the Pod read for this pass. The caller
+// must check disruption safety and operation ownership before acting.
+type VoterStep struct {
+	Action  VoterAction
+	Ordinal int32
+	Pod     *corev1.Pod
+	// A Pod can already be current below the live partition.
+	NeedsRelease bool
+}
+
+// VoterActivation selects an ordinary rollout by default. An upgrade
+// confirms progress one voter at a time. A retry can repair only the
+// original Pod UIDs recorded before the first deletion.
+type VoterActivation struct {
+	UpgradePartition *int32
+	RetryUID         func(name string) types.UID
+}
+
+// Next scans the published pool in descending order. Read must verify
+// the Pod's identity and ownership against this StatefulSet.
+func (a VoterActivation) Next(sts *appsv1.StatefulSet, read func(string) (*corev1.Pod, error)) (VoterStep, error) {
+	replicas, err := VoterReplicaCount(sts)
+	if err != nil {
+		return VoterStep{}, err
+	}
+	if !a.validPartition(sts, replicas) {
+		return VoterStep{}, fmt.Errorf("%w: invalid partition for voter activation on %s", ErrVoterRolloutWaiting, sts.Name)
+	}
+	if sts.DeletionTimestamp != nil || sts.Status.UpdateRevision == "" || sts.Status.ObservedGeneration < sts.Generation {
+		return VoterStep{}, nil
+	}
+	partition := VoterPartition(sts)
+	next := VoterStep{Action: VerifyVoters, NeedsRelease: partition > 0}
+	for ordinal := replicas - 1; ordinal >= 0; ordinal-- {
+		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
+		pod, err := read(name)
+		if err != nil {
+			return VoterStep{}, err
+		}
+		if a.RetryUID != nil && (pod == nil || pod.UID != a.RetryUID(name)) {
+			continue
+		}
+		step := VoterStep{Ordinal: ordinal, Pod: pod, NeedsRelease: ordinal < partition}
+		step.Action = a.assess(sts, step)
+		if step.Action == ConfirmVoter && !a.pendingConfirmation(ordinal) {
+			continue
+		}
+		if !step.deferRepair(sts) {
+			return step, nil
+		}
+		// During a protected correction, an unavailable original takes
+		// priority over a healthy voter that would otherwise be next.
+		if next.Pod == nil {
+			next = step
+		}
+	}
+	return next, nil
+}
+
+func (a VoterActivation) pendingConfirmation(ordinal int32) bool {
+	return a.UpgradePartition != nil && ordinal < *a.UpgradePartition
+}
+
+func (a VoterActivation) validPartition(sts *appsv1.StatefulSet, replicas int32) bool {
+	if VoterPartition(sts) < 0 {
+		return false
+	}
+	if a.UpgradePartition != nil {
+		return a.RetryUID == nil && *a.UpgradePartition >= 0 && *a.UpgradePartition <= replicas &&
+			sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType
+	}
+	return a.RetryUID == nil || replicas == 1 || sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+}
+
+func (s VoterStep) deferRepair(sts *appsv1.StatefulSet) bool {
+	return s.Action == RepairVoter && PodReady(s.Pod) && sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
+}
+
+func (a VoterActivation) assess(sts *appsv1.StatefulSet, step VoterStep) VoterAction {
+	pod := step.Pod
+	if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil {
 		return WaitForVoter
+	}
+	if VoterAtTarget(sts, pod) {
+		return ConfirmVoter
+	}
+	// A checkpoint cannot authorize a different replacement or bypass a
+	// previously confirmed voter that is no longer on the publication.
+	if a.UpgradePartition != nil && !a.pendingConfirmation(step.Ordinal) {
+		return WaitForVoter
+	}
+	if a.RetryUID != nil {
+		if step.NeedsRelease {
+			return WaitForVoter
+		}
+		return RepairVoter
 	}
 	if AtPublishedRevision(sts, pod) {
-		if PodReady(pod) {
-			return ConfirmVoter
-		}
 		return WaitForVoter
 	}
-	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || ordinal < VoterPartition(sts) {
-		return ReplaceVoter
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return RepairVoter
 	}
+	if step.NeedsRelease {
+		return ReleaseVoterPartition
+	}
+	if a.UpgradePartition != nil && stalledVoterImage(sts, pod) {
+		return RepairVoter
+	}
+	return WaitForVoter
+}
+
+func stalledVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	// A stale image can block OrderedReady indefinitely after a failed
 	// upgrade. Let Kubernetes finish normal replacements on its own.
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
-	if image != "" && OpenBaoContainerImage(&pod.Spec) != image &&
-		(!PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision) {
-		return RepairReleasedVoter
-	}
-	return WaitForVoter
+	return image != "" && OpenBaoContainerImage(&pod.Spec) != image &&
+		(!PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision)
 }

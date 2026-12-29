@@ -59,12 +59,8 @@ func (m *Manager) finalizeConvergedUpgrade(
 	if !converged {
 		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to persist upgrade progress while waiting for convergence")
 	}
-	target, completed, err := nextRolloutTargetPod(cluster)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if !completed {
-		recordCompletedTargetPodUpgrade(logger, cluster, metrics, target, podStartTime)
+	if cluster.Status.Upgrade.CurrentPartition != 0 {
+		recordCompletedTargetPodUpgrade(logger, cluster, metrics, 0, podStartTime)
 	}
 	if err := m.recordUpgradeCompletion(ctx, cluster, observed); err != nil {
 		return recon.Result{}, err

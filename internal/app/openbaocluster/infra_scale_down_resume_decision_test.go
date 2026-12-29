@@ -23,6 +23,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 type scaleDownResumeClusterChange struct {
@@ -171,6 +172,53 @@ func TestScaleDownResumeClusterDecision(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestTopologyDuringRollingReduction(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	f.cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "attempt", TargetVersion: f.cluster.Spec.Version, CurrentPartition: 3,
+		Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 3, Image: f.cluster.Spec.Image},
+	}
+	c := f.client(t, interceptor.Funcs{})
+	r := NewInfraReconciler(InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}})
+	observed := upgradesvc.RollingExecution(f.cluster)
+	require.EqualValues(t, 3, observed.Spec.Replicas)
+	require.NoError(t, r.checkTopology(t.Context(), observed))
+	current := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(f.cluster), current))
+	require.EqualValues(t, 1, current.Spec.Replicas)
+	current.Status.Upgrade.Inputs.Image = "different"
+	require.NoError(t, c.Status().Update(t.Context(), current))
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestWaitForUncertainVotersBeforeUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*portopenbao.RaftConfiguration)
+		wait   bool
+	}{
+		{name: "present"},
+		{name: "custom node ID", change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].NodeID = "random-id" }},
+		{name: "nonvoter", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].Voter = false }},
+		{name: "foreign service", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].Address = "resume-2.other.default.svc:8201" }},
+		{name: "duplicate", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers = append(c.Servers, c.Servers[2]) }},
+		{name: "other voter missing", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers = c.Servers[1:] }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			cfg := &f.membership.config.Config
+			cfg.Servers = append(cfg.Servers, portopenbao.RaftServer{NodeID: "resume-2", Address: "resume-2.resume.default.svc:8201", Voter: true})
+			if tt.change != nil {
+				tt.change(cfg)
+			}
+			r := NewInfraReconciler(InfraDependencies{ScaleDown: InfraScaleDownRuntime{Membership: f.membership}})
+			observed := guardedStatefulSet{sts: f.voters}
+			observed.spec.Replicas = f.desired
+			require.Equal(t, tt.wait, r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, observed))
+		})
 	}
 }
 

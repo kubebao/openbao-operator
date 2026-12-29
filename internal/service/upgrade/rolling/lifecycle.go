@@ -166,14 +166,14 @@ func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.
 	if err := failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)); err != nil {
 		return false, err
 	}
-	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
 		return false, err
 	}
-	if !m.executionTemplateObserved(sts, cluster) || !poolConverged(sts, cluster.Spec.Replicas) {
+	if !m.executionTemplateObserved(sts, cluster) || !poolConverged(sts, replicas) {
 		logger.Info("Waiting for the published StatefulSet to converge before finalizing the rolling upgrade",
 			"readyReplicas", sts.Status.ReadyReplicas, "updatedReplicas", sts.Status.UpdatedReplicas,
-			"desiredReplicas", cluster.Spec.Replicas, "currentRevision", sts.Status.CurrentRevision, "updateRevision", sts.Status.UpdateRevision)
+			"desiredReplicas", replicas, "currentRevision", sts.Status.CurrentRevision, "updateRevision", sts.Status.UpdateRevision)
 		return false, nil
 	}
 	partition := portworkload.VoterPartition(sts)
