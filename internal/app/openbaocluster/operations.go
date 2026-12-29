@@ -16,6 +16,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -39,7 +40,7 @@ func NewOperations(config RuntimeApplicationsConfig) *Operations {
 	return operationFactory(config)(nil)
 }
 
-func operationFactory(config RuntimeApplicationsConfig) func(*rolling.Candidate) *Operations {
+func operationFactory(config RuntimeApplicationsConfig) func(*portworkload.UpgradeCandidate) *Operations {
 	k, bao, images := config.Kubernetes, config.OpenBao, config.ImageVerification
 	reader := k.APIReader
 	if reader == nil {
@@ -58,7 +59,7 @@ func operationFactory(config RuntimeApplicationsConfig) func(*rolling.Candidate)
 	}
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)
-	return func(next *rolling.Candidate) *Operations {
+	return func(next *portworkload.UpgradeCandidate) *Operations {
 		run := upgrades
 		run.Rolling = manager.WithCandidate(next).Reconcile
 		return &Operations{Upgrade: run.Reconcile, Backup: backups.Reconcile, Mutate: mutate}

@@ -659,11 +659,15 @@ func TestVersionSnapshotRetryBudgetSurvivesRestart(t *testing.T) {
 
 func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		state      batchv1.JobConditionType
-		unprepared bool
+		name        string
+		state       batchv1.JobConditionType
+		unprepared  bool
+		legacyImage bool
 	}{
 		{name: "running"},
+		{name: "same version image change", legacyImage: true, state: batchv1.JobComplete},
+		{name: "same version snapshot still running during a hold", legacyImage: true, unprepared: true},
+		{name: "stale image during a storage hold", legacyImage: true, unprepared: true, state: batchv1.JobComplete},
 		{name: "failed", state: batchv1.JobFailed},
 		{name: "complete", state: batchv1.JobComplete},
 		{name: "workload blocked", state: batchv1.JobComplete, unprepared: true},
@@ -671,6 +675,10 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 7
+			if tc.legacyImage {
+				cluster.Status.CurrentVersion = cluster.Spec.Version
+			}
 			if tc.unprepared {
 				cluster.Status.OperationLock = heldUpgradeLock()
 			}
@@ -679,12 +687,17 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 				Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
 				Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
 			}
+			if tc.legacyImage && tc.unprepared && tc.state != "" {
+				sts.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "old", constants.AnnotationClusterGeneration: "6"}
+			}
 			status := batchv1.JobStatus{Active: 1}
 			if tc.state != "" {
 				status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: tc.state, Status: corev1.ConditionTrue}}}
 			}
 			objects := make([]client.Object, 0, 3+int(cluster.Spec.Replicas))
-			objects = append(objects, sts, testClusterCASecret(cluster), newPreUpgradeSnapshotJob(cluster, status))
+			job := newPreUpgradeSnapshotJob(cluster, status)
+			job.Name = snapshotJobPrefix(cluster) + "7"
+			objects = append(objects, sts, testClusterCASecret(cluster), job)
 			for i := range int(cluster.Spec.Replicas) {
 				objects = append(objects, readyRollingTestPod(cluster, i, i == 0))
 			}
@@ -692,7 +705,7 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 			m.clientFactory = rollingTestClientFactory()
 			m.WithVoterRolloutGuard(renderingRetryGuard{})
 			var publishes int
-			var next Candidate
+			var next portworkload.UpgradeCandidate
 			if !tc.unprepared {
 				next.Voters = sts
 				next.Publish = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
@@ -711,6 +724,8 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 				require.Positive(t, result.RequeueAfter)
 			}
 			require.Nil(t, cluster.Status.Upgrade, "wait for publication before opening a checkpoint")
+			require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(job), job))
+			require.Nil(t, job.Spec.TTLSecondsAfterFinished, "keep the snapshot until publication is acknowledged")
 			require.Equal(t, tc.state == batchv1.JobComplete && !tc.unprepared, publishes == 1)
 			if tc.unprepared {
 				require.Equal(t, tc.state == "", cluster.Status.OperationLock != nil, "hold the reservation only while the current snapshot runs")

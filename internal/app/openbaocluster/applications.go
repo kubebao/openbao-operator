@@ -10,7 +10,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // ApplicationsConfig contains the already-wired collaborators used by the
@@ -39,7 +39,7 @@ type Applications struct {
 // Only the two reconcilers that exchange the candidate need a local copy.
 type LifecyclePass struct {
 	config ApplicationsConfig
-	next   rolling.Candidate
+	next   portworkload.UpgradeCandidate
 }
 
 func (a *Applications) StartPass() *LifecyclePass {
@@ -70,7 +70,7 @@ func (a *LifecyclePass) ReconcileWorkload(
 		return recon.Result{}, fmt.Errorf("workload application client is required")
 	}
 
-	a.next = rolling.Candidate{}
+	a.next = portworkload.UpgradeCandidate{}
 	if cluster != nil && cluster.Annotations[constants.AnnotationRestoreHold] != "" {
 		return recon.Result{}, nil
 	}
@@ -107,7 +107,7 @@ func (a *LifecyclePass) ReconcileOperations(
 		return recon.Result{}, nil
 	}
 
-	defer func() { a.next = rolling.Candidate{} }()
+	defer func() { a.next = portworkload.UpgradeCandidate{} }()
 	return a.config.Operations.Reconcile(ctx, logger, cluster, a.config.WorkloadPolicy, recordError)
 }
 

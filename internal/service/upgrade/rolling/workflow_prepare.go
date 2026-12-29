@@ -91,14 +91,6 @@ func (m *Manager) prepareUpgradeExecution(
 // each retained voter against that publication before lowering the partition.
 func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	voters := m.candidate.Voters
-	if voters == nil || m.candidate.Publish == nil {
-		// Leave storage and replica repairs free to finish. A snapshot
-		// that is still running retains the current reservation.
-		if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
-			return false, err
-		}
-		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
-	}
 	if voters.Status.ObservedGeneration < voters.Generation || voters.Status.CurrentRevision == "" || voters.Status.UpdateRevision == "" {
 		return false, nil
 	}

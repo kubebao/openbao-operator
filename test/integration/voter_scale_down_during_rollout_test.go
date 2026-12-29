@@ -24,7 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -160,7 +160,7 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 
 // reconcilePreparedPools simulates operation approval in the workload tests.
 func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoCluster) error {
-	var next rolling.Candidate
+	var next portworkload.UpgradeCandidate
 	_, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster)
 	if err != nil || next.Publish == nil {
 		return err

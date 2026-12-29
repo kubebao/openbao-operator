@@ -26,7 +26,6 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -95,7 +94,7 @@ type InfraDependencies struct {
 }
 
 type infraReconciler struct {
-	next *rolling.Candidate
+	next *portworkload.UpgradeCandidate
 	deps InfraDependencies
 }
 
@@ -105,7 +104,7 @@ func NewInfraReconciler(deps InfraDependencies) *infraReconciler {
 }
 
 // WithCandidate sends new version changes to the rolling operation in this pass.
-func (r infraReconciler) WithCandidate(next *rolling.Candidate) *infraReconciler {
+func (r infraReconciler) WithCandidate(next *portworkload.UpgradeCandidate) *infraReconciler {
 	r.next = next
 	return &r
 }

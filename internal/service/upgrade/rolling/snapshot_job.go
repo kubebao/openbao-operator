@@ -16,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -182,11 +181,10 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 			continue
 		}
 		if generation == cluster.Generation {
-			acknowledged, err := m.snapshotAcknowledged(ctx, cluster, job)
-			if err != nil {
-				cleanupErr = errors.Join(cleanupErr, err)
-			}
-			if !acknowledged {
+			// Equal versions do not prove that the candidate was published.
+			// Keep the result until the attempt records this exact snapshot.
+			p := cluster.Status.Upgrade
+			if p == nil || p.PreUpgradeSnapshotJobName != job.Name || kube.JobTerminalCondition(job) != batchv1.JobComplete {
 				continue
 			}
 		}
@@ -199,20 +197,4 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 		}
 	}
 	return cleanupErr
-}
-
-func (m *Manager) snapshotAcknowledged(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (bool, error) {
-	if job.Spec.TTLSecondsAfterFinished != nil || kube.JobTerminalCondition(job) != batchv1.JobComplete {
-		return false, nil
-	}
-	if progress := cluster.Status.Upgrade; progress != nil {
-		return progress.PreUpgradeSnapshotJobName == job.Name, nil
-	}
-	// A legacy digest change can start with equal version strings. Check
-	// the live publication before treating the checkpoint as retired.
-	if cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version {
-		return false, nil
-	}
-	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
-	return err == nil && state == portworkload.PrefixUnchanged, err
 }

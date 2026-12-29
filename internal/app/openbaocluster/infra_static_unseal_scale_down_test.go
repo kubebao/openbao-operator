@@ -25,7 +25,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -203,7 +203,7 @@ func settleHeldPool(set *appsv1.StatefulSet) {
 
 func (f *heldFixture) reconcile() error {
 	c := f.cluster()
-	var next rolling.Candidate
+	var next portworkload.UpgradeCandidate
 	_, err := f.r.WithCandidate(&next).Reconcile(f.t.Context(), logr.Discard(), c)
 	if err == nil && next.Publish != nil {
 		_, err = next.Publish(f.t.Context(), logr.Discard(), c)

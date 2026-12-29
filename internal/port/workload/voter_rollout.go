@@ -13,7 +13,15 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
+
+// UpgradeCandidate carries the workload assessed for this pass. Only a new
+// attempt needs to publish one. No candidate survives a retry or a restart.
+type UpgradeCandidate struct {
+	Voters  *appsv1.StatefulSet
+	Publish func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+}
 
 // ErrVoterRolloutWaiting means the current partition must remain in place.
 var ErrVoterRolloutWaiting = errors.New("waiting for Raft voter rollout safety")

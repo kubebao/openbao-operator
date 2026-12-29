@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,22 +30,15 @@ var (
 	ErrNoUpgradeToken = errors.New("no upgrade JWT role configured: set spec.upgrade.jwtAuthRole or enable spec.selfInit.oidc.enabled")
 )
 
-// Candidate carries the workload assessed for this pass. Only a new
-// attempt needs to publish one. No candidate survives a retry or a restart.
-type Candidate struct {
-	Voters  *appsv1.StatefulSet
-	Publish func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
-}
-
 // WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
-func (m Manager) WithCandidate(next *Candidate) *Manager {
+func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
 	m.candidate = next
 	return &m
 }
 
 // Manager reconciles version and Raft-aware upgrade behavior for an OpenBaoCluster.
 type Manager struct {
-	candidate             *Candidate
+	candidate             *portworkload.UpgradeCandidate
 	client                client.Client
 	reader                client.Reader
 	scheme                *runtime.Scheme
@@ -166,18 +158,8 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 
 	decision := decideUpgrade(cluster)
 	acknowledgements.Merge(decision.acknowledgements)
-	waiting, err := m.checkPrefixRollout(ctx, cluster, &decision)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if waiting {
-		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-	if decision.action == upgradeStart && m.candidate != nil {
-		ready, err := m.checkCandidate(ctx, logger, cluster)
-		if err != nil || !ready {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, err
-		}
+	if ready, err := m.prepareStart(ctx, logger, cluster, &decision); err != nil || !ready {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, err
 	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
@@ -195,30 +177,40 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	return m.reconcileUpgradeExecution(ctx, logger, cluster, metrics, strategy)
 }
 
-// A same-version spec can still require an image rollout. Preserve an
-// existing operation and its retry decision until its checkpoint retires.
-func (m *Manager) checkPrefixRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, decision *upgradeDecision) (bool, error) {
-	if cluster.Status.Upgrade != nil || !portworkload.SameServerVersion(cluster) {
-		return false, nil
+// A resolved image change can need a snapshot even when the version
+// strings match. Accepted attempts always follow their recorded decision.
+func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, decision *upgradeDecision) (bool, error) {
+	if cluster.Status.Upgrade != nil {
+		return true, nil
 	}
-	// Before publication, running Pods still match the old template.
-	// Use the resolved candidate to identify a same-version image change.
-	if m.candidate != nil && m.candidate.Publish != nil {
-		decision.action = upgradeStart
-		return false, nil
+	if next := m.candidate; next != nil {
+		if next.Publish != nil && next.Voters != nil {
+			decision.action = upgradeStart
+			return m.checkCandidate(ctx, logger, cluster)
+		}
+		// Storage and replica repairs need the reservation back. Only a
+		// current snapshot in progress can keep it during a preparation hold.
+		if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
+			return false, err
+		}
+		if decision.action == upgradeStart {
+			return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
+		}
+	}
+	if !portworkload.SameServerVersion(cluster) {
+		return true, nil
 	}
 	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
 	if err != nil {
 		return false, fmt.Errorf("observe voters before rolling upgrade: %w", err)
 	}
-	switch state {
-	case portworkload.PrefixUnchanged:
-		return false, nil
-	case portworkload.PrefixUpgrade:
-		decision.action = upgradeStart
-		return false, nil
-	case portworkload.PrefixWaiting:
+	if state == portworkload.PrefixUnchanged {
 		return true, nil
 	}
-	return true, nil
+	if m.candidate != nil {
+		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
+	}
+	// Standalone reconciliation of an already published template.
+	decision.action = upgradeStart
+	return state == portworkload.PrefixUpgrade, nil
 }

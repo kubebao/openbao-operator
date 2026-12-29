@@ -22,9 +22,9 @@ import (
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -72,9 +72,9 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 	}
 	// Rebuild on every pass. A candidate is ready for the rolling operation,
 	// but no configuration or template can change before approval.
-	prepare := func() rolling.Candidate {
+	prepare := func() portworkload.UpgradeCandidate {
 		t.Helper()
-		var next rolling.Candidate
+		var next portworkload.UpgradeCandidate
 		require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
 		_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), f.cluster)
 		require.NoError(t, err)
