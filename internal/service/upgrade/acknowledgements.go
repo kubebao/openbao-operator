@@ -53,13 +53,14 @@ func (a *RequestAcknowledgements) Merge(next RequestAcknowledgements) {
 	}
 }
 
-// ForRollbackHold preserves concurrent receipts for requests ignored during
+// forRollbackHold preserves concurrent receipts for requests ignored during
 // rollback. The failed Job requires a hold independently of those requests.
-func (a RequestAcknowledgements) ForRollbackHold(observed, live *openbaov1alpha1.OpenBaoCluster) RequestAcknowledgements {
-	if lastHandledPromote(live) != lastHandledPromote(observed) {
+func (a RequestAcknowledgements) forRollbackHold(observed, live *openbaov1alpha1.UpgradeRequestStatus) RequestAcknowledgements {
+	before, current := receipts(observed), receipts(live)
+	if current.Promote != before.Promote {
 		a.Promote = ""
 	}
-	if lastHandledRollback(live) != lastHandledRollback(observed) {
+	if current.Rollback != before.Rollback {
 		a.Rollback = ""
 	}
 	return a
@@ -67,24 +68,25 @@ func (a RequestAcknowledgements) ForRollbackHold(observed, live *openbaov1alpha1
 
 // ApplyTo checks all handled requests before recording any of them. Each live
 // receipt must match the observed value or the token being recorded.
-func (a RequestAcknowledgements) ApplyTo(observed, live *openbaov1alpha1.OpenBaoCluster) error {
+func (a RequestAcknowledgements) ApplyTo(observed *openbaov1alpha1.UpgradeRequestStatus, live *openbaov1alpha1.OpenBaoClusterStatus) error {
 	canRecord := func(token, before, current string) bool {
 		token = strings.TrimSpace(token)
 		return token == "" || current == before || current == token
 	}
-	if !canRecord(a.Retry, lastHandledRetry(observed), lastHandledRetry(live)) ||
-		!canRecord(a.Promote, lastHandledPromote(observed), lastHandledPromote(live)) ||
-		!canRecord(a.Rollback, lastHandledRollback(observed), lastHandledRollback(live)) {
+	before, current := receipts(observed), receipts(live.UpgradeRequests)
+	if !canRecord(a.Retry, before.Retry, current.Retry) ||
+		!canRecord(a.Promote, before.Promote, current.Promote) ||
+		!canRecord(a.Rollback, before.Rollback, current.Rollback) {
 		return fmt.Errorf("upgrade request acknowledgement changed during reconciliation")
 	}
 	if token := strings.TrimSpace(a.Retry); token != "" {
-		MarkRetryRequestHandled(&live.Status, token)
+		MarkRetryRequestHandled(live, token)
 	}
 	if token := strings.TrimSpace(a.Promote); token != "" {
-		MarkPromoteRequestHandled(&live.Status, token)
+		MarkPromoteRequestHandled(live, token)
 	}
 	if token := strings.TrimSpace(a.Rollback); token != "" {
-		MarkRollbackRequestHandled(&live.Status, token)
+		MarkRollbackRequestHandled(live, token)
 	}
 	return nil
 }

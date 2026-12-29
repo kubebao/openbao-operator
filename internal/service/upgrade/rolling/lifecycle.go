@@ -127,7 +127,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 			if legacyCleanupRetry(obj) != retry {
 				return rollingAttemptChanged()
 			}
-			if err := (upgrade.RequestAcknowledgements{Retry: retry}).ApplyTo(cluster, obj); err != nil {
+			if err := (upgrade.RequestAcknowledgements{Retry: retry}).ApplyTo(cluster.Status.UpgradeRequests, &obj.Status); err != nil {
 				return rollingAttemptChanged()
 			}
 		}

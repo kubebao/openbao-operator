@@ -316,13 +316,13 @@ func TestRollingRetryKeepsPublicationBinding(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &got))
 			if !observed {
 				require.ErrorIs(t, err, errPartitionRetry)
-				require.True(t, upgrade.RetryRequestPending(&got))
+				require.NotEmpty(t, upgrade.PendingRequests(&got).Retry)
 				require.NotNil(t, got.Status.Upgrade.Failure)
 				require.Equal(t, original, got.Status.Upgrade.ExecutionID)
 				return
 			}
 			require.NoError(t, err)
-			require.False(t, upgrade.RetryRequestPending(&got))
+			require.Empty(t, upgrade.PendingRequests(&got).Retry)
 			require.NotEqual(t, original, got.Status.Upgrade.ExecutionID)
 			require.True(t, upgrade.RollingPublicationBound(got.Status.Upgrade))
 			require.True(t, m.executionTemplateObserved(sts, &got))

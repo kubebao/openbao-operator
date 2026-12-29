@@ -23,12 +23,11 @@ var upgradeAcknowledgementCases = []struct {
 	name             string
 	mark             func(*openbaov1alpha1.OpenBaoClusterStatus, string)
 	acknowledgements upgrade.RequestAcknowledgements
-	pending          func(*openbaov1alpha1.OpenBaoCluster) bool
 	phase            openbaov1alpha1.BlueGreenPhase
 }{
-	{"retry", upgrade.MarkRetryRequestHandled, upgrade.RequestAcknowledgements{Retry: "handled"}, upgrade.RetryRequestPending, ""},
-	{"promote", upgrade.MarkPromoteRequestHandled, upgrade.RequestAcknowledgements{Promote: "handled"}, upgrade.PromoteRequestPending, openbaov1alpha1.PhasePromoting},
-	{"rollback", upgrade.MarkRollbackRequestHandled, upgrade.RequestAcknowledgements{Rollback: "handled"}, upgrade.RollbackRequestPending, openbaov1alpha1.PhaseRollingBack},
+	{"retry", upgrade.MarkRetryRequestHandled, upgrade.RequestAcknowledgements{Retry: "handled"}, ""},
+	{"promote", upgrade.MarkPromoteRequestHandled, upgrade.RequestAcknowledgements{Promote: "handled"}, openbaov1alpha1.PhasePromoting},
+	{"rollback", upgrade.MarkRollbackRequestHandled, upgrade.RequestAcknowledgements{Rollback: "handled"}, openbaov1alpha1.PhaseRollingBack},
 }
 
 func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
@@ -102,7 +101,8 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 				require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)
 				require.Equal(t, stored.Status.UpgradeRequests, desired.Status.UpgradeRequests)
-				require.True(t, tt.pending(stored), "a newer spec token must remain pending after the captured token is acknowledged")
+				newer := openbaov1alpha1.UpgradeRequestConfig{Retry: "newer", Promote: "newer", Rollback: "newer"}
+				require.Equal(t, newer, upgrade.PendingRequests(stored), "acknowledging a captured token must leave newer requests pending")
 				if tt.phase != "" {
 					require.Equal(t, tt.phase, stored.Status.BlueGreen.Phase, "transition and acknowledgement must be saved together")
 					require.Equal(t, "bg-v2-persisted-operation", stored.Status.BlueGreen.OperationID)

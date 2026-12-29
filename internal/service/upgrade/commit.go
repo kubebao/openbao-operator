@@ -41,7 +41,7 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 			}
 		}
 
-		return pending.ApplyTo(original, obj)
+		return pending.ApplyTo(original.Status.UpgradeRequests, &obj.Status)
 	}, adminops.ForceOwnershipOnConflict)
 }
 
@@ -86,7 +86,7 @@ func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pendi
 		return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
 	}
 	if enteringHold {
-		*pending = pending.ForRollbackHold(original, obj)
+		*pending = pending.forRollbackHold(original.Status.UpgradeRequests, obj.Status.UpgradeRequests)
 	}
 	obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
 	obj.Status.BlueGreen = cluster.Status.BlueGreen

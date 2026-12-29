@@ -180,7 +180,7 @@ func TestStepDownRetirementPreservesUnrelatedWork(t *testing.T) {
 		}},
 		{"new attempt", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) { c.Status.Upgrade.ExecutionID = supersedingExecutionID }},
 		{"handled retry", upgradeRetarget, func(c *api.OpenBaoCluster, j *batchv1.Job) {
-			upgrade.MarkRetryRequestHandled(&c.Status, upgrade.RetryRequestValue(c))
+			upgrade.MarkRetryRequestHandled(&c.Status, upgrade.Requests(c).Retry)
 			j.CreationTimestamp = metav1.Time{}
 		}},
 		{"older legacy Job", upgradeWaitForRetry, func(_ *api.OpenBaoCluster, j *batchv1.Job) { j.CreationTimestamp = metav1.NewTime(time.Unix(1, 0)) }},
@@ -227,14 +227,14 @@ func TestRollingCompletionRetiresEarlierStepDownBeforeClearingProgress(t *testin
 	require.NotNil(t, job.DeletionTimestamp)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Upgrade)
-	require.True(t, upgrade.RetryRequestPending(cluster))
+	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 	require.True(t, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
 	job.Finalizers = nil
 	require.NoError(t, c.Update(t.Context(), job))
 	_, err = m.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Nil(t, cluster.Status.Upgrade)
-	require.False(t, upgrade.RetryRequestPending(cluster))
+	require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 }
 
 func TestRollingCompletionRejectsStaleLockAcquisition(t *testing.T) {

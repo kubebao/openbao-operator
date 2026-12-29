@@ -135,7 +135,8 @@ func shouldWaitForSteadyReadReplicaDrain(cluster *openbaov1alpha1.OpenBaoCluster
 }
 
 func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) {
-	if !upgrade.PromoteRequestPending(cluster) {
+	promoteRequest := upgrade.PendingRequests(cluster).Promote
+	if promoteRequest == "" {
 		return
 	}
 	if core.CurrentBlueGreenPhase(cluster) == openbaov1alpha1.PhaseSyncing &&
@@ -144,7 +145,6 @@ func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *op
 		return
 	}
 
-	promoteRequest := upgrade.PromoteRequestValue(cluster)
 	acknowledgements.Promote = promoteRequest
 	logger.Info("Ignoring promote request because no held blue/green upgrade is waiting for approval",
 		"promoteRequest", promoteRequest,

@@ -39,9 +39,10 @@ func TestUpgradeRequestHelperProperties(t *testing.T) {
 			},
 		}
 
-		assertRequestHelper(t, "retry", RetryRequestValue(cluster), RetryRequestPending(cluster), retry, lastRetry)
-		assertRequestHelper(t, "promote", PromoteRequestValue(cluster), PromoteRequestPending(cluster), promote, lastPromote)
-		assertRequestHelper(t, "rollback", RollbackRequestValue(cluster), RollbackRequestPending(cluster), rollback, lastRollback)
+		values, pending := Requests(cluster), PendingRequests(cluster)
+		assertRequestHelper(t, "retry", values.Retry, pending.Retry, retry, lastRetry)
+		assertRequestHelper(t, "promote", values.Promote, pending.Promote, promote, lastPromote)
+		assertRequestHelper(t, "rollback", values.Rollback, pending.Rollback, rollback, lastRollback)
 	})
 }
 
@@ -83,7 +84,7 @@ func TestUpgradeRequestMarkHandledProperties(t *testing.T) {
 			},
 			Status: *status,
 		}
-		if RetryRequestPending(cluster) || PromoteRequestPending(cluster) || RollbackRequestPending(cluster) {
+		if PendingRequests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) {
 			t.Fatalf("requests remained pending after mark handled: status=%+v spec=%+v",
 				cluster.Status.UpgradeRequests, cluster.Spec.Upgrade.Requests)
 		}
@@ -102,26 +103,25 @@ func TestUpgradeRequestNilSafeProperties(t *testing.T) {
 		if rapid.Bool().Draw(rt, "has_upgrade") {
 			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
 		}
-		if RetryRequestValue(cluster) != "" || PromoteRequestValue(cluster) != "" || RollbackRequestValue(cluster) != "" {
-			t.Fatalf("request values = retry:%q promote:%q rollback:%q, want all empty",
-				RetryRequestValue(cluster), PromoteRequestValue(cluster), RollbackRequestValue(cluster))
-		}
-		if RetryRequestPending(cluster) || PromoteRequestPending(cluster) || RollbackRequestPending(cluster) {
-			t.Fatalf("requests are pending with missing request config")
+		if Requests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) || PendingRequests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) {
+			t.Fatal("missing request config must not issue requests")
 		}
 	})
 }
 
-func assertRequestHelper(t *testing.T, name, gotValue string, gotPending bool, rawRequest, rawHandled string) {
+func assertRequestHelper(t *testing.T, name, gotValue, gotPending, rawRequest, rawHandled string) {
 	t.Helper()
 
 	wantValue := strings.TrimSpace(rawRequest)
-	wantPending := wantValue != "" && wantValue != strings.TrimSpace(rawHandled)
+	wantPending := wantValue
+	if wantValue == strings.TrimSpace(rawHandled) {
+		wantPending = ""
+	}
 	if gotValue != wantValue {
 		t.Fatalf("%s request value = %q, want %q", name, gotValue, wantValue)
 	}
 	if gotPending != wantPending {
-		t.Fatalf("%s request pending = %t, want %t for rawRequest=%q rawHandled=%q",
+		t.Fatalf("%s pending request = %q, want %q for rawRequest=%q rawHandled=%q",
 			name, gotPending, wantPending, rawRequest, rawHandled)
 	}
 }

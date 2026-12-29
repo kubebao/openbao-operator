@@ -62,7 +62,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Equal(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
 	require.NotNil(t, cluster.Status.Upgrade.Failure)
-	require.True(t, upgrade.RetryRequestPending(cluster))
+	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 
 	finishStepDownDeletion(t, controller, job, pod)
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
@@ -72,7 +72,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NotEmpty(t, cluster.Status.Upgrade.ExecutionID)
 	require.NotEqual(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
 	require.Nil(t, cluster.Status.Upgrade.Failure)
-	require.False(t, upgrade.RetryRequestPending(cluster))
+	require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 	accepted := cluster.Status.Upgrade.ExecutionID
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)

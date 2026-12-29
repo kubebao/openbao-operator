@@ -192,7 +192,7 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 		return err
 	}
 	if !currentRollingRequest(cluster, current) ||
-		!upgrade.UpgradeFailed(current.Status.Upgrade) || !upgrade.RetryRequestPending(current) ||
+		!upgrade.UpgradeFailed(current.Status.Upgrade) || upgrade.PendingRequests(current).Retry == "" ||
 		retryResetIdentity(current, sts) != plan.Context {
 		return rollingAttemptChanged()
 	}
@@ -224,7 +224,7 @@ func (m *Manager) holdVotersForRetry(ctx context.Context, cluster *openbaov1alph
 
 func retryResetIdentity(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) retryResetContext {
 	identity := retryResetContext{Cluster: cluster.UID, StatefulSet: sts.UID, Revision: sts.Status.UpdateRevision,
-		Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec), Attempt: cluster.Status.Upgrade.ExecutionID, Request: upgrade.RetryRequestValue(cluster)}
+		Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec), Attempt: cluster.Status.Upgrade.ExecutionID, Request: upgrade.Requests(cluster).Retry}
 	if started := cluster.Status.Upgrade.StartedAt; started != nil {
 		identity.StartedAt = started.UTC().Format(time.RFC3339Nano)
 	}

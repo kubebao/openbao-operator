@@ -52,7 +52,7 @@ func TestRollingRetryIdentityIsAtomicAndIdempotent(t *testing.T) {
 				require.ErrorIs(t, m.patchRetryStatus(t.Context(), stale, "retry-2"), operatorerrors.ErrTransientKubernetesAPI)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 				require.Equal(t, "newer-attempt", cluster.Status.Upgrade.ExecutionID)
-				require.True(t, upgrade.RetryRequestPending(cluster))
+				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 				return
 			}
 			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
@@ -85,7 +85,7 @@ func TestRollingRetryRejectsStaleInputs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			old := cluster.DeepCopy()
 			change(old)
-			err := m.patchRetryStatus(t.Context(), old, upgrade.RetryRequestValue(old))
+			err := m.patchRetryStatus(t.Context(), old, upgrade.Requests(old).Retry)
 			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 			stored := &api.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
@@ -125,13 +125,13 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			if !readBackFailure {
 				require.Equal(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
-				require.True(t, upgrade.RetryRequestPending(cluster))
+				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 				require.NotNil(t, cluster.Status.Upgrade.Failure)
 				return
 			}
 			accepted := cluster.Status.Upgrade.ExecutionID
 			require.NotEqual(t, "attempt-1", accepted)
-			require.False(t, upgrade.RetryRequestPending(cluster))
+			require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 			m = &Manager{client: base, reader: base, adminOpsMutator: testAdminOpsMutator(base)}
 			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
 			require.Equal(t, accepted, cluster.Status.Upgrade.ExecutionID)
@@ -191,7 +191,7 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			checkpoint := cluster.Status.Upgrade.DeepCopy()
 			require.ErrorIs(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision), operatorerrors.ErrTransientKubernetesAPI)
 			require.Equal(t, checkpoint, cluster.Status.Upgrade)
-			require.True(t, upgrade.RetryRequestPending(cluster))
+			require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 			require.Equal(t, 1, deletes)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
 			job.Finalizers = nil
@@ -199,7 +199,7 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
 			if action == upgradeRetarget {
 				require.Nil(t, cluster.Status.Upgrade)
-				require.False(t, upgrade.RetryRequestPending(cluster))
+				require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 			} else {
 				require.NotEqual(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
 				require.Nil(t, cluster.Status.Upgrade.Failure)
@@ -260,7 +260,7 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			require.Equal(t, before.Status, cluster.Status)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			require.Equal(t, before.Status, cluster.Status, "conflict must preserve the persisted checkpoint")
-			require.True(t, upgrade.RetryRequestPending(cluster))
+			require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
 			require.Nil(t, job.DeletionTimestamp)
 			require.Equal(t, 1, deletes)
@@ -273,7 +273,7 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			} else {
 				require.NotEqual(t, before.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.ExecutionID)
 				require.Nil(t, cluster.Status.Upgrade.Failure)
-				require.False(t, upgrade.RetryRequestPending(cluster))
+				require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 			}
 		})
 	}

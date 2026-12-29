@@ -12,40 +12,49 @@ const (
 	RequestRollbackFieldPath = "spec.upgrade.requests.rollback"
 )
 
-func RetryRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
+// Requests returns the configured tokens, including those already handled.
+// A retry replay must still compare the original token after acknowledgement.
+func Requests(cluster *openbaov1alpha1.OpenBaoCluster) openbaov1alpha1.UpgradeRequestConfig {
 	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
-		return ""
+		return openbaov1alpha1.UpgradeRequestConfig{}
 	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Retry)
-}
-
-func PromoteRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
-		return ""
+	requests := cluster.Spec.Upgrade.Requests
+	return openbaov1alpha1.UpgradeRequestConfig{
+		Retry:    strings.TrimSpace(requests.Retry),
+		Promote:  strings.TrimSpace(requests.Promote),
+		Rollback: strings.TrimSpace(requests.Rollback),
 	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Promote)
 }
 
-func RollbackRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
-		return ""
+// PendingRequests returns each unhandled token. When a workflow records a
+// receipt, it must use the value it handled, even after a later spec edit.
+func PendingRequests(cluster *openbaov1alpha1.OpenBaoCluster) openbaov1alpha1.UpgradeRequestConfig {
+	pending := Requests(cluster)
+	if cluster == nil || cluster.Status.UpgradeRequests == nil {
+		return pending
 	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Rollback)
+	handled := receipts(cluster.Status.UpgradeRequests)
+	if pending.Retry == handled.Retry {
+		pending.Retry = ""
+	}
+	if pending.Promote == handled.Promote {
+		pending.Promote = ""
+	}
+	if pending.Rollback == handled.Rollback {
+		pending.Rollback = ""
+	}
+	return pending
 }
 
-func RetryRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := RetryRequestValue(cluster)
-	return request != "" && request != lastHandledRetry(cluster)
-}
-
-func PromoteRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := PromoteRequestValue(cluster)
-	return request != "" && request != lastHandledPromote(cluster)
-}
-
-func RollbackRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := RollbackRequestValue(cluster)
-	return request != "" && request != lastHandledRollback(cluster)
+func receipts(status *openbaov1alpha1.UpgradeRequestStatus) RequestAcknowledgements {
+	if status == nil {
+		return RequestAcknowledgements{}
+	}
+	return RequestAcknowledgements{
+		Retry:    strings.TrimSpace(status.LastHandledRetry),
+		Promote:  strings.TrimSpace(status.LastHandledPromote),
+		Rollback: strings.TrimSpace(status.LastHandledRollback),
+	}
 }
 
 func MarkRetryRequestHandled(status *openbaov1alpha1.OpenBaoClusterStatus, value string) {
@@ -74,25 +83,4 @@ func ensureUpgradeRequestStatus(status *openbaov1alpha1.OpenBaoClusterStatus) *o
 		status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{}
 	}
 	return status.UpgradeRequests
-}
-
-func lastHandledRetry(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledRetry)
-}
-
-func lastHandledPromote(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledPromote)
-}
-
-func lastHandledRollback(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledRollback)
 }

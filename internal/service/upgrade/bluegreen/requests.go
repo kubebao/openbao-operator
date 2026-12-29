@@ -18,11 +18,10 @@ func blueGreenPhaseString(cluster *openbaov1alpha1.OpenBaoCluster) string {
 }
 
 func (m *Manager) handleManualRollbackRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (bool, recon.Result, error) {
-	if !upgrade.RollbackRequestPending(cluster) {
+	rollbackRequest := upgrade.PendingRequests(cluster).Rollback
+	if rollbackRequest == "" {
 		return false, recon.Result{}, nil
 	}
-
-	rollbackRequest := upgrade.RollbackRequestValue(cluster)
 
 	if cluster.Status.BlueGreen == nil || cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseIdle {
 		acknowledgements.Rollback = rollbackRequest

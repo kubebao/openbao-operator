@@ -197,13 +197,13 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 		voterRolloutGuard: renderingRetryGuard{},
 	}
 
-	err := manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster))
+	err := manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryRequested)
 	require.Empty(t, recorder.Events, "deleting a voter must not acknowledge the retry")
 
 	createRetryReplacement(t, manager, cluster, sts, staleTargetPod)
-	require.NoError(t, manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequestValue(cluster)))
+	require.NoError(t, manager.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry))
 	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryRequested)
 	expectEventContains(t, recorder, "Normal", upgrade.ReasonRollingRetryAccepted)
 }

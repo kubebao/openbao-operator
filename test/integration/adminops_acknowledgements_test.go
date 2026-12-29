@@ -84,7 +84,7 @@ func TestAdminOpsPreservesNewerRollbackAcknowledgement(t *testing.T) {
 	require.Equal(t, cluster.Status.BlueGreen, stored.Status.BlueGreen)
 	require.NotNil(t, stored.Status.UpgradeRequests)
 	require.Equal(t, "second", stored.Status.UpgradeRequests.LastHandledRollback)
-	require.False(t, upgrade.RollbackRequestPending(stored))
+	require.Empty(t, upgrade.PendingRequests(stored).Rollback)
 	require.ErrorContains(t, err, "acknowledgement")
 }
 

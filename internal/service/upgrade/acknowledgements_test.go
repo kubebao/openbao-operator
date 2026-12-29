@@ -47,9 +47,9 @@ func TestRequestAcknowledgementsApplyTo(t *testing.T) {
 				LastHandledRetry: "retry", LastHandledPromote: "promote", LastHandledRollback: "rollback",
 			}
 			observed := live.DeepCopy()
-			require.NoError(t, tt.acknowledgements.ApplyTo(observed, live))
+			require.NoError(t, tt.acknowledgements.ApplyTo(observed.Status.UpgradeRequests, &live.Status))
 			require.Equal(t, &tt.want, live.Status.UpgradeRequests)
-			require.NoError(t, tt.acknowledgements.ApplyTo(observed, live))
+			require.NoError(t, tt.acknowledgements.ApplyTo(observed.Status.UpgradeRequests, &live.Status))
 			require.Equal(t, &tt.want, live.Status.UpgradeRequests)
 		})
 	}
@@ -73,7 +73,7 @@ func TestRequestAcknowledgementsRejectSupersededReceipts(t *testing.T) {
 			t.Parallel()
 			live := observed.DeepCopy()
 			live.Status.UpgradeRequests = tt.live.DeepCopy()
-			require.ErrorContains(t, handled.ApplyTo(observed, live), "acknowledgement")
+			require.ErrorContains(t, handled.ApplyTo(observed.Status.UpgradeRequests, &live.Status), "acknowledgement")
 			require.Equal(t, tt.live, live.Status.UpgradeRequests, "a conflict must leave all receipts unchanged")
 		})
 	}
@@ -121,13 +121,13 @@ func TestRequestAcknowledgementsEmptyLeavesNilStatus(t *testing.T) {
 	for _, acknowledgements := range []RequestAcknowledgements{{}, {Retry: " ", Promote: "\t", Rollback: "\n"}} {
 		live := &openbaov1alpha1.OpenBaoCluster{}
 		require.True(t, acknowledgements.IsEmpty())
-		require.NoError(t, acknowledgements.ApplyTo(live.DeepCopy(), live))
+		require.NoError(t, acknowledgements.ApplyTo(nil, &live.Status))
 		require.Nil(t, live.Status.UpgradeRequests)
 	}
 	for _, acknowledgements := range []RequestAcknowledgements{{Retry: "retry"}, {Promote: "promote"}, {Rollback: "rollback"}} {
 		live := &openbaov1alpha1.OpenBaoCluster{}
 		require.False(t, acknowledgements.IsEmpty())
-		require.NoError(t, acknowledgements.ApplyTo(live.DeepCopy(), live))
+		require.NoError(t, acknowledgements.ApplyTo(nil, &live.Status))
 		require.NotNil(t, live.Status.UpgradeRequests)
 	}
 }

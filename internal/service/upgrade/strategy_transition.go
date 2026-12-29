@@ -204,7 +204,7 @@ func validateIdleStrategyTransitionStatus(
 	if err := validateIdleBlueGreenStatus(cluster.Status.BlueGreen); err != nil {
 		return err
 	}
-	if RetryRequestPending(cluster) || PromoteRequestPending(cluster) || RollbackRequestPending(cluster) {
+	if PendingRequests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) {
 		return fmt.Errorf("finish or clear pending spec.upgrade.requests before changing spec.upgrade.strategy")
 	}
 	if cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0 {

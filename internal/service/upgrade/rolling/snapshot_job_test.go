@@ -1347,7 +1347,7 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 				require.NotNil(t, cluster.Status.Upgrade.Failure)
-				require.True(t, upgrade.RetryRequestPending(cluster))
+				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 			}
 			if tc.enableAfterRestart {
 				// Stop the first retry before the StatefulSet controller observes
@@ -1494,7 +1494,7 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	require.Equal(t, []retryResetPod{{Name: unready.Name, UID: unready.UID}}, plan.Pods)
 
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
-	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.RetryRequestValue(cluster))
+	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.Requests(cluster).Retry)
 	require.ErrorIs(t, err, errRetrySnapshotPending)
 	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
 	require.NoError(t, m.client.Get(ctx, jobKey, &batchv1.Job{}))

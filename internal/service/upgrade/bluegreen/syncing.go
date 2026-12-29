@@ -87,8 +87,7 @@ func (m *Manager) decideSyncPromotion(logger logr.Logger, cluster *openbaov1alph
 		return advance(openbaov1alpha1.PhasePromoting), nil
 	}
 
-	if upgrade.PromoteRequestPending(cluster) {
-		promoteRequest := upgrade.PromoteRequestValue(cluster)
+	if promoteRequest := upgrade.PendingRequests(cluster).Promote; promoteRequest != "" {
 		logger.Info("Promotion request accepted for held blue/green upgrade",
 			"promoteRequest", promoteRequest,
 			"promoteRequestField", upgrade.RequestPromoteFieldPath)
