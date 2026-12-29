@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-logr/logr"
-
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
@@ -115,7 +113,7 @@ func TestVerifyImageForCluster_AppliesOfficialOpenBaoKeylessDefaults(t *testing.
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "openbao/openbao:2.4.4")
+	_, err := VerifyImageForCluster(context.Background(), verifier, cluster, "openbao/openbao:2.4.4")
 	if err != nil {
 		t.Fatalf("VerifyImageForCluster() unexpected error: %v", err)
 	}
@@ -138,7 +136,7 @@ func TestVerifyImageForCluster_AppliesOfficialOpenBaoKeylessDefaultsForGHCR(t *t
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "ghcr.io/openbao/openbao:2.5.0")
+	_, err := VerifyImageForCluster(context.Background(), verifier, cluster, "ghcr.io/openbao/openbao:2.5.0")
 	if err != nil {
 		t.Fatalf("VerifyImageForCluster() unexpected error: %v", err)
 	}
@@ -161,7 +159,7 @@ func TestVerifyOperatorImageForCluster_AppliesOfficialOperatorKeylessDefaults(t 
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "ghcr.io/kubebao/openbao-init:1.2.4")
+	_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, "ghcr.io/kubebao/openbao-init:1.2.4")
 	if err != nil {
 		t.Fatalf("VerifyOperatorImageForCluster() unexpected error: %v", err)
 	}
@@ -184,7 +182,7 @@ func TestVerifyOperatorImageForCluster_AppliesDefaultsForEdgeTag(t *testing.T) {
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "ghcr.io/kubebao/openbao-init:edge")
+	_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, "ghcr.io/kubebao/openbao-init:edge")
 	if err != nil {
 		t.Fatalf("VerifyOperatorImageForCluster() unexpected error: %v", err)
 	}
@@ -207,7 +205,7 @@ func TestVerifyOperatorImageForCluster_MissingIdentityForUnknownImageReturnsErro
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "example.com/acme/openbao-init:1.0.0")
+	_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, "example.com/acme/openbao-init:1.0.0")
 	if err == nil {
 		t.Fatal("expected an error for unknown image defaults")
 	}
@@ -233,7 +231,6 @@ func TestVerifyImageForCluster_DigestReferenceAppliesOfficialDefaults(t *testing
 
 	_, err := VerifyImageForCluster(
 		context.Background(),
-		logr.Discard(),
 		verifier,
 		cluster,
 		"openbao/openbao@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -258,7 +255,7 @@ func TestVerifyImageForCluster_HardenedWithOmittedConfigAppliesDefaults(t *testi
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "openbao/openbao:2.4.4")
+	_, err := VerifyImageForCluster(context.Background(), verifier, cluster, "openbao/openbao:2.4.4")
 	if err != nil {
 		t.Fatalf("VerifyImageForCluster() unexpected error: %v", err)
 	}
@@ -278,7 +275,7 @@ func TestVerifyOperatorImageForCluster_HardenedWithOmittedConfigAppliesDefaults(
 	}
 	verifier := &captureVerifier{}
 
-	_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "ghcr.io/kubebao/openbao-backup:1.2.4")
+	_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, "ghcr.io/kubebao/openbao-backup:1.2.4")
 	if err != nil {
 		t.Fatalf("VerifyOperatorImageForCluster() unexpected error: %v", err)
 	}

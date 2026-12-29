@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/kubebao/openbao-operator/internal/adapter/security"
+	"github.com/kubebao/openbao-operator/internal/port/security"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -155,15 +155,9 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
 			defer cancel()
 
-			digest, err := security.VerifyOperatorImageForCluster(verifyCtx, logger, m.operatorImageVerifier, cluster, executorImage)
+			digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, executorImage)
 			if err != nil {
-				failurePolicy := ""
-				if cluster.Spec.OperatorImageVerification != nil {
-					failurePolicy = cluster.Spec.OperatorImageVerification.FailurePolicy
-				}
-				if failurePolicy == "" {
-					failurePolicy = constants.ImageVerificationFailurePolicyBlock
-				}
+				failurePolicy := security.FailurePolicy(cluster.Spec.OperatorImageVerification)
 				failureMessage := fmt.Sprintf("Backup executor image verification failed: %v", err)
 				if cluster.Status.Backup != nil {
 					next := cluster.Status.Backup.DeepCopy()

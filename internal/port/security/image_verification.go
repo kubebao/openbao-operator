@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/go-logr/logr"
 	"github.com/google/go-containerregistry/pkg/name"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -40,123 +39,83 @@ func FailurePolicy(cfg *openbaov1alpha1.ImageVerificationConfig) string {
 	return constants.ImageVerificationFailurePolicyBlock
 }
 
-// VerifyImageForCluster verifies an image reference using the cluster's ImageVerification configuration.
-// It returns an image digest reference (e.g., "repo@sha256:...") when verification is enabled and succeeds.
-// When image verification is disabled, it returns an empty digest and a nil error.
-func VerifyImageForCluster(ctx context.Context, logger logr.Logger, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
-	if cluster == nil {
-		return "", fmt.Errorf("cluster is required")
-	}
-	verificationConfig, enabled := effectiveMainImageVerificationConfig(cluster)
-	if !enabled {
-		return "", nil
-	}
-	if imageRef == "" {
-		return "", fmt.Errorf("image reference is required")
-	}
-	if verifier == nil {
-		return "", fmt.Errorf("image verifier is required")
-	}
-
-	config := imageverify.VerifyConfig{
-		PublicKey:        strings.TrimSpace(verificationConfig.PublicKey),
-		Issuer:           strings.TrimSpace(verificationConfig.Issuer),
-		Subject:          strings.TrimSpace(verificationConfig.Subject),
-		IssuerRegExp:     strings.TrimSpace(verificationConfig.IssuerRegExp),
-		SubjectRegExp:    strings.TrimSpace(verificationConfig.SubjectRegExp),
-		IgnoreTlog:       verificationConfig.IgnoreTlog,
-		ImagePullSecrets: verificationConfig.ImagePullSecrets,
-		Namespace:        cluster.Namespace,
-	}
-
-	applyOfficialKeylessDefaults(&config, imageRef, false)
-
-	if !hasKeylessConfig(config) && config.PublicKey == "" {
-		return "", fmt.Errorf("image verification is enabled but neither public key nor keyless configuration (issuer/subject or issuerRegExp/subjectRegExp) is provided")
-	}
-
-	digest, err := verifier.Verify(ctx, imageRef, config)
-	if err != nil {
-		return "", err
-	}
-
-	return digest, nil
-}
-
-// VerifyOperatorImageForCluster verifies an operator-managed helper image (init container,
-// backup/upgrade/restore executors) using the cluster's OperatorImageVerification config.
-// Unlike VerifyImageForCluster, this function does NOT fall back to ImageVerification.
-// If OperatorImageVerification is omitted, helper verification is disabled in Development
-// and implicitly enabled in Hardened.
-func VerifyOperatorImageForCluster(ctx context.Context, logger logr.Logger, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
-	if cluster == nil {
-		return "", fmt.Errorf("cluster is required")
-	}
-	if imageRef == "" {
-		return "", fmt.Errorf("image reference is required")
-	}
-
-	verificationConfig, enabled := effectiveOperatorImageVerificationConfig(cluster)
-	if !enabled {
-		return "", nil
-	}
-
-	if verifier == nil {
-		return "", fmt.Errorf("image verifier is required")
-	}
-
-	config := imageverify.VerifyConfig{
-		PublicKey:        strings.TrimSpace(verificationConfig.PublicKey),
-		Issuer:           strings.TrimSpace(verificationConfig.Issuer),
-		Subject:          strings.TrimSpace(verificationConfig.Subject),
-		IssuerRegExp:     strings.TrimSpace(verificationConfig.IssuerRegExp),
-		SubjectRegExp:    strings.TrimSpace(verificationConfig.SubjectRegExp),
-		IgnoreTlog:       verificationConfig.IgnoreTlog,
-		ImagePullSecrets: verificationConfig.ImagePullSecrets,
-		Namespace:        cluster.Namespace,
-	}
-
-	applyOfficialKeylessDefaults(&config, imageRef, true)
-
-	if !hasKeylessConfig(config) && config.PublicKey == "" {
-		return "", fmt.Errorf("operator image verification is enabled but neither public key nor keyless configuration (issuer/subject or issuerRegExp/subjectRegExp) is provided")
-	}
-
-	digest, err := verifier.Verify(ctx, imageRef, config)
-	if err != nil {
-		return "", err
-	}
-
-	return digest, nil
-}
-
-// IsMainImageVerificationEnabled reports whether main image verification should
-// run for the cluster. Hardened profile defaults to verification enabled when
-// the block is omitted, while explicit enabled=false keeps verification off.
+// IsMainImageVerificationEnabled reports whether to verify the OpenBao image.
 func IsMainImageVerificationEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	_, enabled := effectiveMainImageVerificationConfig(cluster)
-	return enabled
+	return cluster != nil && verificationEnabled(cluster.Spec.Profile, cluster.Spec.ImageVerification)
 }
 
-// IsOperatorImageVerificationEnabled reports whether operator helper image
-// verification should run for the cluster. Hardened profile defaults to
-// verification enabled when the block is omitted, while explicit enabled=false
-// keeps verification off.
+// IsOperatorImageVerificationEnabled reports whether to verify helper images.
+// Helper images use their own settings even when main image verification is enabled.
 func IsOperatorImageVerificationEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	_, enabled := effectiveOperatorImageVerificationConfig(cluster)
-	return enabled
+	return cluster != nil && verificationEnabled(cluster.Spec.Profile, cluster.Spec.OperatorImageVerification)
 }
 
-func hasStrictKeylessConfig(config imageverify.VerifyConfig) bool {
-	return strings.TrimSpace(config.Issuer) != "" && strings.TrimSpace(config.Subject) != ""
+func verificationEnabled(profile openbaov1alpha1.Profile, cfg *openbaov1alpha1.ImageVerificationConfig) bool {
+	if cfg != nil {
+		return cfg.Enabled
+	}
+	return profile == openbaov1alpha1.ProfileHardened
 }
 
-func hasRegexKeylessConfig(config imageverify.VerifyConfig) bool {
-	return strings.TrimSpace(config.IssuerRegExp) != "" && strings.TrimSpace(config.SubjectRegExp) != ""
+// VerifyImageForCluster returns the verified OpenBao digest or an empty string when disabled.
+func VerifyImageForCluster(ctx context.Context, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
+	if cluster == nil {
+		return "", fmt.Errorf("cluster is required")
+	}
+	if !IsMainImageVerificationEnabled(cluster) {
+		return "", nil
+	}
+	if imageRef == "" {
+		return "", fmt.Errorf("image reference is required")
+	}
+	return verifyConfiguredImage(ctx, verifier, cluster.Namespace, imageRef, cluster.Spec.ImageVerification, false)
 }
 
-func hasKeylessConfig(config imageverify.VerifyConfig) bool {
-	return hasStrictKeylessConfig(config) || hasRegexKeylessConfig(config)
+// VerifyOperatorImageForCluster verifies the init, backup, restore or upgrade helper.
+func VerifyOperatorImageForCluster(ctx context.Context, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
+	if cluster == nil {
+		return "", fmt.Errorf("cluster is required")
+	}
+	if imageRef == "" {
+		return "", fmt.Errorf("image reference is required")
+	}
+	if !IsOperatorImageVerificationEnabled(cluster) {
+		return "", nil
+	}
+	return verifyConfiguredImage(ctx, verifier, cluster.Namespace, imageRef, cluster.Spec.OperatorImageVerification, true)
+}
+
+func verifyConfiguredImage(ctx context.Context, verifier imageverify.Verifier, namespace, imageRef string, cfg *openbaov1alpha1.ImageVerificationConfig, isOperatorImage bool) (string, error) {
+	if verifier == nil {
+		return "", fmt.Errorf("image verifier is required")
+	}
+	if cfg == nil {
+		// Hardened enables verification when the cluster omits the settings.
+		cfg = &openbaov1alpha1.ImageVerificationConfig{}
+	}
+	config := imageverify.VerifyConfig{
+		PublicKey:        strings.TrimSpace(cfg.PublicKey),
+		Issuer:           strings.TrimSpace(cfg.Issuer),
+		Subject:          strings.TrimSpace(cfg.Subject),
+		IssuerRegExp:     strings.TrimSpace(cfg.IssuerRegExp),
+		SubjectRegExp:    strings.TrimSpace(cfg.SubjectRegExp),
+		IgnoreTlog:       cfg.IgnoreTlog,
+		ImagePullSecrets: cfg.ImagePullSecrets,
+		Namespace:        namespace,
+	}
+	applyOfficialKeylessDefaults(&config, imageRef, isOperatorImage)
+	if !config.HasKeylessIdentity() && config.PublicKey == "" {
+		kind := "image"
+		if isOperatorImage {
+			kind = "operator image"
+		}
+		return "", fmt.Errorf("%s verification is enabled but neither public key nor keyless configuration (issuer/subject or issuerRegExp/subjectRegExp) is provided", kind)
+	}
+	digest, err := verifier.Verify(ctx, imageRef, config)
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
 }
 
 func applyOfficialKeylessDefaults(config *imageverify.VerifyConfig, imageRef string, isOperatorImage bool) {
@@ -166,7 +125,7 @@ func applyOfficialKeylessDefaults(config *imageverify.VerifyConfig, imageRef str
 	if strings.TrimSpace(config.PublicKey) != "" {
 		return
 	}
-	if hasKeylessConfig(*config) {
+	if config.HasKeylessIdentity() {
 		return
 	}
 
@@ -222,42 +181,4 @@ func defaultSubjectRegExpForImage(repository string, isOperatorImage bool) strin
 	default:
 		return ""
 	}
-}
-
-func effectiveMainImageVerificationConfig(cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.ImageVerificationConfig, bool) {
-	if cluster == nil {
-		return nil, false
-	}
-
-	if cluster.Spec.ImageVerification != nil {
-		if !cluster.Spec.ImageVerification.Enabled {
-			return nil, false
-		}
-		return cluster.Spec.ImageVerification, true
-	}
-
-	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened {
-		return &openbaov1alpha1.ImageVerificationConfig{Enabled: true}, true
-	}
-
-	return nil, false
-}
-
-func effectiveOperatorImageVerificationConfig(cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.ImageVerificationConfig, bool) {
-	if cluster == nil {
-		return nil, false
-	}
-
-	if cluster.Spec.OperatorImageVerification != nil {
-		if !cluster.Spec.OperatorImageVerification.Enabled {
-			return nil, false
-		}
-		return cluster.Spec.OperatorImageVerification, true
-	}
-
-	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened {
-		return &openbaov1alpha1.ImageVerificationConfig{Enabled: true}, true
-	}
-
-	return nil, false
 }

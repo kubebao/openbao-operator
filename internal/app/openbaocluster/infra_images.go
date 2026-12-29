@@ -81,7 +81,7 @@ func (r *infraReconciler) verifyMainImageDigest(ctx context.Context, logger logr
 	}
 
 	return r.verifyImageDigestWithPolicy(ctx, logger, cluster, opts, func(ctx context.Context) (string, error) {
-		return portsecurity.VerifyImageForCluster(ctx, logger, r.deps.ImageVerification.ImageVerifier, cluster, imageRef)
+		return portsecurity.VerifyImageForCluster(ctx, r.deps.ImageVerification.ImageVerifier, cluster, imageRef)
 	})
 }
 
@@ -95,7 +95,7 @@ func (r *infraReconciler) verifyInitContainerImageDigest(ctx context.Context, lo
 		successMessage:       "Operator image verified successfully",
 	}
 	return r.verifyImageDigestWithPolicy(ctx, logger, cluster, opts, func(ctx context.Context) (string, error) {
-		return portsecurity.VerifyOperatorImageForCluster(ctx, logger, r.deps.ImageVerification.OperatorImageVerifier, cluster, imageRef)
+		return portsecurity.VerifyOperatorImageForCluster(ctx, r.deps.ImageVerification.OperatorImageVerifier, cluster, imageRef)
 	})
 }
 

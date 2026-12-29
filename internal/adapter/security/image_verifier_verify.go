@@ -116,7 +116,7 @@ func (v *ImageVerifier) buildCheckOpts(
 		}
 		co.TrustedMaterial = trustedRoot
 		identity := cosign.Identity{}
-		if hasStrictKeylessConfig(config) {
+		if config.HasExactIdentity() {
 			identity.Issuer = config.Issuer
 			identity.Subject = config.Subject
 		} else {

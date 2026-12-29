@@ -14,11 +14,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/port/security"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
@@ -243,15 +243,9 @@ func (m *Manager) createRestoreJob(
 		verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
 		defer cancel()
 
-		digest, err := security.VerifyOperatorImageForCluster(verifyCtx, logger, m.operatorImageVerifier, cluster, executorImage)
+		digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, executorImage)
 		if err != nil {
-			failurePolicy := ""
-			if cluster.Spec.OperatorImageVerification != nil {
-				failurePolicy = cluster.Spec.OperatorImageVerification.FailurePolicy
-			}
-			if failurePolicy == "" {
-				failurePolicy = constants.ImageVerificationFailurePolicyBlock
-			}
+			failurePolicy := security.FailurePolicy(cluster.Spec.OperatorImageVerification)
 			if failurePolicy == constants.ImageVerificationFailurePolicyBlock {
 				if operatorerrors.IsTransient(err) {
 					original := restore.DeepCopy()

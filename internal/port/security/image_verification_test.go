@@ -5,7 +5,9 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/go-logr/logr"
+	"github.com/google/go-cmp/cmp"
+	corev1 "k8s.io/api/core/v1"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
@@ -29,7 +31,7 @@ func TestHelperVerificationDefaultsBindRepositoryToSigner(t *testing.T) {
 					Spec: openbaov1alpha1.OpenBaoClusterSpec{Profile: openbaov1alpha1.ProfileHardened},
 				}
 				verifier := &captureHelperVerifier{}
-				_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, "ghcr.io/"+owner+"/"+helper+":edge")
+				_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, "ghcr.io/"+owner+"/"+helper+":edge")
 				if err != nil || !verifier.called {
 					t.Fatalf("helper verification: called=%v, error=%v", verifier.called, err)
 				}
@@ -67,7 +69,7 @@ func TestHelperVerificationDefaultsRejectUnrecognizedRepositories(t *testing.T) 
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{Profile: openbaov1alpha1.ProfileHardened},
 			}
 			verifier := &captureHelperVerifier{}
-			_, err := VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, image)
+			_, err := VerifyOperatorImageForCluster(context.Background(), verifier, cluster, image)
 			if err == nil || verifier.called {
 				t.Fatalf("unrecognized repository: called=%v, error=%v", verifier.called, err)
 			}
@@ -87,5 +89,33 @@ func TestImageVerificationFailurePolicy(t *testing.T) {
 		if got := FailurePolicy(&openbaov1alpha1.ImageVerificationConfig{Enabled: true, FailurePolicy: policy}); got != want {
 			t.Errorf("failurePolicy %q: got %q, want %q", policy, got, want)
 		}
+	}
+}
+
+func TestVerificationKeepsMainAndHelperSettingsSeparate(t *testing.T) {
+	pullRefs := []corev1.LocalObjectReference{{Name: "helper-registry"}}
+	cluster := &openbaov1alpha1.OpenBaoCluster{}
+	cluster.Namespace = "team-a"
+	cluster.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{
+		Enabled: true, PublicKey: " main-key ",
+	}
+	cluster.Spec.OperatorImageVerification = &openbaov1alpha1.ImageVerificationConfig{
+		Enabled: true, Issuer: " issuer ", Subject: " helper ", ImagePullSecrets: pullRefs,
+	}
+
+	main, helper := &captureHelperVerifier{}, &captureHelperVerifier{}
+	if _, err := VerifyImageForCluster(t.Context(), main, cluster, "openbao/openbao:2.4.4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyOperatorImageForCluster(t.Context(), helper, cluster, "ghcr.io/kubebao/openbao-upgrade:edge"); err != nil {
+		t.Fatal(err)
+	}
+	wantMain := imageverify.VerifyConfig{Namespace: "team-a", PublicKey: "main-key"}
+	wantHelper := imageverify.VerifyConfig{Namespace: "team-a", Issuer: "issuer", Subject: "helper", ImagePullSecrets: pullRefs}
+	if diff := cmp.Diff(wantMain, main.config); diff != "" {
+		t.Errorf("OpenBao verification (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantHelper, helper.config); diff != "" {
+		t.Errorf("helper verification (-want +got):\n%s", diff)
 	}
 }

@@ -9,90 +9,9 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 const imageVerificationFailurePolicyWarn = "Warn"
-
-type failurePolicyTestCase struct {
-	name     string
-	cluster  *openbaov1alpha1.OpenBaoCluster
-	expected string
-}
-
-func buildFailurePolicyCases(
-	assign func(*openbaov1alpha1.OpenBaoClusterSpec, *openbaov1alpha1.ImageVerificationConfig),
-) []failurePolicyTestCase {
-	return []failurePolicyTestCase{
-		{
-			name:     "defaults to block when config is nil",
-			cluster:  &openbaov1alpha1.OpenBaoCluster{},
-			expected: constants.ImageVerificationFailurePolicyBlock,
-		},
-		{
-			name: "defaults to block when policy is empty",
-			cluster: func() *openbaov1alpha1.OpenBaoCluster {
-				cluster := &openbaov1alpha1.OpenBaoCluster{}
-				assign(&cluster.Spec, &openbaov1alpha1.ImageVerificationConfig{
-					Enabled:       true,
-					FailurePolicy: "",
-				})
-				return cluster
-			}(),
-			expected: constants.ImageVerificationFailurePolicyBlock,
-		},
-		{
-			name: "returns configured policy",
-			cluster: func() *openbaov1alpha1.OpenBaoCluster {
-				cluster := &openbaov1alpha1.OpenBaoCluster{}
-				assign(&cluster.Spec, &openbaov1alpha1.ImageVerificationConfig{
-					Enabled:       true,
-					FailurePolicy: imageVerificationFailurePolicyWarn,
-				})
-				return cluster
-			}(),
-			expected: imageVerificationFailurePolicyWarn,
-		},
-	}
-}
-
-func runFailurePolicyTests(
-	t *testing.T,
-	name string,
-	policy func(*openbaov1alpha1.OpenBaoCluster) string,
-	tests []failurePolicyTestCase,
-) {
-	t.Helper()
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := policy(tt.cluster); got != tt.expected {
-				t.Fatalf("%s() = %q, want %q", name, got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestImageVerificationFailurePolicy_TableDriven(t *testing.T) {
-	t.Parallel()
-
-	runFailurePolicyTests(t, "imageVerificationFailurePolicy", imageVerificationFailurePolicy, buildFailurePolicyCases(
-		func(spec *openbaov1alpha1.OpenBaoClusterSpec, cfg *openbaov1alpha1.ImageVerificationConfig) {
-			spec.ImageVerification = cfg
-		},
-	))
-}
-
-func TestOperatorImageVerificationFailurePolicy_TableDriven(t *testing.T) {
-	t.Parallel()
-
-	runFailurePolicyTests(t, "OperatorImageVerificationFailurePolicy", upgrade.OperatorImageVerificationFailurePolicy, buildFailurePolicyCases(
-		func(spec *openbaov1alpha1.OpenBaoClusterSpec, cfg *openbaov1alpha1.ImageVerificationConfig) {
-			spec.OperatorImageVerification = cfg
-		},
-	))
-}
 
 func TestVerifyImageDigest_TableDriven(t *testing.T) {
 	t.Parallel()

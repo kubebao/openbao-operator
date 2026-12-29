@@ -8,14 +8,14 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-enforce-managed-image-digests.yaml
   - config/policy/openbao-validate-openbaocluster.yaml
-  - internal/adapter/security/cluster_image_verification.go
+  - internal/port/security/image_verification.go
   - internal/adapter/security/image_verifier.go
   - internal/adapter/security/image_verifier_keychain.go
   - internal/adapter/security/image_verifier_verify.go
   - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/infra_images.go
   - internal/service/backup/job.go
-  - internal/service/restore/manager_running.go
+  - internal/service/restore/manager_effects.go
   - internal/service/upgrade/image_verification.go
 ---
 

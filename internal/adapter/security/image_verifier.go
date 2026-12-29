@@ -64,7 +64,7 @@ func NewImageVerifier(logger logr.Logger, k8sReader client.Reader, trustedRootCo
 // The digest can be used to pin the image in StatefulSets to prevent TOCTOU attacks.
 func (v *ImageVerifier) Verify(ctx context.Context, imageRef string, config imageverify.VerifyConfig) (string, error) {
 	// Validate that either PublicKey OR keyless identity is provided.
-	if config.PublicKey == "" && !hasKeylessConfig(config) {
+	if config.PublicKey == "" && !config.HasKeylessIdentity() {
 		return "", fmt.Errorf("either PublicKey OR keyless identity (Issuer/Subject or IssuerRegExp/SubjectRegExp) must be provided for image verification")
 	}
 
