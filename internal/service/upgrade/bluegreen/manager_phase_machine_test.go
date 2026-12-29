@@ -399,32 +399,31 @@ func TestRecordBlueGreenUpgradeStartAssignsStableOperationID(t *testing.T) {
 	}
 }
 
-func TestHandlePhaseSyncing_Branches(t *testing.T) {
+func TestHandlePhaseIdle_RecordsManualPromotion(t *testing.T) {
 	t.Parallel()
 
-	t.Run("snapshots manual promotion requirement when upgrade starts", func(t *testing.T) {
-		t.Parallel()
+	cluster := newPhaseMachineCluster()
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+	cluster.Status.BlueGreen.GreenRevision = ""
+	cluster.Spec.Upgrade.BlueGreen.AutoPromote = false
 
-		cluster := newPhaseMachineCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
-		cluster.Status.BlueGreen.GreenRevision = ""
-		cluster.Spec.Upgrade.BlueGreen.AutoPromote = false
+	scheme := newBlueGreenTestScheme(t)
+	blueSTS := executionTestStatefulSet(cluster, cluster.Status.BlueGreen.BlueRevision, cluster.Spec.Replicas, cluster.Status.BlueGreen.BlueImage)
+	manager := &Manager{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(blueSTS).Build()}
+	outcome, err := manager.handlePhaseIdle(context.Background(), logr.Discard(), cluster)
+	if err != nil {
+		t.Fatalf("handlePhaseIdle() error = %v", err)
+	}
+	if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhaseDeployingGreen {
+		t.Fatalf("handlePhaseIdle() outcome = %+v, want advance to DeployingGreen", outcome)
+	}
+	if !cluster.Status.BlueGreen.ManualPromotionRequired {
+		t.Fatal("ManualPromotionRequired = false, want true")
+	}
+}
 
-		scheme := newBlueGreenTestScheme(t)
-		blueSTS := executionTestStatefulSet(cluster, cluster.Status.BlueGreen.BlueRevision, cluster.Spec.Replicas, cluster.Status.BlueGreen.BlueImage)
-		manager := &Manager{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(blueSTS).Build()}
-		outcome, err := manager.handlePhaseIdle(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("handlePhaseIdle() error = %v", err)
-		}
-		if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhaseDeployingGreen {
-			t.Fatalf("handlePhaseIdle() outcome = %+v, want advance to DeployingGreen", outcome)
-		}
-		if !cluster.Status.BlueGreen.ManualPromotionRequired {
-			t.Fatal("ManualPromotionRequired = false, want true")
-		}
-	})
-
+func TestHandlePhaseSyncing_MinimumDuration(t *testing.T) {
+	t.Parallel()
 	t.Run("waits for minimum sync duration", func(t *testing.T) {
 		t.Parallel()
 
@@ -476,153 +475,141 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 			t.Fatal("expected invalid min sync duration to fail")
 		}
 	})
+}
 
-	t.Run("holds when current upgrade requires manual approval even if auto promote is later enabled", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := newBlueGreenTestScheme(t)
-		cluster := newPhaseMachineCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
-		cluster.Status.BlueGreen.ManualPromotionRequired = true
-		cluster.Spec.Upgrade.BlueGreen.AutoPromote = true
-		job := succeededExecutorJob(cluster, ActionWaitGreenSynced)
-		manager := &Manager{
-			client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build(),
-			scheme: scheme,
-		}
-
-		outcome, err := manager.handlePhaseSyncing(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("handlePhaseSyncing() error = %v", err)
-		}
-		if outcome.kind != phaseOutcomeHold || !outcome.observation.AwaitingPromotion {
-			t.Fatalf("handlePhaseSyncing() outcome = %+v, want manual approval", outcome)
-		}
-	})
-
-	t.Run("advances to promoting when current upgrade was snapshotted for auto promotion", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := newBlueGreenTestScheme(t)
-		cluster := newPhaseMachineCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
-		cluster.Status.BlueGreen.ManualPromotionRequired = false
-		cluster.Spec.Upgrade.BlueGreen.AutoPromote = false
-		job := succeededExecutorJob(cluster, ActionWaitGreenSynced)
-		manager := &Manager{
-			client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build(),
-			scheme: scheme,
-		}
-
-		outcome, err := manager.handlePhaseSyncing(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("handlePhaseSyncing() error = %v", err)
-		}
-		if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhasePromoting {
-			t.Fatalf("handlePhaseSyncing() outcome = %+v, want advance to Promoting", outcome)
-		}
-	})
-
-	t.Run("advances to promoting after sync completes when promote request is set", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := newBlueGreenTestScheme(t)
-		cluster := newPhaseMachineCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
-		cluster.Status.BlueGreen.ManualPromotionRequired = true
-		cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{
-			Promote: "2026-03-10T12:00:00Z",
-		}
-		job := succeededExecutorJob(cluster, ActionWaitGreenSynced)
-		manager := &Manager{
-			client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build(),
-			scheme: scheme,
-		}
-
-		outcome, err := manager.handlePhaseSyncing(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("handlePhaseSyncing() error = %v", err)
-		}
-		if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhasePromoting {
-			t.Fatalf("handlePhaseSyncing() outcome = %+v, want advance to Promoting", outcome)
-		}
-		if outcome.acknowledgements.Promote != "2026-03-10T12:00:00Z" {
-			t.Fatalf("promote acknowledgement = %q, want request token", outcome.acknowledgements.Promote)
-		}
-	})
-
-	t.Run("schedules cleanup when the pre-promotion hook fails", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := newBlueGreenTestScheme(t)
-		cluster := newPhaseMachineCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
-		cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
-			Operation: openbaov1alpha1.ClusterOperationUpgrade,
-			Holder:    core.UpgradeOperationLockHolder,
-			Message:   "blue/green upgrade phase Syncing",
-		}
-		cluster.Spec.Upgrade.BlueGreen.AutoRollback = &openbaov1alpha1.AutoRollbackConfig{
-			Enabled:             true,
-			OnValidationFailure: true,
-		}
-		cluster.Spec.Upgrade.BlueGreen.Verification = &openbaov1alpha1.VerificationConfig{
-			PrePromotionHook: &openbaov1alpha1.ValidationHookConfig{
-				Image:   "openbao/openbao:2.5.0",
-				Command: []string{"/bin/sh", "-ec"},
-				Args:    []string{"exit 1"},
+func TestHandlePhaseSyncing_Promotion(t *testing.T) {
+	t.Parallel()
+	const request = "2026-03-10T12:00:00Z"
+	for _, tc := range []struct {
+		name           string
+		manualAtStart  bool
+		autoPromoteNow bool
+		request        string
+		want           phaseOutcome
+	}{
+		{
+			name:           "manual approval remains required after enabling automatic promotion",
+			manualAtStart:  true,
+			autoPromoteNow: true,
+			want:           phaseOutcome{kind: phaseOutcomeHold, observation: upgrade.BlueGreenObservation{AwaitingPromotion: true}},
+		},
+		{
+			name: "automatic promotion survives a later change to manual",
+			want: phaseOutcome{kind: phaseOutcomeAdvance, nextPhase: openbaov1alpha1.PhasePromoting},
+		},
+		{
+			name:           "manual promotion records the accepted request",
+			manualAtStart:  true,
+			autoPromoteNow: true,
+			request:        request,
+			want: phaseOutcome{
+				kind:             phaseOutcomeAdvance,
+				nextPhase:        openbaov1alpha1.PhasePromoting,
+				acknowledgements: upgrade.RequestAcknowledgements{Promote: request},
 			},
-		}
-		cluster.Status.BlueGreen.OperationID = "operation-1"
-		hookSpecHash := mustValidationHookSpecHash(t, cluster.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook)
-		cluster.Status.BlueGreen.ValidationHook = &openbaov1alpha1.BlueGreenValidationHookStatus{
-			OperationID:    cluster.Status.BlueGreen.OperationID,
-			GreenRevision:  cluster.Status.BlueGreen.GreenRevision,
-			SpecHash:       hookSpecHash,
-			Stage:          openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved,
-			JobName:        validationHookJobName(cluster.Name, cluster.Status.BlueGreen.OperationID, cluster.Status.BlueGreen.GreenRevision, hookSpecHash),
-			TerminalResult: openbaov1alpha1.BlueGreenValidationHookResultFailed,
-		}
-		blueRevision := cluster.Status.BlueGreen.BlueRevision
-		greenRevision := cluster.Status.BlueGreen.GreenRevision
-		waitSyncedJob := succeededExecutorJob(cluster, ActionWaitGreenSynced)
-		greenStatefulSet := newManagedCleanupStatefulSet(cluster, cluster.Status.BlueGreen.GreenRevision)
-		client := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-			WithObjects(cluster, waitSyncedJob, greenStatefulSet).
-			Build()
-		manager := &Manager{client: client, reader: client, scheme: scheme}
+		},
+		{
+			name:          "a handled request cannot authorize another promotion",
+			manualAtStart: true,
+			request:       "previous",
+			want:          phaseOutcome{kind: phaseOutcomeHold, observation: upgrade.BlueGreenObservation{AwaitingPromotion: true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			scheme := newBlueGreenTestScheme(t)
+			cluster := newPhaseMachineCluster()
+			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
+			cluster.Status.BlueGreen.ManualPromotionRequired = tc.manualAtStart
+			cluster.Spec.Upgrade.BlueGreen.AutoPromote = tc.autoPromoteNow
+			if tc.request != "" {
+				cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Promote: tc.request}
+				cluster.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "previous"}
+			}
+			job := succeededExecutorJob(cluster, ActionWaitGreenSynced)
+			manager := &Manager{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build(), scheme: scheme}
+			outcome, err := manager.handlePhaseSyncing(t.Context(), logr.Discard(), cluster)
+			if err != nil {
+				t.Fatalf("handlePhaseSyncing() error = %v", err)
+			}
+			if outcome != tc.want {
+				t.Fatalf("handlePhaseSyncing() = %+v, want %+v", outcome, tc.want)
+			}
+		})
+	}
+}
 
-		result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}})
-		if err != nil {
-			t.Fatalf("executeStateMachine() error = %v", err)
-		}
-		if result.RequeueAfter <= 0 || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != greenRevision || cluster.Status.OperationLock == nil {
-			t.Fatal("early failure must preserve Green and the reservation until cleanup")
-		}
-		if err := client.Get(t.Context(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: greenStatefulSet.Namespace}, &appsv1.StatefulSet{}); err != nil {
-			t.Fatalf("lost Green before peer removal: %v", err)
-		}
-		promoteJobName := upgrade.ExecutorJobName(
-			cluster.Name,
-			ActionPromoteGreenVoters,
-			"",
-			blueRevision,
-			greenRevision,
-		)
-		promoteJob := &batchv1.Job{}
-		err = client.Get(context.Background(), types.NamespacedName{
-			Name:      promoteJobName,
-			Namespace: cluster.Namespace,
-		}, promoteJob)
-		if err == nil {
-			t.Fatalf("promotion job %q exists after validation hook failure", promoteJobName)
-		}
-		if !apierrors.IsNotFound(err) {
-			t.Fatalf("get promotion job after abort: %v", err)
-		}
-	})
+func TestExecuteStateMachine_PrePromotionHookFailureSchedulesCleanup(t *testing.T) {
+	t.Parallel()
+
+	scheme := newBlueGreenTestScheme(t)
+	cluster := newPhaseMachineCluster()
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationUpgrade,
+		Holder:    core.UpgradeOperationLockHolder,
+		Message:   "blue/green upgrade phase Syncing",
+	}
+	cluster.Spec.Upgrade.BlueGreen.AutoRollback = &openbaov1alpha1.AutoRollbackConfig{
+		Enabled:             true,
+		OnValidationFailure: true,
+	}
+	cluster.Spec.Upgrade.BlueGreen.Verification = &openbaov1alpha1.VerificationConfig{
+		PrePromotionHook: &openbaov1alpha1.ValidationHookConfig{
+			Image:   "openbao/openbao:2.5.0",
+			Command: []string{"/bin/sh", "-ec"},
+			Args:    []string{"exit 1"},
+		},
+	}
+	cluster.Status.BlueGreen.OperationID = "operation-1"
+	hookSpecHash := mustValidationHookSpecHash(t, cluster.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook)
+	cluster.Status.BlueGreen.ValidationHook = &openbaov1alpha1.BlueGreenValidationHookStatus{
+		OperationID:    cluster.Status.BlueGreen.OperationID,
+		GreenRevision:  cluster.Status.BlueGreen.GreenRevision,
+		SpecHash:       hookSpecHash,
+		Stage:          openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved,
+		JobName:        validationHookJobName(cluster.Name, cluster.Status.BlueGreen.OperationID, cluster.Status.BlueGreen.GreenRevision, hookSpecHash),
+		TerminalResult: openbaov1alpha1.BlueGreenValidationHookResultFailed,
+	}
+	blueRevision := cluster.Status.BlueGreen.BlueRevision
+	greenRevision := cluster.Status.BlueGreen.GreenRevision
+	waitSyncedJob := succeededExecutorJob(cluster, ActionWaitGreenSynced)
+	greenStatefulSet := newManagedCleanupStatefulSet(cluster, cluster.Status.BlueGreen.GreenRevision)
+	client := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
+		WithObjects(cluster, waitSyncedJob, greenStatefulSet).
+		Build()
+	manager := &Manager{client: client, reader: client, scheme: scheme}
+
+	result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}})
+	if err != nil {
+		t.Fatalf("executeStateMachine() error = %v", err)
+	}
+	if result.RequeueAfter <= 0 || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != greenRevision || cluster.Status.OperationLock == nil {
+		t.Fatal("early failure must preserve Green and the reservation until cleanup")
+	}
+	if err := client.Get(t.Context(), types.NamespacedName{Name: greenStatefulSet.Name, Namespace: greenStatefulSet.Namespace}, &appsv1.StatefulSet{}); err != nil {
+		t.Fatalf("lost Green before peer removal: %v", err)
+	}
+	promoteJobName := upgrade.ExecutorJobName(
+		cluster.Name,
+		ActionPromoteGreenVoters,
+		"",
+		blueRevision,
+		greenRevision,
+	)
+	promoteJob := &batchv1.Job{}
+	err = client.Get(context.Background(), types.NamespacedName{
+		Name:      promoteJobName,
+		Namespace: cluster.Namespace,
+	}, promoteJob)
+	if err == nil {
+		t.Fatalf("promotion job %q exists after validation hook failure", promoteJobName)
+	}
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("get promotion job after abort: %v", err)
+	}
 }
 
 func TestHandlePhaseDemotingBlue_Branches(t *testing.T) {
