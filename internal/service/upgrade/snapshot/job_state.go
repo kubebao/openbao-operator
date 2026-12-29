@@ -4,7 +4,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // JobState classifies the state of a pre-upgrade snapshot Job.
@@ -29,21 +28,4 @@ func JobStateFromBatchJob(job *batchv1.Job) JobState {
 		return JobStateFailed
 	}
 	return JobStateRunning
-}
-
-// JobStateFromResult classifies a generic upgrade Job result.
-func JobStateFromResult(result *upgrade.JobResult) JobState {
-	if result == nil || !result.Exists {
-		return JobStateNone
-	}
-	if result.Succeeded {
-		return JobStateSucceeded
-	}
-	if result.Failed {
-		return JobStateFailed
-	}
-	if result.Running {
-		return JobStateRunning
-	}
-	return JobStateNone
 }

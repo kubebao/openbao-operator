@@ -20,37 +20,38 @@ func (m *Manager) calculateRevision(cluster *openbaov1alpha1.OpenBaoCluster) str
 	return portworkload.OpenBaoClusterRevision(cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas)
 }
 
-// executeStateMachine runs the blue/green upgrade state machine.
-func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, verifiedImageDigest string, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
-	phase := cluster.Status.BlueGreen.Phase
-
-	logger = logger.WithValues("phase", phase)
-
-	type phaseHandler func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error)
-
-	handlers := map[openbaov1alpha1.BlueGreenPhase]phaseHandler{
-		openbaov1alpha1.PhaseIdle: func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
-			return m.handlePhaseIdle(ctx, logger, cluster, verifiedImageDigest)
-		},
-		openbaov1alpha1.PhaseDeployingGreen: func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
-			return m.handlePhaseDeployingGreen(ctx, logger, cluster, verifiedImageDigest)
-		},
-		openbaov1alpha1.PhaseJoiningMesh:           m.handlePhaseJoiningMesh,
-		openbaov1alpha1.PhaseSyncing:               m.handlePhaseSyncing,
-		openbaov1alpha1.PhasePromoting:             m.handlePhasePromoting,
-		openbaov1alpha1.PhaseDemotingBlue:          m.handlePhaseDemotingBlue,
-		openbaov1alpha1.PhaseCleanup:               m.handlePhaseCleanup,
-		openbaov1alpha1.PhaseRestoringReadReplicas: m.handlePhaseRestoringReadReplicas,
-		openbaov1alpha1.PhaseRollingBack:           m.handlePhaseRollingBack,
-		openbaov1alpha1.PhaseRollbackCleanup:       m.handlePhaseRollbackCleanup,
+// reconcilePhase runs only the phase from the last persisted checkpoint.
+// A transition must be observed again before the next phase can act.
+func (m *Manager) reconcilePhase(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
+	switch phase := cluster.Status.BlueGreen.Phase; phase {
+	case openbaov1alpha1.PhaseIdle:
+		return m.handlePhaseIdle(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseDeployingGreen:
+		return m.handlePhaseDeployingGreen(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseJoiningMesh:
+		return m.handlePhaseJoiningMesh(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseSyncing:
+		return m.handlePhaseSyncing(ctx, logger, cluster)
+	case openbaov1alpha1.PhasePromoting:
+		return m.handlePhasePromoting(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseDemotingBlue:
+		return m.handlePhaseDemotingBlue(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseCleanup:
+		return m.handlePhaseCleanup(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseRestoringReadReplicas:
+		return m.handlePhaseRestoringReadReplicas(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseRollingBack:
+		return m.handlePhaseRollingBack(ctx, logger, cluster)
+	case openbaov1alpha1.PhaseRollbackCleanup:
+		return m.handlePhaseRollbackCleanup(ctx, logger, cluster)
+	default:
+		return phaseOutcome{}, fmt.Errorf("unknown blue/green phase: %s", phase)
 	}
+}
 
-	handler, ok := handlers[phase]
-	if !ok {
-		return recon.Result{}, fmt.Errorf("unknown blue/green phase: %s", phase)
-	}
-
-	outcome, err := handler(ctx, logger, cluster)
+func (m *Manager) executeStateMachine(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+	logger = logger.WithValues("phase", cluster.Status.BlueGreen.Phase)
+	outcome, err := m.reconcilePhase(ctx, logger, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}

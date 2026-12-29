@@ -220,3 +220,47 @@ func TestReaderWaitHonorsPublishedDeadline(t *testing.T) {
 	require.Equal(t, upgrade.ReasonPodNotReady, cluster.Status.Upgrade.Failure.Reason)
 	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 }
+
+func TestRollingRetryKeepsPublicationBinding(t *testing.T) {
+	for _, observed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "controller catching up", true: "observed"}[observed], func(t *testing.T) {
+			cluster, objects := rollingLifecycleObjects(true)
+			sts := objects[0].(*appsv1.StatefulSet)
+			cluster.Spec.Replicas = 3
+			sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
+			setStartPublication(cluster, sts)
+			cluster.Spec.Upgrade = &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Retry: "new-attempt"}}
+			m := &Manager{voterRolloutGuard: renderingRetryGuard{}}
+			original := m.newRollingPublicationID(sts, cluster, "attempt")
+			require.NotEmpty(t, original)
+			progress := cluster.Status.Upgrade
+			progress.ExecutionID = original
+			progress.Failure = &api.ControllerErrorStatus{Reason: "PodTimeout"}
+			if !observed {
+				sts.Generation++
+			}
+			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
+				WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+			m.client, m.reader, m.adminOpsMutator = c, c, testAdminOpsMutator(c)
+			current := &api.OpenBaoCluster{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), current))
+			err := m.patchRetryStatus(t.Context(), current, "new-attempt")
+			var got api.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &got))
+			if !observed {
+				require.ErrorIs(t, err, errPartitionRetry)
+				require.True(t, upgrade.RetryRequestPending(&got))
+				require.NotNil(t, got.Status.Upgrade.Failure)
+				require.Equal(t, original, got.Status.Upgrade.ExecutionID)
+				return
+			}
+			require.NoError(t, err)
+			require.False(t, upgrade.RetryRequestPending(&got))
+			require.NotEqual(t, original, got.Status.Upgrade.ExecutionID)
+			require.True(t, upgrade.RollingPublicationBound(got.Status.Upgrade))
+			require.True(t, m.executionTemplateObserved(sts, &got))
+			sts.Status.UpdateRevision = "drift"
+			require.False(t, m.executionTemplateObserved(sts, &got))
+		})
+	}
+}

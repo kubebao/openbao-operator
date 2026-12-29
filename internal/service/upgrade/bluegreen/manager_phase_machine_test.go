@@ -142,7 +142,7 @@ func TestHandlePhaseDeployingGreen_WaitsForBlueClusterReadiness(t *testing.T) {
 			scheme: scheme,
 		}
 
-		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, "")
+		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("handlePhaseDeployingGreen() error = %v", err)
 		}
@@ -165,7 +165,7 @@ func TestHandlePhaseDeployingGreen_WaitsForBlueClusterReadiness(t *testing.T) {
 			scheme: scheme,
 		}
 
-		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, "")
+		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("handlePhaseDeployingGreen() error = %v", err)
 		}
@@ -187,7 +187,7 @@ func TestHandlePhaseDeployingGreen_WaitsForBlueClusterReadiness(t *testing.T) {
 			scheme: scheme,
 		}
 
-		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, "")
+		outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("handlePhaseDeployingGreen() error = %v", err)
 		}
@@ -209,7 +209,7 @@ func TestHandlePhaseDeployingGreen_CreatesGreenStatefulSet(t *testing.T) {
 		workloadRuntime: runtime,
 	}
 
-	outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, "")
+	outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster)
 	if err != nil {
 		t.Fatalf("handlePhaseDeployingGreen() error = %v", err)
 	}
@@ -268,7 +268,7 @@ func TestHandlePhaseDeployingGreen_TransitionsWhenGreenIsReady(t *testing.T) {
 		scheme: scheme,
 	}
 
-	outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, "")
+	outcome, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster)
 	if err != nil {
 		t.Fatalf("handlePhaseDeployingGreen() error = %v", err)
 	}
@@ -310,7 +310,7 @@ func TestHandlePhaseDeployingGreen_FailsOnInvalidGreenSealLabel(t *testing.T) {
 		scheme: scheme,
 	}
 
-	if _, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster, ""); err == nil {
+	if _, err := manager.handlePhaseDeployingGreen(context.Background(), logr.Discard(), cluster); err == nil {
 		t.Fatal("expected invalid seal label to fail")
 	}
 }
@@ -402,7 +402,7 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 		scheme := newBlueGreenTestScheme(t)
 		blueSTS := executionTestStatefulSet(cluster, cluster.Status.BlueGreen.BlueRevision, cluster.Spec.Replicas, cluster.Status.BlueGreen.BlueImage)
 		manager := &Manager{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(blueSTS).Build()}
-		outcome, err := manager.handlePhaseIdle(context.Background(), logr.Discard(), cluster, "")
+		outcome, err := manager.handlePhaseIdle(context.Background(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("handlePhaseIdle() error = %v", err)
 		}
@@ -583,7 +583,7 @@ func TestHandlePhaseSyncing_Branches(t *testing.T) {
 			Build()
 		manager := &Manager{client: client, reader: client, scheme: scheme}
 
-		result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, "", &upgrade.RequestAcknowledgements{})
+		result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 		if err != nil {
 			t.Fatalf("executeStateMachine() error = %v", err)
 		}

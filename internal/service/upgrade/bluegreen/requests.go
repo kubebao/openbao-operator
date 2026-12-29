@@ -33,8 +33,11 @@ func (m *Manager) handleManualRollbackRequest(ctx context.Context, logger logr.L
 		return false, recon.Result{}, nil
 	}
 
-	if cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseRollingBack ||
-		cluster.Status.BlueGreen.Phase == openbaov1alpha1.PhaseRollbackCleanup {
+	recovery := upgrade.RecoveryForPhase(cluster.Status.BlueGreen.Phase)
+	if recovery == upgrade.RecoveryUnknown {
+		return true, recon.Result{}, fmt.Errorf("unknown blue/green phase: %s", cluster.Status.BlueGreen.Phase)
+	}
+	if recovery == upgrade.RecoveryUnderway {
 		acknowledgements.Rollback = rollbackRequest
 		logger.Info("Ignoring rollback request because rollback is already in progress",
 			"rollbackRequest", rollbackRequest,
@@ -43,7 +46,7 @@ func (m *Manager) handleManualRollbackRequest(ctx context.Context, logger logr.L
 		return false, recon.Result{}, nil
 	}
 
-	if isPastPointOfNoReturn(cluster.Status.BlueGreen.Phase) {
+	if recovery == upgrade.CompleteTarget {
 		acknowledgements.Rollback = rollbackRequest
 		m.emitWarningEvent(cluster, ReasonRollbackRefused,
 			"Blue/green rollback request via %s refused in phase %s because Blue peer removal has started",
@@ -60,7 +63,7 @@ func (m *Manager) handleManualRollbackRequest(ctx context.Context, logger logr.L
 		"phase", cluster.Status.BlueGreen.Phase,
 		"rollbackRequestField", upgrade.RequestRollbackFieldPath)
 
-	if cluster.Status.BlueGreen.GreenRevision == "" {
+	if recovery == upgrade.DiscardCandidate {
 		if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
 			return false, recon.Result{}, fmt.Errorf("failed to abort upgrade via %s: %w", upgrade.RequestRollbackFieldPath, err)
 		}

@@ -65,3 +65,36 @@ func BlueGreenSourceReplicas(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
 	}
 	return cluster.Spec.Replicas
 }
+
+// BlueGreenRecovery describes the safe direction of a membership change.
+// Treat an unrecognized phase as uncertain. Never infer that Green is
+// disposable from the absence of a known promotion checkpoint.
+type BlueGreenRecovery uint8
+
+const (
+	RecoveryUnknown BlueGreenRecovery = iota
+	RecoveryIdle
+	DiscardCandidate
+	RestoreSource
+	CompleteTarget
+	RecoveryUnderway
+)
+
+// RecoveryForPhase uses the last persisted phase. Promotion can already
+// have changed membership even when the executor did not report success.
+func RecoveryForPhase(phase openbaov1alpha1.BlueGreenPhase) BlueGreenRecovery {
+	switch phase {
+	case openbaov1alpha1.PhaseIdle:
+		return RecoveryIdle
+	case openbaov1alpha1.PhaseDeployingGreen, openbaov1alpha1.PhaseJoiningMesh, openbaov1alpha1.PhaseSyncing:
+		return DiscardCandidate
+	case openbaov1alpha1.PhasePromoting, openbaov1alpha1.PhaseDemotingBlue:
+		return RestoreSource
+	case openbaov1alpha1.PhaseCleanup, openbaov1alpha1.PhaseRestoringReadReplicas:
+		return CompleteTarget
+	case openbaov1alpha1.PhaseRollingBack, openbaov1alpha1.PhaseRollbackCleanup:
+		return RecoveryUnderway
+	default:
+		return RecoveryUnknown
+	}
+}

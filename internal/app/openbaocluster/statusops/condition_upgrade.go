@@ -183,7 +183,11 @@ func blueGreenVersionRange(cluster *openbaov1alpha1.OpenBaoCluster) (string, str
 		return "unknown", "unknown"
 	}
 
-	return fallbackLabel(cluster.Status.CurrentVersion, "unknown"), fallbackLabel(cluster.Spec.Version, "unknown")
+	target := cluster.Spec.Version
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenVersion != "" {
+		target = bg.GreenVersion
+	}
+	return fallbackLabel(cluster.Status.CurrentVersion, "unknown"), fallbackLabel(target, "unknown")
 }
 
 func manualApprovalRequired(cluster *openbaov1alpha1.OpenBaoCluster) bool {

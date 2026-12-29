@@ -41,3 +41,22 @@ func TestRollingExecutorIgnoresCompletedBlueGreenPopulation(t *testing.T) {
 	require.Equal(t, "7", env[constants.EnvClusterReplicas])
 	require.NotContains(t, env, constants.EnvUpgradeBlueReplicas)
 }
+
+func TestRecoveryBoundaryFollowsMembership(t *testing.T) {
+	t.Parallel()
+	for phase, want := range map[openbaov1alpha1.BlueGreenPhase]BlueGreenRecovery{
+		openbaov1alpha1.PhaseIdle:                  RecoveryIdle,
+		openbaov1alpha1.PhaseDeployingGreen:        DiscardCandidate,
+		openbaov1alpha1.PhaseJoiningMesh:           DiscardCandidate,
+		openbaov1alpha1.PhaseSyncing:               DiscardCandidate,
+		openbaov1alpha1.PhasePromoting:             RestoreSource,
+		openbaov1alpha1.PhaseDemotingBlue:          RestoreSource,
+		openbaov1alpha1.PhaseCleanup:               CompleteTarget,
+		openbaov1alpha1.PhaseRestoringReadReplicas: CompleteTarget,
+		openbaov1alpha1.PhaseRollingBack:           RecoveryUnderway,
+		openbaov1alpha1.PhaseRollbackCleanup:       RecoveryUnderway,
+		"Future":                                   RecoveryUnknown,
+	} {
+		require.Equal(t, want, RecoveryForPhase(phase), "%s", phase)
+	}
+}

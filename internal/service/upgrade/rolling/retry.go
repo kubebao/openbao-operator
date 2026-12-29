@@ -66,7 +66,10 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	if expected == nil || retryRequest == "" {
 		return rollingAttemptChanged()
 	}
-	executionID := string(uuid.NewUUID())
+	executionID, err := m.retryExecutionID(ctx, cluster)
+	if err != nil {
+		return err
+	}
 
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		current := obj.Status.Upgrade
@@ -103,6 +106,25 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	}
 
 	return nil
+}
+
+// A repaired StatefulSet can have a new revision. Bind the retry to
+// that publication before consuming the request. Older attempts and
+// single voters retain their generation-based checks.
+func (m *Manager) retryExecutionID(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	id := string(uuid.NewUUID())
+	if !upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
+		return id, nil
+	}
+	sts, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return "", err
+	}
+	id = m.newRollingPublicationID(sts, cluster, id)
+	if id == "" {
+		return "", fmt.Errorf("%w: waiting for the repaired voter publication", errPartitionRetry)
+	}
+	return id, nil
 }
 
 func retryAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, request string) bool {

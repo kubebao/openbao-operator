@@ -132,9 +132,6 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		"initialized", cluster.Status.Initialized,
 		"blueGreenPhase", blueGreenPhaseString(cluster))
 
-	// Use spec image (infra reconciler handles verification)
-	verifiedImageDigest := cluster.Spec.Image
-
 	handled, result := m.handleBreakGlassAck(logger, cluster)
 	if handled {
 		return result, nil
@@ -151,5 +148,5 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return recon.Result{}, operatorerrors.WrapPermanentConfig(err)
 	}
 
-	return m.reconcileBlueGreen(ctx, logger, cluster, verifiedImageDigest, acknowledgements)
+	return m.reconcileBlueGreen(ctx, logger, cluster, acknowledgements)
 }

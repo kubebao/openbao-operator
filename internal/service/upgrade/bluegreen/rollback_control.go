@@ -9,6 +9,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -16,7 +17,7 @@ import (
 // Abort deletes the Green StatefulSet, so it only applies while Green holds no Raft votes.
 // Once promotion starts, Green failures must go through the rollback workflow instead.
 func (m *Manager) checkAbortConditions(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Status.BlueGreen == nil || !isEarlyPhase(cluster.Status.BlueGreen.Phase) {
+	if cluster.Status.BlueGreen == nil || upgrade.RecoveryForPhase(cluster.Status.BlueGreen.Phase) != upgrade.DiscardCandidate {
 		return false, nil
 	}
 
@@ -57,27 +58,6 @@ func (m *Manager) getMaxJobFailures(cluster *openbaov1alpha1.OpenBaoCluster) int
 	return 5
 }
 
-// isEarlyPhase returns true if the upgrade is in an early phase where abort is appropriate.
-func isEarlyPhase(phase openbaov1alpha1.BlueGreenPhase) bool {
-	switch phase {
-	case openbaov1alpha1.PhaseDeployingGreen, openbaov1alpha1.PhaseJoiningMesh, openbaov1alpha1.PhaseSyncing:
-		return true
-	default:
-		return false
-	}
-}
-
-// isPastPointOfNoReturn returns true once Blue peer removal may have started.
-// Blue can no longer regain quorum from these phases, so the upgrade must roll forward.
-func isPastPointOfNoReturn(phase openbaov1alpha1.BlueGreenPhase) bool {
-	switch phase {
-	case openbaov1alpha1.PhaseCleanup, openbaov1alpha1.PhaseRestoringReadReplicas:
-		return true
-	default:
-		return false
-	}
-}
-
 // refuseRollback keeps the current phase so its executor Job retries under a new run ID.
 func (m *Manager) refuseRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) recon.Result {
 	phase := cluster.Status.BlueGreen.Phase
@@ -92,8 +72,16 @@ func (m *Manager) refuseRollback(logger logr.Logger, cluster *openbaov1alpha1.Op
 // triggerRollbackOrAbort decides whether to abort early phases or trigger a full rollback in later phases.
 func (m *Manager) triggerRollbackOrAbort(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
 	phase := cluster.Status.BlueGreen.Phase
-	if isPastPointOfNoReturn(phase) {
+	recovery := upgrade.RecoveryForPhase(phase)
+	switch recovery {
+	case upgrade.CompleteTarget:
 		return m.refuseRollback(logger, cluster, reason), nil
+	case upgrade.RecoveryUnderway:
+		return requeueShort(), nil
+	case upgrade.RecoveryIdle, upgrade.RecoveryUnknown:
+		return recon.Result{}, fmt.Errorf("cannot recover an upgrade in phase %q", phase)
+	case upgrade.DiscardCandidate, upgrade.RestoreSource:
+		// These phases still have a recovery path.
 	}
 
 	logging.LogAuditEvent(logger, logging.EventUpgradeFailed, map[string]string{
@@ -104,7 +92,7 @@ func (m *Manager) triggerRollbackOrAbort(ctx context.Context, logger logr.Logger
 	})
 	m.emitWarningEvent(cluster, ReasonUpgradeFailed, "Blue/green upgrade failed: %s", reason)
 
-	if isEarlyPhase(phase) {
+	if recovery == upgrade.DiscardCandidate {
 		logger.Info("Aborting upgrade due to failures in early phase", "phase", phase, "reason", reason)
 		if err := m.abortUpgrade(ctx, logger, cluster); err != nil {
 			return recon.Result{}, fmt.Errorf("failed to abort upgrade: %w", err)

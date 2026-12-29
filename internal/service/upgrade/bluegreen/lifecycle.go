@@ -12,16 +12,16 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
-	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 func (m *Manager) recordBlueGreenUpgradeStart(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
+	if !core.BlueGreenStartEventPending(cluster) {
+		return
+	}
 	logger.Info("Starting blue/green upgrade",
 		"fromVersion", cluster.Status.CurrentVersion,
 		"targetVersion", cluster.Spec.Version)
-	if core.BlueGreenStartEventPending(cluster) {
-		m.emitNormalEvent(cluster, ReasonUpgradeStarted, "Blue/green upgrade started from %s to %s", cluster.Status.CurrentVersion, cluster.Spec.Version)
-	}
+	m.emitNormalEvent(cluster, ReasonUpgradeStarted, "Blue/green upgrade started from %s to %s", cluster.Status.CurrentVersion, cluster.Spec.Version)
 	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(
 		cluster,
 		string(openbaov1alpha1.UpdateStrategyBlueGreen),
@@ -30,7 +30,9 @@ func (m *Manager) recordBlueGreenUpgradeStart(logger logr.Logger, cluster *openb
 	))
 
 	core.InitializeBlueGreenManualPromotion(cluster)
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.OperationID == "" {
+	if cluster.Status.BlueGreen != nil {
+		// An idle status retains the last Job as history until the next admission.
+		cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = ""
 		cluster.Status.BlueGreen.OperationID = executorOperationIDPrefix + string(uuid.NewUUID())
 	}
 }
@@ -40,62 +42,67 @@ func blueGreenPreUpgradeSnapshotEnabled(cluster *openbaov1alpha1.OpenBaoCluster)
 		(cluster.Spec.Upgrade.BlueGreen != nil && cluster.Spec.Upgrade.BlueGreen.PreUpgradeSnapshot)
 }
 
+// Reserve the operation and its exact Job name in one status write. A
+// replacement leader can observe the Job even after the snapshot setting
+// changes. A second attempt at the same target uses a different name.
 func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (phaseOutcome, bool, error) {
-	if !blueGreenPreUpgradeSnapshotEnabled(cluster) {
-		return phaseOutcome{}, false, nil
-	}
-	if cluster.Status.BlueGreen == nil {
+	bg := cluster.Status.BlueGreen
+	if bg == nil {
 		return phaseOutcome{}, true, fmt.Errorf("blue/green status is nil")
 	}
-
-	jobName := preUpgradeSnapshotJobName(cluster)
-	if cluster.Status.BlueGreen.PreUpgradeSnapshotJobName != jobName {
-		_, err := m.ensurePreUpgradeSnapshotJob(ctx, logger, cluster, jobName)
-		if err != nil {
-			logger.Error(err, "Failed to ensure pre-upgrade snapshot job")
-			return phaseOutcome{}, true, err
+	wait := requeueAfterOutcome(constants.RequeueShort)
+	if bg.PreUpgradeSnapshotJobName == "" {
+		if !blueGreenPreUpgradeSnapshotEnabled(cluster) {
+			return phaseOutcome{}, false, nil
 		}
-		cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = jobName
-		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
-		logger.Info("Pre-upgrade snapshot job created", "job", jobName)
-		return requeueAfterOutcome(constants.RequeueShort), true, nil
+		bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(cluster)
+		return wait, true, nil
 	}
-
-	reader := m.reader
-	if reader == nil {
-		reader = m.client
-	}
-	jobStatus, err := getJobStatus(ctx, reader, cluster, jobName)
-	if err != nil {
-		return phaseOutcome{}, true, fmt.Errorf("failed to check pre-upgrade snapshot job status: %w", err)
-	}
-	complete, err := snapshothelpers.ReconcileExistingJob(logger, jobName, snapshothelpers.JobStateFromResult(jobStatus), snapshothelpers.ExistingJobHandlers{
-		OnFound: func(string) {},
-		OnRunning: func(jobName string) {
-			logger.Info("Waiting for pre-upgrade snapshot to complete", "job", jobName)
-		},
-		OnFailed: func(jobName string) (bool, error) {
-			m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed", jobName)
-			logger.Info("Pre-upgrade snapshot failed", "job", jobName)
-			return false, fmt.Errorf("pre-upgrade snapshot job failed: %s", jobName)
-		},
-		OnSucceeded: func(jobName string) (bool, error) {
-			m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotCompleted, "Pre-upgrade snapshot completed successfully with Job %s", jobName)
-			logger.Info("Pre-upgrade snapshot completed", "job", jobName)
-			return true, nil
-		},
-	})
+	jobName := bg.PreUpgradeSnapshotJobName
+	observed, err := m.observeSnapshot(ctx, cluster)
 	if err != nil {
 		return phaseOutcome{}, true, err
 	}
-	if !complete {
-		return requeueAfterOutcome(constants.RequeueShort), true, nil
+	if observed.Running {
+		return wait, true, nil
 	}
-	return phaseOutcome{}, false, nil
+
+	// Before this checkpoint existed, the Job name included the target
+	// but no attempt ID. Honor only the exact name recorded by that owner.
+	legacy := jobName == snapshotJobName(cluster, "")
+	if !legacy && jobName != preUpgradeSnapshotJobName(cluster) {
+		// The target changed while the snapshot was pending. Retire this
+		// attempt before admitting the next one.
+		core.ResetBlueGreenTransientState(bg)
+		return wait, true, nil
+	}
+	switch {
+	case observed.Failed:
+		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed", jobName)
+		return phaseOutcome{}, true, fmt.Errorf("pre-upgrade snapshot job failed: %s", jobName)
+	case observed.Succeeded:
+		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotCompleted, "Pre-upgrade snapshot completed successfully with Job %s", jobName)
+		return phaseOutcome{}, false, nil
+	case legacy:
+		// Older operators recorded the name only after creation. Its
+		// disappearance does not establish that the snapshot succeeded.
+		return phaseOutcome{}, true, fmt.Errorf("cannot verify the previous pre-upgrade snapshot Job %s", jobName)
+	}
+	if _, err := m.ensurePreUpgradeSnapshotJob(ctx, logger, cluster, jobName); err != nil {
+		return phaseOutcome{}, true, err
+	}
+	m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
+	return wait, true, nil
+}
+
+func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*JobResult, error) {
+	status, err := getJobStatus(ctx, m.executionReader(), cluster, cluster.Status.BlueGreen.PreUpgradeSnapshotJobName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check pre-upgrade snapshot job status: %w", err)
+	}
+	return status, nil
 }
 
 // abortUpgrade aborts the blue/green upgrade by cleaning up Green resources.

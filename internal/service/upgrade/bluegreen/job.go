@@ -158,6 +158,13 @@ func getJobStatus(ctx context.Context, reader client.Reader, cluster *openbaov1a
 }
 
 func preUpgradeSnapshotJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if cluster != nil && cluster.Status.BlueGreen != nil {
+		return snapshotJobName(cluster, cluster.Status.BlueGreen.OperationID)
+	}
+	return snapshotJobName(cluster, "")
+}
+
+func snapshotJobName(cluster *openbaov1alpha1.OpenBaoCluster, attempt string) string {
 	if cluster == nil {
 		return ""
 	}
@@ -174,6 +181,9 @@ func preUpgradeSnapshotJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 		cluster.Spec.Replicas,
 		blueRevision,
 	)
+	if attempt != "" {
+		payload += "|" + attempt
+	}
 	sum := sha256.Sum256([]byte(payload))
 	suffix := hex.EncodeToString(sum[:])[:10]
 

@@ -5,8 +5,6 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestJobStateFromBatchJob(t *testing.T) {
@@ -52,31 +50,6 @@ func TestJobStateFromBatchJob(t *testing.T) {
 			t.Parallel()
 			if got := JobStateFromBatchJob(tt.job); got != tt.want {
 				t.Fatalf("JobStateFromBatchJob() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestJobStateFromResult(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		result *upgrade.JobResult
-		want   JobState
-	}{
-		{name: "nil result", result: nil, want: JobStateNone},
-		{name: "missing result", result: &upgrade.JobResult{}, want: JobStateNone},
-		{name: "running result", result: &upgrade.JobResult{Exists: true, Running: true}, want: JobStateRunning},
-		{name: "failed result", result: &upgrade.JobResult{Exists: true, Failed: true}, want: JobStateFailed},
-		{name: "succeeded result", result: &upgrade.JobResult{Exists: true, Succeeded: true}, want: JobStateSucceeded},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := JobStateFromResult(tt.result); got != tt.want {
-				t.Fatalf("JobStateFromResult() = %q, want %q", got, tt.want)
 			}
 		})
 	}

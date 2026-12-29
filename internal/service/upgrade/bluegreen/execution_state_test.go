@@ -83,7 +83,7 @@ func TestHandlePhaseIdleWaitsForBlueReplicaReconciliation(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(blue).Build()
 			manager := &Manager{client: c}
 
-			outcome, err := manager.handlePhaseIdle(t.Context(), logr.Discard(), cluster, "")
+			outcome, err := manager.handlePhaseIdle(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind)
 			require.Zero(t, cluster.Status.BlueGreen.BlueReplicas)
@@ -93,7 +93,7 @@ func TestHandlePhaseIdleWaitsForBlueReplicaReconciliation(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(blue), blue))
 			*blue.Spec.Replicas = cluster.Spec.Replicas
 			require.NoError(t, c.Update(t.Context(), blue))
-			outcome, err = manager.handlePhaseIdle(t.Context(), logr.Discard(), cluster, "")
+			outcome, err = manager.handlePhaseIdle(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, phaseOutcomeAdvance, outcome.kind)
 			require.Equal(t, openbaov1alpha1.PhaseDeployingGreen, outcome.nextPhase)

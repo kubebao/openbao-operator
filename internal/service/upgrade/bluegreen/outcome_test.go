@@ -254,7 +254,7 @@ func TestExecuteStateMachine_UnknownPhaseRejected(t *testing.T) {
 	before := cluster.DeepCopy()
 
 	mgr := &Manager{}
-	_, err := mgr.executeStateMachine(context.Background(), logr.Discard(), cluster, "", &upgrade.RequestAcknowledgements{})
+	_, err := mgr.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 	if err == nil {
 		t.Fatalf("executeStateMachine() error=nil, want unknown phase error")
 	}

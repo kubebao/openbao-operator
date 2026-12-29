@@ -31,7 +31,7 @@ func BlueGreenUpgradeState(cluster *openbaov1alpha1.OpenBaoCluster) (upgradeActi
 func BlueGreenStartEventPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return cluster == nil ||
 		cluster.Status.BlueGreen == nil ||
-		cluster.Status.BlueGreen.PreUpgradeSnapshotJobName == ""
+		cluster.Status.BlueGreen.OperationID == ""
 }
 
 // InitializeBlueGreenManualPromotion snapshots the current auto-promote mode for a new upgrade.
@@ -40,7 +40,7 @@ func InitializeBlueGreenManualPromotion(cluster *openbaov1alpha1.OpenBaoCluster)
 		cluster.Status.BlueGreen == nil ||
 		cluster.Spec.Upgrade == nil ||
 		cluster.Status.BlueGreen.GreenRevision != "" ||
-		cluster.Status.BlueGreen.PreUpgradeSnapshotJobName != "" {
+		cluster.Status.BlueGreen.OperationID != "" {
 		return
 	}
 

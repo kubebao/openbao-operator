@@ -18,7 +18,7 @@ import (
 )
 
 // handlePhaseIdle transitions from Idle to DeployingGreen when an upgrade is detected.
-func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, _ string) (phaseOutcome, error) {
+func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
 	m.recordBlueGreenUpgradeStart(logger, cluster)
 
 	if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
@@ -44,7 +44,7 @@ func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, clust
 
 // handlePhaseDeployingGreen creates the Green StatefulSet.
 // IMPORTANT: Green pods must join the existing Blue cluster as non-voters, not initialize a new cluster.
-func (m *Manager) handlePhaseDeployingGreen(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, _ string) (phaseOutcome, error) {
+func (m *Manager) handlePhaseDeployingGreen(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
 	greenRevision := cluster.Status.BlueGreen.GreenRevision
 	blueRevision := cluster.Status.BlueGreen.BlueRevision
 	logger = logger.WithValues("greenRevision", greenRevision, "blueRevision", blueRevision)

@@ -18,6 +18,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
@@ -50,7 +51,7 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 		status.BlueReplicas = *sts.Spec.Replicas
 		return nil
 	}
-	if apierrors.IsNotFound(err) && isPastPointOfNoReturn(status.Phase) {
+	if apierrors.IsNotFound(err) && upgrade.RecoveryForPhase(status.Phase) == upgrade.CompleteTarget {
 		// Blue may already be deleted. These phases cannot invoke consensus repair.
 		return nil
 	}

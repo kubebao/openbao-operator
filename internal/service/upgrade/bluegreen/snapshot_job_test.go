@@ -26,7 +26,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
+
+const legacySnapshotAttempt = "previous-attempt"
 
 type failingGetClient struct {
 	client.Client
@@ -300,12 +303,6 @@ func TestHandlePhaseIdle_BlocksOnFailedSnapshot(t *testing.T) {
 		},
 	}
 
-	// Create a FAILED snapshot job
-	// We need to calculate the deterministic job name first
-	// For testing simplicty, we can trust the manager to find it if we name it correctly used by the Manager
-	// But calculateRevision depends on image/version/replicas.
-	// Let's create the manager first to calculate the name, then inject the job.
-
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
 	mgr := NewManager(fakeClient, scheme, nil, backup.NewUpgradeStrategyRuntime(fakeClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), fakeClient, nil), nil, "kubernetes")
 
@@ -327,26 +324,12 @@ func TestHandlePhaseIdle_BlocksOnFailedSnapshot(t *testing.T) {
 		},
 	}
 
-	// Add job to client
-	err := fakeClient.Create(context.Background(), failedJob)
-	assert.NoError(t, err)
-
-	// Set the status to indicate we already tried creating it
+	require.NoError(t, fakeClient.Create(t.Context(), managedBlueGreenJob(failedJob, cluster)))
+	cluster.Status.BlueGreen.OperationID = legacySnapshotAttempt
 	cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = jobName
-
-	// Run handlePhaseIdle
-	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster, "")
-
-	// Expectation: Should fail or hold, NOT advance
-	// Currently (BUG), it likely returns advance(PhaseDeployingGreen)
-
-	if err != nil {
-		t.Logf("Got error as expected: %v", err)
-	} else {
-		// If no error, check outcome
-		assert.NotEqual(t, phaseOutcomeAdvance, outcome.kind, "Should not advance when snapshot failed")
-		assert.NotEqual(t, openbaov1alpha1.PhaseDeployingGreen, outcome.nextPhase, "Should not transition to DeployingGreen")
-	}
+	outcome, err := mgr.handlePhaseIdle(t.Context(), testLogger(), cluster)
+	require.ErrorContains(t, err, "pre-upgrade snapshot job failed")
+	require.NotEqual(t, phaseOutcomeAdvance, outcome.kind)
 }
 
 func TestHandlePhaseIdle_RespectsTopLevelPreUpgradeSnapshot(t *testing.T) {
@@ -387,6 +370,7 @@ func TestHandlePhaseIdle_RespectsTopLevelPreUpgradeSnapshot(t *testing.T) {
 	mgr := NewManager(fakeClient, scheme, nil, backup.NewUpgradeStrategyRuntime(fakeClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), fakeClient, nil), nil, "kubernetes")
 
 	jobName := preUpgradeSnapshotJobName(cluster)
+	cluster.Status.BlueGreen.OperationID = legacySnapshotAttempt
 	cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = jobName
 	runningJob := managedBlueGreenJob(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -396,7 +380,7 @@ func TestHandlePhaseIdle_RespectsTopLevelPreUpgradeSnapshot(t *testing.T) {
 	}, cluster)
 	require.NoError(t, fakeClient.Create(context.Background(), runningJob))
 
-	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster, "")
+	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind, "should requeue while pre-upgrade snapshot is running")
 }
@@ -432,6 +416,7 @@ func TestHandlePhaseIdle_FailsWhenSnapshotStatusLookupFails(t *testing.T) {
 	}
 
 	jobName := preUpgradeSnapshotJobName(cluster)
+	cluster.Status.BlueGreen.OperationID = legacySnapshotAttempt
 	cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = jobName
 
 	baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
@@ -451,7 +436,7 @@ func TestHandlePhaseIdle_FailsWhenSnapshotStatusLookupFails(t *testing.T) {
 		"kubernetes",
 	)
 
-	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster, "")
+	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "failed to check pre-upgrade snapshot job status")
 	require.Equal(t, phaseOutcome{}, outcome)
@@ -567,4 +552,80 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 			},
 		},
 	}
+}
+
+func TestSnapshotBelongsToOneBlueGreenAttempt(t *testing.T) {
+	t.Parallel()
+	c := newPhaseMachineCluster()
+	bg := c.Status.BlueGreen
+	bg.Phase, bg.GreenRevision, bg.OperationID = openbaov1alpha1.PhaseIdle, "", ""
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Upgrade.BlueGreen.AutoPromote = false
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+	m := &Manager{client: cli, reader: cli, scheme: scheme}
+	// No backup configuration yet. Persist intent before touching prerequisites.
+	outcome, err := m.handlePhaseIdle(t.Context(), testLogger(), c)
+	require.NoError(t, err)
+	require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind)
+	require.NotEmpty(t, bg.OperationID)
+	name := bg.PreUpgradeSnapshotJobName
+	require.NotEmpty(t, name)
+	require.True(t, bg.ManualPromotionRequired)
+
+	// A new leader cannot skip the accepted snapshot after a Git change.
+	c = c.DeepCopy()
+	c.Spec.Upgrade.PreUpgradeSnapshot = false
+	c.Spec.Upgrade.BlueGreen.AutoPromote = true
+	_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(t.Context(), testLogger(), c)
+	require.True(t, waiting)
+	require.ErrorContains(t, err, "backup configuration required")
+	require.Equal(t, name, c.Status.BlueGreen.PreUpgradeSnapshotJobName)
+	require.True(t, c.Status.BlueGreen.ManualPromotionRequired)
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	require.Equal(t, name, c.Status.BlueGreen.PreUpgradeSnapshotJobName)
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	_, err = m.handlePhaseIdle(t.Context(), testLogger(), c)
+	require.NoError(t, err)
+	require.NotEmpty(t, c.Status.BlueGreen.PreUpgradeSnapshotJobName)
+	require.NotEqual(t, name, c.Status.BlueGreen.PreUpgradeSnapshotJobName)
+}
+
+func TestSnapshotBeforeBlueGreenRelease(t *testing.T) {
+	t.Parallel()
+	c := newPhaseMachineCluster()
+	c.UID = "snapshot-owner"
+	bg := c.Status.BlueGreen
+	bg.Phase, bg.OperationID, bg.GreenRevision = openbaov1alpha1.PhaseIdle, "attempt", ""
+	bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(c)
+	job := managedBlueGreenJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: bg.PreUpgradeSnapshotJobName, Namespace: c.Namespace}}, c)
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(job).Build()
+	m := &Manager{client: cli, reader: cli}
+	ctx := t.Context()
+	withdrawn := c.DeepCopy()
+	withdrawn.Spec.Version = withdrawn.Status.CurrentVersion
+	handled, result, err := m.handleNoUpgradeNeeded(ctx, testLogger(), withdrawn)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Positive(t, result.RequeueAfter)
+	require.Equal(t, "attempt", withdrawn.Status.BlueGreen.OperationID)
+	different := c.DeepCopy()
+	different.Spec.Version = "9.9.9"
+	_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), different)
+	require.NoError(t, err)
+	require.True(t, waiting)
+	require.Equal(t, "attempt", different.Status.BlueGreen.OperationID)
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cli.Status().Update(ctx, job))
+	_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), c.DeepCopy())
+	require.NoError(t, err)
+	require.False(t, waiting)
+	_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), different)
+	require.NoError(t, err)
+	require.True(t, waiting)
+	require.Empty(t, different.Status.BlueGreen.OperationID)
+	bg.PreUpgradeSnapshotJobName = snapshotJobName(c, "")
+	_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), c)
+	require.ErrorContains(t, err, "cannot verify")
+	require.True(t, waiting)
 }

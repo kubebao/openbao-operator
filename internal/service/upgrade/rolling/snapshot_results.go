@@ -30,21 +30,16 @@ func (m *Manager) reconcileExistingPreUpgradeBackupJob(
 			return false, err
 		}
 	}
-	return snapshothelpers.ReconcileExistingJob(logger, job.Name, state, snapshothelpers.ExistingJobHandlers{
-		OnFound: func(jobName string) {
-			logger.Info("Found existing pre-upgrade backup job, checking status", "job", jobName)
-		},
-		OnRunning: func(jobName string) {
-			logger.Info("Pre-upgrade backup job is still running", "job", jobName)
-		},
-		OnFailed: func(jobName string) (bool, error) {
-			return m.handleFailedPreUpgradeBackupJob(ctx, logger, cluster, jobName)
-		},
-		OnSucceeded: func(jobName string) (bool, error) {
-			m.recordSuccessfulPreUpgradeBackupJob(logger, cluster, jobName)
-			return true, nil
-		},
-	})
+	switch state {
+	case snapshothelpers.JobStateFailed:
+		return m.handleFailedPreUpgradeBackupJob(ctx, logger, cluster, job.Name)
+	case snapshothelpers.JobStateSucceeded:
+		m.recordSuccessfulPreUpgradeBackupJob(logger, cluster, job.Name)
+		return true, nil
+	case snapshothelpers.JobStateRunning, snapshothelpers.JobStateNone:
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected snapshot state %q", state)
 }
 
 // An older controller can leave a TTL on an unacknowledged Job. Update only

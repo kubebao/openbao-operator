@@ -190,6 +190,19 @@ func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger,
 		return false, recon.Result{}, nil
 	}
 
+	// A withdrawn request cannot release the upgrade lock while its
+	// snapshot still reads the source voters.
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.OperationID != "" && bg.PreUpgradeSnapshotJobName != "" &&
+		(cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version) {
+		job, err := m.observeSnapshot(ctx, cluster)
+		if err != nil {
+			return true, recon.Result{}, err
+		}
+		if job.Running {
+			return true, requeueShort(), nil
+		}
+	}
+
 	if cluster.Status.CurrentVersion == "" {
 		logger.Info("CurrentVersion not yet set; waiting for initial version to be established")
 		if err := m.ensureIdleAndCleanupGreen(ctx, logger, cluster); err != nil {
@@ -235,8 +248,8 @@ func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger log
 		return false, recon.Result{}, nil
 	}
 
-	switch cluster.Status.BlueGreen.Phase {
-	case openbaov1alpha1.PhaseIdle, openbaov1alpha1.PhaseRollingBack, openbaov1alpha1.PhaseRollbackCleanup:
+	recovery := upgrade.RecoveryForPhase(cluster.Status.BlueGreen.Phase)
+	if recovery == upgrade.RecoveryIdle || recovery == upgrade.RecoveryUnderway {
 		return false, recon.Result{}, nil
 	}
 
@@ -249,7 +262,7 @@ func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger log
 		return false, recon.Result{}, nil
 	}
 
-	if isPastPointOfNoReturn(cluster.Status.BlueGreen.Phase) {
+	if recovery == upgrade.CompleteTarget {
 		logger.Info("Spec drift detected after Blue peer removal started; completing current target before re-evaluating",
 			"phase", cluster.Status.BlueGreen.Phase,
 			"activeGreenRevision", cluster.Status.BlueGreen.GreenRevision,
