@@ -67,6 +67,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("retry after reader timeout after release", func(t *testing.T) {
 		testReaderTimeoutRetrySnapshot(t, live, 2)
 	})
+	t.Run("restart during an older controller's late snapshot", func(t *testing.T) {
+		testLateSnapshotRestart(t, live)
+	})
 	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
 	})
@@ -432,6 +435,65 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.NoError(t, manager.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, live.Get(ctx, key, cluster))
 	require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+}
+
+func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	_, _, _, observer := rollingRaftFixture(t, 3)
+	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+	newManager := func() *Manager {
+		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+	}
+	cluster, sts := publishRollingUpgrade(t, live, workload, "late-snapshot", 3)
+	for i := range 3 {
+		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
+	}
+	manager := newManager()
+	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+	key := client.ObjectKeyFromObject(cluster)
+	require.NoError(t, live.Get(ctx, key, cluster))
+	prior := cluster.Generation
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+	cluster.Spec.Backup.Schedule = "0 0 * * *"
+	require.NoError(t, live.Update(ctx, cluster))
+	require.Equal(t, prior+1, cluster.Generation)
+	oldName := "pre-upgrade-backup-" + cluster.Name + "-gen" + strconv.FormatInt(cluster.Generation, 10)
+	require.NotEqual(t, oldName, manager.backupJobName(cluster))
+	require.NoError(t, manager.createPreUpgradeBackupJob(ctx, logger, cluster, oldName))
+	job := &batchv1.Job{}
+	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: oldName}
+	require.NoError(t, live.Get(ctx, jobKey, job))
+	uid := job.UID
+	now := metav1.Now()
+	job.Status = batchv1.JobStatus{StartTime: &now, Active: 1}
+	require.NoError(t, live.Status().Update(ctx, job))
+
+	for range 2 {
+		name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.Empty(t, name)
+		require.False(t, ready)
+		require.True(t, apierrors.IsNotFound(live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, &batchv1.Job{})))
+	}
+	require.NoError(t, live.Get(ctx, jobKey, job))
+	require.Equal(t, uid, job.UID)
+	require.Equal(t, manager.backupJobName(cluster), job.Annotations[constants.AnnotationSnapshotTransition])
+	completeRollingSnapshot(t, live, job)
+	name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, oldName, name)
+	require.NoError(t, newManager().recordResumedSnapshot(ctx, cluster, name))
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.Equal(t, oldName, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.NoError(t, newManager().scheduleSnapshotCleanup(ctx, cluster))
+	require.NoError(t, live.Get(ctx, jobKey, job))
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 }
 
 func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {

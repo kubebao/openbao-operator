@@ -260,9 +260,9 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			recorder,
 		)
 
-		complete, err := manager.handlePreUpgradeSnapshot(context.Background(), logr.Discard(), cluster)
+		_, complete, err := manager.prepareRollingSnapshot(context.Background(), logr.Discard(), cluster)
 		if err != nil {
-			t.Fatalf("handlePreUpgradeSnapshot() error = %v", err)
+			t.Fatalf("prepareRollingSnapshot() error = %v", err)
 		}
 		if complete {
 			t.Fatal("complete = true, want false")
@@ -338,9 +338,9 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			recorder,
 		)
 
-		complete, err := manager.handlePreUpgradeSnapshot(context.Background(), logr.Discard(), cluster)
+		_, complete, err := manager.prepareRollingSnapshot(context.Background(), logr.Discard(), cluster)
 		if err != nil {
-			t.Fatalf("handlePreUpgradeSnapshot() error = %v", err)
+			t.Fatalf("prepareRollingSnapshot() error = %v", err)
 		}
 		if !complete {
 			t.Fatal("complete = false, want true")

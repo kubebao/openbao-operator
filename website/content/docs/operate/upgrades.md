@@ -105,10 +105,11 @@ Jobs it owns from earlier generations.
 Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
 which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
 
-Before the upgrade starts, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job for the new
-`metadata.generation`. If you enable snapshots during an upgrade, check the Job name in the cluster
-events. The operator can use a separate `pre-upgrade-<id>-gen<generation>` Job for the active upgrade.
-A queued upgrade takes its own snapshot even if both Jobs run in the same generation.
+Check the cluster events for the Job name. The usual name is
+`pre-upgrade-backup-<cluster>-gen<generation>`. If you enable snapshots during a rolling upgrade,
+the operator can use `pre-upgrade-<id>-gen<generation>` to distinguish two upgrades at the same
+generation. The operator continues to watch a Job that an earlier controller started for the active
+upgrade. A queued upgrade takes its own snapshot.
 
 The operator waits for the required Job to succeed before it releases the first voter. A late success
 from the old Job cannot start the rollout. If the replacement fails, you might have no new recovery point.

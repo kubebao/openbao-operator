@@ -21,22 +21,21 @@ import (
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
-func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	jobName := m.backupJobName(cluster)
+func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) error {
 	logger.Info("Creating pre-upgrade backup job", "job", jobName)
 
 	if err := m.ensurePreUpgradeBackupRuntime(ctx, cluster); err != nil {
-		return false, err
+		return err
 	}
 
 	verifiedExecutorDigest, err := m.resolvePreUpgradeBackupExecutorDigest(ctx, logger, cluster)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	job, err := m.buildPreUpgradeBackupJob(ctx, cluster, jobName, verifiedExecutorDigest)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	if err := m.client.Create(ctx, job); err != nil {
@@ -49,12 +48,12 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 				openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
 				"use existing pre-upgrade backup",
 			); readErr != nil {
-				return false, fmt.Errorf("pre-upgrade backup Job create collided with an untrusted existing Job: %w", readErr)
+				return fmt.Errorf("pre-upgrade backup Job create collided with an untrusted existing Job: %w", readErr)
 			}
 			logger.V(1).Info("Pre-upgrade backup job already exists after create attempt; ownership verified", "job", jobName)
-			return false, nil
+			return nil
 		}
-		return false, fmt.Errorf("failed to create backup job: %w", err)
+		return fmt.Errorf("failed to create backup job: %w", err)
 	}
 
 	logger.Info("Pre-upgrade backup job created", "job", jobName)
@@ -64,7 +63,7 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		"job":               jobName,
 	})
 	m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
-	return false, nil
+	return nil
 }
 
 func (m *Manager) ensurePreUpgradeBackupRuntime(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {

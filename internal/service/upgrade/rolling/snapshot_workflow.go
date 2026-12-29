@@ -36,6 +36,9 @@ func (m *Manager) prepareRollingSnapshot(
 		if !validSnapshotReceipt(cluster, progress) {
 			return "", false, fmt.Errorf("invalid pre-upgrade snapshot Job name in the rolling upgrade checkpoint")
 		}
+		if err := m.bindRecordedSnapshot(ctx, cluster, progress.PreUpgradeSnapshotJobName); err != nil {
+			return "", false, err
+		}
 		return progress.PreUpgradeSnapshotJobName, true, nil
 	}
 	if cluster.Status.Upgrade != nil {
@@ -45,11 +48,25 @@ func (m *Manager) prepareRollingSnapshot(
 			return "", err == nil, err
 		}
 	}
-	ready, err := m.handlePreUpgradeSnapshot(ctx, logger, cluster)
-	if err != nil || !ready {
-		return "", ready, err
+	return m.reconcileRollingSnapshotJob(ctx, logger, cluster)
+}
+
+func (m *Manager) reconcileRollingSnapshotJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (string, bool, error) {
+	if err := m.validatePreUpgradeSnapshotPrerequisites(ctx, cluster); err != nil {
+		return "", false, err
 	}
-	return m.backupJobName(cluster), true, nil
+	job, name, err := m.selectSnapshotJob(ctx, cluster)
+	if err != nil {
+		return "", false, fmt.Errorf("failed to check for existing pre-upgrade backup job: %w", err)
+	}
+	if job == nil {
+		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster, name)
+	}
+	ready, err := m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
+	if !ready || err != nil {
+		return "", false, err
+	}
+	return job.Name, true, nil
 }
 
 // An older checkpoint or an upgrade that enabled snapshots after start can
@@ -189,30 +206,6 @@ func confirmSnapshotCheckpoint(progress *openbaov1alpha1.UpgradeProgress, name s
 		return fmt.Errorf("rolling snapshot checkpoint was not persisted; install the matching OpenBaoCluster CRD")
 	}
 	return nil
-}
-
-// handlePreUpgradeSnapshot checks if preUpgradeSnapshot is enabled and triggers a backup if needed.
-// Returns true if the snapshot is complete (or disabled), false if it is in progress (created or running).
-// Returns an error if backup fails, which will block the upgrade.
-func (m *Manager) handlePreUpgradeSnapshot(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot {
-		logger.V(1).Info("Pre-upgrade snapshot is not enabled")
-		return true, nil
-	}
-
-	if err := m.validatePreUpgradeSnapshotPrerequisites(ctx, cluster); err != nil {
-		return false, err
-	}
-
-	job, err := m.findExistingPreUpgradeBackupJob(ctx, cluster)
-	if err != nil {
-		return false, fmt.Errorf("failed to check for existing pre-upgrade backup job: %w", err)
-	}
-	if job != nil {
-		return m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
-	}
-
-	return m.createPreUpgradeBackupJob(ctx, logger, cluster)
 }
 
 func (m *Manager) validatePreUpgradeSnapshotPrerequisites(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
