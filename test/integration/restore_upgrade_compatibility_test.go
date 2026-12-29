@@ -22,13 +22,19 @@ func TestWorkloadPreservesLegacyRestoreRevisionAcrossOperatorUpgrade(t *testing.
 	namespace := newTestNamespace(t)
 	cluster := createMinimalCluster(t, namespace, "legacy-restore")
 	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Spec.Replicas = 1
+	createVoterClaims(t, cluster)
 	cluster.Status.Restore = &api.ClusterRestoreStatus{UID: "legacy-restore-uid"}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: resourceidentity.TLSServerSecretName(cluster)}}
 	require.NoError(t, k8sClient.Create(ctx, secret))
 	manager := workload.NewManager(newControllerClient(t), k8sScheme, constants.PlatformKubernetes)
 	for _, pool := range []string{constants.LabelValueOpenBaoWorkloadPoolVoter, constants.LabelValueOpenBaoWorkloadPoolReadReplica} {
 		t.Run(pool, func(t *testing.T) {
-			spec := workload.StatefulSetSpec{Name: cluster.Name + "-" + pool, Pool: pool, Replicas: 1}
+			spec := workload.StatefulSetSpec{Name: cluster.Name, Pool: pool, Replicas: 1}
+			if pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+				spec.Name += "-" + pool
+			}
 			// Seed the legacy annotation with the operator's SSA field manager, even
 			// if the new builder stops deriving it from status during a future change.
 			cluster.Spec.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{

@@ -41,6 +41,8 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "handoff")
 	cluster.Spec.Replicas = 1
 	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	createVoterClaims(t, cluster)
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "request", constants.AnnotationRestoreHold: "request"}
 	require.NoError(t, k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: resourceidentity.TLSServerSecretName(cluster)}}))
 	controller := newControllerClient(t)

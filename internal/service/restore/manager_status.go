@@ -275,7 +275,9 @@ func (m *Manager) releaseClusterLock(ctx context.Context, logger logr.Logger, re
 	lock := restoreOperationLock(restore)
 	if err := m.releaseRestoreLock(ctx, restore, cluster); err != nil {
 		if opslifecycle.IsLockHeld(err) {
-			return nil
+			// A same-name successor may have acquired the target while the
+			// previous release was in flight. Its finalizer belongs to that UID.
+			return m.checkRequest(ctx, restore)
 		}
 		return err
 	}

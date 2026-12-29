@@ -21,6 +21,17 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+// Intercept writes from the encoded patch. The object can be an
+// empty response destination until the client returns.
+func clusterStatusDelta(t *testing.T, patch client.Patch, obj client.Object) api.OpenBaoClusterStatus {
+	t.Helper()
+	data, err := patch.Data(obj)
+	require.NoError(t, err)
+	var delta api.OpenBaoCluster
+	require.NoError(t, json.Unmarshal(data, &delta))
+	return delta.Status
+}
+
 func TestBackupSubmissionRechecksTarget(t *testing.T) {
 	restoreLock := &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "openbaorestore/recovery"}
 	nextBackup := &api.OperationLockStatus{
@@ -138,13 +149,7 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 				if !ok || sub != "status" || changed || tc.change == nil {
 					return persist()
 				}
-				// The client decodes the API response into c. Inspect the merge
-				// patch itself to race the reservation or the submission.
-				data, err := patch.Data(c)
-				require.NoError(t, err)
-				var delta api.OpenBaoCluster
-				require.NoError(t, json.Unmarshal(data, &delta))
-				state := delta.Status.ControllerState
+				state := clusterStatusDelta(t, patch, c).ControllerState
 				if state == nil || state.Backup == nil {
 					return persist()
 				}

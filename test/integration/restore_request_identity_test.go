@@ -68,6 +68,13 @@ func (f *restoreHandoff) replace(t *testing.T) {
 
 func (f *restoreHandoff) createSuccessor(t *testing.T) {
 	t.Helper()
+	f.submitSuccessor(t)
+	require.NotNil(t, f.request.Status.Execution)
+	require.Equal(t, api.RestoreExecutionStagePrepared, f.request.Status.Execution.Stage)
+}
+
+func (f *restoreHandoff) submitSuccessor(t *testing.T) {
+	t.Helper()
 	old := f.request
 	f.request = &api.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: old.Namespace}, Spec: old.Spec,
@@ -75,7 +82,6 @@ func (f *restoreHandoff) createSuccessor(t *testing.T) {
 	require.NoError(t, f.submitter.Create(ctx, f.request))
 	f.advance(t, 2)
 	require.NotEqual(t, old.UID, f.request.UID)
-	require.Equal(t, api.RestoreExecutionStagePrepared, f.request.Status.Execution.Stage)
 }
 
 func (f *restoreHandoff) requireNoJob(t *testing.T) {
@@ -168,7 +174,7 @@ func TestRestoreCancelledDuringAcquisition(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	const label = "test.kubebao.org/interleaving"
 	for _, point := range []string{
-		"cluster label changed", "successor prepared", "successor during release",
+		"cluster label changed", "successor prepared", "successor during release", "successor waiting",
 		"lost lock response", "interrupted confirmation", "interrupted release",
 	} {
 		t.Run(point, func(t *testing.T) {
@@ -192,12 +198,14 @@ func TestRestoreCancelledDuringAcquisition(t *testing.T) {
 					if !ok {
 						return c.SubResource(sub).Patch(call, obj, patch, opts...)
 					}
-					if cluster.Status.OperationLock == nil {
+					if clusterStatusDelta(t, patch, cluster).OperationLock == nil {
 						if point == "interrupted release" && !interrupted {
 							interrupted = true
 							return io.ErrUnexpectedEOF
 						}
 						if point == "successor during release" && f.request.UID == old.UID {
+							// Another observer has already released the old reservation.
+							updateClusterStatus(t, f.target(t), func(s *api.OpenBaoClusterStatus) { s.OperationLock = nil })
 							f.createSuccessor(t)
 						}
 						return c.SubResource(sub).Patch(call, obj, patch, opts...)
@@ -223,7 +231,12 @@ func TestRestoreCancelledDuringAcquisition(t *testing.T) {
 						target.Labels[label] = "after-acquisition"
 						require.NoError(t, k8sClient.Patch(call, target, client.MergeFrom(before)))
 					case "successor prepared":
+						updateClusterStatus(t, f.target(t), func(s *api.OpenBaoClusterStatus) { s.OperationLock = nil })
 						f.createSuccessor(t)
+					case "successor waiting":
+						f.submitSuccessor(t)
+						require.Nil(t, f.request.Status.Execution)
+						require.Equal(t, old.UID, f.target(t).Status.OperationLock.RequestUID)
 					case "lost lock response":
 						return io.ErrUnexpectedEOF
 					}
@@ -238,7 +251,14 @@ func TestRestoreCancelledDuringAcquisition(t *testing.T) {
 			case "cluster label changed":
 				require.Equal(t, "after-acquisition", target.Labels[label])
 				require.Nil(t, target.Status.OperationLock)
+			case "successor waiting":
+				require.Nil(t, target.Status.OperationLock)
+				f.advance(t, 1)
+				require.NotNil(t, f.request.Status.Execution)
+				require.Equal(t, api.RestoreExecutionStagePrepared, f.request.Status.Execution.Stage)
+				require.Equal(t, f.request.UID, f.target(t).Status.OperationLock.RequestUID)
 			case "successor prepared", "successor during release":
+				require.Equal(t, f.request.UID, target.Status.OperationLock.RequestUID)
 				require.NotEqual(t, old.UID, f.request.UID)
 				require.NotNil(t, target.Status.OperationLock)
 				require.Equal(t, constants.ControllerNameOpenBaoRestore+"/"+f.request.Name, target.Status.OperationLock.Holder)
@@ -270,13 +290,19 @@ func TestRetiredRestoreCannotReserveTarget(t *testing.T) {
 			old := f.request.DeepCopy()
 			if !tc.during {
 				f.retire(t)
+			} else if held := f.target(t); held.Status.OperationLock != nil {
+				// metav1.Time serializes whole seconds. A renewal in the same
+				// second would only send the resourceVersion precondition.
+				updateClusterStatus(t, held, func(s *api.OpenBaoClusterStatus) {
+					s.OperationLock.RenewedAt = nil
+				})
 			}
 			attempts := 0
 			racing := interceptor.NewClient(f.controller, interceptor.Funcs{
 				SubResourcePatch: func(call context.Context, c client.Client, sub string, obj client.Object,
 					patch client.Patch, opts ...client.SubResourcePatchOption,
 				) error {
-					if cluster, ok := obj.(*api.OpenBaoCluster); ok && cluster.Status.OperationLock != nil {
+					if cluster, ok := obj.(*api.OpenBaoCluster); ok && clusterStatusDelta(t, patch, cluster).OperationLock != nil {
 						attempts++
 						if tc.during && attempts == 1 {
 							f.retire(t)
