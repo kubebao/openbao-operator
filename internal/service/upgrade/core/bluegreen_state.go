@@ -4,6 +4,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // CurrentBlueGreenPhase returns the current blue/green phase, defaulting to Idle.
@@ -112,7 +113,7 @@ func FinalizeBlueGreenTerminalState(cluster *openbaov1alpha1.OpenBaoCluster, pro
 func CaptureBlueGreenTarget(cluster *openbaov1alpha1.OpenBaoCluster) {
 	status := cluster.Status.BlueGreen
 	status.GreenVersion = cluster.Spec.Version
-	status.GreenImage = cluster.Spec.Image
+	status.GreenImage = resourceidentity.OpenBaoSpecImage(cluster)
 	status.GreenReplicas = cluster.Spec.Replicas
 	status.BlueReplicas = cluster.Spec.Replicas
 }

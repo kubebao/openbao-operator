@@ -78,6 +78,47 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 	}
 }
 
+func TestDiscardBeforeGreenPublication(t *testing.T) {
+	t.Parallel()
+	cluster := newPhaseMachineCluster()
+	cluster.Spec.Image = ""
+	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Rollback: "2026-03-10T12:06:00Z"}
+	bg := cluster.Status.BlueGreen
+	bg.OperationID = "bg-prepublish"
+	bg.GreenRevision = (&Manager{}).calculateRevision(cluster)
+	core.CaptureBlueGreenTarget(cluster)
+	require.Equal(t, resourceidentity.OpenBaoSpecImage(cluster), bg.GreenImage)
+	// An older controller recorded the omitted input verbatim.
+	bg.GreenImage = ""
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, peerRemoval).Build()
+	start := func() *Manager {
+		return &Manager{client: cli, reader: cli, scheme: scheme, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+	}
+	original := start()
+	cluster.Spec.Version = "2.6.1" // An edit before Green exists must not replace the target.
+	require.NoError(t, original.ensureExecutionState(t.Context(), cluster))
+	var ack upgrade.RequestAcknowledgements
+	handled, _, err := original.handleManualRollbackRequest(logr.Discard(), cluster, &ack)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, cluster.Spec.Upgrade.Requests.Rollback, ack.Rollback)
+	require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, bg.Phase)
+	require.NotNil(t, cluster.Status.OperationLock)
+
+	resumed := cluster.DeepCopy()
+	resumed.Spec.Version = "2.6.2"
+	restart := start()
+	require.NoError(t, restart.ensureExecutionState(t.Context(), resumed))
+	require.Equal(t, bg.GreenVersion, resumed.Status.BlueGreen.GreenVersion)
+	_, err = restart.handlePhaseRollbackCleanup(t.Context(), logr.Discard(), resumed)
+	require.NoError(t, err)
+	require.Equal(t, openbaov1alpha1.PhaseIdle, resumed.Status.BlueGreen.Phase)
+	require.Nil(t, resumed.Status.OperationLock)
+}
+
 func TestManualDiscardWaitsForPeerRemovalAndStorage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -73,15 +73,21 @@ func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alph
 	}
 	revision := greenTargetRevision(status)
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
-	if err != nil {
-		if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseDeployingGreen && revision == m.calculateRevision(cluster) {
-			status.GreenImage = cluster.Spec.Image
-			if status.GreenVersion == "" {
-				status.GreenVersion = cluster.Spec.Version
-			}
+	if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseRollbackCleanup {
+		// Green can be absent before publication or after deletion.
+		// Peer removal and retirement use the persisted revision.
+		return nil
+	}
+	if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseDeployingGreen {
+		// Leave a changed target intact for the drift check or a manual rollback.
+		if revision == m.calculateRevision(cluster) {
+			status.GreenImage = resourceidentity.OpenBaoSpecImage(cluster)
+			status.GreenVersion = cluster.Spec.Version
 			status.GreenReplicas = cluster.Spec.Replicas
-			return nil
 		}
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("recover Green target: %w", err)
 	}
 	status.GreenReplicas = *sts.Spec.Replicas

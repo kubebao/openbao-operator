@@ -106,7 +106,7 @@ func blueRetryJoinLabelSelector(cluster *openbaov1alpha1.OpenBaoCluster, blueRev
 }
 
 func (m *Manager) prepareGreenStatefulSetImages(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (string, string, error) {
-	greenImage := cluster.Spec.Image
+	greenImage := resourceidentity.OpenBaoSpecImage(cluster)
 	verifiedGreenDigest, err := m.verifyImageDigest(ctx, logger, cluster, greenImage, constants.ReasonBlueGreenImageVerificationFailed, "Green image verification failed")
 	if err != nil {
 		return "", "", err
