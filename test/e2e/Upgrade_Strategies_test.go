@@ -2426,7 +2426,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 		})
 	})
 
-	Context("Blue/Green Validation Hook Failure", Label("bluegreen", "verification", "failure"), Ordered, func() {
+	Context("Blue/Green Validation Hook Failure", Label("bluegreen", "verification", "failure"), Ordered, Serial, func() {
 		var (
 			tenantNamespace string
 			tenantFW        *framework.Framework
@@ -2567,6 +2567,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Waiting for the pre-promotion hook to fail after green finishes syncing")
+			var failedAttempt, originalBlue string
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: hookFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
@@ -2593,22 +2594,57 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					Namespace: tenantNamespace,
 				}, hookJob)).To(Succeed())
 				g.Expect(jobFailed(hookJob)).To(BeTrue(), "pre-promotion hook should fail")
+				g.Expect(updated.Status.BlueGreen.OperationID).NotTo(BeEmpty())
+				g.Expect(updated.Status.BlueGreen.BlueRevision).NotTo(BeEmpty())
+				failedAttempt, originalBlue = updated.Status.BlueGreen.OperationID, updated.Status.BlueGreen.BlueRevision
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying the upgrade aborts safely before promotion")
-			Eventually(func(g Gomega) {
+			By("Waiting for the failed execution to release the operation lock")
+			key := client.ObjectKeyFromObject(hookFailCluster)
+			assertHeld := func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: hookFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
-				g.Expect(updated.Status.BlueGreen.RollbackStartTime).To(BeNil(), "failed pre-promotion hook should abort before cutover, not trigger rollback")
+				g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+				g.Expect(updated.Status.OperationLock).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
 				g.Expect(updated.Status.BreakGlass).To(BeNil())
-			}, 30*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
+				bg := updated.Status.BlueGreen
+				g.Expect(bg.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
+				g.Expect(bg.BlueRevision).To(Equal(originalBlue))
+				g.Expect(bg.GreenRevision).To(BeEmpty())
+				g.Expect(bg.OperationID).To(BeEmpty())
+				g.Expect(bg.RollbackStartTime).To(BeNil())
+				g.Expect(updated.Status.Operations).NotTo(BeNil())
+				report := updated.Status.Operations.Upgrade
+				g.Expect(report).NotTo(BeNil())
+				g.Expect(report.Active).To(BeNil())
+				g.Expect(report.Last).NotTo(BeNil())
+				g.Expect(report.Last.ExecutionID).To(Equal(failedAttempt))
+				g.Expect(report.Last.Outcome).To(Equal(openbaov1alpha1.UpgradeRolledBack))
+				cond := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionUpgrading))
+				g.Expect(cond).NotTo(BeNil())
+				g.Expect(cond.ObservedGeneration).To(Equal(updated.Generation))
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal("UpgradeRolledBack"))
+			}
+			Eventually(assertHeld, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying promotion never starts after the validation hook fails")
+			By("Restarting the controller and repairing the hook without requesting another attempt")
+			controller, err := getControllerDeployment(ctx, admin, operatorNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(controller.Spec.Replicas).NotTo(BeNil())
+			Expect(restartControllerDeployment(ctx, admin, operatorNamespace)).To(Succeed())
+			Expect(waitForControllerDeploymentReplicas(ctx, admin, operatorNamespace, *controller.Spec.Replicas, 5*time.Minute, framework.DefaultPollInterval)).To(Succeed())
+			held := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(admin.Get(ctx, key, held)).To(Succeed())
+			original := held.DeepCopy()
+			held.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook.Args = []string{"echo pre-promotion-hook-repaired"}
+			Expect(admin.Patch(ctx, held, client.MergeFrom(original))).To(Succeed())
+			Eventually(assertHeld, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+
+			By("Verifying that neither restart nor hook repair starts a new attempt")
 			Consistently(func(g Gomega) {
+				assertHeld(g)
 				jobs := &batchv1.JobList{}
 				g.Expect(admin.List(ctx, jobs,
 					client.InNamespace(tenantNamespace),
@@ -2629,6 +2665,43 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(val).To(Equal("bar"))
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
+
+			By("Authorizing one new execution of the same target after the rollback")
+			Expect(admin.Get(ctx, key, held)).To(Succeed())
+			original = held.DeepCopy()
+			held.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-after-hook-repair"}
+			Expect(admin.Patch(ctx, held, client.MergeFrom(original))).To(Succeed())
+			var retryID string
+			Eventually(func(g Gomega) {
+				updated := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+				g.Expect(updated.Status.UpgradeRequests).NotTo(BeNil())
+				g.Expect(updated.Status.UpgradeRequests.LastHandledRetry).To(Equal("retry-after-hook-repair"))
+				g.Expect(updated.Status.Operations).NotTo(BeNil())
+				report := updated.Status.Operations.Upgrade
+				g.Expect(report).NotTo(BeNil())
+				g.Expect(report.Active).NotTo(BeNil())
+				g.Expect(report.Active.ExecutionID).NotTo(BeEmpty())
+				g.Expect(report.Active.ExecutionID).NotTo(Equal(failedAttempt))
+				g.Expect(report.Active.TargetVersion).To(Equal(targetVersion))
+				g.Expect(report.Last).NotTo(BeNil())
+				g.Expect(report.Last.ExecutionID).To(Equal(failedAttempt))
+				retryID = report.Active.ExecutionID
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			Eventually(func(g Gomega) {
+				updated := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
+				g.Expect(updated.Status.OperationLock).To(BeNil())
+				g.Expect(updated.Status.Operations).NotTo(BeNil())
+				report := updated.Status.Operations.Upgrade
+				g.Expect(report).NotTo(BeNil())
+				g.Expect(report.Active).To(BeNil())
+				g.Expect(report.Last).NotTo(BeNil())
+				g.Expect(report.Last.ExecutionID).To(Equal(retryID))
+				g.Expect(report.Last.Outcome).To(Equal(openbaov1alpha1.UpgradeSucceeded))
+			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+
 		})
 	})
 

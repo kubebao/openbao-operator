@@ -91,9 +91,11 @@ Recorded checkpoints:
 - Writing a secret before the failed validation hook upgrade
 - Triggering a blue/green upgrade guarded by a failing pre-promotion hook
 - Waiting for the pre-promotion hook to fail after green finishes syncing
-- Verifying the upgrade aborts safely before promotion
-- Verifying promotion never starts after the validation hook fails
+- Waiting for the failed execution to release the operation lock
+- Restarting the controller and repairing the hook without requesting another attempt
+- Verifying that neither restart nor hook repair starts a new attempt
 - Verifying the original cluster remains readable after the failed upgrade
+- Authorizing one new execution of the same target after the rollback
 
 
 ## `upgrade-bluegreen-executor-failure-auto-abort`
