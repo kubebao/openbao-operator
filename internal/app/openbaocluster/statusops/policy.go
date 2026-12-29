@@ -3,6 +3,7 @@ package statusops
 import (
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
@@ -26,7 +27,7 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 	observeActiveVoters(input.Cluster, input.State)
 	applyAllConditions(input.Cluster, input.State, input.AdmissionState, input.Now)
 
-	input.Cluster.Status.ReadyReplicas = input.State.ReadyReplicas
+	input.Cluster.Status.ReadyReplicas = ptr.Deref(input.State.ReadyReplicas, 0)
 	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(&input.Cluster.Spec, input.State)
 	input.Cluster.Status.ActiveLeader = input.State.LeaderName
 	input.Cluster.Status.Phase = computePhase(input.State)

@@ -253,11 +253,16 @@ func NewClusterMetrics(namespace, name string) *ClusterMetrics {
 	}
 }
 
-// SetReadyReplicas records the number of Ready replicas for the cluster.
-func (m *ClusterMetrics) SetReadyReplicas(readyReplicas int32) {
+// SetReadyReplicas removes the previous sample when readiness is unknown.
+// A confirmed count of zero remains a sample.
+func (m *ClusterMetrics) SetReadyReplicas(voters *openbaov1alpha1.VoterStatus) {
+	if voters == nil || voters.ReadyReplicas == nil {
+		clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name)
+		return
+	}
 	clusterReadyReplicasGauge.
 		WithLabelValues(m.namespace, m.name).
-		Set(float64(readyReplicas))
+		Set(float64(*voters.ReadyReplicas))
 }
 
 // SetReadReplicaCounts records the observed steady read-replica counts for the cluster.

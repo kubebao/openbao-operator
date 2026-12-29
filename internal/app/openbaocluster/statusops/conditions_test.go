@@ -51,8 +51,7 @@ func TestBuildSealedConditionAndApplyHelpers(t *testing.T) {
 			},
 		}
 		state := &clusterState{
-			ReadyReplicas:                       1,
-			Available:                           true,
+			ServingVoters:                       observedVoters(1, 1),
 			Initialized:                         true,
 			InitializedKnown:                    true,
 			Sealed:                              false,
@@ -72,13 +71,13 @@ func TestBuildSealedConditionAndApplyHelpers(t *testing.T) {
 			ReadServingKnown:                    true,
 			ReadReplicaDataPVCCount:             1,
 			ReadReplicaDataPVCStorageClassNames: []string{"fast"},
-			StatefulSet: &appsv1.StatefulSet{
-				Status: appsv1.StatefulSetStatus{
-					Conditions: []appsv1.StatefulSetCondition{{
-						Type:    "ReplicaFailure",
-						Message: "AppArmor profile rejected by node",
-					}},
-				},
+		}
+		state.StatefulSet = &appsv1.StatefulSet{
+			Status: appsv1.StatefulSetStatus{
+				Conditions: []appsv1.StatefulSetCondition{{
+					Type:    "ReplicaFailure",
+					Message: "AppArmor profile rejected by node",
+				}},
 			},
 		}
 		admissionStatus := &admission.Status{OverallReady: false}

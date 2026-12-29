@@ -1,16 +1,8 @@
 package openbaocluster
 
+import "github.com/kubebao/openbao-operator/internal/platform/constants"
+
 const (
-	labelAppName      = "app.kubernetes.io/name"
-	labelAppInstance  = "app.kubernetes.io/instance"
-	labelAppManagedBy = "app.kubernetes.io/managed-by"
-
-	labelOpenBaoCluster   = "openbao.org/cluster"
-	labelOpenBaoComponent = "openbao.org/component"
-	labelOpenBaoRevision  = "openbao.org/revision"
-
-	labelValueAppNameOpenBao              = "openbao"
-	labelValueAppManagedByOpenBaoOperator = "openbao-operator"
-
-	componentBackup = "backup"
+	labelOpenBaoCluster  = constants.LabelOpenBaoCluster
+	labelOpenBaoRevision = constants.LabelOpenBaoRevision
 )

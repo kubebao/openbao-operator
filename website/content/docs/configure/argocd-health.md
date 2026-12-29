@@ -1,6 +1,6 @@
 ---
 title: Add Argo CD health checks
-description: Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores.
+description: Wait for the requested voters, template and OpenBao version before Argo CD starts the next sync wave.
 weight: 15
 verifiedBy:
   - config/argocd/kubebao.org/OpenBaoCluster/health.lua
@@ -10,18 +10,19 @@ verifiedBy:
   - api/v1alpha1/openbaorestore_types.go
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
-  - internal/app/openbaocluster/statusops/versioning.go
+  - internal/app/openbaocluster/statusops/voters.go
+  - internal/service/workload/serving_voters.go
+  - internal/app/openbaocluster/installation_version.go
+  - internal/service/upgrade/commit.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/target.go
   - internal/service/upgrade/bluegreen_target.go
   - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
-Add the operator's Lua health checks to Argo CD so that an Application reports an `OpenBaoCluster` as Healthy only after
-the operator has observed its latest spec, every voter replica is ready, and the cluster runs `spec.version`, and
-reports a failed or uncertain `OpenBaoRestore` as Degraded. Argo CD has no built-in health check for the `kubebao.org`
-kinds, so without these checks an Application's health says nothing about OpenBao. With them, sync waves and
-`argocd app wait --health` can wait for the cluster before they apply resources that depend on it.
+Use these health checks to make Argo CD wait for the requested voter count, Pod template and OpenBao version.
+A failed or uncertain `OpenBaoRestore` reports Degraded. You can use the checks with sync waves and
+`argocd app wait --health`.
 
 The scripts live in the repository under `config/argocd/kubebao.org/`, in the layout Argo CD uses for its built-in
 checks, with a test fixture for each health state.
@@ -29,6 +30,9 @@ checks, with a test fixture for each health state.
 ## Add the health checks
 
 You need permission to change the `argocd-cm` ConfigMap in the namespace where Argo CD runs.
+
+If you already use these checks, update the cluster check before you upgrade the operator. Older scripts
+can report Healthy while a replica change or a rollout at the same OpenBao version is pending.
 
 1. Add the following keys to `data` in `argocd-cm`, wherever you manage that ConfigMap, such as your Argo CD Helm
    values or a Kustomize patch. The block is a fragment: merge it into the existing ConfigMap, because replacing the
@@ -46,7 +50,7 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
        end
 
        local generation = obj.metadata.generation or 0
-       if (obj.status.observedGeneration or 0) < generation then
+       if generation == 0 or obj.status.observedGeneration ~= generation then
          hs.status = "Progressing"
          hs.message = "Waiting for the operator to observe the latest spec"
          return hs
@@ -58,8 +62,11 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
        end
 
        local available = conditions.Available
+       local template = conditions.VoterTemplateCurrent
+       local voters = obj.status.voters
+       local legacy = voters == nil and obj.status.openbao == nil and template == nil
        local availableCurrent = available ~= nil and
-         (available.observedGeneration == nil or available.observedGeneration == generation)
+         (available.observedGeneration == generation or (legacy and available.observedGeneration == nil))
 
        -- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
        if availableCurrent and available.status == "Unknown" and available.reason == "Paused" then
@@ -97,6 +104,23 @@ You need permission to change the `argocd-cm` ConfigMap in the namespace where A
        local availableNow = availableCurrent and available.status == "True"
        local ready = availableNow and readyPhases[obj.status.phase]
        if ready and versionReached then
+         -- Availability covers the serving pool. A sync wave must also wait for the requested voters.
+         local requested = obj.spec.replicas
+         local count = obj.status.readyReplicas
+         if not legacy then
+           count = voters and voters.readyReplicas
+         end
+         if not requested or requested < 1 or count ~= requested then
+           hs.status = "Progressing"
+           hs.message = "Waiting for the requested voter count"
+           return hs
+         end
+         if not legacy and (not template or template.observedGeneration ~= generation or
+             template.status ~= "True" or voters.updatedReplicas ~= requested) then
+           hs.status = "Progressing"
+           hs.message = "Waiting for all voters to use the published template"
+           return hs
+         end
          hs.status = "Healthy"
          hs.message = available.message or "Available"
          if warning ~= nil then
@@ -162,25 +186,35 @@ The check reports the health of the first row that matches:
 
 | Health | When |
 | --- | --- |
-| `Progressing` | The operator has not reported status, or `status.observedGeneration` is older than `metadata.generation`. |
+| `Progressing` | The operator has not reported status, or `status.observedGeneration` is missing or differs from `metadata.generation`. |
 | `Suspended` | The `Available` condition is `Unknown` with reason `Paused` for the current generation. |
 | `Degraded` | The `Degraded` condition is `True` with any reason except `RootTokenStored`, or `status.phase` is `Failed`. |
-| `Healthy` | The `Available` condition is `True` for the current generation, `status.phase` is `Running` or `BackingUp`, and `status.currentVersion` equals `spec.version`. |
+| `Healthy` | The phase is `Running` or `BackingUp`, the serving pool is available, and the voter count, template and version checks below pass. |
 | `Progressing` | Any other state, such as the `Initializing` and `Upgrading` phases. |
 
-Because generations come first, after you change the spec the cluster reports Progressing until the operator observes
-the change, even if the previous status was Degraded. The health message is the `Degraded` condition's message when
-the cluster is Degraded, and otherwise the `Available` condition's message, the version the check waits for, or the
-phase.
+After a spec change, Argo CD reports Progressing until the operator observes the change, even if the
+previous status was Degraded.
 
 The operator sets `Available` to `Unknown` with reason `Paused` while `spec.paused` is `true`, because it does not
 evaluate availability during a pause. A paused cluster keeps its last phase, so a cluster paused after a failed upgrade
 reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a sync does not move past the wave that
 contains a paused cluster, and `argocd app wait --health` keeps waiting.
 
-Healthy means that every voter replica in `spec.replicas` is Ready, as the `Available` condition reports, and that the
-operator has recorded `spec.version` in `status.currentVersion`. The health check ignores a leading `v` on either
-version. If you omit `spec.image`, the operator uses `spec.version` as the image tag, including any leading `v`.
+To report Healthy, the check requires all of the following.
+
+- `Available=True` and `VoterTemplateCurrent=True` both refer to the current generation.
+- `status.voters.readyReplicas` and `status.voters.updatedReplicas` both equal `spec.replicas`.
+- `status.currentVersion` matches `spec.version`. The check ignores a leading `v` on either version.
+
+For example, five voters can stay ready after you request three. `Available=True` describes those five voters.
+Argo CD waits for three ready voters on the requested template.
+
+Older operators that report none of `status.voters`, `status.openbao` and `VoterTemplateCurrent` can only
+confirm the ready count through `status.readyReplicas`. For these clusters, the check accepts an `Available`
+condition without its own generation and cannot confirm template adoption. Once any of the three signals
+appears, incomplete voter status keeps the check at Progressing.
+
+If you omit `spec.image`, the operator uses `spec.version` as the image tag, including any leading `v`.
 Use the tag published by your registry. For example, the official OpenBao image for release `v2.7.3` uses the
 tag `2.7.3`.
 
@@ -193,14 +227,12 @@ Build metadata, such as `+build.1`, must match too. OpenBao replaces `+` with `-
 A new cluster that requests `2.7.3+build.1` can initially report `2.7.3-build.1` in `status.currentVersion`.
 Argo CD reports Progressing because that value can also identify a prerelease.
 
-After a rolling upgrade, the operator records the target version in `status.currentVersion`. After a blue-green
-promotion, the operator retains the target in `status.blueGreen.greenVersion` until Status records it. The recorded
-target lets Status recognize `2.7.3-build.1` as the label for `2.7.3+build.1` and preserve the `+` in
-`status.currentVersion`. A conflicting label delays this update. The health check continues to compare the
-requested and recorded versions, even when the blue-green phase is already `Idle`.
+After a successful upgrade, the operator records the target version in `status.currentVersion`.
+The health check compares the requested version with this recorded version, even when the blue-green phase is
+already `Idle`.
 
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
-through your Gateway or Ingress, that people can sign in, or that a backup restores; test those outcomes directly. For
+through your Gateway or Ingress, that people can sign in, or that a backup restores. Test those outcomes directly. For
 the other conditions the operator reports, see
 [OpenBaoCluster status](../../reference/status-and-events/#openbaocluster-status).
 

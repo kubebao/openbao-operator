@@ -2,42 +2,30 @@ package statusops
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// observeActiveVoters uses the inventory Health already read. A StatefulSet
-// can report readiness before all of its Pods appear in the cache.
+// Keep service registration and readiness independent of a later request.
+// Only template adoption needs a publication for that request.
 func observeActiveVoters(cluster *api.OpenBaoCluster, state *StatusState) {
-	voters, server := &api.VoterStatus{}, &api.OpenBaoStatus{}
+	voters, server := &api.VoterStatus{ReadyReplicas: state.ReadyReplicas}, &api.OpenBaoStatus{}
 	cluster.Status.Voters, cluster.Status.OpenBao = voters, server
 	if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 		server.Initialized = ptr.To(true)
 	}
 
-	sts := state.StatefulSet
-	if !observedVoterSet(cluster, sts) {
-		return
-	}
-	voters.ReadyReplicas = ptr.To(sts.Status.ReadyReplicas)
-	if !completeActivePool(cluster.Spec.Replicas, sts, state.Pods) {
-		return
-	}
-
 	pods := state.Pods
+	if len(pods) == 0 {
+		return
+	}
 	server.Version = reportedVersion(pods)
 	server.SealedReplicas = countReports(pods, portopenbao.LabelSealed)
 	if count := countReports(pods, portopenbao.LabelActive); count != nil && *count == 1 {
@@ -48,34 +36,9 @@ func observeActiveVoters(cluster *api.OpenBaoCluster, state *StatusState) {
 			server.Initialized = ptr.To(false)
 		}
 	}
-	if sts.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) {
-		voters.UpdatedReplicas = updatedVoters(sts, pods)
+	if state.PublishedForRequest(cluster) {
+		voters.UpdatedReplicas = state.UpdatedReplicas()
 	}
-}
-
-func observedVoterSet(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	active := portworkload.ResolveVoterTopology(cluster).ActiveRevision
-	return sts != nil && sts.DeletionTimestamp == nil && sts.UID != "" &&
-		sts.Name == resourceidentity.VoterStatefulSetName(cluster, active) &&
-		sts.Generation > 0 && sts.Status.ObservedGeneration == sts.Generation &&
-		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
-}
-
-// During a scale change, a subset of voters cannot establish a uniform version,
-// a unique leader or the number of sealed voters in the new pool.
-func completeActivePool(desired int32, sts *appsv1.StatefulSet, pods []corev1.Pod) bool {
-	if desired < 1 || ptr.Deref(sts.Spec.Replicas, 0) != desired || sts.Status.Replicas != desired || len(pods) != int(desired) {
-		return false
-	}
-	seen := make(map[string]bool, len(pods))
-	for i := range pods {
-		p := &pods[i]
-		if p.DeletionTimestamp != nil || seen[p.Name] || !resourceownership.IsStatefulSetPod(p, sts) {
-			return false
-		}
-		seen[p.Name] = true
-	}
-	return true
 }
 
 func countReports(pods []corev1.Pod, label string) *int32 {
@@ -107,32 +70,18 @@ func reportedVersion(pods []corev1.Pod) string {
 	return strings.TrimPrefix(v, "v")
 }
 
-func updatedVoters(sts *appsv1.StatefulSet, pods []corev1.Pod) *int32 {
-	if sts.Status.UpdateRevision == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) == "" {
-		return nil
+func voterTemplateCondition(status *api.VoterStatus, published int32) metav1.Condition {
+	c := metav1.Condition{
+		Type: string(api.ConditionVoterTemplateCurrent), Status: metav1.ConditionUnknown, Reason: reasonUnknown,
+		Message: "Waiting for the published template and all active voter Pods",
 	}
-	var updated int32
-	for i := range pods {
-		p := &pods[i]
-		if p.Labels[appsv1.StatefulSetRevisionLabel] == "" {
-			return nil
-		}
-		if portworkload.AtPublishedRevision(sts, p) {
-			updated++
-		}
-	}
-	return &updated
-}
-
-func voterTemplateCondition(status *api.VoterStatus, desired int32) metav1.Condition {
-	c := metav1.Condition{Type: string(api.ConditionVoterTemplateCurrent), Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting for the published template and all active voter Pods"}
-	if status == nil || status.UpdatedReplicas == nil {
+	if status == nil || status.UpdatedReplicas == nil || published < 1 {
 		return c
 	}
 	c.Status, c.Reason = metav1.ConditionFalse, "RolloutInProgress"
-	if *status.UpdatedReplicas == desired {
+	if *status.UpdatedReplicas == published {
 		c.Status, c.Reason = metav1.ConditionTrue, "AllVotersUpdated"
 	}
-	c.Message = fmt.Sprintf("%d of %d voters use the published Pod template", *status.UpdatedReplicas, desired)
+	c.Message = fmt.Sprintf("%d of %d voters use the published Pod template", *status.UpdatedReplicas, published)
 	return c
 }

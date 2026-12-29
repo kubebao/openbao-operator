@@ -2,6 +2,7 @@ package statusops
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -10,19 +11,24 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
+
+const previousVoterVersion = "2.7.2"
 
 func activePool() (*api.OpenBaoCluster, *StatusState) {
 	c := newOpenBaoClusterStatusTestObject()
 	c.Name, c.Generation, c.UID = "vaults", 5, "active"
 	c.Spec.Replicas, c.Spec.Version = 3, "2.7.4"
 	c.Status.Initialized = true
-	c.Status.CurrentVersion = "2.7.2"
+	c.Status.CurrentVersion = previousVoterVersion
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace, Generation: 19, UID: "set",
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))},
@@ -31,7 +37,10 @@ func activePool() (*api.OpenBaoCluster, *StatusState) {
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 19, Replicas: 3, ReadyReplicas: 3, UpdateRevision: "rev"},
 	}
 	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "openbao:2.7.3"}}
-	st := &StatusState{StatefulSet: sts, ReadyReplicas: 3, LeaderName: c.Name + "-0", LeaderCount: 1}
+	sts.Status.UpdatedReplicas = 3
+	st := &StatusState{}
+	st.StatefulSet, st.PublishedReplicas = sts, *sts.Spec.Replicas
+	st.ReadyReplicas = &sts.Status.ReadyReplicas
 	for i := range 3 {
 		st.Pods = append(st.Pods, corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", sts.Name, i), Namespace: sts.Namespace,
@@ -40,8 +49,64 @@ func activePool() (*api.OpenBaoCluster, *StatusState) {
 					portopenbao.LabelInitialized: "true", portopenbao.LabelSealed: "false", appsv1.StatefulSetRevisionLabel: "rev"}},
 			Spec: *sts.Spec.Template.Spec.DeepCopy(),
 		})
+		pod := &st.Pods[i]
+		pod.UID = types.UID(pod.Name)
+		maps.Copy(pod.Labels, resourceidentity.VoterPodSelectorLabels(c))
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	}
+	observeVoterLabels(st)
 	return c, st
+}
+
+func observePool(t *testing.T, c *api.OpenBaoCluster, fixture *StatusState) *StatusState {
+	t.Helper()
+	builder := fake.NewClientBuilder()
+	if fixture.StatefulSet != nil {
+		builder.WithObjects(fixture.StatefulSet)
+	}
+	for i := range fixture.Pods {
+		builder.WithObjects(&fixture.Pods[i])
+	}
+	state, err := GatherState(t.Context(), logr.Discard(), builder.Build(), nil, nil, c, nil)
+	require.NoError(t, err)
+	ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
+	return state
+}
+
+func TestVoterReadinessUsesPublishedCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                   string
+		request, ready         int32
+		availability, adoption metav1.ConditionStatus
+	}{
+		{"before reduction", 1, 3, metav1.ConditionTrue, metav1.ConditionUnknown},
+		{"only requested count ready", 1, 1, metav1.ConditionFalse, metav1.ConditionUnknown},
+		{"before expansion", 5, 3, metav1.ConditionTrue, metav1.ConditionUnknown},
+		{"updated but unavailable", 3, 0, metav1.ConditionFalse, metav1.ConditionTrue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, fixture := activePool()
+			c.Spec.Replicas = tc.request
+			fixture.StatefulSet.Status.ReadyReplicas = tc.ready
+			for i := tc.ready; i < 3; i++ {
+				fixture.Pods[i].Status.Conditions[0].Status = corev1.ConditionFalse
+			}
+			state := observePool(t, c, fixture)
+			require.Equal(t, ptr.To(int32(3)), state.UpdatedReplicas())
+			available := findCondition(t, c, api.ConditionAvailable)
+			require.Equal(t, tc.availability, available.Status)
+			require.Equal(t, tc.availability == metav1.ConditionTrue, c.Status.Phase == api.ClusterPhaseRunning)
+			require.Equal(t, tc.adoption, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+			require.Equal(t, &tc.ready, c.Status.Voters.ReadyReplicas)
+			require.Equal(t, tc.ready, c.Status.ReadyReplicas)
+			require.Equal(t, "2.7.3", c.Status.OpenBao.Version)
+			if tc.ready == 1 {
+				require.Contains(t, available.Message, "1/3")
+			}
+		})
+	}
 }
 
 func TestPublicVoterObservations(t *testing.T) {
@@ -55,7 +120,7 @@ func TestPublicVoterObservations(t *testing.T) {
 	apply()
 	require.Equal(t, &api.VoterStatus{ReadyReplicas: ptr.To(int32(3)), UpdatedReplicas: ptr.To(int32(3))}, c.Status.Voters)
 	require.Equal(t, &api.OpenBaoStatus{Initialized: ptr.To(true), Version: "2.7.3", ReportedLeader: st.LeaderName, SealedReplicas: ptr.To(int32(0))}, c.Status.OpenBao)
-	require.Equal(t, "2.7.2", c.Status.CurrentVersion)
+	require.Equal(t, previousVoterVersion, c.Status.CurrentVersion)
 	require.Equal(t, int32(3), c.Status.ReadyReplicas)
 	check := func(kind api.ConditionType, status metav1.ConditionStatus) {
 		t.Helper()
@@ -67,7 +132,7 @@ func TestPublicVoterObservations(t *testing.T) {
 	check(api.ConditionVoterTemplateCurrent, metav1.ConditionTrue)
 	check(api.ConditionReadReplicasRegistered, metav1.ConditionUnknown)
 	st.ReadReplicaMembershipKnown = true
-	st.Pods[0].Labels[portopenbao.LabelVersion] = "2.7.2"
+	st.Pods[0].Labels[portopenbao.LabelVersion] = previousVoterVersion
 	st.Pods[0].Labels[portopenbao.LabelSealed] = "true"
 	st.Pods[0].Labels[appsv1.StatefulSetRevisionLabel] = "old"
 	st.Pods[1].Spec.Containers[0].Image = "stale"
@@ -79,7 +144,10 @@ func TestPublicVoterObservations(t *testing.T) {
 	check(api.ConditionReadReplicasRegistered, metav1.ConditionFalse)
 	st.ReadReplicaRegisteredReplicas = 1
 	st.Pods[2].Labels[appsv1.StatefulSetRevisionLabel] = "old"
-	st.StatefulSet.Status.ReadyReplicas, st.ReadyReplicas = 0, 0
+	st.StatefulSet.Status.ReadyReplicas = 0
+	for i := range st.Pods {
+		st.Pods[i].Status.Conditions[0].Status = corev1.ConditionFalse
+	}
 	apply()
 	require.Equal(t, ptr.To(int32(0)), c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, ptr.To(int32(0)), c.Status.Voters.ReadyReplicas)
@@ -97,27 +165,111 @@ func TestPublicVoterObservations(t *testing.T) {
 	check(api.ConditionVoterTemplateCurrent, metav1.ConditionUnknown)
 }
 
+func TestSameVersionDoesNotProveTemplateAdoption(t *testing.T) {
+	t.Parallel()
+	c, fixture := activePool()
+	c.Status.CurrentVersion, c.Spec.Version = "2.7.3", "2.7.3"
+	fixture.Pods[0].Labels[appsv1.StatefulSetRevisionLabel] = "prior-template"
+	fixture.Pods[1].Spec.Containers[0].Image = "prior-image"
+	observePool(t, c, fixture)
+	require.Equal(t, "2.7.3", c.Status.OpenBao.Version)
+	require.Equal(t, ptr.To(int32(1)), c.Status.Voters.UpdatedReplicas)
+	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
+	require.Equal(t, metav1.ConditionFalse, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+}
+
+func TestVoterFactsHaveIndependentEvidence(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*StatusState){
+		"status ahead of Pod": func(s *StatusState) { s.Pods[0].Status.Conditions[0].Status = corev1.ConditionFalse },
+		"status behind Pods":  func(s *StatusState) { s.StatefulSet.Status.ReadyReplicas-- },
+		"missing condition":   func(s *StatusState) { s.Pods[2].Status.Conditions = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, fixture := activePool()
+			change(fixture)
+			observePool(t, c, fixture)
+			require.Nil(t, c.Status.Voters.ReadyReplicas)
+			require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionAvailable).Status)
+			require.Equal(t, ptr.To(int32(3)), c.Status.Voters.UpdatedReplicas)
+			require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+		})
+	}
+	for name, change := range map[string]func(*StatusState){
+		"prior version marker": func(s *StatusState) {
+			s.StatefulSet.Annotations[constants.AnnotationVoterTemplateVersion] = previousVoterVersion
+		},
+		"stale resolved image": func(s *StatusState) {
+			s.StatefulSet.Annotations[constants.AnnotationResolvedMainImage] = "openbao:2.7.2"
+		},
+		"missing image":    func(s *StatusState) { s.Pods[0].Spec.Containers[0].Image = "" },
+		"unknown revision": func(s *StatusState) { s.StatefulSet.Status.UpdateRevision = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, fixture := activePool()
+			change(fixture)
+			observePool(t, c, fixture)
+			require.Equal(t, ptr.To(int32(3)), c.Status.Voters.ReadyReplicas)
+			require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
+			require.Nil(t, c.Status.Voters.UpdatedReplicas)
+			require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+		})
+	}
+}
+
+func TestServingBlueCannotProveCandidateAdoption(t *testing.T) {
+	t.Parallel()
+	c, fixture := activePool()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Status.BlueGreen = &api.BlueGreenStatus{
+		BlueControllerRevision: "rev", GreenRevision: "candidate", GreenReplicas: 3, Phase: api.PhaseSyncing,
+	}
+	state := observePool(t, c, fixture)
+	require.Equal(t, ptr.To(int32(3)), state.UpdatedReplicas())
+	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
+	require.Equal(t, "2.7.3", c.Status.OpenBao.Version)
+	require.Nil(t, c.Status.Voters.UpdatedReplicas)
+	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+}
+
 func TestPartialPoolCannotReportWholePool(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*StatusState){
-		"stale generation":  func(s *StatusState) { s.StatefulSet.Status.ObservedGeneration-- },
-		"foreign set":       func(s *StatusState) { s.StatefulSet.OwnerReferences[0].UID = "other" },
-		"other pool":        func(s *StatusState) { s.StatefulSet.Name += "-retired" },
-		"foreign voter":     func(s *StatusState) { s.Pods[1].OwnerReferences[0].UID = "former-owner" },
-		"duplicate voter":   func(s *StatusState) { s.Pods[1].Name = s.Pods[0].Name },
-		"missing voter":     func(s *StatusState) { s.Pods = s.Pods[:2] },
-		"terminating voter": func(s *StatusState) { s.Pods[2].DeletionTimestamp = ptr.To(metav1.Now()) },
-		"scaling":           func(s *StatusState) { s.StatefulSet.Status.Replicas++ },
-		"missing set":       func(s *StatusState) { s.StatefulSet = nil },
+		"missing publication count": func(s *StatusState) { s.StatefulSet.Spec.Replicas = nil },
+		"empty publication":         func(s *StatusState) { s.StatefulSet.Spec.Replicas = ptr.To(int32(0)) },
+		"terminal voter":            func(s *StatusState) { s.Pods[1].Status.Phase = corev1.PodFailed },
+		"completed voter":           func(s *StatusState) { s.Pods[1].Status.Phase = corev1.PodSucceeded },
+		"stale generation":          func(s *StatusState) { s.StatefulSet.Status.ObservedGeneration-- },
+		"foreign set":               func(s *StatusState) { s.StatefulSet.OwnerReferences[0].UID = "other" },
+		"other pool":                func(s *StatusState) { s.StatefulSet.Name += "-retired" },
+		"foreign voter":             func(s *StatusState) { s.Pods[1].OwnerReferences[0].UID = "former-owner" },
+		"duplicate voter UID":       func(s *StatusState) { s.Pods[1].UID = s.Pods[0].UID },
+		"missing voter UID":         func(s *StatusState) { s.Pods[1].UID = "" },
+		"reader": func(s *StatusState) {
+			s.Pods[1].Labels[constants.LabelOpenBaoWorkloadPool] = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+		},
+		"missing voter": func(s *StatusState) { s.Pods = s.Pods[:2] },
+		"terminating voter": func(s *StatusState) {
+			s.Pods[2].DeletionTimestamp = ptr.To(metav1.Now())
+			s.Pods[2].Finalizers = []string{"hold"}
+		},
+		"scaling":     func(s *StatusState) { s.StatefulSet.Status.Replicas++ },
+		"missing set": func(s *StatusState) { s.StatefulSet = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, s := activePool()
-			observeActiveVoters(c, s)
+			observePool(t, c, s)
 			require.NotEmpty(t, c.Status.OpenBao.Version)
+			require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
 			change(s)
-			observeActiveVoters(c, s)
+			observePool(t, c, s)
 			require.Equal(t, &api.OpenBaoStatus{Initialized: ptr.To(true)}, c.Status.OpenBao)
+			require.Empty(t, c.Status.ActiveLeader)
+			require.Zero(t, c.Status.ReadyReplicas)
+			require.Nil(t, c.Status.Voters.ReadyReplicas)
 			require.Nil(t, c.Status.Voters.UpdatedReplicas)
+			require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionAvailable).Status)
+			require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
 		})
 	}
 }

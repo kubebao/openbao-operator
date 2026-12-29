@@ -16,7 +16,14 @@ import (
 // patchStatusSSA publishes the Health controller's observation for this generation.
 func (r *OpenBaoClusterReconciler) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cluster.Status.ObservedGeneration = cluster.Generation
-	return appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster)
+	if err := appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster); err != nil {
+		return err
+	}
+	// Blocked policies clear Voters but preserve the legacy ready count.
+	metrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
+	metrics.SetReadyReplicas(cluster.Status.Voters)
+	metrics.SetPhase(cluster.Status.Phase)
+	return nil
 }
 
 func (r *OpenBaoClusterReconciler) updateStatusForPaused(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -76,9 +83,12 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		AdmissionState: admissionStatus,
 		Now:            now,
 	})
-	// 3. Update per-cluster metrics.
+	// Publish metrics only after the status writer accepts this observation.
+	if err := r.patchStatusSSA(ctx, cluster); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	}
+
 	clusterMetrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
-	clusterMetrics.SetReadyReplicas(state.ReadyReplicas)
 	if cluster.Status.ReadReplicas != nil {
 		clusterMetrics.SetReadReplicaCounts(
 			cluster.Status.ReadReplicas.DesiredReplicas,
@@ -89,7 +99,6 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 	} else {
 		clusterMetrics.SetReadReplicaCounts(0, 0, 0, 0)
 	}
-	clusterMetrics.SetPhase(cluster.Status.Phase)
 
 	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster.Spec.SelfInit) {
 		logger.Info("SECURITY WARNING: SelfInit is disabled - root token will be stored in Secret",
@@ -98,17 +107,11 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 			"secret_name", cluster.Name+"-root-token")
 	}
 
-	// 4. Persist status.
-	if err := r.patchStatusSSA(ctx, cluster); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-
 	logger.V(1).Info("Updated status for OpenBaoCluster",
 		"readyReplicas", state.ReadyReplicas,
 		"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
 		"phase", cluster.Status.Phase,
 		"currentVersion", cluster.Status.CurrentVersion)
 
-	// 5. Return the policy requeue decision.
 	return ctrl.Result{RequeueAfter: policyResult.RequeueAfter}, nil
 }

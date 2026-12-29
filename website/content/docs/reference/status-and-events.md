@@ -6,6 +6,8 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaocluster_upgrade_report.go
   - internal/app/openbaocluster/statusops/voters.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/service/workload/serving_voters.go
   - internal/app/openbaocluster/statusops/policy_reconciliation.go
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaorestore_types.go
@@ -56,7 +58,7 @@ the running voters and the upgrade separately.
 {{< command label="inspect" title="Compare desired and observed state" >}}
 kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
   uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
-  version: .spec.version, installed: .status.currentVersion, voters: .status.voters,
+  version: .spec.version, installed: .status.currentVersion, requestedVoters: .spec.replicas, voters: .status.voters,
   openbao: .status.openbao, upgrade: .status.operations.upgrade,
   conditions: [.status.conditions[]? |
     select(.type == "Available" or .type == "VoterTemplateCurrent" or .type == "Degraded")]
@@ -68,19 +70,25 @@ kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
    Matching generations alone do not prove that the workload has converged.
 2. Check `Available` and `Degraded`. Use `status.phase` for context. Its possible values are
    `Initializing`, `Running`, `Upgrading`, `BackingUp` and `Failed`.
-3. Compare the voter counts with `spec.replicas`. For example, three ready voters and one updated voter
-   means that two voters still need the published template. Check `VoterTemplateCurrent` before you
-   conclude that all voters use that template.
+3. To verify a rollout, check `VoterTemplateCurrent` and compare the ready and updated counts with
+   `spec.replicas`. A voter can use the new template before it becomes Ready.
 
 ### Active voters
 
 The following fields describe the active voter pool. They exclude steady read replicas. A missing value
 means the operator could not establish that fact. A count of zero means the operator observed zero.
 
+For example, if you request three voters while five still serve, `Available=True` means all five are Ready.
+If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
+While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
+
+During a blue-green upgrade, Health checks Blue until promotion enters cleanup. It then checks Green.
+A candidate pool cannot make the serving pool available.
+
 | Field under `status` | What the operator observed |
 | --- | --- |
-| `voters.readyReplicas` | Ready replicas reported by the active StatefulSet for its current generation |
-| `voters.updatedReplicas` | Active voter Pods on the published revision and OpenBao image, regardless of readiness |
+| `voters.readyReplicas` | Ready Pods in the serving StatefulSet, confirmed against its current status |
+| `voters.updatedReplicas` | Pods on the published revision and OpenBao image. Absent until the publication matches the requested generation and count. |
 | `openbao.initialized` | True after confirmed initialization. Before confirmation, false requires every active voter to report that it is uninitialized. |
 | `openbao.reportedLeader` | Exactly one active voter reports leadership and every voter reports its role |
 | `openbao.sealedReplicas` | The number of sealed voters when all active voters report seal state |
@@ -124,8 +132,8 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 
 | Type | Signal |
 | --- | --- |
-| `Available` | Ready voter workload replicas |
-| `VoterTemplateCurrent` | All expected active voter Pods use the template published for the observed generation. Unknown while the operator lacks a complete observation. |
+| `Available` | All voters in the serving StatefulSet are Ready. Unknown if Health cannot verify the pool or the count. |
+| `VoterTemplateCurrent` | All requested voters use the published Pod template. Unknown while publication or adoption cannot be verified. |
 | `TLSReady` | TLS assets required by the selected mode |
 | `ACMEIntegrationReady` | Operator-known ACME reachability and Gateway prerequisites |
 | `ACMECacheReady` | Shared ACME state for HA or blue-green topologies |

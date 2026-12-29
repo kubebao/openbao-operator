@@ -147,7 +147,11 @@ func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired o
 	if live.Generation != observed.Generation {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
 	}
-	if portworkload.ResolveVoterTopology(observed) != portworkload.ResolveVoterTopology(live) ||
+	if live.DeletionTimestamp != nil || live.Spec.Paused != observed.Spec.Paused {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster deletion or pause changed before status apply")
+	}
+	if portworkload.RecordedVoterTopology(observed) != portworkload.RecordedVoterTopology(live) ||
+		observed.Status.AcceptedUpgradeStrategy != live.Status.AcceptedUpgradeStrategy ||
 		observed.Status.Initialized != live.Status.Initialized || observed.Status.SelfInitialized != live.Status.SelfInitialized {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("active pool or initialization changed before status apply")
 	}
@@ -222,6 +226,16 @@ func PatchStatusOwnedFields(
 		return fmt.Errorf("cluster is required")
 	}
 
+	// Omit an empty section so apply prunes our last observation. Applying
+	// an empty object over its last field can leave a null value, which the
+	// status schema rejects. A pointer to a measured zero is still a value.
+	voters, server := cluster.Status.Voters, cluster.Status.OpenBao
+	if voters != nil && *voters == (openbaov1alpha1.VoterStatus{}) {
+		voters = nil
+	}
+	if server != nil && *server == (openbaov1alpha1.OpenBaoStatus{}) {
+		server = nil
+	}
 	var nulls []string
 	if cluster.Status.ReadReplicas == nil {
 		nulls = append(nulls, "status.readReplicas")
@@ -231,8 +245,8 @@ func PatchStatusOwnedFields(
 		Phase:              cluster.Status.Phase,
 		ActiveLeader:       cluster.Status.ActiveLeader,
 		ReadyReplicas:      cluster.Status.ReadyReplicas,
-		Voters:             cluster.Status.Voters,
-		OpenBao:            cluster.Status.OpenBao,
+		Voters:             voters,
+		OpenBao:            server,
 		ReadReplicas:       cluster.Status.ReadReplicas,
 		CurrentVersion:     legacyHealthVersion(cluster),
 		Conditions:         cluster.Status.Conditions,

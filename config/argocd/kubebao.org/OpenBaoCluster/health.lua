@@ -7,7 +7,7 @@ if obj.status == nil then
 end
 
 local generation = obj.metadata.generation or 0
-if (obj.status.observedGeneration or 0) < generation then
+if generation == 0 or obj.status.observedGeneration ~= generation then
   hs.status = "Progressing"
   hs.message = "Waiting for the operator to observe the latest spec"
   return hs
@@ -19,8 +19,11 @@ for _, condition in ipairs(obj.status.conditions or {}) do
 end
 
 local available = conditions.Available
+local template = conditions.VoterTemplateCurrent
+local voters = obj.status.voters
+local legacy = voters == nil and obj.status.openbao == nil and template == nil
 local availableCurrent = available ~= nil and
-  (available.observedGeneration == nil or available.observedGeneration == generation)
+  (available.observedGeneration == generation or (legacy and available.observedGeneration == nil))
 
 -- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
 if availableCurrent and available.status == "Unknown" and available.reason == "Paused" then
@@ -58,6 +61,23 @@ local readyPhases = { Running = true, BackingUp = true }
 local availableNow = availableCurrent and available.status == "True"
 local ready = availableNow and readyPhases[obj.status.phase]
 if ready and versionReached then
+  -- Availability covers the serving pool. A sync wave must also wait for the requested voters.
+  local requested = obj.spec.replicas
+  local count = obj.status.readyReplicas
+  if not legacy then
+    count = voters and voters.readyReplicas
+  end
+  if not requested or requested < 1 or count ~= requested then
+    hs.status = "Progressing"
+    hs.message = "Waiting for the requested voter count"
+    return hs
+  end
+  if not legacy and (not template or template.observedGeneration ~= generation or
+      template.status ~= "True" or voters.updatedReplicas ~= requested) then
+    hs.status = "Progressing"
+    hs.message = "Waiting for all voters to use the published template"
+    return hs
+  end
   hs.status = "Healthy"
   hs.message = available.message or "Available"
   if warning ~= nil then

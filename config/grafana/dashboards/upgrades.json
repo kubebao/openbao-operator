@@ -456,13 +456,13 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(openbao_cluster_ready_replicas, exported_namespace)",
+        "definition": "label_values(openbao_cluster_phase, exported_namespace)",
         "includeAll": false,
         "label": "Namespace",
         "name": "namespace",
         "options": [],
         "query": {
-          "query": "label_values(openbao_cluster_ready_replicas, exported_namespace)",
+          "query": "label_values(openbao_cluster_phase, exported_namespace)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -479,13 +479,13 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(openbao_cluster_ready_replicas{exported_namespace=\"$namespace\"}, name)",
+        "definition": "label_values(openbao_cluster_phase{exported_namespace=\"$namespace\"}, name)",
         "includeAll": false,
         "label": "Cluster",
         "name": "cluster",
         "options": [],
         "query": {
-          "query": "label_values(openbao_cluster_ready_replicas{exported_namespace=\"$namespace\"}, name)",
+          "query": "label_values(openbao_cluster_phase{exported_namespace=\"$namespace\"}, name)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,

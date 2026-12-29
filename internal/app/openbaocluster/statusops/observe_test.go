@@ -11,14 +11,58 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
+
+func TestGatherStateConfirmsPublicationWithDirectReader(t *testing.T) {
+	t.Parallel()
+	c, fixture := activePool()
+	c.Status.ReadyReplicas = 3
+	c.Status.Voters = &openbaov1alpha1.VoterStatus{ReadyReplicas: ptr.To(int32(3))}
+	objects := make([]client.Object, 1, 1+len(fixture.Pods))
+	objects[0] = fixture.StatefulSet
+	for i := range fixture.Pods {
+		objects = append(objects, &fixture.Pods[i])
+	}
+	cached := fake.NewClientBuilder().WithObjects(objects...).Build()
+	var reads, lists int
+	direct := fake.NewClientBuilder().WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, k client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			require.NoError(t, k.Get(ctx, key, o, opts...))
+			reads++
+			if reads == 2 {
+				o.SetResourceVersion("new-publication")
+			}
+			return nil
+		},
+		List: func(ctx context.Context, k client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			require.IsType(t, &corev1.PodList{}, list)
+			lists++
+			return k.List(ctx, list, opts...)
+		},
+	}).Build()
+	state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, direct)
+	require.NoError(t, err)
+	require.Equal(t, 2, reads)
+	require.Equal(t, 1, lists)
+	require.False(t, state.Available())
+	result := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
+	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+	require.Nil(t, c.Status.Voters.ReadyReplicas)
+	require.Nil(t, c.Status.Voters.UpdatedReplicas)
+	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, openbaov1alpha1.ConditionAvailable).Status)
+}
 
 func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -66,17 +110,7 @@ func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 	foreign.Name = "data-example-read-2"
 	foreign.Annotations = nil
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, dataPVC, otherPVC, pending, bound, foreign).Build()
-	state, err := GatherState(context.Background(), logr.Discard(), reader, nil, nil, cluster, LabelConfig{
-		AppInstanceKey:       "app.kubernetes.io/instance",
-		AppManagedByKey:      "app.kubernetes.io/managed-by",
-		AppManagedByValue:    "openbao-operator",
-		OpenBaoClusterKey:    "openbao.org/cluster",
-		OpenBaoComponentKey:  "openbao.org/component",
-		BackupComponentValue: "backup",
-		AppNameKey:           "app.kubernetes.io/name",
-		AppNameValue:         "openbao",
-		OpenBaoRevisionKey:   "openbao.org/revision",
-	})
+	state, err := GatherState(context.Background(), logr.Discard(), reader, nil, nil, cluster, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, state.DataPVCCount)
 	require.Equal(t, 2, state.ReadReplicaDataPVCCount)
@@ -169,17 +203,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 		},
 	}
 
-	state, err := GatherState(context.Background(), logr.Discard(), reader, factory, membership, cluster, LabelConfig{
-		AppInstanceKey:       "app.kubernetes.io/instance",
-		AppManagedByKey:      "app.kubernetes.io/managed-by",
-		AppManagedByValue:    "openbao-operator",
-		OpenBaoClusterKey:    "openbao.org/cluster",
-		OpenBaoComponentKey:  "openbao.org/component",
-		BackupComponentValue: "backup",
-		AppNameKey:           "app.kubernetes.io/name",
-		AppNameValue:         "openbao",
-		OpenBaoRevisionKey:   "openbao.org/revision",
-	})
+	state, err := GatherState(context.Background(), logr.Discard(), reader, factory, membership, cluster, nil)
 	require.NoError(t, err)
 	require.True(t, state.ReadServingKnown)
 	require.True(t, state.ReadServingAvailable)
@@ -195,28 +219,21 @@ func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", UID: "cluster"},
+		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyBlueGreen,
 			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
 				BlueControllerRevision: "blue-controller-revision",
 				GreenRevision:          "green-revision",
+				GreenReplicas:          5,
 				Phase:                  openbaov1alpha1.PhaseDemotingBlue,
 			},
 		},
 	}
 	labelsForPod := func(controllerRevision, revision string) map[string]string {
-		podLabels := map[string]string{
-			constants.LabelAppName:                constants.LabelValueAppNameOpenBao,
-			constants.LabelAppInstance:            cluster.Name,
-			constants.LabelAppManagedBy:           constants.LabelValueAppManagedByOpenBaoOperator,
-			constants.LabelOpenBaoCluster:         cluster.Name,
-			constants.LabelOpenBaoWorkloadPool:    constants.LabelValueOpenBaoWorkloadPoolVoter,
-			appsv1.ControllerRevisionHashLabelKey: controllerRevision,
-		}
-		if revision != "" {
-			podLabels[constants.LabelOpenBaoRevision] = revision
-		}
+		podLabels := resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, revision)
+		podLabels[appsv1.ControllerRevisionHashLabelKey] = controllerRevision
 		return podLabels
 	}
 	bluePod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
@@ -227,34 +244,52 @@ func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 		Name: "example-green-revision-0", Namespace: cluster.Namespace,
 		Labels: labelsForPod("green-controller-revision", "green-revision"),
 	}}
-	blue := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: cluster.Namespace}}
-	green := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "example-green-revision", Namespace: cluster.Namespace}}
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(blue, green, bluePod, greenPod).Build()
-	labels := LabelConfig{
-		AppInstanceKey:       constants.LabelAppInstance,
-		OpenBaoClusterKey:    constants.LabelOpenBaoCluster,
-		OpenBaoComponentKey:  constants.LabelOpenBaoComponent,
-		BackupComponentValue: "backup",
-		AppNameKey:           constants.LabelAppName,
-		AppNameValue:         constants.LabelValueAppNameOpenBao,
-		AppManagedByKey:      constants.LabelAppManagedBy,
-		AppManagedByValue:    constants.LabelValueAppManagedByOpenBaoOperator,
-		OpenBaoRevisionKey:   constants.LabelOpenBaoRevision,
+	ownedSet := func(name string, pod *corev1.Pod, ready int32) *appsv1.StatefulSet {
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace, UID: types.UID(name), Generation: 1,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
+				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}},
+			Spec:   appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))},
+			Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: ready},
+		}
+		sts.Spec.Template.Labels = pod.Labels
+		pod.UID = types.UID(pod.Name)
+		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		condition := corev1.ConditionFalse
+		if ready == 1 {
+			condition = corev1.ConditionTrue
+		}
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: condition}}
+		return sts
 	}
+	blue := ownedSet("example", bluePod, 0)
+	green := ownedSet("example-green-revision", greenPod, 1)
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(blue, green, bluePod, greenPod).Build()
 	checkVoters := func(t *testing.T, want *appsv1.StatefulSet, wantPod *corev1.Pod) {
 		t.Helper()
-		state, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, labels)
+		state, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, nil)
 		require.NoError(t, err)
 		require.NotNil(t, state.StatefulSet)
 		require.Equal(t, want.Name, state.StatefulSet.Name)
+		require.Equal(t, *want.Spec.Replicas, state.PublishedReplicas)
+		require.Equal(t, &want.Status.ReadyReplicas, state.ReadyReplicas)
+		require.Equal(t, want == green, state.Available())
 		require.Len(t, state.Pods, 1)
 		require.Equal(t, wantPod.Name, state.Pods[0].Name)
 		require.NotNil(t, state.Pod0)
 		require.Equal(t, wantPod.Name, state.Pod0.Name)
 	}
 
-	// Until cleanup, only the controller revision distinguishes the original Blue Pods.
+	// Before cleanup, Green cannot replace the original Blue voters.
 	checkVoters(t, blue, bluePod)
+	cluster.Status.BlueGreen.BlueControllerRevision = ""
+	checkVoters(t, blue, bluePod)
+	cluster.Status.BlueGreen.BlueControllerRevision = "stale"
+	unconfirmed, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, nil)
+	require.NoError(t, err)
+	require.Nil(t, unconfirmed.ReadyReplicas)
+	require.Empty(t, unconfirmed.Pods)
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	checkVoters(t, green, greenPod)
 

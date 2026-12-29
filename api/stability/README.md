@@ -66,8 +66,8 @@ These are separate decisions. The served and storage version remains `kubebao.or
 
 | Need | Fields to read | Compatibility decision |
 | --- | --- | --- |
-| Health for the requested spec | `observedGeneration`, `conditions`, `phase` and `readyReplicas` | Preserve existing automation fields. Check each condition's generation. |
-| Readiness and template adoption | `voters` and `VoterTemplateCurrent` | Missing counts are unknown. Never infer a rollout from a version string. |
+| Serving voter availability | `observedGeneration`, `Available` and `voters.readyReplicas` | Check the condition’s generation. A healthy serving pool can differ from `spec.replicas`. The legacy `readyReplicas` alone cannot distinguish zero from an unknown count. |
+| Requested voter rollout | `VoterTemplateCurrent`, `voters.readyReplicas` and `voters.updatedReplicas` | Require a current, true condition and both counts equal to `spec.replicas`. Missing counts are unknown. |
 | Server observations | `openbao` | A mixed pool can omit the version. Keep `currentVersion` as the installation baseline. |
 | Read-pool membership | `ReadReplicasRegistered` | Keep `RaftMembershipReady` for current consumers. Neither condition establishes voter quorum. |
 | Upgrade progress and outcome | `operations.upgrade` | Match the execution ID within one cluster UID. Never use public results to resume an operation. |

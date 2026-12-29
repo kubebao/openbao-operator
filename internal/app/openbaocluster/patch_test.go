@@ -49,6 +49,14 @@ func TestHealthRetryRejectsReplacedVoters(t *testing.T) {
 	live.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "retry"}
 	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
 	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
+	live.DeletionTimestamp = &metav1.Time{}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "deletion")
+	live = c.DeepCopy()
+	live.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "active pool")
 }
 
 func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.T) {
@@ -105,6 +113,12 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 	if !strings.Contains(gotPayload, want) {
 		t.Fatalf("apply payload missing %s: %s", want, gotPayload)
 	}
+
+	cluster.Status.Voters = &openbaov1alpha1.VoterStatus{}
+	cluster.Status.OpenBao = &openbaov1alpha1.OpenBaoStatus{}
+	require.NoError(t, PatchStatusOwnedFields(t.Context(), k8sClient, k8sClient, cluster))
+	require.NotContains(t, string(payload), `"voters"`)
+	require.NotContains(t, string(payload), `"openbao"`)
 }
 
 func TestPatchStatusOwnedFields_RejectsFieldOwnershipConflict(t *testing.T) {

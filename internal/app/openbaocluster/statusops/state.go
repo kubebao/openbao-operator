@@ -3,15 +3,13 @@ package statusops
 import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // StatusState holds observed cluster state used for status computation.
 type StatusState struct {
-	// StatefulSet observed state.
-	StatefulSet   *appsv1.StatefulSet
-	ReadyReplicas int32
-	Available     bool
-	StatusStale   bool // StatefulSet status may lag behind reality.
+	workload.ServingVoters
 
 	// Read-replica StatefulSet observed state.
 	ReadReplicaStatefulSet        *appsv1.StatefulSet
@@ -35,7 +33,6 @@ type StatusState struct {
 	ReadReplicaDataPVCStorageClassUnset bool
 
 	// Pod state.
-	Pods             []corev1.Pod
 	Pod0             *corev1.Pod
 	LeaderName       string
 	LeaderCount      int

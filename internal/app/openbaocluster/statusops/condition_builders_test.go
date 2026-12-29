@@ -44,7 +44,7 @@ func TestBuildAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildAvailableCondition(tt.replicas, tt.readyReplicas)
+			cond := buildAvailableCondition(&StatusState{ServingVoters: observedVoters(tt.replicas, tt.readyReplicas)})
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -355,13 +355,22 @@ func TestBuildReadServingAvailableCondition(t *testing.T) {
 				},
 			},
 			state: &clusterState{
-				Available:                false,
+				ServingVoters:            observedVoters(3, 1),
 				ReadReplicaReadyReplicas: 1,
 				ReadServingKnown:         true,
 				ReadServingAvailable:     true,
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonReadServingWithoutQuorum,
+		},
+		{
+			name: "unknown voter readiness preserves observed reader availability",
+			cluster: &openbaov1alpha1.OpenBaoCluster{
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}},
+			},
+			state:      &clusterState{ReadReplicaReadyReplicas: 1, ReadServingKnown: true, ReadServingAvailable: true},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: ReasonReadServingAvailable,
 		},
 		{
 			name: "ready replicas not yet observed serving",
@@ -591,12 +600,12 @@ func TestComputePhase(t *testing.T) {
 	}{
 		{
 			name:      "initializing",
-			state:     &clusterState{Available: false},
+			state:     &clusterState{},
 			wantPhase: openbaov1alpha1.ClusterPhaseInitializing,
 		},
 		{
 			name:      "running",
-			state:     &clusterState{Available: true},
+			state:     &clusterState{ServingVoters: observedVoters(3, 3)},
 			wantPhase: openbaov1alpha1.ClusterPhaseRunning,
 		},
 		{

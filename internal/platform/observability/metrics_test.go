@@ -85,6 +85,22 @@ func gatherReconcileSeries(t *testing.T, m *ReconcileMetrics) map[string][]*dto.
 	return result
 }
 
+func TestClusterMetrics_ReadyReplicas(t *testing.T) {
+	m := NewClusterMetrics("readiness", "serving")
+	t.Cleanup(m.Clear)
+	for _, missing := range []*openbaov1alpha1.VoterStatus{nil, {}} {
+		ready := int32(3)
+		voters := &openbaov1alpha1.VoterStatus{ReadyReplicas: &ready}
+		m.SetReadyReplicas(voters)
+		require.Equal(t, 3.0, testutil.ToFloat64(clusterReadyReplicasGauge.WithLabelValues(m.namespace, m.name)))
+		m.SetReadyReplicas(missing)
+		require.False(t, clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name))
+		ready = 0
+		m.SetReadyReplicas(voters)
+		require.True(t, clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name))
+	}
+}
+
 func TestClusterMetrics_SetPhase(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -130,7 +130,7 @@ Changing the word `Development` to `Hardened` does not complete the production c
    Confirm:
 
    - `status.phase` is `Running`;
-   - `status.readyReplicas` equals `spec.replicas`;
+   - `status.voters.readyReplicas` equals `spec.replicas` and `VoterTemplateCurrent=True`;
    - `Available=True` and `TLSReady=True`;
    - every voter Pod is Ready and its PVC is Bound;
    - the TLS mode and storage match the declared configuration.
@@ -190,7 +190,7 @@ method, role, identity, or network path works. Test a real human login before de
 | Admission rejects the profile | Required `Hardened` TLS, unseal, self-init, requests, or replica fields |
 | Pods remain Pending | StorageClass, PVC events, resource availability, and placement rules |
 | Pods crash or remain sealed | Generated configuration, unseal Secret or identity, TLS mounts, and events |
-| `Available=False` with some Ready Pods | Desired versus ready replica count and per-Pod conditions |
+| `Available=False` with some Ready Pods | Ready Pods in the serving StatefulSet and each Pod’s conditions |
 | `ProductionReady=False` | The exact condition reason; do not infer it from Pod readiness alone |
 
 Continue with [production operations](../prepare-day-2/).

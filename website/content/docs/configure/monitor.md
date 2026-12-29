@@ -14,6 +14,8 @@ verifiedBy:
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/platform/constants/timing.go
   - internal/platform/observability/metrics.go
+  - internal/controller/openbaocluster/status.go
+  - config/grafana
   - internal/platform/observability/kubernetes.go
   - internal/service/networking/metrics.go
   - internal/service/networking/services.go
@@ -197,7 +199,12 @@ is still required. Workload and administrative operations retain their immediate
 | Upgrade | `openbao_upgrade_in_progress`, failure, rollback, and duration metrics |
 | Read pool | `openbao_cluster_read_replicas_desired`, `_ready`, `_registered`, and `_healthy` |
 
-The repository includes focused dashboards under `config/grafana/dashboards/`; apply `config/grafana` as a starting
+`openbao_cluster_ready_replicas` counts Ready voters in the serving pool. Health removes the series
+when it cannot verify readiness. Zero means no voter in the observed pool is Ready. Check for missing
+samples and compare the [voter conditions](../../reference/status-and-events/#active-voters) with the request
+before you treat a rollout as complete.
+
+The repository includes focused dashboards under `config/grafana/dashboards/`. Apply `config/grafana` as a starting
 point. Alert rules remain user-managed. Begin with availability, stale backups, sustained reconciliation errors, and
 read-pool degradation, then tune thresholds from observed behavior. The last-success backup metric exists only after
 the first successful backup, so a freshness rule must also detect an absent or never-successful series. The same

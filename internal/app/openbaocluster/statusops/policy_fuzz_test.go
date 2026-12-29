@@ -134,7 +134,7 @@ func FuzzApplyAllConditions(f *testing.F) {
 
 		upgradeFailed, upgradeInProgress := fuzzUpgradeState(cluster.Status.Upgrade)
 		state := &clusterState{
-			ReadyReplicas:            clampReplicas(readyReplicas),
+			ServingVoters:            observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
 			Initialized:              initialized,
 			InitializedKnown:         initializedKnown,
 			Sealed:                   sealed,
@@ -145,7 +145,6 @@ func FuzzApplyAllConditions(f *testing.F) {
 			BackupJobName:            sanitizeClusterToken(storageClass, "backup-job"),
 			UpgradeFailed:            upgradeFailed,
 			UpgradeInProgress:        upgradeInProgress,
-			Available:                clampReplicas(readyReplicas) == clampReplicas(replicas) && clampReplicas(replicas) > 0,
 			DataPVCCount:             int(profileSeed % 4),
 			DataPVCStorageClassUnset: tlsSeed%3 == 0,
 		}

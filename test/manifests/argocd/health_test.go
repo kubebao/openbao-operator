@@ -53,6 +53,62 @@ func TestHealthChecksMatchFixtures(t *testing.T) {
 	}
 }
 
+// An available serving pool can differ from the requested population or template.
+// Legacy operators report neither voters nor VoterTemplateCurrent.
+func TestServingVotersAndConvergence(t *testing.T) {
+	dir := filepath.Join(customizationsDir, "kubebao.org", "OpenBaoCluster")
+	script := string(readFile(t, filepath.Join(dir, "health.lua")))
+	fixture := readFile(t, filepath.Join(dir, "testdata", "healthy_running.yaml"))
+	for _, tc := range []struct {
+		name           string
+		ready, updated int
+		template       string
+		generation     int
+		want           string
+	}{
+		{"settled", 3, 3, "True", 2, "Healthy"},
+		{"waiting for reduction", 5, 5, "Unknown", 2, "Progressing"},
+		{"waiting for expansion", 1, 1, "Unknown", 2, "Progressing"},
+		{"same version change", 3, 1, "False", 2, "Progressing"},
+		{"unconfirmed template", 3, 3, "Unknown", 2, "Progressing"},
+		{"missing condition", 3, 3, "", 2, "Progressing"},
+		{"stale template", 3, 3, "True", 1, "Progressing"},
+		{"conflicting updated count", 3, 1, "True", 2, "Progressing"},
+		{"conflicting ready count", 5, 3, "True", 2, "Progressing"},
+		{"missing ready count despite legacy readiness", -1, 3, "True", 2, "Progressing"},
+		{"missing updated count", 3, -1, "True", 2, "Progressing"},
+		{"only server observations", -1, -1, "", 2, "Progressing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var obj map[string]any
+			require.NoError(t, yaml.Unmarshal(fixture, &obj))
+			status, ok := obj["status"].(map[string]any)
+			require.True(t, ok)
+			status["openbao"] = map[string]any{"initialized": true}
+			voters := map[string]any{}
+			if tc.ready >= 0 {
+				voters["readyReplicas"] = float64(tc.ready)
+			}
+			if tc.updated >= 0 {
+				voters["updatedReplicas"] = float64(tc.updated)
+			}
+			if len(voters) > 0 {
+				status["voters"] = voters
+			}
+			if tc.template != "" {
+				conditions, ok := status["conditions"].([]any)
+				require.True(t, ok)
+				status["conditions"] = append(conditions, map[string]any{
+					"type": "VoterTemplateCurrent", "status": tc.template, "observedGeneration": float64(tc.generation),
+				})
+			}
+			health, err := runHealthCheck(script, obj)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, health.Status, health.Message)
+		})
+	}
+}
+
 func healthScripts(t *testing.T) []string {
 	t.Helper()
 	scripts, err := filepath.Glob(filepath.Join(customizationsDir, "*", "*", "health.lua"))

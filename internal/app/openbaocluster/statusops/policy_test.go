@@ -7,12 +7,10 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestApplyPolicyProjectsObservedState(t *testing.T) {
@@ -22,32 +20,8 @@ func TestApplyPolicyProjectsObservedState(t *testing.T) {
 	original := &openbaov1alpha1.OpenBaoCluster{
 		Status: openbaov1alpha1.OpenBaoClusterStatus{ReadyReplicas: 1},
 	}
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Generation: 4},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-			Version:  "2.4.4",
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized:    true,
-			CurrentVersion: "2.4.3",
-		},
-	}
-	state := &StatusState{
-		ReadyReplicas:    3,
-		Available:        true,
-		Initialized:      true,
-		InitializedKnown: true,
-		SealedKnown:      true,
-		LeaderName:       "example-0",
-		LeaderCount:      1,
-		Pods: []corev1.Pod{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   "example-0",
-				Labels: map[string]string{portopenbao.LabelVersion: "2.4.4"},
-			},
-		}},
-	}
+	cluster, state := activePool()
+	cluster.Status.CurrentVersion = "2.4.3"
 
 	result := ApplyPolicy(logr.Discard(), PolicyInput{
 		Original: original,
@@ -58,7 +32,7 @@ func TestApplyPolicyProjectsObservedState(t *testing.T) {
 
 	assert.Equal(t, int32(3), cluster.Status.ReadyReplicas)
 	assert.Nil(t, cluster.Status.ReadReplicas)
-	assert.Equal(t, "example-0", cluster.Status.ActiveLeader)
+	assert.Equal(t, "vaults-0", cluster.Status.ActiveLeader)
 	assert.Equal(t, openbaov1alpha1.ClusterPhaseRunning, cluster.Status.Phase)
 	assert.Equal(t, "2.4.3", cluster.Status.CurrentVersion, "the observed leader cannot advance the accepted version")
 	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)

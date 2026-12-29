@@ -27,8 +27,8 @@ func applyAllConditions(
 	set(buildInitializedCondition(state.Initialized, state.InitializedKnown))
 	set(buildSealedCondition(state.Sealed, state.SealedKnown))
 	set(buildLeaderCondition(state.LeaderCount, state.LeaderName))
-	set(buildAvailableCondition(spec.Replicas, state.ReadyReplicas))
-	set(voterTemplateCondition(status.Voters, spec.Replicas))
+	set(buildAvailableCondition(state))
+	set(voterTemplateCondition(status.Voters, state.PublishedReplicas))
 	set(buildDegradedCondition(spec, status, state.UpgradeFailed))
 	set(buildUpgradingCondition(status, spec))
 	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))
@@ -98,7 +98,7 @@ func computePhase(state *StatusState) openbaov1alpha1.ClusterPhase {
 	if state.BackupInProgress {
 		return openbaov1alpha1.ClusterPhaseBackingUp
 	}
-	if state.Available {
+	if state.Available() {
 		return openbaov1alpha1.ClusterPhaseRunning
 	}
 	return openbaov1alpha1.ClusterPhaseInitializing

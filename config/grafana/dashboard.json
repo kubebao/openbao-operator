@@ -184,19 +184,12 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "thresholds"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "short"
+          "unit": "short",
+          "noValue": "Unknown"
         }
       },
       "gridPos": {
@@ -227,10 +220,12 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "openbao_cluster_ready_replicas{exported_namespace=\"$namespace\", name=\"$cluster\"}",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ],
-      "title": "Ready Replicas",
+      "title": "Ready voters",
       "type": "gauge"
     },
     {
@@ -2057,7 +2052,7 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(openbao_cluster_ready_replicas, exported_namespace)",
+        "definition": "label_values(openbao_cluster_phase, exported_namespace)",
         "hide": 0,
         "includeAll": false,
         "label": "Namespace",
@@ -2065,7 +2060,7 @@
         "name": "namespace",
         "options": [],
         "query": {
-          "query": "label_values(openbao_cluster_ready_replicas, exported_namespace)",
+          "query": "label_values(openbao_cluster_phase, exported_namespace)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -2085,7 +2080,7 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(openbao_cluster_ready_replicas{exported_namespace=\"$namespace\"}, name)",
+        "definition": "label_values(openbao_cluster_phase{exported_namespace=\"$namespace\"}, name)",
         "hide": 0,
         "includeAll": false,
         "label": "Cluster",
@@ -2093,7 +2088,7 @@
         "name": "cluster",
         "options": [],
         "query": {
-          "query": "label_values(openbao_cluster_ready_replicas{exported_namespace=\"$namespace\"}, name)",
+          "query": "label_values(openbao_cluster_phase{exported_namespace=\"$namespace\"}, name)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,

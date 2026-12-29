@@ -23,8 +23,7 @@ func TestDetermineStatusRequeue(t *testing.T) {
 	}
 	convergedReadState := func() *StatusState {
 		return &StatusState{
-			Available:                     true,
-			ReadyReplicas:                 3,
+			ServingVoters:                 observedVoters(3, 3),
 			ReadReplicaReadyReplicas:      2,
 			ReadReplicaRegisteredReplicas: 2,
 			ReadReplicaHealthyReplicas:    2,
@@ -47,6 +46,8 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		}
 	}
 
+	stale := observedVoters(3, 3)
+	stale.ReadyReplicas = nil
 	tests := []struct {
 		name     string
 		state    *StatusState
@@ -57,41 +58,53 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		{name: "nil guards return zero"},
 		{
 			name:     "stale status requeues",
-			state:    &StatusState{StatusStale: true},
+			state:    &StatusState{ServingVoters: stale},
 			original: &openbaov1alpha1.OpenBaoCluster{},
 			cluster:  &openbaov1alpha1.OpenBaoCluster{},
 			want:     constants.RequeueShort,
 		},
 		{
 			name:     "partial voter readiness requeues",
-			state:    &StatusState{ReadyReplicas: 1},
+			state:    &StatusState{ServingVoters: observedVoters(3, 1)},
 			original: &openbaov1alpha1.OpenBaoCluster{},
 			cluster:  &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3}},
 			want:     constants.RequeueShort,
 		},
 		{
 			name:     "voter readiness transition requeues",
-			state:    &StatusState{Available: true, ReadyReplicas: 3},
+			state:    &StatusState{ServingVoters: observedVoters(3, 3)},
 			original: &openbaov1alpha1.OpenBaoCluster{Status: openbaov1alpha1.OpenBaoClusterStatus{ReadyReplicas: 2}},
 			cluster:  &openbaov1alpha1.OpenBaoCluster{},
 			want:     constants.RequeueShort,
 		},
 		{
-			name:     "zero voter readiness does not requeue",
+			name:     "no published voter set does not requeue",
 			state:    &StatusState{},
 			original: &openbaov1alpha1.OpenBaoCluster{},
 			cluster:  &openbaov1alpha1.OpenBaoCluster{},
 		},
 		{
+			name:     "pending reduction with healthy publication uses normal cadence",
+			state:    &StatusState{ServingVoters: observedVoters(5, 5)},
+			original: &openbaov1alpha1.OpenBaoCluster{Status: openbaov1alpha1.OpenBaoClusterStatus{ReadyReplicas: 5}},
+			cluster:  &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3}},
+		},
+		{
+			name:     "pending expansion with healthy publication uses normal cadence",
+			state:    &StatusState{ServingVoters: observedVoters(3, 3)},
+			original: &openbaov1alpha1.OpenBaoCluster{Status: openbaov1alpha1.OpenBaoClusterStatus{ReadyReplicas: 3}},
+			cluster:  &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 5}},
+		},
+		{
 			name:     "partial read readiness requeues",
-			state:    &StatusState{Available: true, ReadyReplicas: 3, ReadReplicaReadyReplicas: 1},
+			state:    &StatusState{ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 1},
 			original: &openbaov1alpha1.OpenBaoCluster{},
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
 		},
 		{
 			name:     "unknown read serving requeues",
-			state:    &StatusState{Available: true, ReadyReplicas: 3, ReadReplicaReadyReplicas: 2},
+			state:    &StatusState{ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2},
 			original: &openbaov1alpha1.OpenBaoCluster{},
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
@@ -99,7 +112,7 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		{
 			name: "unknown raft membership requeues",
 			state: &StatusState{
-				Available: true, ReadyReplicas: 3, ReadReplicaReadyReplicas: 2,
+				ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2,
 				ReadServingKnown: true, ReadServingAvailable: true,
 			},
 			original: &openbaov1alpha1.OpenBaoCluster{},
@@ -109,7 +122,7 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		{
 			name: "unknown autopilot health requeues",
 			state: &StatusState{
-				Available: true, ReadyReplicas: 3, ReadReplicaReadyReplicas: 2,
+				ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2,
 				ReadReplicaRegisteredReplicas: 2, ReadServingKnown: true, ReadServingAvailable: true,
 				ReadReplicaMembershipKnown: true,
 			},

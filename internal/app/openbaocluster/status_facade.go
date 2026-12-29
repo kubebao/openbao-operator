@@ -32,6 +32,7 @@ type StatusMembershipRuntime interface {
 // StatusDependencies provides dependencies needed for status state observation.
 type StatusDependencies struct {
 	Reader             client.Reader
+	VoterReader        client.Reader
 	PodObserverFactory StatusPodObserverFactory
 	MembershipRuntime  StatusMembershipRuntime
 }
@@ -92,17 +93,7 @@ func GatherStatusState(
 		podObserverFactory,
 		deps.MembershipRuntime,
 		cluster,
-		statusops.LabelConfig{
-			AppInstanceKey:       labelAppInstance,
-			AppManagedByKey:      labelAppManagedBy,
-			AppManagedByValue:    labelValueAppManagedByOpenBaoOperator,
-			OpenBaoClusterKey:    labelOpenBaoCluster,
-			OpenBaoComponentKey:  labelOpenBaoComponent,
-			BackupComponentValue: componentBackup,
-			AppNameKey:           labelAppName,
-			AppNameValue:         labelValueAppNameOpenBao,
-			OpenBaoRevisionKey:   labelOpenBaoRevision,
-		},
+		deps.VoterReader,
 	)
 }
 

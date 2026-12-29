@@ -16,10 +16,17 @@ import (
 
 // buildAvailableCondition builds the Available condition based on replica counts.
 // ObservedGeneration and LastTransitionTime must be set by the caller.
-func buildAvailableCondition(desired, readyReplicas int32) metav1.Condition {
-	available := readyReplicas == desired && readyReplicas > 0
-
-	if available {
+func buildAvailableCondition(state *StatusState) metav1.Condition {
+	if state.ReadyReplicas == nil {
+		return metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionAvailable),
+			Status:  metav1.ConditionUnknown,
+			Reason:  reasonUnknown,
+			Message: "Waiting for a consistent observation of the serving voter StatefulSet and its Pods",
+		}
+	}
+	readyReplicas := *state.ReadyReplicas
+	if state.Available() {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionAvailable),
 			Status:  metav1.ConditionTrue,
@@ -41,7 +48,7 @@ func buildAvailableCondition(desired, readyReplicas int32) metav1.Condition {
 		Type:    string(openbaov1alpha1.ConditionAvailable),
 		Status:  metav1.ConditionFalse,
 		Reason:  ReasonNotReady,
-		Message: fmt.Sprintf("Only %d/%d replicas are ready", readyReplicas, desired),
+		Message: fmt.Sprintf("Only %d/%d replicas are ready", readyReplicas, state.PublishedReplicas),
 	}
 }
 
@@ -217,7 +224,7 @@ func buildReadServingAvailableCondition(desired int32, state *StatusState) metav
 	if state.ReadServingAvailable {
 		reason := ReasonReadServingAvailable
 		message := "At least one read replica is serving reads"
-		if !state.Available {
+		if state.ReadyReplicas != nil && !state.Available() {
 			reason = ReasonReadServingWithoutQuorum
 			message = "At least one read replica is serving reads even though the voter pool is not fully available"
 		}
