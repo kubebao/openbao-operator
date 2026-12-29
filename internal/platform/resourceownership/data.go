@@ -14,7 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
-// RetainedData checks storage before recreating a missing pool. A StatefulSet
+// RetainedData checks storage before creating or growing a pool. A StatefulSet
 // reuses claims by name, even if they have lost their labels. Read metadata
 // directly from the API server so a stale cache cannot authorize a new bootstrap.
 func RetainedData(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, pool string) ([]metav1.PartialObjectMetadata, error) {

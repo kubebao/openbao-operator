@@ -212,7 +212,9 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 {{< /command >}}
 
 Hardened clusters reject fewer than three voters. The StatefulSet deletes the PVC for an ordinal removed by scaling,
-so take a recovery snapshot before reducing capacity.
+so take a recovery snapshot before reducing capacity. If a data claim still exists for an ordinal that you want
+to add, the operator waits before increasing the replica count. Check that the previous scale-down finished.
+If the claim belongs to an earlier installation, preserve it until you verify its ownership and recovery needs.
 
 ## Request a rolling restart
 

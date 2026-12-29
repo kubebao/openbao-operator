@@ -42,6 +42,9 @@ func (m *Manager) growPool(ctx context.Context, cluster *api.OpenBaoCluster, bef
 	if err := resourceownership.RequireOwnerProof("grow", published, cluster); err != nil {
 		return err
 	}
+	if err := m.checkNewOrdinals(ctx, cluster, published.Name, *published.Spec.Replicas, target); err != nil {
+		return err
+	}
 	if m.checkTopology != nil {
 		if err := m.checkTopology(ctx, cluster); err != nil {
 			return err

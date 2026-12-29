@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,6 +78,48 @@ func TestRetainedClaimRecreation(t *testing.T) {
 	}
 }
 
+func TestGrowthWaitsForVacantDataOrdinal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		ordinal          int
+		sameOwner, allow bool
+	}{
+		{"unlabelled previous installation", 1, false, false},
+		{"scale down still retiring a member", 2, true, false},
+		{"existing member", 0, true, true},
+		{"outside growth range", 3, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newStaticKeyFixture(true).cluster
+			sts := workloadOwnershipStatefulSet(c.Name, c.Namespace, workloadOwnershipRef(c), 1)
+			sts.UID = "original-workload"
+			owner := "other-uid"
+			if tc.sameOwner {
+				owner = string(c.UID)
+			}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+				Name: fmt.Sprintf("data-%s-%d", c.Name, tc.ordinal), Namespace: c.Namespace, UID: "retained",
+				Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: owner},
+			}}
+			mgr := workloadOwnershipManager(c, sts, claim)
+			current := &appsv1.StatefulSet{}
+			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(sts), current))
+			err := mgr.growPool(t.Context(), c, current, current.DeepCopy(), 3)
+			if tc.allow {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
+			}
+			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(sts), current))
+			require.EqualValues(t, map[bool]int{true: 3, false: 1}[tc.allow], *current.Spec.Replicas)
+			observed := &corev1.PersistentVolumeClaim{}
+			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(claim), observed))
+			require.Equal(t, claim.UID, observed.UID)
+			require.Nil(t, observed.DeletionTimestamp)
+		})
+	}
+}
 func TestMissingDataForExistingVoters(t *testing.T) {
 	f := newStaticKeyFixture(true)
 	c := f.cluster
