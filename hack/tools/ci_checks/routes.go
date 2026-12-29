@@ -59,7 +59,7 @@ var routeRules = map[string]routeRule{
 		`^(CHANGELOG|README|CONTRIBUTING)\.md`,
 	}},
 	"go_quality": {patterns: []string{
-		`^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md)`,
+		`^(internal/|cmd/|api/|client/|cli/|config/|test/|website/generated/api-reference\.md)`,
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/|\.golangci\.yml|osv-scanner\.toml$)`,
 		`^hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)`,
 	}},

@@ -1,0 +1,100 @@
+[
+  {
+    "name": "allowlist-and-process-boundary",
+    "raw": {
+      "metadata": {
+        "generation": 4
+      },
+      "spec": {
+        "replicas": 3,
+        "token": "SPEC_CANARY"
+      },
+      "status": {
+        "observedGeneration": 4,
+        "containerExitCode": 137,
+        "conditions": [
+          {
+            "type": "Available",
+            "status": "False",
+            "message": "PROVIDER_CANARY"
+          }
+        ],
+        "message": "STATUS_CANARY",
+        "backup": {
+          "lastFailureMessage": "BACKUP_CANARY"
+        },
+        "exitCode": 2
+      }
+    },
+    "contract": "openbao.org/v1alpha1",
+    "canaries": [
+      "SPEC_CANARY",
+      "PROVIDER_CANARY",
+      "STATUS_CANARY",
+      "BACKUP_CANARY"
+    ],
+    "want": {
+      "ready": {
+        "state": "implied_zero",
+        "value": 0
+      },
+      "conditions": [
+        {
+          "type": "Available",
+          "status": "False"
+        }
+      ],
+      "conditionState": "reported",
+      "containerExitCode": 137
+    }
+  },
+  {
+    "name": "container-code-is-not-limited-to-shell-exit-range",
+    "raw": {
+      "metadata": {
+        "generation": 4
+      },
+      "spec": {
+        "replicas": 3,
+        "token": "SPEC_CANARY"
+      },
+      "status": {
+        "observedGeneration": 4,
+        "containerExitCode": 1073741819,
+        "conditions": [
+          {
+            "type": "Available",
+            "status": "False",
+            "message": "PROVIDER_CANARY"
+          }
+        ],
+        "message": "STATUS_CANARY",
+        "backup": {
+          "lastFailureMessage": "BACKUP_CANARY"
+        },
+        "exitCode": 2
+      }
+    },
+    "contract": "openbao.org/v1alpha1",
+    "canaries": [
+      "SPEC_CANARY",
+      "PROVIDER_CANARY",
+      "STATUS_CANARY",
+      "BACKUP_CANARY"
+    ],
+    "want": {
+      "ready": {
+        "state": "implied_zero",
+        "value": 0
+      },
+      "conditions": [
+        {
+          "type": "Available",
+          "status": "False"
+        }
+      ],
+      "conditionState": "reported",
+      "containerExitCode": 1073741819
+    }
+  }
+]

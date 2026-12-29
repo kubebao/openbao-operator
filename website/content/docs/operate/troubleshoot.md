@@ -4,6 +4,11 @@ description: Use conditions, events, workloads, and dependency checks to isolate
 weight: 30
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
+  - cli/internal/cli/target_test.go
+  - cli/internal/cli/control_recovery_test.go
+  - cli/internal/cli/cluster_check_test.go
+  - cli/internal/cli/observe_test.go
+  - cli/internal/cli/bundle_test.go
   - internal/controller/openbaocluster/status_condition_builders.go
   - internal/controller/openbaocluster/status_tls.go
   - internal/controller/openbaocluster/status_api_server_network.go
@@ -36,6 +41,66 @@ kubectl -n <namespace> logs <pod-name> -c openbao
 kubectl -n <namespace> logs <pod-name> -c openbao --previous
 kubectl -n <namespace> logs job/<job-name>
 {{< /command >}}
+
+## Inspect a cluster with kubebao-cluster
+
+The inspection commands below read Kubernetes resources without changing cluster state or connecting to OpenBao.
+For changes, see [Submit a guarded change](../maintenance/#submit-a-guarded-change-with-kubebao-cluster).
+Use a trusted kubeconfig. Replace `<file>`, `<namespace>`, and `<name>` with the kubeconfig path, namespace,
+and OpenBaoCluster name. These examples use `kubebao.org`. For a legacy installation, use `openbao.org`. If both
+groups serve the resource, select one with `--api-group`.
+
+List clusters in the namespace, then inspect one cluster.
+
+{{< command label="inspect" title="Read cluster status" >}}
+kubebao-cluster list -n <namespace> --api-group kubebao.org --kubeconfig <file>
+kubebao-cluster status <name> -n <namespace> --api-group kubebao.org --kubeconfig <file>
+{{< /command >}}
+
+A complete status report exits 0 even when the cluster is unhealthy. Add `--watch -o json` to print one JSON
+document per sample. The watch stops if the selected UID changes or the read fails.
+
+Check whether the operator reports availability for the current generation. The wait prints one final report.
+
+{{< command label="inspect" title="Check availability for the selected revision" >}}
+kubebao-cluster check <name> -n <namespace> --api-group kubebao.org --kubeconfig <file> \
+  --require available --wait --wait-timeout 2m -o json
+{{< /command >}}
+
+Exit 0 means the assertion holds. Exit 2 means it is unmet. Exit 3 means the evidence is incomplete. Exit 1 signals
+a selection, setup, or output error. Use `--require latest-backup-tested` to check whether the last completed restore
+test passed on the latest reported snapshot. This check compares complete digests. It does not establish application
+recovery.
+
+Run a diagnosis when you also need evidence from StatefulSets, Pods, and OpenBaoRestore resources. The collector
+needs permission to list those resources in the selected namespace. Denied or partial reads leave gaps in the report.
+
+{{< command label="inspect" title="Diagnose a live cluster and save evidence" >}}
+kubebao-cluster doctor <name> -n <namespace> --api-group kubebao.org --kubeconfig <file>
+kubebao-cluster support-bundle <name> -n <namespace> --api-group kubebao.org --kubeconfig <file> \
+  --output-file cluster-support.tar.gz
+{{< /command >}}
+
+Choose an unused path. Review resource names and metadata before sharing the archive. It excludes logs and Secret
+contents. A partial archive can still contain useful evidence. To analyze the recorded evidence and policy offline,
+omit all live selection flags.
+
+{{< command label="inspect" title="Replay a support bundle without credentials" >}}
+kubebao-cluster doctor --bundle cluster-support.tar.gz
+{{< /command >}}
+
+To inspect a saved lifecycle request, replace `<request>` with its private request file and `<context>` with the
+original Kubernetes context. Observation checks the saved identity and state without submitting the request. The file
+alone does not prove that the API accepted a change.
+
+{{< command label="inspect" title="Observe a saved request" >}}
+kubebao-cluster observe --request-file <request> --context <context> --kubeconfig <file> --wait
+{{< /command >}}
+
+When the KubeBao host routes the Cluster extension, use `kubebao cluster` or `kubectl kubebao cluster` in place of
+`kubebao-cluster`. Hosted live reads require `--kubeconfig <file>`. A named selection such as
+`kubebao --target payments-prod cluster status --kubeconfig <file>` fixes the context, namespace, name, and API
+group. Any supplied values must match. Omit `--target` for namespace lists and offline replay.
 
 ## Route by condition
 

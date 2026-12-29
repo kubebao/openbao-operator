@@ -45,7 +45,7 @@ else
   echo "docs=false"
 fi
 
-if changed_matches '^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
+if changed_matches '^(internal/|cmd/|api/|client/|cli/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
   echo "go_quality=true"
 else
   echo "go_quality=false"

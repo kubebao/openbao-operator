@@ -133,6 +133,27 @@ verify-tidy: ## Verify go.mod/go.sum are tidy (does not modify tracked files).
 		exit 1; \
 	}
 
+# Nested modules use their own manifests, lint rules and dependency graphs.
+# Keep the controller's workspace and vendoring settings out of both checks.
+.PHONY: verify-client verify-cluster-cli
+verify-client: module_dir = client
+verify-client: ## Build and test the standard-library lifecycle client.
+verify-cluster-cli: module_dir = cli
+verify-cluster-cli: ## Build and test the standalone Cluster extension.
+verify-client verify-cluster-cli: golangci-lint
+	@set -e; cd "$(module_dir)"; export GOWORK=off GOFLAGS=-mod=readonly; \
+		test -f go.mod; \
+		go mod tidy -diff; \
+		go mod verify; \
+		if [ "$(module_dir)" = client ]; then \
+			test "$$(go list -m all)" = github.com/kubebao/openbao-operator/client || \
+				{ echo "The lifecycle client must use only the standard library."; exit 1; }; \
+		fi; \
+		go build ./...; \
+		go vet ./...; \
+		go test -race -count=1 ./...; \
+		"$(GOLANGCI_LINT)" run ./...
+
 .PHONY: verify-go-toolchain-sync
 verify-go-toolchain-sync: ## Verify go.mod and Dockerfile builders use the same Go version.
 	@bash hack/ci/verify-go-toolchain-sync.sh

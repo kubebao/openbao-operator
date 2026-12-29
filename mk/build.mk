@@ -9,6 +9,10 @@ update-trusted-root: ## Download/update the embedded trusted_root.json file for 
 build: verify-trusted-root manifests generate fmt vet ## Build manager binary (dispatcher for provisioner and controller).
 	go build -o bin/manager cmd/main.go
 
+.PHONY: build-cluster-cli
+build-cluster-cli: $(LOCALBIN) ## Build the standalone kubebao-cluster executable.
+	GOWORK=off go -C cli build -mod=readonly -trimpath -o "$(LOCALBIN)/kubebao-cluster" ./cmd/kubebao-cluster
+
 .PHONY: build-linux
 build-linux: verify-trusted-root manifests generate fmt vet ## Build all binaries for Linux/AMD64 (used by CI fast Dockerfiles).
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/manager cmd/main.go

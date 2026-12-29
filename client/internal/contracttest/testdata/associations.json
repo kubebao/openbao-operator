@@ -1,0 +1,577 @@
+[
+  {
+    "name": "name-and-time-only",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "candidate"
+    }
+  },
+  {
+    "name": "execution-uid",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "confirmed",
+      "basis": "status.execution.targetUID"
+    }
+  },
+  {
+    "name": "target-uid",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "cluster-1",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "confirmed",
+      "basis": "status.target.uid"
+    }
+  },
+  {
+    "name": "conflicting-uids",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "cluster-1",
+      "executionUID": "other",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "conflict"
+    }
+  },
+  {
+    "name": "conflicting-name",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "other",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "conflict"
+    }
+  },
+  {
+    "name": "foreign-uid",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "other",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "foreign"
+    }
+  },
+  {
+    "name": "replacement",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-2"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "foreign"
+    }
+  },
+  {
+    "name": "same-uid-other-origin",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-b",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "foreign"
+    }
+  },
+  {
+    "name": "other-namespace",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "other",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "foreign"
+    }
+  },
+  {
+    "name": "other-group",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "bao.example",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "foreign"
+    }
+  },
+  {
+    "name": "missing-target-uid",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": ""
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "invalid"
+    }
+  },
+  {
+    "name": "invalid-identity-not-sanitized",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request\n1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "invalid"
+    }
+  },
+  {
+    "name": "request-uid-bound-by-target",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": "request-1"
+    },
+    "want": {
+      "state": "confirmed",
+      "basis": "metadata.annotations[openbao.org/restore-origin]"
+    }
+  },
+  {
+    "name": "binding-does-not-override-conflict",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "other",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": "request-1"
+    },
+    "want": {
+      "state": "conflict"
+    }
+  },
+  {
+    "name": "unknown-contract",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "cluster-1",
+      "contract": "unknown",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "candidate"
+    }
+  },
+  {
+    "name": "operation-id-hold-alone",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRestore",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": "",
+      "holdOperationID": "operation-1",
+      "operationID": "operation-1"
+    },
+    "want": {
+      "state": "candidate"
+    }
+  },
+  {
+    "name": "native-uid-binding",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRecovery",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "cluster-1",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "unconfirmed"
+    }
+  },
+  {
+    "name": "native-name-only",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRecovery",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": ""
+    },
+    "want": {
+      "state": "unconfirmed"
+    }
+  },
+  {
+    "name": "native-origin-is-not-restore-binding",
+    "target": {
+      "origin": "cluster-a",
+      "group": "openbao.org",
+      "kind": "OpenBaoCluster",
+      "namespace": "team",
+      "name": "bao",
+      "uid": "cluster-1"
+    },
+    "request": {
+      "identity": {
+        "origin": "cluster-a",
+        "group": "openbao.org",
+        "kind": "OpenBaoRecovery",
+        "namespace": "team",
+        "name": "restore",
+        "uid": "request-1"
+      },
+      "targetName": "bao",
+      "targetUID": "",
+      "executionUID": "",
+      "contract": "openbao.org/v1alpha1",
+      "createdAt": "2026-11-10T10:00:00Z",
+      "originRequestUID": "request-1"
+    },
+    "want": {
+      "state": "unconfirmed"
+    }
+  }
+]
