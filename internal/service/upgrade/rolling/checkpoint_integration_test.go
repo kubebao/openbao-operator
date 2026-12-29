@@ -216,7 +216,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			},
 		})
 		m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
-		err := m.patchRetryStatus(ctx, cluster, "retry-a")
+		err := m.patchRetryStatus(ctx, cluster, "retry-a", cluster.Spec.Replicas)
 		require.True(t, changed)
 		got := &api.OpenBaoCluster{}
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), got))
@@ -243,7 +243,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			require.NoError(t, live.Status().Update(ctx, cluster, client.FieldOwner("earlier-writer")))
 			m := &Manager{client: live, reader: live, adminOpsMutator: testAdminOpsMutator(live)}
 			if retrying {
-				require.NoError(t, m.patchRetryStatus(ctx, cluster, "retry-a"))
+				require.NoError(t, m.patchRetryStatus(ctx, cluster, "retry-a", cluster.Spec.Replicas))
 			} else {
 				require.NoError(t, m.clearRetiredUpgrade(ctx, cluster, ""))
 			}

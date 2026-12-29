@@ -140,7 +140,7 @@ func TestLifecycleReconciler_SteadyStateRequeue(t *testing.T) {
 			result, err := (&lifecycleReconciler{parent: parent}).reconcileWorkload(
 				context.Background(),
 				logr.Discard(),
-				cluster,
+				cluster, parent.Applications.StartPass(),
 				func(error) {},
 			)
 			if err != nil {

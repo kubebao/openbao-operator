@@ -16,6 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	_, err := m.prepareRetryVoters(ctx, logger, cluster)
+	return err
+}
+
 // Rendering and event tests isolate Raft IO. retry_raft_test uses the real guard.
 type renderingRetryGuard struct{}
 

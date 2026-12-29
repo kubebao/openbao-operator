@@ -2,13 +2,17 @@ package rolling
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -49,18 +54,18 @@ func TestRollingRetryIdentityIsAtomicAndIdempotent(t *testing.T) {
 					obj.Status.Upgrade.ExecutionID = "newer-attempt"
 					return nil
 				}, adminops.RespectOwnership))
-				require.ErrorIs(t, m.patchRetryStatus(t.Context(), stale, "retry-2"), operatorerrors.ErrTransientKubernetesAPI)
+				require.ErrorIs(t, m.patchRetryStatus(t.Context(), stale, "retry-2", stale.Spec.Replicas), operatorerrors.ErrTransientKubernetesAPI)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 				require.Equal(t, "newer-attempt", cluster.Status.Upgrade.ExecutionID)
 				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
 				return
 			}
-			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2", cluster.Spec.Replicas))
 			accepted := cluster.Status.Upgrade.ExecutionID
 			require.NotEmpty(t, accepted)
 			require.NotEqual(t, "attempt-1", accepted)
 			require.Nil(t, cluster.Status.Upgrade.Failure)
-			require.NoError(t, m.patchRetryStatus(t.Context(), stale, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), stale, "retry-2", stale.Spec.Replicas))
 			require.Equal(t, accepted, stale.Status.Upgrade.ExecutionID, "a repeated acknowledgement must not rotate identity")
 		})
 	}
@@ -85,7 +90,7 @@ func TestRollingRetryRejectsStaleInputs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			old := cluster.DeepCopy()
 			change(old)
-			err := m.patchRetryStatus(t.Context(), old, upgrade.Requests(old).Retry)
+			err := m.patchRetryStatus(t.Context(), old, upgrade.Requests(old).Retry, old.Spec.Replicas)
 			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
 			stored := &api.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
@@ -120,7 +125,7 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 				},
 			})
 			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-			require.ErrorIs(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"), writeErr)
+			require.ErrorIs(t, m.patchRetryStatus(t.Context(), cluster, "retry-2", cluster.Spec.Replicas), writeErr)
 			require.Equal(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			if !readBackFailure {
@@ -133,7 +138,7 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 			require.NotEqual(t, "attempt-1", accepted)
 			require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 			m = &Manager{client: base, reader: base, adminOpsMutator: testAdminOpsMutator(base)}
-			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
+			require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2", cluster.Spec.Replicas))
 			require.Equal(t, accepted, cluster.Status.Upgrade.ExecutionID)
 		})
 	}
@@ -153,6 +158,24 @@ func TestRetargetKeepsStartedAttempts(t *testing.T) {
 		checkpoint.Failure = &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady}
 		require.Equal(t, upgradeWaitForRetry, decideUpgrade(cluster).action)
 	}
+}
+
+// A retry can consume its request only after the repaired publication exists.
+func retiredAttemptWorkload(t *testing.T, c client.Client, cluster *api.OpenBaoCluster) {
+	t.Helper()
+	const image = "openbao/openbao:2.6.2"
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Annotations: map[string]string{
+			constants.AnnotationResolvedMainImage: image, constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
+		}},
+		Status: appsv1.StatefulSetStatus{UpdateRevision: "repaired"},
+	}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	adoptRetryResetObjects(cluster, sts)
+	data, err := json.Marshal(retryResetPlan{Version: 1, Context: retryResetIdentity(cluster, sts), Complete: true})
+	require.NoError(t, err)
+	sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
+	require.NoError(t, c.Create(t.Context(), sts))
 }
 
 func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
@@ -196,6 +219,12 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
 			job.Finalizers = nil
 			require.NoError(t, base.Update(t.Context(), job))
+			if action == upgradeRetry {
+				require.True(t, apierrors.IsNotFound(m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision)))
+				require.Equal(t, checkpoint, cluster.Status.Upgrade)
+				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+				retiredAttemptWorkload(t, base, cluster)
+			}
 			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
 			if action == upgradeRetarget {
 				require.Nil(t, cluster.Status.Upgrade)
@@ -265,6 +294,9 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			require.Nil(t, job.DeletionTimestamp)
 			require.Equal(t, 1, deletes)
 
+			if action == upgradeRetry {
+				retiredAttemptWorkload(t, base, cluster)
+			}
 			// The next reconcile reads the changed Job and retries both preconditions.
 			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
 			require.Equal(t, 2, deletes)

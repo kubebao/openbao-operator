@@ -110,7 +110,7 @@ func (f *restoreScaleDownFixture) workload() *app.Applications {
 
 func (f *restoreScaleDownFixture) expectWait(t *testing.T, observed *api.OpenBaoCluster) {
 	t.Helper()
-	result, err := f.workload().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
+	result, err := f.workload().StartPass().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
 	require.NoError(t, err)
 	if observed.Annotations[constants.AnnotationRestoreHold] == "" {
 		require.Positive(t, result.RequeueAfter)
@@ -181,7 +181,7 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			result, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), observed.DeepCopy())
 			require.NoError(t, err)
 			require.Positive(t, result.RequeueAfter)
-			_, err = f.workload().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
+			_, err = f.workload().StartPass().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
 			require.ErrorContains(t, err, "cluster UID")
 			assertStatusTargetUnchanged(t, live)
 			require.Empty(t, f.raft.steps)

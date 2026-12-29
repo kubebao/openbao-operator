@@ -356,7 +356,7 @@ func TestRetryPatchClearsFailureAndRecordsReceiptTogether(t *testing.T) {
 	})
 	m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
 	previousVersion := cluster.ResourceVersion
-	require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2"))
+	require.NoError(t, m.patchRetryStatus(t.Context(), cluster, "retry-2", cluster.Spec.Replicas))
 	require.Len(t, patches, 1)
 	require.Contains(t, patches[0], `"resourceVersion":"`+previousVersion+`"`)
 	require.Contains(t, patches[0], `"failure":null`)

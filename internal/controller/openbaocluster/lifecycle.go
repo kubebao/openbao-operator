@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
@@ -101,11 +102,12 @@ func (r *lifecycleReconciler) reconcileCluster(ctx context.Context, logger logr.
 			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
 	}
-	workload, repairErr := r.reconcileWorkload(ctx, logger, cluster, recordError)
+	pass := r.parent.Applications.StartPass()
+	workload, repairErr := r.reconcileWorkload(ctx, logger, cluster, pass, recordError)
 	if held {
 		return workload, repairErr
 	}
-	operations, opErr := r.reconcileOperations(ctx, logger, &observed, recordError)
+	operations, opErr := r.reconcileOperations(ctx, logger, &observed, pass, recordError)
 	if err := errors.Join(repairErr, opErr); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -117,7 +119,7 @@ func (r *lifecycleReconciler) reconcileCluster(ctx context.Context, logger logr.
 
 // Recheck the request after infrastructure writes. A pause, deletion or
 // replacement during repair belongs to a new pass through the lifecycle gates.
-func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger logr.Logger, cluster *metav1.ObjectMeta, recordError func(error)) (ctrl.Result, error) {
+func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger logr.Logger, cluster *metav1.ObjectMeta, pass *app.LifecyclePass, recordError func(error)) (ctrl.Result, error) {
 	current := &openbaov1alpha1.OpenBaoCluster{}
 	if err := r.parent.liveReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name}, current); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -132,7 +134,7 @@ func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger lo
 	if result, blocked := r.parent.pauseForAdmissionDependencyLoss(ctx, logger, controllerNameLifecycle); blocked {
 		return result, nil
 	}
-	result, err := r.parent.Applications.ReconcileOperations(ctx, logger, current, recordError)
+	result, err := pass.ReconcileOperations(ctx, logger, current, recordError)
 	return ctrl.Result{RequeueAfter: result.RequeueAfter}, err
 }
 
@@ -140,11 +142,12 @@ func (r *lifecycleReconciler) reconcileWorkload(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	pass *app.LifecyclePass,
 	recordError func(error),
 ) (ctrl.Result, error) {
 	original := cluster.DeepCopy()
 
-	appResult, appErr := r.parent.Applications.ReconcileWorkload(
+	appResult, appErr := pass.ReconcileWorkload(
 		ctx,
 		logger,
 		original,

@@ -150,7 +150,7 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 						Client: writer, APIReader: k8sClient, WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
 					})
 					desired.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "new"}
-					_, writeErr = a.ReconcileWorkload(ctx, logr.Discard(), observed, desired, nil)
+					_, writeErr = a.StartPass().ReconcileWorkload(ctx, logr.Discard(), observed, desired, nil)
 				} else {
 					desired.Status.ReadyReplicas = 1
 					writeErr = app.PatchStatusOwnedFields(ctx, k8sClient, writer, desired)

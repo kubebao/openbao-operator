@@ -25,6 +25,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 )
 
 const (
@@ -91,7 +92,7 @@ func mountReferencedKey(set *appsv1.StatefulSet) {
 type heldFixture struct {
 	t       *testing.T
 	c       client.Client
-	r       SubReconciler
+	r       *infraReconciler
 	raft    *heldRaft
 	patched func(types.PatchType) error
 }
@@ -176,6 +177,11 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 		for i := range *set.Spec.Replicas {
 			name := fmt.Sprintf("%s-%d", set.Name, i)
 			f.raft.peers[name] = true
+			claim := set.Spec.VolumeClaimTemplates[0].DeepCopy()
+			claim.Namespace, claim.Name = cluster.Namespace, "data-"+name
+			claim.Status.Capacity = claim.Spec.Resources.Requests.DeepCopy()
+			claim.Status.Phase = corev1.ClaimBound
+			objects = append(objects, claim)
 			objects = append(objects, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: set.Namespace, UID: types.UID(name + "-uid"), Labels: resourceidentity.Labels(cluster),
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
@@ -196,7 +202,12 @@ func settleHeldPool(set *appsv1.StatefulSet) {
 }
 
 func (f *heldFixture) reconcile() error {
-	_, err := f.r.Reconcile(f.t.Context(), logr.Discard(), f.cluster())
+	c := f.cluster()
+	var next rolling.Candidate
+	_, err := f.r.WithCandidate(&next).Reconcile(f.t.Context(), logr.Discard(), c)
+	if err == nil && next.Publish != nil {
+		_, err = next.Publish(f.t.Context(), logr.Discard(), c)
+	}
 	return err
 }
 

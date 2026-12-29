@@ -226,6 +226,9 @@ func TestScaleDownRetryPublication(t *testing.T) {
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			require.Empty(t, upgrade.PendingRequests(cluster).Retry)
 			require.NotEqual(t, "failed-execution", cluster.Status.Upgrade.ExecutionID)
+			require.NotNil(t, cluster.Status.Upgrade.Inputs)
+			require.Equal(t, tt.replicas, cluster.Status.Upgrade.Inputs.Replicas)
+			require.Equal(t, tt.replicas-2, cluster.Spec.Replicas)
 		})
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
@@ -147,6 +148,16 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 		constants.LabelOpenBaoComponent:  constants.ComponentBackup,
 		constants.LabelOpenBaoBackupType: constants.BackupTypePreUpgrade,
 	}
+}
+
+// A blocked prerequisite must not abandon the current generation's running
+// snapshot. Cleanup of superseded Jobs remains independent of this decision.
+func (m *Manager) pendingSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot || !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		return false, nil
+	}
+	job, _, err := m.selectSnapshotJob(ctx, cluster)
+	return job != nil && kube.JobTerminalCondition(job) == "", err
 }
 
 // Use the Job watch cache to find candidates. Generations only increase for

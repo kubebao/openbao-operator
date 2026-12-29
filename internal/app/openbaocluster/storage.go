@@ -152,7 +152,9 @@ func ReconcileStorageResizeRestart(
 	if err != nil {
 		return recon.Result{}, err
 	}
-	claims = slices.DeleteFunc(claims, func(claim dataClaim) bool { return !pvcHasFileSystemResizePending(claim.pvc) })
+	claims = slices.DeleteFunc(claims, func(claim dataClaim) bool {
+		return !pvcConditionTrue(claim.pvc, corev1.PersistentVolumeClaimFileSystemResizePending)
+	})
 	pending := len(claims) > 0
 	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {
 		return recon.Result{}, operatorerrors.WithReason(

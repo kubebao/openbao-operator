@@ -1,6 +1,7 @@
 package openbaocluster
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -53,12 +54,13 @@ func TestPoolReductionNeverPublishesPendingTemplate(t *testing.T) {
 
 func TestBoundUpgradeRecoversReaderPublication(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                        string
-		removeReaders, replaceVoters, alreadyPublished, priorBudget bool
+		name                                                                    string
+		removeReaders, retainData, replaceVoters, alreadyPublished, priorBudget bool
 	}{
 		{name: "prior image"},
 		{name: "prior startup budget on the correct image", priorBudget: true},
 		{name: "missing readers", removeReaders: true},
+		{name: "missing readers with retained data", removeReaders: true, retainData: true},
 		{name: "recreated voters", replaceVoters: true},
 		{name: "readers on target", alreadyPublished: true},
 	} {
@@ -84,6 +86,13 @@ func TestBoundUpgradeRecoversReaderPublication(t *testing.T) {
 				require.NotEqual(t, portworkload.PublishedProbes(voters), portworkload.PublishedProbes(readers))
 			case tc.removeReaders:
 				require.NoError(t, f.c.Delete(ctx, readers))
+				if !tc.retainData {
+					for i := range *readers.Spec.Replicas {
+						claim := &corev1.PersistentVolumeClaim{}
+						f.get(fmt.Sprintf("data-%s-%d", readers.Name, i), claim)
+						require.NoError(t, f.c.Delete(ctx, claim))
+					}
+				}
 			case !tc.alreadyPublished:
 				previous.ResourceVersion = readers.ResourceVersion
 				require.NoError(t, f.c.Update(ctx, previous))
@@ -107,6 +116,12 @@ func TestBoundUpgradeRecoversReaderPublication(t *testing.T) {
 				c.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 			})
 			before := f.set(heldVoters)
+			if tc.retainData {
+				require.ErrorContains(t, f.reconcile(), "over retained data")
+				require.Equal(t, before.Spec, f.set(heldVoters).Spec)
+				require.Equal(t, id, f.cluster().Status.Upgrade.ExecutionID)
+				return
+			}
 			require.NoError(t, f.reconcile())
 			require.Equal(t, before.Spec, f.set(heldVoters).Spec)
 			require.Equal(t, id, f.cluster().Status.Upgrade.ExecutionID)

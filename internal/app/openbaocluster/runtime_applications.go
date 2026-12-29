@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -131,12 +132,14 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			Scheme:   config.Kubernetes.Scheme,
 			Reloader: config.OpenBao.TLSReload,
 		}),
-		infra,
+	}
+	infraIndex := len(workloadReconcilers)
+	workloadReconcilers = append(workloadReconcilers, infra,
 		NewStorageReconciler(StorageDependencies{
 			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client, APIReader: config.Kubernetes.APIReader},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
-	}
+	)
 	resize := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 		VoterGuard: voterManager,
 		Leaders:    config.OpenBao.Raft,
@@ -169,13 +172,14 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		&voterRolloutReconciler{manager: voterManager},
 	)
 
-	return NewApplications(ApplicationsConfig{
+	operations := operationFactory(config)
+	apps := NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,
 		APIReader:           config.Kubernetes.APIReader,
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),
-		Operations:          NewOperations(config),
+		Operations:          operations(nil),
 		StatusDependencies: StatusDependencies{
 			Reader:            config.Kubernetes.Client,
 			VoterReader:       config.Kubernetes.APIReader,
@@ -204,4 +208,10 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		},
 		InitializationConfigured: config.OpenBao.InitManager != nil,
 	})
+	apps.bind = func(pass *LifecyclePass) {
+		pass.config.WorkloadReconcilers = slices.Clone(workloadReconcilers)
+		pass.config.WorkloadReconcilers[infraIndex] = infra.WithCandidate(&pass.next)
+		pass.config.Operations = operations(&pass.next)
+	}
+	return apps
 }

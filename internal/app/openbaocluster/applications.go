@@ -10,6 +10,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 )
 
 // ApplicationsConfig contains the already-wired collaborators used by the
@@ -31,6 +32,25 @@ type ApplicationsConfig struct {
 // by the controller package.
 type Applications struct {
 	config ApplicationsConfig
+	bind   func(*LifecyclePass)
+}
+
+// LifecyclePass connects repair to operations for a single cluster observation.
+// Only the two reconcilers that exchange the candidate need a local copy.
+type LifecyclePass struct {
+	config ApplicationsConfig
+	next   rolling.Candidate
+}
+
+func (a *Applications) StartPass() *LifecyclePass {
+	if a == nil {
+		return nil
+	}
+	pass := &LifecyclePass{config: a.config}
+	if a.bind != nil {
+		a.bind(pass)
+	}
+	return pass
 }
 
 // NewApplications constructs the prebuilt OpenBaoCluster application boundary.
@@ -39,7 +59,7 @@ func NewApplications(config ApplicationsConfig) *Applications {
 }
 
 // ReconcileWorkload executes workload orchestration with its configured steps.
-func (a *Applications) ReconcileWorkload(
+func (a *LifecyclePass) ReconcileWorkload(
 	ctx context.Context,
 	logger logr.Logger,
 	original *openbaov1alpha1.OpenBaoCluster,
@@ -50,11 +70,11 @@ func (a *Applications) ReconcileWorkload(
 		return recon.Result{}, fmt.Errorf("workload application client is required")
 	}
 
+	a.next = rolling.Candidate{}
 	if cluster != nil && cluster.Annotations[constants.AnnotationRestoreHold] != "" {
 		return recon.Result{}, nil
 	}
-
-	return RunWorkloadReconcilers(
+	result, err := RunWorkloadReconcilers(
 		ctx,
 		a.config.APIReader,
 		a.config.Client,
@@ -66,10 +86,14 @@ func (a *Applications) ReconcileWorkload(
 		recordError,
 		a.config.WorkloadPolicy,
 	)
+	if err != nil || cluster.Status.Workload == nil || cluster.Status.Workload.LastError != nil {
+		a.next.Publish = nil
+	}
+	return result, err
 }
 
 // ReconcileOperations advances eligible operations after repair.
-func (a *Applications) ReconcileOperations(
+func (a *LifecyclePass) ReconcileOperations(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
@@ -83,6 +107,7 @@ func (a *Applications) ReconcileOperations(
 		return recon.Result{}, nil
 	}
 
+	defer func() { a.next = rolling.Candidate{} }()
 	return a.config.Operations.Reconcile(ctx, logger, cluster, a.config.WorkloadPolicy, recordError)
 }
 

@@ -41,6 +41,7 @@ type VoterAction uint8
 const (
 	ReconcileVoters VoterAction = iota
 	FinishVoterRollout
+	GrowServingVoters
 	WithdrawVoterUpgrade
 	PrepareVoterUpgrade
 	RefreshVoterUpgrade
@@ -79,6 +80,9 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 		portworkload.VersionPrefixDiffers(cluster) && image != portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec):
 		if v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()) {
 			return VoterChange{Replicas: current, Action: FinishVoterRollout}
+		}
+		if spec.Replicas > current && !v.changesVersion(cluster) && !v.singleVoterPrefixHold(cluster) {
+			return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
 		}
 		return VoterChange{Replicas: portworkload.RollingVoters(cluster, current), Action: PrepareVoterUpgrade}
 	}

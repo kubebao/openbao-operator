@@ -181,19 +181,6 @@ func clientForPod(
 	return nil, fmt.Errorf("OpenBao pod client factory is not configured")
 }
 
-func pvcHasFileSystemResizePending(pvc *corev1.PersistentVolumeClaim) bool {
-	if pvc == nil || pvc.DeletionTimestamp != nil {
-		return false
-	}
-	for i := range pvc.Status.Conditions {
-		c := pvc.Status.Conditions[i]
-		if c.Type == corev1.PersistentVolumeClaimFileSystemResizePending && c.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
 func isPodReady(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
@@ -214,7 +201,7 @@ func (target *resizeRestartTarget) stillPending(ctx context.Context, reader clie
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.claim), pvc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if pvc.UID != target.claim.UID || !pvcHasFileSystemResizePending(pvc) || !resourceownership.HasOwnerProof(pvc, cluster) {
+	if pvc.UID != target.claim.UID || !pvcConditionTrue(pvc, corev1.PersistentVolumeClaimFileSystemResizePending) || !resourceownership.HasOwnerProof(pvc, cluster) {
 		return false, nil
 	}
 	owner := &appsv1.StatefulSet{}

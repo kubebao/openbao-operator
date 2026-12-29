@@ -26,6 +26,7 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -94,12 +95,19 @@ type InfraDependencies struct {
 }
 
 type infraReconciler struct {
+	next *rolling.Candidate
 	deps InfraDependencies
 }
 
 // NewInfraReconciler creates a SubReconciler that handles infrastructure orchestration.
 func NewInfraReconciler(deps InfraDependencies) *infraReconciler {
 	return &infraReconciler{deps: deps}
+}
+
+// WithCandidate sends new version changes to the rolling operation in this pass.
+func (r infraReconciler) WithCandidate(next *rolling.Candidate) *infraReconciler {
+	r.next = next
+	return &r
 }
 
 // Reconcile implements the controller's sub-reconciler contract for infrastructure reconciliation.
@@ -252,12 +260,12 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	case publishPools, refreshVoters, observeVoterDecrement:
 		// Reconcile the voter template before any reader publication.
 	}
-	return r.reconcilePoolTemplates(ctx, logger, cluster, voters, reads, change)
+	return r.reconcilePoolTemplates(ctx, logger, cluster, voters, reads, change, plan)
 }
 
 func (r *infraReconciler) reconcilePoolTemplates(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-	voters, reads guardedStatefulSet, change poolChange,
+	voters, reads guardedStatefulSet, change poolChange, plan workloadsvc.VoterChange,
 ) (recon.Result, error) {
 	stagedRestartOrdering := applyReadFirstRestartOrdering(cluster, &voters, &reads)
 	if err := r.guardAzureWorkloadIdentityStatefulSets(ctx, logger, cluster, voters, reads); err != nil {
@@ -280,22 +288,11 @@ func (r *infraReconciler) reconcilePoolTemplates(
 	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster, voters.spec.Replicas); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	workload := r.newWorkloadManager()
-	if err := workload.Reconcile(ctx, logger, cluster, configContent, voters.spec); err != nil {
-		if err := r.handleVoterWorkloadError(ctx, logger, cluster, err); err != nil || change != publishPools {
-			return recon.Result{}, err
-		}
-		resume, err := r.resumeReaderPublication(ctx, cluster, workload, reads)
-		if err != nil || resume == nil {
-			return recon.Result{}, err
-		}
-		cluster = resume
+	publication := poolPublication{
+		infra: r, manager: manager, configContent: configContent, voters: voters, reads: reads, change: change,
+		stagedRestartOrdering: stagedRestartOrdering,
 	}
-	if change != publishPools {
-		// Observe the voter publication before preparing a read removal.
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	return r.reconcileReadPool(ctx, logger, cluster, manager, voters, reads, stagedRestartOrdering)
+	return publication.reconcile(ctx, logger, cluster, plan)
 }
 
 // AdminOps can accept a voter publication before the readers receive it.

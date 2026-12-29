@@ -50,17 +50,20 @@ type retryResetPlan struct {
 	PriorReplacement bool              `json:"priorReplacement,omitempty"`
 }
 
-// resetRolloutPodsForRetry persists old Pod identities before resetting any Pod.
-// A replacement UID observes the previous deletion, even if its response or the
-// retry acknowledgement was lost. Each remaining deletion gets a fresh Raft gate.
-func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return nil
-	}
+// A legacy attempt lacks a recorded population. Bind its retry to the
+// voters we actually repair, even if a reduction is already requested.
+func (m *Manager) prepareRetryVoters(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (int32, error) {
 	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
-		return client.IgnoreNotFound(err)
+		return 0, err
 	}
+	return replicas, m.repairVoters(ctx, logger, cluster, sts, replicas)
+}
+
+// repairVoters persists old Pod identities before resetting any Pod.
+// A replacement UID observes the previous deletion, even if its response or the
+// retry acknowledgement was lost. Each remaining deletion gets a fresh Raft gate.
+func (m *Manager) repairVoters(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) error {
 	if err := resourceownership.RequireOwnerProof("prepare rolling retry resets", sts, cluster); err != nil {
 		return err
 	}

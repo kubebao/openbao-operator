@@ -70,6 +70,9 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	createTLSSecret(t, ns, cluster.Name)
 	createUnsealKey(t, cluster)
 	createVoterClaims(t, cluster)
+	if cluster.Spec.ReadReplicas != nil {
+		createPoolClaims(t, cluster, resourceidentity.ReadReplicaStatefulSetName(cluster), cluster.Spec.ReadReplicas.Replicas)
+	}
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = cluster.Spec.Version
@@ -77,7 +80,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 
 	operator := newControllerClient(t)
 	raft := &rolloutScaleDownRaft{voters: 5, index: 10}
-	infra := app.NewInfraReconciler(app.InfraDependencies{
+	deps := app.InfraDependencies{
 		Kubernetes: app.InfraKubernetesRuntime{
 			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
@@ -85,15 +88,14 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
 		},
 		ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
-	})
+	}
 	key := client.ObjectKeyFromObject(cluster)
 	sts := &appsv1.StatefulSet{}
 	reconcile := func() {
 		t.Helper()
 		require.NoError(t, k8sClient.Get(ctx, key, cluster))
 		require.Nil(t, cluster.Status.Upgrade)
-		_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
-		require.NoError(t, err)
+		require.NoError(t, reconcilePreparedPools(deps, cluster))
 		require.NoError(t, k8sClient.Get(ctx, key, sts))
 	}
 	// Envtest has no StatefulSet controller. Report when a pool finishes a rollout.

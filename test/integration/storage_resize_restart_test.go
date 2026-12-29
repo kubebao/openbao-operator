@@ -165,7 +165,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 			},
 		})
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-		result, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := app.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Nil(t, cluster.Status.Workload.LastError)
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), sts))

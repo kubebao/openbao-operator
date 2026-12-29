@@ -13,7 +13,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -44,11 +43,12 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
 		return err
 	}
-	if err := m.resetRolloutPodsForRetry(ctx, logger, cluster); err != nil {
+	voters, err := m.prepareRetryVoters(ctx, logger, cluster)
+	if err != nil {
 		return err
 	}
 
-	if err := m.patchRetryStatus(ctx, cluster, retryRequest); err != nil {
+	if err := m.patchRetryStatus(ctx, cluster, retryRequest, voters); err != nil {
 		return fmt.Errorf("failed to clear failed upgrade state for retry: %w", err)
 	}
 	logger.Info("Cleared failed rolling upgrade state and resumed upgrade")
@@ -78,7 +78,7 @@ func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, exe
 	return nil
 }
 
-func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
+func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string, voters int32) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
@@ -86,7 +86,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	if expected == nil || retryRequest == "" {
 		return rollingAttemptChanged()
 	}
-	inputs := attemptInputs(cluster, portworkload.RollingVoters(cluster, 0))
+	inputs := attemptInputs(cluster, voters)
 	executionID, err := m.retryExecutionID(ctx, cluster)
 	if err != nil {
 		return err

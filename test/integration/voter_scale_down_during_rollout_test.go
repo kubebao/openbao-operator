@@ -24,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 )
 
 const (
@@ -86,12 +87,20 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 // retained data before reconciling its workload for the first time.
 func createVoterClaims(t *testing.T, cluster *api.OpenBaoCluster) {
 	t.Helper()
+	createPoolClaims(t, cluster, cluster.Name, cluster.Spec.Replicas)
+}
+
+func createPoolClaims(t *testing.T, cluster *api.OpenBaoCluster, pool string, count int32) {
+	t.Helper()
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
-	for ordinal := range cluster.Spec.Replicas {
-		claim := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, fmt.Sprintf("data-%s-%d", cluster.Name, ordinal))
+	for ordinal := range count {
+		claim := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, fmt.Sprintf("data-%s-%d", pool, ordinal))
 		claim.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)
 		require.NoError(t, creator.Create(ctx, claim))
+		claim.Status.Capacity = claim.Spec.Resources.Requests.DeepCopy()
+		claim.Status.Phase = corev1.ClaimBound
+		require.NoError(t, k8sClient.Status().Update(ctx, claim))
 	}
 }
 
@@ -149,12 +158,22 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 	return f
 }
 
+// reconcilePreparedPools simulates operation approval in the workload tests.
+func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoCluster) error {
+	var next rolling.Candidate
+	_, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster)
+	if err != nil || next.Publish == nil {
+		return err
+	}
+	_, err = next.Publish(ctx, logr.Discard(), cluster)
+	return err
+}
+
 func (f *voterScaleDownFixture) reconcile(t *testing.T) *appsv1.StatefulSet {
 	t.Helper()
 	key := client.ObjectKeyFromObject(f.cluster)
 	require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
-	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
-	require.NoError(t, err)
+	require.NoError(t, reconcilePreparedPools(f.deps, f.cluster))
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, k8sClient.Get(ctx, key, sts))
 	return sts

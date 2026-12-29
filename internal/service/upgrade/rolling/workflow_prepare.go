@@ -36,6 +36,10 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{}, false, err
 	}
 
+	if decision.action == upgradeRetarget && m.candidate != nil {
+		// Retiring the old attempt invalidates the workload assessment.
+		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+	}
 	// Resume validation can record a timeout on the checkpoint.
 	observed := cluster.Status.Upgrade.DeepCopy()
 	if err := m.ensureUpgradePrerequisites(ctx, logger, cluster); err != nil {
@@ -51,7 +55,18 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 	}
 
+	if cluster.Status.Upgrade == nil && m.candidate != nil {
+		result, err := m.publishCandidate(ctx, logger, cluster)
+		if err != nil || result.RequeueAfter > 0 {
+			return result, true, err
+		}
+	}
+
 	if err := m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy, snapshotJob); err != nil {
+		if errors.Is(err, errPartitionRetry) && m.candidate != nil && cluster.Status.Upgrade == nil && !operatorerrors.IsTransientKubernetesAPI(err) {
+			logger.Info("Waiting for the published voter revision", "reason", err.Error())
+			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+		}
 		return recon.Result{}, false, err
 	}
 
@@ -68,6 +83,52 @@ func (m *Manager) prepareUpgradeExecution(
 		}
 	}
 	return result, waiting, err
+}
+
+// A Ready Pod can still be a non-voter or a lagging Raft peer. Verify
+// membership and catch-up on the serving revision before the reservation.
+// A frozen upgrade already has distinct revisions. Activation rechecks
+// each retained voter against that publication before lowering the partition.
+func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	voters := m.candidate.Voters
+	if voters == nil || m.candidate.Publish == nil {
+		// Leave storage and replica repairs free to finish. A snapshot
+		// that is still running retains the current reservation.
+		if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
+			return false, err
+		}
+		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
+	}
+	if voters.Status.ObservedGeneration < voters.Generation || voters.Status.CurrentRevision == "" || voters.Status.UpdateRevision == "" {
+		return false, nil
+	}
+	if voters.Status.CurrentRevision != voters.Status.UpdateRevision {
+		return true, nil
+	}
+	if m.voterRolloutGuard == nil {
+		return false, fmt.Errorf("voter guard is required before publication")
+	}
+	err := m.voterRolloutGuard.CheckVoterRollout(ctx, logger, cluster, voters, nil, false)
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+		logger.Info("Waiting for serving voters before upgrade", "reason", err.Error())
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (m *Manager) publishCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	retry := recon.Result{RequeueAfter: constants.RequeueShort}
+	if m.candidate.Publish == nil || m.candidate.Voters == nil {
+		return retry, nil
+	}
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return recon.Result{}, fmt.Errorf("refresh cluster before publication: %w", err)
+	}
+	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || confirmRollingStart(cluster, live) != nil {
+		return retry, nil
+	}
+	return m.candidate.Publish(ctx, logger, live)
 }
 
 func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -118,6 +179,10 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
 		return err
+	}
+	// Wait for the StatefulSet controller to observe the published template.
+	if m.candidate != nil && (m.candidate.Voters == nil || sts.UID != m.candidate.Voters.UID || !statefulSetTemplateCurrent(sts, cluster)) {
+		return fmt.Errorf("%w: waiting for the published voter revision", errPartitionRetry)
 	}
 	if replicas != portworkload.RollingVoters(cluster, replicas) {
 		return fmt.Errorf("%w: waiting for the requested voter growth", errPartitionRetry)

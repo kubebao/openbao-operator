@@ -145,7 +145,7 @@ func TestTerminalPodCleanupConflictDoesNotBlockWorkload(t *testing.T) {
 			clusterapp.NewTerminalPodCleanupReconciler(writer, operator), next,
 		},
 	})
-	_, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+	_, err := app.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 	require.NoError(t, err)
 	require.True(t, conflicted, "the delete must produce an API-server precondition conflict")
 	require.True(t, next.called, "cleanup failure must not block later workload steps")

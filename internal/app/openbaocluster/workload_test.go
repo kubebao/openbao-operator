@@ -280,7 +280,7 @@ func TestPolicyFailureStillRunsAutopilot(t *testing.T) {
 		},
 	})
 	for range 2 {
-		result, err := app.ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := app.StartPass().ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Greater(t, result.RequeueAfter, 4*time.Minute)
 		require.Equal(t, "PolicyReconciliationFailed", cluster.Status.Workload.PolicyReconciliation.LastError.Reason)
@@ -330,7 +330,7 @@ func TestPolicyCheckFollowsWorkloadAttempt(t *testing.T) {
 					}
 				})},
 			})
-			_, err := app.ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+			_, err := app.StartPass().ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
 			if outcome == "error" {
 				require.ErrorContains(t, err, "infrastructure failed")
 			} else {

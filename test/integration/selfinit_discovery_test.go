@@ -84,7 +84,7 @@ func testSelfInitDiscoveryFailure(
 		t.Helper()
 		live := &api.OpenBaoCluster{}
 		require.NoError(t, c.Get(ctx, key, live))
-		result, err := apps.ReconcileWorkload(ctx, discardLogger(), live.DeepCopy(), live, nil)
+		result, err := apps.StartPass().ReconcileWorkload(ctx, discardLogger(), live.DeepCopy(), live, nil)
 		require.NoError(t, err)
 		if wantRetry {
 			require.Equal(t, constants.RequeueShort, result.RequeueAfter)
@@ -191,7 +191,7 @@ func testThrottledSelfInitRead(
 	cfg.OpenBao.InitManager = manager
 	apps := app.NewRuntimeApplications(cfg)
 	var recorded error
-	result, err := apps.ReconcileWorkload(ctx, discardLogger(), pending, pending.DeepCopy(), func(err error) {
+	result, err := apps.StartPass().ReconcileWorkload(ctx, discardLogger(), pending, pending.DeepCopy(), func(err error) {
 		recorded = err
 	})
 	require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestSelfInitDiscoveryBeforeFirstVoter(t *testing.T) {
 				live := &api.OpenBaoCluster{}
 				require.NoError(t, c.Get(ctx, key, live))
 				previous := calls
-				result, err := apps.ReconcileWorkload(ctx, discardLogger(), live.DeepCopy(), live, nil)
+				result, err := apps.StartPass().ReconcileWorkload(ctx, discardLogger(), live.DeepCopy(), live, nil)
 				require.NoError(t, err)
 				require.Equal(t, previous+1, calls)
 				require.Equal(t, constants.RequeueShort, result.RequeueAfter)

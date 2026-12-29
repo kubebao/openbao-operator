@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -44,6 +46,57 @@ func listClusterPVCs(ctx context.Context, r client.Reader, cluster *openbaov1alp
 		}
 	}
 	return claims, nil
+}
+
+// upgradeStorageReady checks the claims still in service, including voters
+// whose requested removal follows the upgrade. A larger request alone does
+// not prove that the provisioner and the filesystem have finished expanding.
+func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pools ...guardedStatefulSet) (bool, error) {
+	claims, err := listClusterPVCs(ctx, r.infraReader(), cluster)
+	if err != nil {
+		return false, err
+	}
+	for _, pool := range pools {
+		if pool.sts == nil || pool.sts.Spec.Replicas == nil || pool.spec.Replicas == 0 {
+			continue
+		}
+		storage, err := portworkload.ResolveDataStorage(&cluster.Spec, pool.spec.Pool)
+		if err != nil {
+			return false, err
+		}
+		remaining := *pool.sts.Spec.Replicas
+		for _, claim := range claims {
+			pvc := claim.pvc
+			ordinal, match := resourceidentity.DataClaimOrdinal(pool.sts.Name, pvc.Name)
+			if !match || ordinal >= int64(*pool.sts.Spec.Replicas) {
+				continue
+			}
+			requested := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+			capacity := pvc.Status.Capacity[corev1.ResourceStorage]
+			if requested.Cmp(storage.Size) != 0 || capacity.Cmp(storage.Size) < 0 ||
+				pvc.Status.Phase != corev1.ClaimBound || pvcConditionTrue(pvc, corev1.PersistentVolumeClaimResizing, corev1.PersistentVolumeClaimFileSystemResizePending) ||
+				(storage.ClassName != "" && storage.ClassName != ptr.Deref(pvc.Spec.StorageClassName, "")) {
+				return false, nil
+			}
+			remaining--
+		}
+		if remaining != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func pvcConditionTrue(pvc *corev1.PersistentVolumeClaim, kinds ...corev1.PersistentVolumeClaimConditionType) bool {
+	if pvc == nil || pvc.DeletionTimestamp != nil {
+		return false
+	}
+	for _, condition := range pvc.Status.Conditions {
+		if condition.Status == corev1.ConditionTrue && slices.Contains(kinds, condition.Type) {
+			return true
+		}
+	}
+	return false
 }
 
 type claimExpansion struct {

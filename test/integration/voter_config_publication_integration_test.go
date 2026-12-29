@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -37,20 +36,20 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	})
 
 	operator := newControllerClient(t)
-	infra := app.NewInfraReconciler(app.InfraDependencies{
+	deps := app.InfraDependencies{
 		Kubernetes: app.InfraKubernetesRuntime{
 			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
 		OIDC: app.InfraOIDCRuntime{
 			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
 		},
-	})
+	}
 	key := client.ObjectKeyFromObject(cluster)
 	configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}
 	reconcile := func() (*appsv1.StatefulSet, *corev1.ConfigMap) {
 		t.Helper()
 		require.NoError(t, k8sClient.Get(ctx, key, cluster))
-		_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+		err := reconcilePreparedPools(deps, cluster)
 		require.NoError(t, err)
 		sts, cm := &appsv1.StatefulSet{}, &corev1.ConfigMap{}
 		require.NoError(t, k8sClient.Get(ctx, key, sts))
@@ -106,7 +105,7 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 
 	// A missing ConfigMap cannot be recovered from a different configuration.
 	require.NoError(t, operator.Delete(ctx, unchanged))
-	_, err := infra.Reconcile(ctx, logr.Discard(), cluster)
+	err := reconcilePreparedPools(deps, cluster)
 	require.NoError(t, err)
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, configKey, &corev1.ConfigMap{})))
 
@@ -120,7 +119,7 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	// A completed upgrade can still recreate an old Pod before the next
 	// rollout. Recover its accepted input before staging a different one.
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
-	_, err = infra.Reconcile(ctx, logr.Discard(), cluster)
+	err = reconcilePreparedPools(deps, cluster)
 	require.ErrorContains(t, err, "restore ConfigMap")
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, configKey, &corev1.ConfigMap{})))
 	cluster.Spec.Configuration = nil

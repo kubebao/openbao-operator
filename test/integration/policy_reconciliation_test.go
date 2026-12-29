@@ -105,7 +105,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 			delete(store.values, portauth.PolicyNameOperator)
 		}
 		hadVerified := cluster.Status.Workload != nil && cluster.Status.Workload.PolicyRevision != ""
-		result, err := applications.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := applications.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Equal(t, step.writes, store.writes)
 		require.Nil(t, cluster.Status.Workload.LastError)

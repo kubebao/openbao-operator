@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,8 +31,22 @@ var (
 	ErrNoUpgradeToken = errors.New("no upgrade JWT role configured: set spec.upgrade.jwtAuthRole or enable spec.selfInit.oidc.enabled")
 )
 
+// Candidate carries the workload assessed for this pass. Only a new
+// attempt needs to publish one. No candidate survives a retry or a restart.
+type Candidate struct {
+	Voters  *appsv1.StatefulSet
+	Publish func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+}
+
+// WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
+func (m Manager) WithCandidate(next *Candidate) *Manager {
+	m.candidate = next
+	return &m
+}
+
 // Manager reconciles version and Raft-aware upgrade behavior for an OpenBaoCluster.
 type Manager struct {
+	candidate             *Candidate
 	client                client.Client
 	reader                client.Reader
 	scheme                *runtime.Scheme
@@ -158,6 +173,12 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if waiting {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
+	if decision.action == upgradeStart && m.candidate != nil {
+		ready, err := m.checkCandidate(ctx, logger, cluster)
+		if err != nil || !ready {
+			return recon.Result{RequeueAfter: constants.RequeueShort}, err
+		}
+	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
 			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),
@@ -178,6 +199,12 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 // existing operation and its retry decision until its checkpoint retires.
 func (m *Manager) checkPrefixRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, decision *upgradeDecision) (bool, error) {
 	if cluster.Status.Upgrade != nil || !portworkload.SameServerVersion(cluster) {
+		return false, nil
+	}
+	// Before publication, running Pods still match the old template.
+	// Use the resolved candidate to identify a same-version image change.
+	if m.candidate != nil && m.candidate.Publish != nil {
+		decision.action = upgradeStart
 		return false, nil
 	}
 	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)

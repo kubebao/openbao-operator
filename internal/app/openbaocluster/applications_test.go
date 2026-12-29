@@ -155,9 +155,9 @@ func TestApplicationsRequireConfiguredBoundary(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 
 	var applications *Applications
-	_, err := applications.ReconcileWorkload(ctx, logger, cluster.DeepCopy(), cluster, nil)
+	_, err := applications.StartPass().ReconcileWorkload(ctx, logger, cluster.DeepCopy(), cluster, nil)
 	assert.EqualError(t, err, "workload application client is required")
-	_, err = applications.ReconcileOperations(ctx, logger, cluster, nil)
+	_, err = applications.StartPass().ReconcileOperations(ctx, logger, cluster, nil)
 	assert.EqualError(t, err, "operations are required")
 	_, err = applications.GatherStatusState(ctx, logger, cluster)
 	assert.EqualError(t, err, "status application is required")
@@ -181,9 +181,9 @@ func TestRestoreHoldStopsManagement(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreHold: "operation"}
 	// Unconfigured collaborators would fail if either management plane ran.
-	_, err := app.ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+	_, err := app.StartPass().ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
 	require.NoError(t, err)
-	_, err = app.ReconcileOperations(t.Context(), logr.Discard(), cluster, nil)
+	_, err = app.StartPass().ReconcileOperations(t.Context(), logr.Discard(), cluster, nil)
 	require.NoError(t, err)
 	_, deletionErr2 := app.HandleDeletion(t.Context(), logr.Discard(), cluster)
 	require.ErrorContains(t, deletionErr2, "held")

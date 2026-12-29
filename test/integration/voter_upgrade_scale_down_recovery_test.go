@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -23,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -41,6 +43,94 @@ func publishFrozenVoterUpgrade(t *testing.T, f *voterScaleDownFixture) *appsv1.S
 	require.Equal(t, cluster.Spec.Replicas, *frozen.Spec.UpdateStrategy.RollingUpdate.Partition)
 	reportVoterRollout(t, f.original, frozen, cluster.Spec.Replicas, scaleDownInitialVersion)
 	return frozen
+}
+
+func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	key := client.ObjectKeyFromObject(f.cluster)
+	configKey := client.ObjectKey{Namespace: key.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	original := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, configKey, original))
+	f.cluster.Spec.Replicas = 3
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	f.cluster.Spec.Backup = &api.BackupSchedule{Schedule: "0 0 * * *", JWTAuthRole: "backup",
+		Target: api.BackupTarget{Endpoint: "https://minio.example", Bucket: testBackupBucket}}
+	f.cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate, PreUpgradeSnapshot: true}
+	f.updateVersion(t, scaleDownTargetVersion)
+	requireUnchanged := func() {
+		t.Helper()
+		current := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, key, current))
+		require.Equal(t, f.original.Generation, current.Generation)
+		require.Equal(t, f.original.Spec, current.Spec)
+		require.Equal(t, f.original.Annotations[constants.AnnotationVoterRolloutTemplate], current.Annotations[constants.AnnotationVoterRolloutTemplate])
+		cm := &corev1.ConfigMap{}
+		require.NoError(t, k8sClient.Get(ctx, configKey, cm))
+		require.Equal(t, original.UID, cm.UID)
+		require.Equal(t, original.Data, cm.Data)
+		require.Empty(t, f.raft.steps)
+	}
+	// Rebuild on every pass. A candidate is ready for the rolling operation,
+	// but no configuration or template can change before approval.
+	prepare := func() rolling.Candidate {
+		t.Helper()
+		var next rolling.Candidate
+		require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
+		_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), f.cluster)
+		require.NoError(t, err)
+		require.NotNil(t, next.Publish)
+		requireUnchanged()
+		return next
+	}
+	stale := prepare()
+	f.cluster.Spec.Replicas = 5
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	result, err := stale.Publish(ctx, logr.Discard(), f.cluster)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter, "edited request invalidates earlier preparation")
+	stale = prepare()
+	current := stale.Voters.DeepCopy()
+	current.Status.ReadyReplicas--
+	require.NoError(t, k8sClient.Status().Update(ctx, current))
+	result, err = stale.Publish(ctx, logr.Discard(), f.cluster)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter, "changed workload requires reassessment")
+	requireUnchanged()
+}
+
+func TestGrowthOnServingVersion(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	f.cluster.Spec.Replicas = 5
+	f.updateVersion(t, scaleDownTargetVersion)
+	grown := f.reconcile(t)
+	want := f.original.Spec.DeepCopy()
+	*want.Replicas = 5
+	require.Equal(t, *want, grown.Spec, "only the count can change before new voters join")
+	require.Equal(t, f.original.Annotations[constants.AnnotationVoterRolloutTemplate], grown.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.Equal(t, grown.Spec, f.reconcile(t).Spec, "unobserved growth cannot publish a version")
+	require.Empty(t, f.raft.steps)
+}
+
+func TestUpgradeWaitsForCapacity(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	// The retained fifth voter has not reported its capacity yet.
+	pvc := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: f.cluster.Namespace, Name: "data-" + f.cluster.Name + "-4"}, pvc))
+	pvc.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}
+	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
+	f.cluster.Spec.Replicas = 3
+	f.updateVersion(t, scaleDownTargetVersion)
+	require.Equal(t, f.original.Spec, f.reconcile(t).Spec)
+	pvc.Status.Capacity = pvc.Spec.Resources.Requests.DeepCopy()
+	pvc.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
+	require.Equal(t, f.original.Spec, f.reconcile(t).Spec)
+	pvc.Status.Conditions = nil
+	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
+	published := f.reconcile(t)
+	require.EqualValues(t, 5, *published.Spec.Replicas)
+	require.Equal(t, f.cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
+	require.Empty(t, f.raft.steps)
 }
 
 func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
@@ -108,6 +198,7 @@ func (f *voterScaleDownFixture) reportReadyReadPool(t *testing.T) *appsv1.Statef
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.Equal(t, cluster.Spec.Image, reader.Annotations[constants.AnnotationResolvedMainImage])
+	createPoolClaims(t, cluster, reader.Name, *reader.Spec.Replicas)
 	f.reportSettledPool(t, reader)
 	return reader
 }
@@ -330,7 +421,7 @@ func (f *voterScaleDownFixture) failReplicaPatch(t *testing.T, name string) {
 			return failure
 		},
 	})
-	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), f.cluster)
+	err := reconcilePreparedPools(blocked, f.cluster)
 	require.ErrorIs(t, err, failure)
 }
 
@@ -358,7 +449,7 @@ func (f *voterScaleDownFixture) injectStatefulSetError(t *testing.T, name string
 			return c.Apply(ctx, obj, opts...)
 		},
 	})
-	_, err := app.NewInfraReconciler(blocked).Reconcile(ctx, logr.Discard(), f.cluster)
+	err := reconcilePreparedPools(blocked, f.cluster)
 	require.ErrorIs(t, err, failure)
 }
 

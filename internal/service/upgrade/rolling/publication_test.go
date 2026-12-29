@@ -352,7 +352,7 @@ func TestRollingRetryKeepsPublicationBinding(t *testing.T) {
 			m.client, m.reader, m.adminOpsMutator = c, c, testAdminOpsMutator(c)
 			current := &api.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), current))
-			err := m.patchRetryStatus(t.Context(), current, "new-attempt")
+			err := m.patchRetryStatus(t.Context(), current, "new-attempt", current.Spec.Replicas)
 			var got api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &got))
 			if !observed {

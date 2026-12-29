@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -29,7 +29,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -134,14 +134,7 @@ func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objec
 		WithReturnManagedFields().
 		Build()
 
-	return NewManager(
-		k8sClient,
-		scheme,
-		backup.NewUpgradeStrategyRuntime(k8sClient, scheme),
-		portopenbao.ClientConfig{},
-		security.NewImageVerifier(testLogger(), k8sClient, nil),
-		"",
-	)
+	return newManagerWithClientFactory(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), nil, security.NewImageVerifier(testLogger(), k8sClient, nil))
 }
 
 func TestHandlePreUpgradeSnapshot_NotEnabled(t *testing.T) {
@@ -665,146 +658,65 @@ func TestVersionSnapshotRetryBudgetSurvivesRestart(t *testing.T) {
 }
 
 func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
-	// This test verifies that upgrade initialization is blocked when backup job is running
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "test-ns",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.4.4",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				PreUpgradeSnapshot: true,
-			},
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image:       "test-image:latest",
-				JWTAuthRole: "backup",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.3",
-			Initialized:    true,
-			Upgrade:        nil, // No upgrade in progress
-		},
-	}
-
-	// Create a running backup job
-	runningJob := managedRollingJob(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			// Name must match the expected format: pre-upgrade-backup-<cluster>-gen<generation>
-			// Cluster generation defaults to 0 in tests unless specified
-			Name:      "pre-upgrade-backup-test-cluster-gen0",
-			Namespace: "test-ns",
-			Labels: map[string]string{
-				constants.LabelAppInstance:  "test-cluster",
-				constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-				"openbao.org/cluster":       "test-cluster",
-				"openbao.org/component":     "backup",
-				"openbao.org/backup-type":   "pre-upgrade",
-			},
-		},
-		Status: batchv1.JobStatus{
-			Active:    1,
-			Succeeded: 0,
-			Failed:    0,
-		},
-	}, cluster)
-
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	// Create StatefulSet
-	sts := &appsv1.StatefulSet{
-		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3))},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "test-ns",
-		},
-		Status: appsv1.StatefulSetStatus{
-			ReadyReplicas: 3,
-		},
-	}
-
-	// Create CA Secret (needed for getClusterCACert)
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster-tls-ca",
-			Namespace: "test-ns",
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("test-ca-cert"),
-		},
-	}
-
-	// Create Pods (needed for verifyClusterHealth -> getClusterPods)
-	var pods []client.Object
-	for i := 0; i < 3; i++ {
-		pods = append(pods, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("test-cluster-%d", i),
-				Namespace: "test-ns",
-				Labels: map[string]string{
-					constants.LabelAppInstance:  "test-cluster",
-					constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
-					constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
-				},
-			},
-			Status: corev1.PodStatus{
-				Phase: corev1.PodRunning,
-				Conditions: []corev1.PodCondition{
-					{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-				},
-			},
+	for _, tc := range []struct {
+		name       string
+		state      batchv1.JobConditionType
+		unprepared bool
+	}{
+		{name: "running"},
+		{name: "failed", state: batchv1.JobFailed},
+		{name: "complete", state: batchv1.JobComplete},
+		{name: "workload blocked", state: batchv1.JobComplete, unprepared: true},
+		{name: "running snapshot retains reservation during storage hold", unprepared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newPreUpgradeSnapshotCluster()
+			if tc.unprepared {
+				cluster.Status.OperationLock = heldUpgradeLock()
+			}
+			sts := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+				Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
+				Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
+			}
+			status := batchv1.JobStatus{Active: 1}
+			if tc.state != "" {
+				status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: tc.state, Status: corev1.ConditionTrue}}}
+			}
+			objects := make([]client.Object, 0, 3+int(cluster.Spec.Replicas))
+			objects = append(objects, sts, testClusterCASecret(cluster), newPreUpgradeSnapshotJob(cluster, status))
+			for i := range int(cluster.Spec.Replicas) {
+				objects = append(objects, readyRollingTestPod(cluster, i, i == 0))
+			}
+			m := newPreUpgradeSnapshotManager(cluster, objects...)
+			m.clientFactory = rollingTestClientFactory()
+			m.WithVoterRolloutGuard(renderingRetryGuard{})
+			var publishes int
+			var next Candidate
+			if !tc.unprepared {
+				next.Voters = sts
+				next.Publish = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+					require.NotNil(t, current.Status.OperationLock)
+					require.Nil(t, current.Status.Upgrade)
+					publishes++
+					return recon.Result{RequeueAfter: time.Second}, nil
+				}
+			}
+			require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+			result, err := m.WithCandidate(&next).Reconcile(t.Context(), testLogger(), cluster)
+			if tc.state == batchv1.JobFailed {
+				require.ErrorContains(t, err, "failed for generation")
+			} else {
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+			}
+			require.Nil(t, cluster.Status.Upgrade, "wait for publication before opening a checkpoint")
+			require.Equal(t, tc.state == batchv1.JobComplete && !tc.unprepared, publishes == 1)
+			if tc.unprepared {
+				require.Equal(t, tc.state == "", cluster.Status.OperationLock != nil, "hold the reservation only while the current snapshot runs")
+			}
 		})
 	}
-
-	// Objects to add to the fake client
-	objs := make([]client.Object, 0, 4+len(pods))
-	objs = append(objs, cluster, runningJob, sts, caSecret)
-	objs = append(objs, pods...)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(objs...).
-		WithReturnManagedFields().
-		Build()
-
-	// Mock Client Factory that uses MockClusterActions to avoid HTTP servers
-	// verifyClusterHealth expects: healthyCount >= quorum, leaderCount == 1.
-	// We need 1 leader, 2 standbys.
-	mockFactory := func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		// Determine if this should be the leader based on the pod name in BaseURL
-		isLeader := strings.Contains(config.BaseURL, "-0.")
-
-		return &openbaoapi.MockClusterActions{
-			IsHealthyFunc: func(ctx context.Context) (bool, error) {
-				return true, nil
-			},
-			IsLeaderFunc: func(ctx context.Context) (bool, error) {
-				return isLeader, nil
-			},
-		}, nil
-	}
-
-	manager := newManagerWithClientFactory(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), mockFactory, security.NewImageVerifier(testLogger(), k8sClient, nil))
-
-	// Call Reconcile - it should handle pre-upgrade snapshot and requeue
-	_, err := manager.Reconcile(context.Background(), testLogger(), cluster)
-	assert.NoError(t, err, "should not error when backup is running")
-
-	// Verify upgrade was NOT initialized (Status.Upgrade should still be nil)
-	assert.Nil(t, cluster.Status.Upgrade, "upgrade should not be initialized while backup is running")
 }
 
 func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {

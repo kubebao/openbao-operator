@@ -36,6 +36,10 @@ type Operations struct {
 
 // NewOperations wires independent upgrade and backup workflows.
 func NewOperations(config RuntimeApplicationsConfig) *Operations {
+	return operationFactory(config)(nil)
+}
+
+func operationFactory(config RuntimeApplicationsConfig) func(*rolling.Candidate) *Operations {
 	k, bao, images := config.Kubernetes, config.OpenBao, config.ImageVerification
 	reader := k.APIReader
 	if reader == nil {
@@ -44,17 +48,21 @@ func NewOperations(config RuntimeApplicationsConfig) *Operations {
 	mutate := adminopsstatus.NewMutator(reader, k.Client)
 	voters := workload.NewManager(k.Client, k.Scheme, k.Platform).WithReader(reader).WithRaftMembershipReader(bao.Raft)
 	snapshots := backup.NewUpgradeStrategyRuntime(k.Client, k.Scheme).WithReader(reader)
+	manager := rolling.NewManager(k.Client, k.Scheme, snapshots, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
+		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters)
 	upgrades := upgrade.Runner{
 		Strategy: upgrade.NewStrategyTransitionManager(reader),
 		BlueGreen: bluegreen.NewManager(k.Client, k.Scheme, voters, snapshots, bao.SmartClientConfig, images.ImageVerifier,
 			images.OperatorImageVerifier, k.Platform, k.Recorder).WithReader(reader).WithAdminOpsStatusMutator(mutate).Reconcile,
-		Rolling: rolling.NewManager(k.Client, k.Scheme, snapshots, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
-			WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters).Reconcile,
 		Mutate: mutate,
 	}
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)
-	return &Operations{Upgrade: upgrades.Reconcile, Backup: backups.Reconcile, Mutate: mutate}
+	return func(next *rolling.Candidate) *Operations {
+		run := upgrades
+		run.Rolling = manager.WithCandidate(next).Reconcile
+		return &Operations{Upgrade: run.Reconcile, Backup: backups.Reconcile, Mutate: mutate}
+	}
 }
 
 // Reconcile gives admitted work priority. An idle poll, including a retry

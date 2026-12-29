@@ -17,16 +17,9 @@ func newManagerWithClientFactory(
 	factory raftops.OpenBaoClientFactory,
 	operatorImageVerifier imageverify.Verifier,
 ) *Manager {
-	if factory == nil {
-		factory = raftops.DefaultOpenBaoClientFactory
+	manager := NewManager(c, scheme, backupRuntime, portopenbao.ClientConfig{}, operatorImageVerifier, "")
+	if factory != nil {
+		manager.clientFactory = factory
 	}
-	return &Manager{
-		client:                c,
-		reader:                c,
-		scheme:                scheme,
-		backupRuntime:         backupRuntime,
-		clientFactory:         factory,
-		clientConfig:          portopenbao.ClientConfig{},
-		operatorImageVerifier: operatorImageVerifier,
-	}
+	return manager
 }

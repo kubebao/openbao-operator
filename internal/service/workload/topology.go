@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/go-logr/logr"
+
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -12,6 +14,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // PatchReplicas commits an authorized capacity change against the observed
@@ -31,6 +34,22 @@ func PatchReplicas(ctx context.Context, c client.Writer, sts *appsv1.StatefulSet
 		return fmt.Errorf("apply StatefulSet replica change: %w", err)
 	}
 	return nil
+}
+
+// GrowServingVoters adds capacity without publishing the pending runtime or
+// its configuration. All new ordinals must start on the serving revision.
+func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) error {
+	if !VoterRevisionsConverged(cluster, sts) || sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas ||
+		!allReplicasCurrentAndReady(sts) || sts.Status.Replicas != *sts.Spec.Replicas || readVoterTemplate(sts).changesVersion(cluster) {
+		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
+	}
+	if err := m.CheckVoterConfig(ctx, cluster, sts); err != nil {
+		return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, err)
+	}
+	if err := m.ensurePodDisruptionBudget(ctx, logger, cluster, spec); err != nil {
+		return err
+	}
+	return m.growPool(ctx, cluster, sts, sts, spec.Replicas)
 }
 
 // Use the publication response as the precondition. Never retry a stale

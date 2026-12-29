@@ -69,7 +69,7 @@ func TestLifecyclePollsDiscoveryAfterPermanentRejection(t *testing.T) {
 		next := &api.OpenBaoCluster{}
 		require.NoError(t, r.parent.Get(t.Context(), client.ObjectKeyFromObject(cluster), next))
 		cluster = next
-		result, err := r.reconcileWorkload(t.Context(), logr.Discard(), cluster, nil)
+		result, err := r.reconcileWorkload(t.Context(), logr.Discard(), cluster, r.parent.Applications.StartPass(), nil)
 		require.NoError(t, err)
 		require.NotNil(t, cluster.Status.Workload.LastError)
 		require.Equal(t, constants.ReasonDowngradeBlocked, cluster.Status.Workload.LastError.Reason)

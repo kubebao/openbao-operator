@@ -24,29 +24,30 @@ type scaleDownPoolDecision struct {
 
 // Compare the intended pools across live reads. Readiness can change independently.
 type scaleDownDecision struct {
-	voter, reader                         scaleDownPoolDecision
-	strategy                              openbaov1alpha1.UpdateStrategyType
-	readDrain, blueGreen, rolling         bool
-	phase                                 openbaov1alpha1.BlueGreenPhase
-	operationID, controllerRevision       string
-	greenRevision                         string
-	greenReplicas                         int32
-	restoreOrigin                         string
-	fromVersion, targetVersion, startedAt string
-	executionID                           string
-	partition                             int32
-	inputs                                openbaov1alpha1.RollingUpgradeInputs
-	hasInputs, failed, completed          bool
+	voter, reader                                         scaleDownPoolDecision
+	strategy                                              openbaov1alpha1.UpdateStrategyType
+	readDrain, blueGreen, rolling                         bool
+	phase                                                 openbaov1alpha1.BlueGreenPhase
+	operationID, controllerRevision                       string
+	greenRevision                                         string
+	greenReplicas                                         int32
+	restoreOrigin                                         string
+	currentVersion, fromVersion, targetVersion, startedAt string
+	executionID                                           string
+	partition                                             int32
+	inputs                                                openbaov1alpha1.RollingUpgradeInputs
+	hasInputs, failed, completed                          bool
 }
 
 func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoCluster) scaleDownDecision {
 	voter := r.computeStatefulSetSpec(logr.Discard(), cluster, "", "")
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
-		voter:         scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		strategy:      portworkload.EffectiveStrategy(cluster),
-		readDrain:     applyOperationalReadReplicaStageDown(cluster, &reader),
-		restoreOrigin: cluster.Annotations[constants.AnnotationRestoreOrigin],
+		voter:          scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
+		strategy:       portworkload.EffectiveStrategy(cluster),
+		readDrain:      applyOperationalReadReplicaStageDown(cluster, &reader),
+		restoreOrigin:  cluster.Annotations[constants.AnnotationRestoreOrigin],
+		currentVersion: cluster.Status.CurrentVersion,
 	}
 	decision.reader = scaleDownPoolDecision{reader.Name, reader.Revision, reader.Replicas, reader.SkipReconciliation}
 	if bg := cluster.Status.BlueGreen; bg != nil {
