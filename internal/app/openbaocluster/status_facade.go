@@ -107,11 +107,11 @@ func GatherStatusState(
 }
 
 // ShouldWarnSelfInitDisabled returns whether reconciliation should emit the root-token warning.
-func ShouldWarnSelfInitDisabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.SelfInit == nil || !cluster.Spec.SelfInit.Enabled
+func ShouldWarnSelfInitDisabled(selfInit *openbaov1alpha1.SelfInitConfig) bool {
+	return selfInit == nil || !selfInit.Enabled
 }
 
 // IsStaticUnseal reports whether the cluster uses static unseal configuration.
-func IsStaticUnseal(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return statusops.IsStaticUnseal(cluster)
+func IsStaticUnseal(unseal *openbaov1alpha1.UnsealConfig) bool {
+	return statusops.IsStaticUnseal(unseal)
 }

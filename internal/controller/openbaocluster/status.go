@@ -91,7 +91,7 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 	}
 	clusterMetrics.SetPhase(cluster.Status.Phase)
 
-	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster) {
+	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster.Spec.SelfInit) {
 		logger.Info("SECURITY WARNING: SelfInit is disabled - root token will be stored in Secret",
 			"cluster_namespace", cluster.Namespace,
 			"cluster_name", cluster.Name,

@@ -18,57 +18,58 @@ type Violation struct {
 	Message string
 }
 
-func EvaluateOpenBaoCluster(cluster *openbaov1alpha1.OpenBaoCluster) *Violation {
-	if cluster == nil || cluster.Spec.Profile != openbaov1alpha1.ProfileHardened {
+// EvaluateSpec returns the first violation of the Hardened profile in a cluster spec.
+func EvaluateSpec(spec *openbaov1alpha1.OpenBaoClusterSpec) *Violation {
+	if spec == nil || spec.Profile != openbaov1alpha1.ProfileHardened {
 		return nil
 	}
 
-	if !cluster.Spec.TLS.Enabled {
+	if !spec.TLS.Enabled {
 		return securityViolation(RuleRuntimeTLSEnabled, "Hardened profile requires spec.tls.enabled=true.")
 	}
 
-	if listenerTLSDisabled(cluster) {
+	if listenerTLSDisabled(spec.Configuration) {
 		return securityViolation(
 			RuleListenerTLS,
 			"Hardened profile does not allow spec.configuration.listener.tlsDisable=true.",
 		)
 	}
 
-	if target := backupTarget(cluster); target != nil {
-		if violation := EvaluateStorageTarget("Backup", *target); violation != nil {
+	if backup := spec.Backup; backup != nil {
+		if violation := EvaluateStorageTarget("Backup", backup.Target); violation != nil {
 			return violation
 		}
 	}
 
-	if serviceMonitorTLSSkipVerify(cluster) {
+	if serviceMonitorTLSSkipVerify(spec.Observability) {
 		return securityViolation(
 			RuleServiceMonitorTLSVerification,
 			"Hardened profile does not allow ServiceMonitor TLS insecureSkipVerify.",
 		)
 	}
 
-	if gatewayBackendTLSDisabled(cluster) {
+	if gatewayBackendTLSDisabled(spec.Gateway) {
 		return securityViolation(
 			RuleGatewayBackendTLS,
 			"Hardened profile requires Gateway backend TLS unless spec.gateway.tlsPassthrough=true.",
 		)
 	}
 
-	if flagName, ok := dangerousRuntimeFlag(cluster); ok {
+	if flagName, ok := dangerousRuntimeFlag(spec.Configuration); ok {
 		return securityViolation(
 			RuleDangerousRuntimeFlags,
 			fmt.Sprintf("Hardened profile does not allow %s=true.", flagName),
 		)
 	}
 
-	if rawIngressRulesConfigured(cluster) {
-		return securityViolation(
-			RuleRawIngressRules,
-			"Hardened profile does not allow spec.network.ingressRules; use spec.network.trustedIngressPeers.",
-		)
-	}
+	if network := spec.Network; network != nil {
+		if len(network.IngressRules) > 0 {
+			return securityViolation(
+				RuleRawIngressRules,
+				"Hardened profile does not allow spec.network.ingressRules; use spec.network.trustedIngressPeers.",
+			)
+		}
 
-	if network := cluster.Spec.Network; network != nil {
 		if !TrustedIngressPeersExplicit(network.TrustedIngressPeers) {
 			return securityViolation(
 				RuleTrustedIngressPeers,
@@ -194,43 +195,27 @@ func securityViolation(rule RuleID, message string) *Violation {
 	}
 }
 
-func listenerTLSDisabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Configuration != nil &&
-		cluster.Spec.Configuration.Listener != nil &&
-		cluster.Spec.Configuration.Listener.TLSDisable != nil &&
-		*cluster.Spec.Configuration.Listener.TLSDisable
+func listenerTLSDisabled(config *openbaov1alpha1.OpenBaoConfiguration) bool {
+	return config != nil && config.Listener != nil && boolPtrTrue(config.Listener.TLSDisable)
 }
 
-func backupTarget(cluster *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.BackupTarget {
-	if cluster.Spec.Backup == nil {
-		return nil
+func serviceMonitorTLSSkipVerify(obs *openbaov1alpha1.ObservabilityConfig) bool {
+	if obs == nil || obs.Metrics == nil || obs.Metrics.ServiceMonitor == nil {
+		return false
 	}
-	return &cluster.Spec.Backup.Target
+	tls := obs.Metrics.ServiceMonitor.TLSConfig
+	return tls != nil && boolPtrTrue(tls.InsecureSkipVerify)
 }
 
-func serviceMonitorTLSSkipVerify(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Observability != nil &&
-		cluster.Spec.Observability.Metrics != nil &&
-		cluster.Spec.Observability.Metrics.ServiceMonitor != nil &&
-		cluster.Spec.Observability.Metrics.ServiceMonitor.TLSConfig != nil &&
-		cluster.Spec.Observability.Metrics.ServiceMonitor.TLSConfig.InsecureSkipVerify != nil &&
-		*cluster.Spec.Observability.Metrics.ServiceMonitor.TLSConfig.InsecureSkipVerify
+func gatewayBackendTLSDisabled(gateway *openbaov1alpha1.GatewayConfig) bool {
+	return gateway != nil && gateway.Enabled && !gateway.TLSPassthrough &&
+		gateway.BackendTLS != nil && gateway.BackendTLS.Enabled != nil && !*gateway.BackendTLS.Enabled
 }
 
-func gatewayBackendTLSDisabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Gateway != nil &&
-		cluster.Spec.Gateway.Enabled &&
-		!cluster.Spec.Gateway.TLSPassthrough &&
-		cluster.Spec.Gateway.BackendTLS != nil &&
-		cluster.Spec.Gateway.BackendTLS.Enabled != nil &&
-		!*cluster.Spec.Gateway.BackendTLS.Enabled
-}
-
-func dangerousRuntimeFlag(cluster *openbaov1alpha1.OpenBaoCluster) (string, bool) {
-	if cluster.Spec.Configuration == nil {
+func dangerousRuntimeFlag(config *openbaov1alpha1.OpenBaoConfiguration) (string, bool) {
+	if config == nil {
 		return "", false
 	}
-	config := cluster.Spec.Configuration
 	switch {
 	case boolPtrTrue(config.DetectDeadlocks):
 		return "spec.configuration.detectDeadlocks", true
@@ -243,10 +228,6 @@ func dangerousRuntimeFlag(cluster *openbaov1alpha1.OpenBaoCluster) (string, bool
 	default:
 		return "", false
 	}
-}
-
-func rawIngressRulesConfigured(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Network != nil && len(cluster.Spec.Network.IngressRules) > 0
 }
 
 func boolPtrTrue(value *bool) bool {

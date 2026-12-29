@@ -56,8 +56,8 @@ func applyAllConditions(
 		Message: "The operator cannot verify etcd encryption status. Ensure etcd encryption at rest is enabled in your Kubernetes cluster to protect Secrets (including unseal keys and root tokens) stored in etcd.",
 	})
 
-	unsafeAdmission := admissionStatus != nil && admissionStatus.UnsafeMode
-	if unsafeAdmission {
+	violation := hardenedcontract.EvaluateSpec(spec)
+	if admissionStatus != nil && admissionStatus.UnsafeMode {
 		set(metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionSecurityRisk),
 			Status:  metav1.ConditionTrue,
@@ -71,7 +71,7 @@ func applyAllConditions(
 			Reason:  ReasonDevelopmentProfile,
 			Message: "Cluster is using Development profile with relaxed security. Not suitable for production.",
 		})
-	} else if violation := hardenedcontract.EvaluateOpenBaoCluster(cluster); violation != nil {
+	} else if violation != nil {
 		set(metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionSecurityRisk),
 			Status:  metav1.ConditionTrue,
@@ -82,19 +82,7 @@ func applyAllConditions(
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionSecurityRisk))
 	}
 
-	admissionReady := admissionStatus == nil || admissionStatus.OverallReady
-	admissionSummary := ""
-	if admissionStatus != nil {
-		admissionSummary = admissionStatus.SummaryMessage()
-	}
-	productionStatus, productionReason, productionMessage := evaluateProductionReady(cluster, admissionReady, admissionSummary, unsafeAdmission)
-	set(metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionProductionReady),
-		Status:  productionStatus,
-		Reason:  productionReason,
-		Message: productionMessage,
-	})
-
+	set(evaluateProductionReady(cluster, admissionStatus, violation))
 	applyNodeSecurityCapabilityMismatchCondition(cluster, state, cluster.Generation, now)
 }
 

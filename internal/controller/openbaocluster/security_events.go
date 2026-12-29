@@ -144,12 +144,11 @@ func dueSecurityWarnings(cluster *openbaov1alpha1.OpenBaoCluster, now time.Time)
 		maybeWarn(annotationLastUnsafeAdmissionWarning, ReasonUnsafeAdmissionDisabled, "Unsafe admission mode is active; required admission guardrails are not enforced and Hardened clusters are not production-ready")
 	}
 
-	if appopenbaocluster.IsStaticUnseal(cluster) {
+	if appopenbaocluster.IsStaticUnseal(cluster.Spec.Unseal) {
 		maybeWarn(annotationLastStaticUnsealWarning, ReasonStaticUnsealInUse, "Cluster is using static auto-unseal; the unseal key is stored in a Kubernetes Secret and is not suitable for production without etcd encryption at rest and strict RBAC")
 	}
 
-	selfInitEnabled := cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled
-	if !selfInitEnabled {
+	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster.Spec.SelfInit) {
 		maybeWarn(annotationLastRootTokenWarning, ReasonRootTokenStored, "SelfInit is disabled; the operator will store a root token in a Kubernetes Secret during bootstrap, which is not suitable for production")
 	}
 

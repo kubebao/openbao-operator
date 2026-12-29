@@ -11,6 +11,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
 func FuzzEvaluateProductionReady(f *testing.F) {
@@ -30,18 +31,19 @@ func FuzzEvaluateProductionReady(f *testing.F) {
 		}
 		cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{Enabled: selfInitEnabled}
 
-		status, reason, message := evaluateProductionReady(cluster, admissionReady, strings.TrimSpace(admissionSummary), unsafeAdmission)
-		if reason == "" {
+		policies := &admission.Status{OverallReady: admissionReady, UnsafeMode: unsafeAdmission, Dependencies: []admission.DependencyStatus{{
+			Dependency: admission.Dependency{Name: "policy"}, Issues: []string{strings.TrimSpace(admissionSummary)},
+		}}}
+		got := evaluateProductionReady(cluster, policies, hardenedcontract.EvaluateSpec(&cluster.Spec))
+		if got.Reason == "" {
 			t.Fatalf("expected non-empty reason for production-ready evaluation")
 		}
-		if strings.TrimSpace(message) == "" {
+		if strings.TrimSpace(got.Message) == "" {
 			t.Fatalf("expected non-empty message for production-ready evaluation")
 		}
 
-		switch status {
-		case metav1.ConditionTrue, metav1.ConditionFalse:
-		default:
-			t.Fatalf("unexpected condition status %q", status)
+		if got.Status != metav1.ConditionTrue && got.Status != metav1.ConditionFalse {
+			t.Fatalf("unexpected condition status %q", got.Status)
 		}
 	})
 }

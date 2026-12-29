@@ -11,7 +11,9 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
 func TestEvaluateProductionReady(t *testing.T) {
@@ -477,9 +479,10 @@ func TestEvaluateProductionReady(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, reason, _ := evaluateProductionReady(tt.cluster, true, "", tt.unsafeAdmission)
-			assert.Equal(t, tt.wantStatus, status)
-			assert.Equal(t, tt.wantReason, reason)
+			policies := &admission.Status{OverallReady: true, UnsafeMode: tt.unsafeAdmission}
+			got := evaluateProductionReady(tt.cluster, policies, hardenedcontract.EvaluateSpec(&tt.cluster.Spec))
+			assert.Equal(t, tt.wantStatus, got.Status)
+			assert.Equal(t, tt.wantReason, got.Reason)
 		})
 	}
 }
@@ -595,13 +598,7 @@ func TestHardenedSecurityContextWeakensPodSecurity(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SecurityContext: tt.securityContext,
-				},
-			}
-
-			assert.Equal(t, tt.want, hardenedSecurityContextWeakensPodSecurity(cluster))
+			assert.Equal(t, tt.want, hardenedSecurityContextWeakensPodSecurity(tt.securityContext))
 		})
 	}
 }
