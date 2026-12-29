@@ -295,6 +295,7 @@ serviceBoundaries:
     ignores:
       - "**/*_test.go"
     allowServiceImports:
+      - internal/service/opslifecycle
       - internal/service/upgrade
     allowAdapterImports:
       - internal/adapter/kube
@@ -358,7 +359,7 @@ appBoundaries:
       - internal/app/openbaocluster/*.go
     ignores:
       - "**/*_test.go"
-      - internal/app/openbaocluster/adminops/**/*.go
+      - internal/app/openbaocluster/operations.go
       - internal/app/openbaocluster/adminopsstatus/**/*.go
       - internal/app/openbaocluster/deletionops/**/*.go
       - internal/app/openbaocluster/statusops/**/*.go
@@ -371,16 +372,13 @@ appBoundaries:
       - internal/service/upgrade
       - internal/service/workload
       - internal/service/workloadidentity
-  - name: openbaocluster-adminops
-    displayName: OpenBaoCluster AdminOps
+  - name: openbaocluster-operations
+    displayName: OpenBaoCluster Operations
     files:
-      - internal/app/openbaocluster/adminops/**/*.go
-    ignores:
-      - "**/*_test.go"
+      - internal/app/openbaocluster/operations.go
     allowServiceImports:
       - internal/service/backup
       - internal/service/configuration
-      - internal/service/networking
       - internal/service/upgrade
       - internal/service/upgrade/bluegreen
       - internal/service/upgrade/rolling

@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
-	batchv1 "k8s.io/api/batch/v1"
-
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 // ReadJob returns only Jobs managed by this cluster. A missing Job

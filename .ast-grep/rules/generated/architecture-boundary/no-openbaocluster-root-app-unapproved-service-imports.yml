@@ -9,7 +9,7 @@ files:
     - internal/app/openbaocluster/*.go
 ignores:
     - '**/*_test.go'
-    - internal/app/openbaocluster/adminops/**/*.go
+    - internal/app/openbaocluster/operations.go
     - internal/app/openbaocluster/adminopsstatus/**/*.go
     - internal/app/openbaocluster/deletionops/**/*.go
     - internal/app/openbaocluster/statusops/**/*.go
