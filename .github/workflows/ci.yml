@@ -465,9 +465,6 @@ jobs:
       - name: Verify tidy
         run: make verify-tidy
 
-      - name: Verify the lifecycle client and Cluster extension
-        run: make verify-client verify-cluster-cli
-
   go-toolchain-sync:
     name: Verify Go Toolchain Sync
     needs: changes

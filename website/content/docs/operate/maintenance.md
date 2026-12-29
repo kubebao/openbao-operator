@@ -5,12 +5,6 @@ weight: 14
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
-  - cli/internal/cli/controls.go
-  - cli/internal/cli/control_selection_test.go
-  - cli/internal/cli/control_recovery_test.go
-  - cli/internal/cli/restart_restrictions_test.go
-  - cli/internal/control/submit.go
-  - cli/internal/operations/restart_assessment.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
@@ -221,56 +215,6 @@ Hardened clusters reject fewer than three voters. The StatefulSet deletes the PV
 so take a recovery snapshot before reducing capacity. If a data claim still exists for an ordinal that you want
 to add, the operator waits before increasing the replica count. Check that the previous scale-down finished.
 If the claim belongs to an earlier installation, preserve it until you verify its ownership and recovery needs.
-
-## Submit a guarded change with kubebao-cluster
-
-Use `pause`, `resume`, `maintenance enable`, `maintenance disable`, or `restart` to change one field on an
-`OpenBaoCluster`. Pause and maintenance are independent. Changing maintenance never resumes reconciliation.
-The operator cannot propagate maintenance while paused.
-
-Specify the cluster name, context, namespace, API group, and a trusted kubeconfig for each control. The examples
-use `kubebao.org`. Use `openbao.org` for a legacy cluster. Through the host, select a named target before
-`cluster`, as in `kubebao --target payments-prod cluster restart --kubeconfig <file> --dry-run`. The same
-selection works after `kubectl kubebao`. Omit the cluster name and identity flags or repeat matching values.
-
-Put control flags after the full action, such as `maintenance enable`. Choose one mode per invocation.
-Both modes require read and patch access to the selected cluster. A server dry run validates a proposed change
-without persisting it. Omit `--wait` and `--request-file` in this mode.
-
-{{< command label="inspect" title="Validate a restart without changing the cluster" >}}
-kubebao-cluster restart <name> --context <context> -n <namespace> --api-group kubebao.org \
-  --kubeconfig <file> --dry-run
-{{< /command >}}
-
-Restart requires the operator to acknowledge the current generation. Both `spec.upgrade.strategy` and
-`status.acceptedUpgradeStrategy` must report `RollingUpdate`. Resolve a pause, operation lock, restore hold,
-break-glass restriction, or blue-green status before requesting a restart.
-
-Before submitting, choose a new path in a private directory. Record the path so you can recover it if the
-terminal closes. The command reads the cluster again, saves the plan in a mode-`0600` file, and sends at most
-one JSON Patch. The patch tests the UID, resource version, and generation from that read. If saving the file
-fails or the file already exists, the command sends no patch.
-
-{{< command label="apply" title="Submit one restart and wait for evidence" >}}
-request='<private-directory>/restart-<change-id>.json'
-kubebao-cluster restart <name> --context <context> -n <namespace> --api-group kubebao.org \
-  --kubeconfig <file> --submit --request-file "$request" --wait --wait-timeout 10m
-{{< /command >}}
-
-API acceptance does not establish that the operator applied the change. With `--wait`, the command checks
-later observations. If the operator has not acknowledged the current generation, the result remains
-incomplete. Check the reported restrictions and both upgrade strategies before continuing.
-
-Restart verification requires the saved marker and ready workloads linked by owner UID.
-It does not establish serving health or Raft quorum. Maintenance and restart verification require permission
-to list StatefulSets and Pods in the selected namespace.
-
-If the response or output is lost, use the same file and connection. Do not resubmit. Observation reads the
-original target and stops on replacement. A matching state cannot prove that the original patch succeeded.
-
-{{< command label="inspect" title="Observe the saved request without submitting another patch" >}}
-kubebao-cluster observe --context <context> --kubeconfig <file> --request-file "$request" --wait
-{{< /command >}}
 
 ## Request a rolling restart
 

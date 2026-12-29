@@ -332,10 +332,6 @@ func TestLintInputRouting(t *testing.T) {
 		{".ast-grep/tests/__snapshots__/no-sleep-in-reconcile-path-snapshot.yml", ast},
 		{".github/actionlint.yaml", []string{"workflow-lint"}},
 		{".golangci.yml", quality},
-		{"client/diagnose/snapshot.go", quality},
-		{"client/go.mod", quality},
-		{"cli/cmd/kubebao-cluster/main.go", quality},
-		{"cli/go.sum", quality},
 		{".ast-grep/policy/README.md", nil},
 	} {
 		t.Run(test.path, func(t *testing.T) {
