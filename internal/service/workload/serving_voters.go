@@ -60,15 +60,15 @@ func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 // A verified digest can serve several tags. The publisher records the
 // source it resolved, even when it uses a previously accepted request.
 func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
-	source := v.sts.Annotations[constants.AnnotationVoterTemplateSource]
-	if source == "" || v.image == "" || v.image != portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec) {
+	requested := resourceidentity.OpenBaoSpecImage(cluster)
+	if v.sts.Annotations[constants.AnnotationVoterTemplateSource] != requested || v.image == "" ||
+		v.image != portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec) {
 		return false
 	}
-	requested := resourceidentity.OpenBaoSpecImage(cluster)
 	if requested == v.image {
 		return true
 	}
-	if source != requested || !portsecurity.IsMainImageVerificationEnabled(cluster) {
+	if !portsecurity.IsMainImageVerificationEnabled(cluster) {
 		return false
 	}
 	tag, err := imagename.NewTag(requested)

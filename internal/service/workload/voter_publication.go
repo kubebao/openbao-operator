@@ -82,6 +82,17 @@ func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
 	return v.generation == strconv.FormatInt(cluster.Generation, 10)
 }
 
+// Blue can recover a pin from the active StatefulSet. Carry its tag only
+// across a continuous request. An intervening generation could have
+// replaced the tag, even when the pinned digest has not changed.
+func (v voterTemplate) retainsSource(cluster *api.OpenBaoCluster, image string) bool {
+	generation, err := strconv.ParseInt(v.generation, 10, 64)
+	if err != nil || generation < 1 || generation > cluster.Generation || cluster.Generation-generation > 1 {
+		return false
+	}
+	return v.image == image && v.version == cluster.Spec.Version && v.matchesRequestedImage(cluster)
+}
+
 // A later edit can invalidate the generation without changing the owner of
 // the published version rollout. Only AdminOps can release those voters.
 func (v voterTemplate) changesVersion(cluster *api.OpenBaoCluster) bool {

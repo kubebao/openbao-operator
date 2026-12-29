@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,7 +115,7 @@ func TestVoterImageForRequest(t *testing.T) {
 			sts.Annotations[constants.AnnotationResolvedMainImage] = tc.published
 			sts.Spec.Template.Spec.Containers[0].Image = tc.published
 			publication := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Image: tc.published, VoterImageSource: tc.source}
-			recordVoterSource(publication, nil, sts)
+			recordVoterSource(c, publication, nil, sts)
 			pod.Spec.Containers[0].Image = tc.published
 			v := ServingVoters{StatefulSet: sts, Pods: []corev1.Pod{*pod}, PublishedReplicas: 1}
 			require.Equal(t, tc.current, v.PublishedForRequest(c))
@@ -132,6 +133,8 @@ func TestVoterImageForRequest(t *testing.T) {
 func TestVoterSourceOnlyMarksOrdinaryPublication(t *testing.T) {
 	t.Parallel()
 	c := servingCluster()
+	c.Generation = 2
+	c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true}
 	requested := resourceidentity.OpenBaoSpecImage(c)
 	resolved := "openbao/openbao@sha256:" + strings.Repeat("c", 64)
 	const (
@@ -143,8 +146,8 @@ func TestVoterSourceOnlyMarksOrdinaryPublication(t *testing.T) {
 	}{
 		{"verified tag", voter, requested, resolved, "", requested},
 		{"recovered pin", voter, resolved, resolved, resolved, requested},
-		{"new pin", voter, resolved, resolved, "old-image", resolved},
-		{"new source", voter, "openbao/openbao:another", resolved, resolved, "openbao/openbao:another"},
+		{"changed template", voter, resolved, resolved, "old-image", ""},
+		{"different source", voter, "openbao/openbao:another", resolved, resolved, ""},
 		{"joining Green", voter, "", resolved, "", ""},
 		{"repair preserves older image", voter, requested, "different-image", resolved, ""},
 		{"reader", reader, requested, resolved, "", ""},
@@ -159,11 +162,73 @@ func TestVoterSourceOnlyMarksOrdinaryPublication(t *testing.T) {
 				existing = desired.DeepCopy()
 				existing.Spec.Template.Spec.Containers[0].Image = tc.previous
 				existing.Annotations[constants.AnnotationVoterTemplateSource] = requested
+				existing.Annotations[constants.AnnotationClusterGeneration] = "1"
+				existing.Annotations[constants.AnnotationVoterTemplateVersion] = c.Spec.Version
 			}
 			before := desired.Spec.DeepCopy()
-			recordVoterSource(spec, existing, desired)
+			recordVoterSource(c, spec, existing, desired)
 			require.Equal(t, tc.want, desired.Annotations[constants.AnnotationVoterTemplateSource])
 			require.Equal(t, before, &desired.Spec)
+		})
+	}
+}
+
+func TestRecoveredVoterImageRequiresContinuousRequest(t *testing.T) {
+	t.Parallel()
+	c := servingCluster()
+	c.Generation = 3
+	c.Spec.Replicas = 1
+	c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true}
+	c.Status.CurrentVersion = c.Spec.Version
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	tag := c.Spec.Image
+	pinned := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "blue", BlueImage: pinned}
+	first, pod := servingSet(c, "blue")
+	first.Spec.Template.Spec.Containers[0].Image = pinned
+	pod.Spec.Containers[0].Image = pinned
+	first.Annotations[constants.AnnotationVoterTemplateSource] = tag
+	first.Annotations[constants.AnnotationVoterTemplateVersion] = c.Spec.Version
+	first.Annotations[constants.AnnotationResolvedMainImage] = pinned
+	first.Annotations[constants.AnnotationClusterGeneration] = "1"
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Image: pinned, VoterImageSource: pinned}
+	for _, tc := range []struct {
+		name, intervening string
+		want              bool
+	}{
+		{"same tag", tag, true},
+		{"pin then retarget tag", pinned, false},
+		{"another tag then retarget tag", "openbao/openbao:v2.4.4", false},
+		{"intervening request not observed", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := c.DeepCopy()
+			previous := first
+			publish := func(generation int64, request string) {
+				live.Generation, live.Spec.Image = generation, request
+				desired := first.DeepCopy()
+				delete(desired.Annotations, constants.AnnotationVoterTemplateSource)
+				desired.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(generation, 10)
+				recordVoterSource(live, spec, previous, desired)
+				previous = desired
+			}
+			if tc.intervening != "" {
+				publish(2, tc.intervening)
+			}
+			publish(3, tag)
+			voters := ServingVoters{StatefulSet: previous, Pods: []corev1.Pod{*pod}, PublishedReplicas: 1}
+			require.Equal(t, tc.want, voters.PublishedForRequest(live))
+			// A retry with the same pin must not restore discarded evidence.
+			publish(3, tag)
+			voters.StatefulSet = previous
+			require.Equal(t, tc.want, voters.PublishedForRequest(live))
+			// An ordinary publication that resolves this tag can confirm it again.
+			verified := spec
+			verified.VoterImageSource = tag
+			published := previous.DeepCopy()
+			recordVoterSource(live, verified, previous, published)
+			voters.StatefulSet = published
+			require.True(t, voters.PublishedForRequest(live))
 		})
 	}
 }
