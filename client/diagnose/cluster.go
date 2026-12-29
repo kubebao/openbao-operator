@@ -31,8 +31,12 @@ func readiness(cluster evidence.Cluster, policy Policy) evaluation {
 	if ready == 0 {
 		severity = SeverityCritical
 	}
+	source := "status.readyReplicas"
+	if cluster.Voters != nil {
+		source = "status.voters.readyReplicas"
+	}
 	result.add(finding(cluster, RuleReadiness, severity, "The operator reports fewer ready replicas than desired.",
-		"metadata.generation", "status.observedGeneration", "status.readyReplicas", "spec.replicas"))
+		"metadata.generation", "status.observedGeneration", source, "spec.replicas"))
 	return result
 }
 

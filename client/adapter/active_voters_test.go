@@ -3,9 +3,11 @@ package adapter_test
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/kubebao/openbao-operator/client/adapter"
+	"github.com/kubebao/openbao-operator/client/diagnose"
 	"github.com/kubebao/openbao-operator/client/evidence"
 )
 
@@ -63,6 +65,49 @@ func TestCurrentVoterPool(t *testing.T) {
 	legacy, err := adapter.ProjectCluster(raw, projectionOptions())
 	if err != nil || legacy.Voters != nil || legacy.ActiveUpgrade != nil || legacy.LastUpgrade != nil || *legacy.ReadyReplicas.Value != 1 {
 		t.Fatalf("native facts on legacy contract: %v", err)
+	}
+}
+
+func TestReadinessReferencesSelectedCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status, want string
+	}{
+		{`"readyReplicas":1`, "status.readyReplicas"},
+		{`"readyReplicas":3,"voters":{"readyReplicas":1}`, "status.voters.readyReplicas"},
+	} {
+		c, err := adapter.ProjectCluster(nativeDocument(clusterWith(t, tc.status)), nativeOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, at := c.Reference.Identity, *c.Reference.CollectedAt.Value
+		policy := diagnose.DefaultPolicy(at)
+		policy.Rules = []diagnose.RuleID{diagnose.RuleReadiness}
+		input := diagnose.ClusterInput{Subject: id, Observation: &c, Collection: evidence.Collection{
+			Scope: evidence.Scope{
+				Origin:    id.Origin,
+				Group:     id.Group,
+				Version:   "v1alpha1",
+				Resource:  "openbaoclusters",
+				Namespace: id.Namespace,
+				Name:      id.Name,
+				Action:    evidence.ReadGet,
+			},
+			Outcome:  evidence.CollectionComplete,
+			Items:    1,
+			Interval: evidence.Interval{StartedAt: at, CompletedAt: at},
+		}}
+		report, err := diagnose.Analyze(diagnose.Capture{Clusters: []diagnose.ClusterInput{input}}, policy)
+		if err != nil || len(report.Findings) != 1 || report.Findings[0].Severity != diagnose.SeverityWarning {
+			t.Fatalf("%s: findings=%v, error=%v", tc.want, report.Findings, err)
+		}
+		var fields []string
+		for _, ref := range report.Findings[0].References {
+			fields = append(fields, ref.Field)
+		}
+		if !slices.Equal(fields, []string{"metadata.generation", "spec.replicas", "status.observedGeneration", tc.want}) {
+			t.Fatalf("readiness count from %s, references %v", tc.want, fields)
+		}
 	}
 }
 
