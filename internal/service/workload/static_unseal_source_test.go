@@ -113,12 +113,7 @@ func mountedStaticKey(t *testing.T, mgr *Manager, namespace, name string) string
 // records are incomplete or conflict, it waits until they are restored.
 func TestStaticUnsealPublicationKeepsOriginalKey(t *testing.T) {
 	missing := func(*corev1.Secret) {}
-	records := []struct {
-		name    string
-		change  func(*corev1.Secret)
-		partial bool
-		absent  bool
-	}{
+	records := []staticKeyRecord{
 		{name: "both records"},
 		{name: "controller only", partial: true, change: func(s *corev1.Secret) { s.Annotations = nil }},
 		{name: "annotation only", partial: true, change: func(s *corev1.Secret) { s.OwnerReferences = nil }},
@@ -138,51 +133,63 @@ func TestStaticUnsealPublicationKeepsOriginalKey(t *testing.T) {
 		for _, original := range []string{"generated", staticReferencedKey} {
 			for _, record := range records {
 				t.Run(pool+"/"+original+"/"+record.name, func(t *testing.T) {
-					f := newStaticKeyFixture(true)
-					key := original
-					if original == "generated" {
-						key = f.generated
-					}
-					reader := resourceidentity.ReadReplicaStatefulSetName(f.cluster)
-					source, target := f.cluster.Name, reader
-					switch pool {
-					case staticVoter: // Only the reader still records the key.
-						source, target = reader, f.cluster.Name
-					case staticGreen:
-						f.blueGreen()
-						source, target = f.cluster.Name+"-blue", f.cluster.Name+"-green"
-					}
-					objects := []client.Object{f.pool(source, key)}
-					if record.name != "missing" {
-						objects = append(objects, f.secret(record.change))
-					}
-					mgr := workloadOwnershipManager(f.cluster, objects...)
-
-					if pool == staticVoter {
-						seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name, 3)
-					}
-					// The generated key wins with both records, the reference with none.
-					selected := !record.partial && (record.absent == (key == staticReferencedKey))
-					err := f.publish(t, mgr, pool)
-					if selected {
-						require.NoError(t, err)
-						require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
-						return
-					}
-					require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
-					require.Empty(t, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
-					require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, source))
-
-					require.NoError(t, client.IgnoreNotFound(mgr.client.Delete(t.Context(), f.secret(nil))))
-					if key == f.generated {
-						require.NoError(t, mgr.client.Create(t.Context(), f.secret(nil)))
-					}
-					require.NoError(t, f.publish(t, mgr, pool))
-					require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
+					checkStaticKeyPublication(t, pool, original, record)
 				})
 			}
 		}
 	}
+}
+
+type staticKeyRecord struct {
+	name    string
+	change  func(*corev1.Secret)
+	partial bool
+	absent  bool
+}
+
+func checkStaticKeyPublication(t *testing.T, pool, original string, record staticKeyRecord) {
+	t.Helper()
+	f := newStaticKeyFixture(true)
+	key := original
+	if original == "generated" {
+		key = f.generated
+	}
+	reader := resourceidentity.ReadReplicaStatefulSetName(f.cluster)
+	source, target := f.cluster.Name, reader
+	switch pool {
+	case staticVoter: // Only the reader still records the key.
+		source, target = reader, f.cluster.Name
+	case staticGreen:
+		f.blueGreen()
+		source, target = f.cluster.Name+"-blue", f.cluster.Name+"-green"
+	}
+	objects := []client.Object{f.pool(source, key)}
+	if record.name != "missing" {
+		objects = append(objects, f.secret(record.change))
+	}
+	mgr := workloadOwnershipManager(f.cluster, objects...)
+
+	if pool == staticVoter {
+		seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name, 3)
+	}
+	// The generated key wins with both records, the reference with none.
+	selected := !record.partial && (record.absent == (key == staticReferencedKey))
+	err := f.publish(t, mgr, pool)
+	if selected {
+		require.NoError(t, err)
+		require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
+		return
+	}
+	require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
+	require.Empty(t, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
+	require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, source))
+
+	require.NoError(t, client.IgnoreNotFound(mgr.client.Delete(t.Context(), f.secret(nil))))
+	if key == f.generated {
+		require.NoError(t, mgr.client.Create(t.Context(), f.secret(nil)))
+	}
+	require.NoError(t, f.publish(t, mgr, pool))
+	require.Equal(t, key, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
 }
 
 func TestStaticUnsealGreenRequiresGeneratedKeyOwnership(t *testing.T) {

@@ -155,16 +155,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
-	if cluster.Status.Upgrade == nil {
-		return rollingAttemptChanged()
-	}
-	if cluster.Status.Upgrade.ExecutionID == "" {
-		return m.failUnpersistedExecution(ctx, cluster)
-	}
-	if cluster.Status.Upgrade.ExecutionID != executionID || (replicas > 1 && cluster.Status.Upgrade.Inputs == nil) {
-		return rollingAttemptChanged()
-	}
-	if err := confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob); err != nil {
+	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, replicas > 1); err != nil {
 		return err
 	}
 
@@ -175,6 +166,19 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeStarted, upgrade.MessageUpgradeStarted, fromVersion, toVersion)
 	logger.Info("Upgrade initialized", "partition", replicas)
 	return nil
+}
+
+func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string, multiple bool) error {
+	if cluster.Status.Upgrade == nil {
+		return rollingAttemptChanged()
+	}
+	if cluster.Status.Upgrade.ExecutionID == "" {
+		return m.failUnpersistedExecution(ctx, cluster)
+	}
+	if cluster.Status.Upgrade.ExecutionID != executionID || (multiple && cluster.Status.Upgrade.Inputs == nil) {
+		return rollingAttemptChanged()
+	}
+	return confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob)
 }
 
 func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
@@ -196,8 +200,10 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		return m.clearRetiredUpgrade(ctx, cluster, decision.retryRequest)
 	case upgradeRetry:
 		return m.prepareFailedUpgradeRetry(ctx, logger, cluster, decision.retryRequest)
+	case upgradeIdle, upgradeStart, upgradeResume, upgradeHoldTarget, upgradeWaitForRetry:
+		return nil
 	}
-	return nil
+	return fmt.Errorf("unknown rolling upgrade action %q", decision.action)
 }
 
 func (m *Manager) recordInProgressMetrics(metrics *upgrade.Metrics, cluster *openbaov1alpha1.OpenBaoCluster) {

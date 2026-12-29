@@ -49,7 +49,8 @@ func JobStateFromBatchJob(job *batchv1.Job) JobState {
 		return JobStateSucceeded
 	case batchv1.JobFailed:
 		return JobStateFailed
-	default:
-		return JobStateRunning
+	case batchv1.JobSuspended, batchv1.JobFailureTarget, batchv1.JobSuccessCriteriaMet:
+		// These conditions can precede a terminal condition.
 	}
+	return JobStateRunning
 }

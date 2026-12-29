@@ -67,16 +67,9 @@ func applyObservedStatus(
 			return err
 		}
 		if target.ResourceVersion == "" {
-			var live openbaov1alpha1.OpenBaoCluster
-			if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), &live); err != nil {
-				return fmt.Errorf("refresh cluster before status apply: %w", classifyReadError(err))
-			}
-			refreshed, err := statusForRetry(observed, &live, status, owner)
-			if err != nil {
+			if err := refreshStatusTarget(ctx, reader, observed, target, status, owner); err != nil {
 				return err
 			}
-			target.Status = refreshed
-			target.ResourceVersion = live.ResourceVersion
 		}
 		config, err := statusapply.ToApplyConfigurationWithExplicitNulls(target, c, nulls...)
 		if err != nil {
@@ -112,8 +105,38 @@ func legacyHealthVersion(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return legacy
 }
 
+func refreshStatusTarget(
+	ctx context.Context,
+	reader client.Reader,
+	observed, target *openbaov1alpha1.OpenBaoCluster,
+	status openbaov1alpha1.OpenBaoClusterStatus,
+	owner client.FieldOwner,
+) error {
+	var live openbaov1alpha1.OpenBaoCluster
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), &live); err != nil {
+		return fmt.Errorf("refresh cluster before status apply: %w", classifyReadError(err))
+	}
+	refreshed, err := statusForRetry(observed, &live, status, owner)
+	if err != nil {
+		return err
+	}
+	target.Status = refreshed
+	target.ResourceVersion = live.ResourceVersion
+	return nil
+}
+
 func newlyConfirmedInitialization(observed, desired *openbaov1alpha1.OpenBaoClusterStatus) (initialized, selfInitialized bool) {
 	return desired.Initialized && !observed.Initialized, desired.SelfInitialized && !observed.SelfInitialized
+}
+
+func checkStatusIdentity(observed, live *openbaov1alpha1.OpenBaoCluster) error {
+	if live.UID != observed.UID {
+		return fmt.Errorf("cluster UID changed before status apply")
+	}
+	if live.ResourceVersion == "" {
+		return fmt.Errorf("cluster resource version is missing")
+	}
+	return nil
 }
 
 func statusForRetry(
@@ -121,11 +144,8 @@ func statusForRetry(
 	desired openbaov1alpha1.OpenBaoClusterStatus,
 	owner client.FieldOwner,
 ) (openbaov1alpha1.OpenBaoClusterStatus, error) {
-	if live.UID != observed.UID {
-		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster UID changed before status apply")
-	}
-	if live.ResourceVersion == "" {
-		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster resource version is missing")
+	if err := checkStatusIdentity(observed, live); err != nil {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, err
 	}
 	if owner == constants.FieldOwnerStatus {
 		desired.CurrentVersion = legacyHealthVersion(live)

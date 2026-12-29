@@ -84,8 +84,8 @@ architecture decision, not only a compiling build.
 
 | Controller path | Owns | Reason for the split |
 | --- | --- | --- |
-| `OpenBaoCluster` Lifecycle | Finalizer, deletion, installation, workload repair, backups and upgrades | One queue orders mutations for each cluster. A wait in one domain can leave other work eligible. |
-| `OpenBaoCluster` Health | Observations, warnings and conditions | Health can report what it observes while a repair or operation is waiting. |
+| `OpenBaoCluster` Lifecycle | Finalizer, deletion, warnings, installation, repair, backups and upgrades | One queue orders mutations for each cluster. A wait in one domain can leave other work eligible. |
+| `OpenBaoCluster` Health | Observations and conditions | Health can report what it observes while a repair or operation is waiting. |
 | `OpenBaoRestore` | Validation and destructive restore workflow | Restore has its own request, status, finalizer, and operation-lock lifecycle. |
 | `OpenBaoTenant` provisioner | Tenant onboarding and namespace-scoped guardrails | Privileged namespace setup is a Day 0 responsibility, not a workload side effect. |
 | Tenant Secret RBAC | Secret allowlists in each tenant Role | Secret references change with cluster specs, not with tenant onboarding. |
@@ -121,10 +121,10 @@ temporary read failures share a limit of five attempts. If two passes confirm in
 the first recorded initialization mode and the latest workload progress. Enabling self-init after standard
 initialization can produce an inert ConfigMap without changing how the cluster was initialized.
 
-Lifecycle checks the resource version before updating finalizers. Health checks the version before recording warning
-timestamps. On conflict, Health checks the UID and generation and recalculates which warnings are due. It records
+Lifecycle checks the resource version before updating finalizers or warning timestamps. On conflict, it checks the
+UID and generation and recalculates which warnings are due. It records
 the timestamps before emitting events. If it stops between steps, the event can be missed for one warning interval.
-If the annotations exceed the API server's size limit, Health checks the cluster again and queues warnings that are
+If the annotations exceed the API server's size limit, Lifecycle checks the cluster again and queues warnings that are
 still due. These warnings can repeat until the timestamps fit.
 
 The operation writer reads the cluster before every status write, including retries. It checks the UID and uses the

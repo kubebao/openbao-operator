@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -223,21 +222,11 @@ func TestUpgradeTransitionPreservesUnrelatedFields(t *testing.T) {
 		t.Fatalf("Get() error = %v", err)
 	}
 
-	if !reflect.DeepEqual(stored.Status.BlueGreen, desired.Status.BlueGreen) {
-		t.Fatalf("stored blueGreen = %#v, want %#v", stored.Status.BlueGreen, desired.Status.BlueGreen)
-	}
-	if !reflect.DeepEqual(stored.Status.UpgradeRequests, desired.Status.UpgradeRequests) {
-		t.Fatalf("stored upgradeRequests = %#v, want %#v", stored.Status.UpgradeRequests, desired.Status.UpgradeRequests)
-	}
-	if !reflect.DeepEqual(stored.Status.BreakGlass, desired.Status.BreakGlass) {
-		t.Fatalf("stored breakGlass = %#v, want %#v", stored.Status.BreakGlass, desired.Status.BreakGlass)
-	}
-	if !reflect.DeepEqual(stored.Status.AdminOps, original.Status.AdminOps) {
-		t.Fatalf("stored adminOps = %#v, want %#v", stored.Status.AdminOps, original.Status.AdminOps)
-	}
-	if !reflect.DeepEqual(stored.Status.Backup, original.Status.Backup) {
-		t.Fatalf("stored backup = %#v, want preserved original %#v", stored.Status.Backup, original.Status.Backup)
-	}
+	require.Equal(t, desired.Status.BlueGreen, stored.Status.BlueGreen)
+	require.Equal(t, desired.Status.UpgradeRequests, stored.Status.UpgradeRequests)
+	require.Equal(t, desired.Status.BreakGlass, stored.Status.BreakGlass)
+	require.Equal(t, original.Status.AdminOps, stored.Status.AdminOps)
+	require.Equal(t, original.Status.Backup, stored.Status.Backup)
 }
 
 func TestUpgradeGuardsRollbackTransitions(t *testing.T) {

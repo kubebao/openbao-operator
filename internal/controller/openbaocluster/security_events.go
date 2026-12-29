@@ -33,16 +33,9 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 	now := time.Now().UTC()
 	current := cluster
 	refresh := func() error {
-		reader := r.liveReader()
-		var live openbaov1alpha1.OpenBaoCluster
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
-			return err
-		}
-		if live.UID != cluster.UID || live.Generation != cluster.Generation || !live.DeletionTimestamp.IsZero() {
-			return fmt.Errorf("cluster changed before recording warning timestamps")
-		}
-		current = &live
-		return nil
+		var err error
+		current, err = r.warningTarget(ctx, cluster)
+		return err
 	}
 	var pending []securityWarning
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -55,18 +48,10 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		if len(pending) == 0 {
 			return nil
 		}
-		updated := current.DeepCopy()
-		if updated.Annotations == nil {
-			updated.Annotations = make(map[string]string)
-		}
-		for _, warning := range pending {
-			updated.Annotations[warning.annotationKey] = now.Format(time.RFC3339Nano)
-		}
-		patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
-		if err := r.Patch(ctx, updated, patch); err != nil {
+		updated, err := r.persistWarnings(ctx, current, pending, now)
+		if err != nil {
 			current = nil
-			cause, ok := apierrors.StatusCause(err, metav1.CauseTypeTooLong)
-			if !apierrors.IsInvalid(err) || !ok || cause.Field != "metadata.annotations" {
+			if !annotationLimitExceeded(err) {
 				return err
 			}
 			// The API server rejected the timestamps. Check the target and
@@ -79,7 +64,7 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 			return nil
 		}
 		// Only an uncontested patch can advance the original observation.
-		// Status must validate its own projection after a concurrent edit.
+		// A retry might observe a different generation.
 		if current == cluster && updated.UID == cluster.UID && updated.Generation == cluster.Generation {
 			cluster.Annotations = updated.Annotations
 			cluster.ResourceVersion = updated.ResourceVersion
@@ -96,6 +81,40 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		logger.V(1).Info("Emitted security warning events", "count", len(pending))
 	}
 	return nil
+}
+
+func (r *OpenBaoClusterReconciler) persistWarnings(
+	ctx context.Context,
+	current *openbaov1alpha1.OpenBaoCluster,
+	pending []securityWarning,
+	now time.Time,
+) (*openbaov1alpha1.OpenBaoCluster, error) {
+	updated := current.DeepCopy()
+	if updated.Annotations == nil {
+		updated.Annotations = make(map[string]string)
+	}
+	for _, warning := range pending {
+		updated.Annotations[warning.annotationKey] = now.Format(time.RFC3339Nano)
+	}
+	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
+	return updated, r.Patch(ctx, updated, patch)
+}
+
+func (r *OpenBaoClusterReconciler) warningTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
+	reader := r.liveReader()
+	var live openbaov1alpha1.OpenBaoCluster
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+		return nil, err
+	}
+	if live.UID != cluster.UID || live.Generation != cluster.Generation || !live.DeletionTimestamp.IsZero() {
+		return nil, fmt.Errorf("cluster changed before recording warning timestamps")
+	}
+	return &live, nil
+}
+
+func annotationLimitExceeded(err error) bool {
+	cause, ok := apierrors.StatusCause(err, metav1.CauseTypeTooLong)
+	return apierrors.IsInvalid(err) && ok && cause.Field == "metadata.annotations"
 }
 
 func dueSecurityWarnings(cluster *openbaov1alpha1.OpenBaoCluster, now time.Time) []securityWarning {

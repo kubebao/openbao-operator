@@ -3,7 +3,8 @@ package statusops
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -154,8 +155,7 @@ func gatherPVCState(
 		return fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
-	storageClasses := map[string]struct{}{}
-	readStorageClasses := map[string]struct{}{}
+	var voters, readers claimInventory
 	for i := range pvcList.Items {
 		pvc := &pvcList.Items[i]
 		pool, _ := portworkload.DataClaimPool(cluster, pvc.Name)
@@ -163,51 +163,43 @@ func gatherPVCState(
 			continue
 		}
 		if pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+			readers.observe(pvc)
 			if pvc.Status.Phase == corev1.ClaimBound {
 				state.ReadReplicaBoundPVCs++
 			}
-			state.ReadReplicaDataPVCCount++
-			if pvc.Spec.StorageClassName == nil || strings.TrimSpace(*pvc.Spec.StorageClassName) == "" {
-				state.ReadReplicaDataPVCStorageClassUnset = true
-				continue
-			}
-
-			readStorageClasses[strings.TrimSpace(*pvc.Spec.StorageClassName)] = struct{}{}
-			continue
+		} else {
+			voters.observe(pvc)
 		}
-
-		state.DataPVCCount++
-		if pvc.Spec.StorageClassName == nil || strings.TrimSpace(*pvc.Spec.StorageClassName) == "" {
-			state.DataPVCStorageClassUnset = true
-			continue
-		}
-
-		storageClasses[strings.TrimSpace(*pvc.Spec.StorageClassName)] = struct{}{}
 	}
-
-	if len(storageClasses) == 0 {
-		if len(readStorageClasses) == 0 {
-			return nil
-		}
-	} else {
-		state.DataPVCStorageClassNames = make([]string, 0, len(storageClasses))
-		for className := range storageClasses {
-			state.DataPVCStorageClassNames = append(state.DataPVCStorageClassNames, className)
-		}
-		sort.Strings(state.DataPVCStorageClassNames)
-	}
-
-	if len(readStorageClasses) == 0 {
-		return nil
-	}
-
-	state.ReadReplicaDataPVCStorageClassNames = make([]string, 0, len(readStorageClasses))
-	for className := range readStorageClasses {
-		state.ReadReplicaDataPVCStorageClassNames = append(state.ReadReplicaDataPVCStorageClassNames, className)
-	}
-	sort.Strings(state.ReadReplicaDataPVCStorageClassNames)
-
+	state.DataPVCCount = voters.count
+	state.DataPVCStorageClassUnset = voters.unset
+	state.DataPVCStorageClassNames = slices.Sorted(maps.Keys(voters.classes))
+	state.ReadReplicaDataPVCCount = readers.count
+	state.ReadReplicaDataPVCStorageClassUnset = readers.unset
+	state.ReadReplicaDataPVCStorageClassNames = slices.Sorted(maps.Keys(readers.classes))
 	return nil
+}
+
+type claimInventory struct {
+	count   int
+	unset   bool
+	classes map[string]struct{}
+}
+
+func (inv *claimInventory) observe(pvc *corev1.PersistentVolumeClaim) {
+	inv.count++
+	name := ""
+	if pvc.Spec.StorageClassName != nil {
+		name = strings.TrimSpace(*pvc.Spec.StorageClassName)
+	}
+	if name == "" {
+		inv.unset = true
+		return
+	}
+	if inv.classes == nil {
+		inv.classes = map[string]struct{}{}
+	}
+	inv.classes[name] = struct{}{}
 }
 
 func gatherStatefulSetState(

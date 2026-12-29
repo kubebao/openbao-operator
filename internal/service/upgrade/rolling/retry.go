@@ -55,6 +55,28 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	return nil
 }
 
+func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, executionID string) error {
+	expected := cluster.Status.Upgrade
+	current := obj.Status.Upgrade
+	if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
+		obj.Spec.Version != expected.TargetVersion || obj.Generation != cluster.Generation ||
+		upgrade.RetryRequestValue(obj) != retryRequest {
+		return rollingAttemptChanged()
+	}
+	if retryAcknowledged(obj, retryRequest) {
+		return nil
+	}
+	if !upgrade.UpgradeFailed(expected) || !equality.Semantic.DeepEqual(current, expected) {
+		return rollingAttemptChanged()
+	}
+	if err := (upgrade.RequestAcknowledgements{Retry: retryRequest}).ApplyTo(cluster, obj); err != nil {
+		return rollingAttemptChanged()
+	}
+	clearUpgradeFailureForRetry(obj)
+	bindAttempt(obj, executionID)
+	return nil
+}
+
 func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
@@ -69,24 +91,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	}
 
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		current := obj.Status.Upgrade
-		if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
-			obj.Spec.Version != expected.TargetVersion || obj.Generation != cluster.Generation ||
-			upgrade.RetryRequestValue(obj) != retryRequest {
-			return rollingAttemptChanged()
-		}
-		if retryAcknowledged(obj, retryRequest) {
-			return nil
-		}
-		if !upgrade.UpgradeFailed(expected) || !equality.Semantic.DeepEqual(current, expected) {
-			return rollingAttemptChanged()
-		}
-		if err := (upgrade.RequestAcknowledgements{Retry: retryRequest}).ApplyTo(cluster, obj); err != nil {
-			return rollingAttemptChanged()
-		}
-		clearUpgradeFailureForRetry(obj)
-		bindAttempt(obj, executionID)
-		return nil
+		return acceptRetry(cluster, obj, retryRequest, executionID)
 	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to patch retry status: %w", err)
 	}

@@ -28,30 +28,34 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 		// Acknowledging a recovery hold can advance the rollback attempt.
 		// Check and persist both parts of the transition together on every retry.
 		if transitionChanged {
-			if err := checkStrategyAdmission(original, cluster, obj); err != nil {
-				return err
-			}
-			enteringHold := enteringRollbackHold(original, cluster)
-			// A pass that saw the Job running may have saved the same recovered
-			// inputs. Record the failure only if the previous hold is unchanged.
-			recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
-				reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
-			if !recovered && !SameStrategyState(obj, original) && !SameStrategyState(obj, cluster) {
-				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
-			}
-			if enteringHold {
-				pending = pending.ForRollbackHold(original, obj)
-			}
-			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
-			obj.Status.BlueGreen = cluster.Status.BlueGreen
-			obj.Status.BreakGlass = cluster.Status.BreakGlass
-			if err := publishPromotion(original, obj); err != nil {
+			if err := applyStrategy(original, cluster, obj, &pending); err != nil {
 				return err
 			}
 		}
 
 		return pending.ApplyTo(original, obj)
 	}, adminops.ForceOwnershipOnConflict)
+}
+
+func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pending *RequestAcknowledgements) error {
+	if err := checkStrategyAdmission(original, cluster, obj); err != nil {
+		return err
+	}
+	enteringHold := enteringRollbackHold(original, cluster)
+	// A pass that saw the Job running may have saved the same recovered
+	// inputs. Record the failure only if the previous hold is unchanged.
+	recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
+		reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
+	if !recovered && !SameStrategyState(obj, original) && !SameStrategyState(obj, cluster) {
+		return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
+	}
+	if enteringHold {
+		*pending = pending.ForRollbackHold(original, obj)
+	}
+	obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
+	obj.Status.BlueGreen = cluster.Status.BlueGreen
+	obj.Status.BreakGlass = cluster.Status.BreakGlass
+	return publishPromotion(original, obj)
 }
 
 // An in-flight upgrade can finish after a spec edit. A new strategy

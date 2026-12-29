@@ -74,13 +74,8 @@ func MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
 		if err := c.Status().Patch(ctx, patchTarget, client.RawPatch(patch.Type(), data)); err != nil {
 			return err
 		}
-		// A server with the preceding CRD can prune the reservation. Do not
-		// submit a Job until the response confirms durable submission intent.
-		if !equality.Semantic.DeepEqual(backupState(desired), backupState(patchTarget)) {
-			return fmt.Errorf("backup checkpoint was not persisted. Check the installed OpenBaoCluster CRD")
-		}
-		if lock := desired.Status.OperationLock; lock != nil && lock.RequestUID != "" && (patchTarget.Status.OperationLock == nil || patchTarget.Status.OperationLock.RequestUID != lock.RequestUID) {
-			return fmt.Errorf("operation request UID was not persisted. Check the installed OpenBaoCluster CRD")
+		if err := confirmReservation(desired, patchTarget); err != nil {
+			return err
 		}
 		updated = patchTarget
 		return nil
@@ -90,6 +85,19 @@ func MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
 	}
 
 	return updated, nil
+}
+
+func confirmReservation(desired, patchTarget *openbaov1alpha1.OpenBaoCluster) error {
+	// A server with the preceding CRD can prune the reservation. Do not
+	// submit a Job until the response confirms durable submission intent.
+	if !equality.Semantic.DeepEqual(backupState(desired), backupState(patchTarget)) {
+		return fmt.Errorf("backup checkpoint was not persisted. Check the installed OpenBaoCluster CRD")
+	}
+	lock, stored := desired.Status.OperationLock, patchTarget.Status.OperationLock
+	if lock != nil && lock.RequestUID != "" && (stored == nil || stored.RequestUID != lock.RequestUID) {
+		return fmt.Errorf("operation request UID was not persisted. Check the installed OpenBaoCluster CRD")
+	}
+	return nil
 }
 
 func backupState(cluster *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.BackupOperationState {

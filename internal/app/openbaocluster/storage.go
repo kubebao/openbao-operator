@@ -163,11 +163,7 @@ func ReconcileStorageResizeRestart(
 		)
 	}
 
-	// A health wait can end the workload pass before it clears this warning.
-	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
-		status.LastError.Reason == constants.ReasonStorageRestartRequired {
-		status.LastError = nil
-	}
+	clearRestartWarning(cluster)
 	if !pending || resizeRestartBlocked(cluster) {
 		// Yield to the operation owner without blocking later workload steps.
 		return recon.Result{}, nil
@@ -182,6 +178,14 @@ func ReconcileStorageResizeRestart(
 	}
 
 	return target.restartIfSafe(ctx, logger, cluster, apiReader, deps)
+}
+
+func clearRestartWarning(cluster *openbaov1alpha1.OpenBaoCluster) {
+	// A health wait can end the workload pass before it clears this warning.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonStorageRestartRequired {
+		status.LastError = nil
+	}
 }
 
 func (target *resizeRestartTarget) restartIfSafe(

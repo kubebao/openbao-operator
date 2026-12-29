@@ -50,35 +50,17 @@ func nextPodNeedingFSResizeRestart(
 	slices.SortFunc(claims, compareResizeOrder)
 	var followerCandidate, leaderCandidate *resizeRestartTarget
 	for _, candidate := range claims {
-		candidatePodName := strings.TrimPrefix(candidate.pvc.Name, constants.VolumeData+"-")
-		pod := &corev1.Pod{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-				return nil, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err))
-			}
-			return nil, fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err)
-		}
-
-		if voters.BlueGreen && voters.ActiveRevision != "" {
-			if gotRev := strings.TrimSpace(pod.Labels[labelOpenBaoRevision]); gotRev != voters.ActiveRevision {
-				continue
-			}
-		}
-
-		owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.pvc.Name)
+		target, err := resizeCandidate(ctx, reader, cluster, voters, candidate)
 		if err != nil {
 			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 				return nil, operatorerrors.WrapTransientKubernetesAPI(err)
 			}
 			return nil, err
 		}
-		if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
+		if target == nil {
 			continue
 		}
-		target := &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.pvc}
+		pod := target.pod
 		// A verified resize Pod can still report Ready after deletion starts.
 		// Return it so reconciliation waits rather than restarting another Pod.
 		if !pod.DeletionTimestamp.IsZero() {
@@ -100,6 +82,39 @@ func nextPodNeedingFSResizeRestart(
 		return followerCandidate, nil
 	}
 	return leaderCandidate, nil
+}
+
+func resizeCandidate(
+	ctx context.Context,
+	reader client.Reader,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	voters portworkload.VoterTopology,
+	candidate dataClaim,
+) (*resizeRestartTarget, error) {
+	candidatePodName := strings.TrimPrefix(candidate.pvc.Name, constants.VolumeData+"-")
+	pod := &corev1.Pod{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err)
+	}
+
+	if voters.BlueGreen && voters.ActiveRevision != "" {
+		if gotRev := strings.TrimSpace(pod.Labels[labelOpenBaoRevision]); gotRev != voters.ActiveRevision {
+			return nil, nil
+		}
+	}
+
+	owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.pvc.Name)
+	if err != nil {
+		return nil, err
+	}
+	if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
+		return nil, nil
+	}
+	return &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.pvc}, nil
+
 }
 
 // verifyResizeRestartTarget treats the PVC-derived name only as a lookup hint.
